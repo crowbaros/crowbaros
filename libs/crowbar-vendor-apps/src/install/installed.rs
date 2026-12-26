@@ -3,8 +3,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::Context;
+use crate::RecipeRevision;
+use crate::origin::Release;
 use crate::store::Record;
 use crowbar_actions::error::ActionError;
+use crowbar_actions::vendor_apps::HeldBy;
 use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, Found, Source};
 
 pub(super) fn now(cx: &Context, name: &str) -> Result<Option<Record>, ActionError> {
@@ -32,7 +35,41 @@ pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<
     Ok(found)
 }
 
-fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> {
+pub(super) const fn why_held(by: HeldBy) -> &'static str {
+    match by {
+        HeldBy::RecipeChanged => {
+            "Its recipe has changed since you installed it, so CrowbarOS leaves it as it is until you install it again."
+        }
+        HeldBy::RecipeNotNoted => {
+            "It was installed before CrowbarOS noted which recipe an app was installed with, so it stays as it is until you install it again."
+        }
+        HeldBy::ReleaseMoved => {
+            "Its files come from another place than when you installed it, so CrowbarOS leaves it as it is until you install it again."
+        }
+    }
+}
+
+pub(super) fn held_by_its_recipe(found: &Found, record: &Record) -> Option<HeldBy> {
+    if !found.mine || record.kind() != AppKind::Download {
+        return None;
+    }
+    match &record.revision {
+        None => Some(HeldBy::RecipeNotNoted),
+        Some(revision) if *revision == RecipeRevision::of(&found.toml).to_string() => None,
+        Some(_) => Some(HeldBy::RecipeChanged),
+    }
+}
+
+pub(super) fn held_by_its_release(found: &Found, record: &Record, release: &Release) -> Result<Option<HeldBy>, String> {
+    if !found.mine || found.entry.download().is_some_and(|recipe| recipe.updates_itself) {
+        return Ok(None);
+    }
+    let then = record.taken_from.clone().unwrap_or_default();
+    let tag = record.release.as_deref().unwrap_or_default();
+    Ok((!release.is_where_it_was(&then, tag)?).then_some(HeldBy::ReleaseMoved))
+}
+
+pub(super) fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> {
     let (installed, now) = (record.kind(), recipe.source.kind());
     if installed == now {
         return Ok(());
@@ -47,13 +84,6 @@ fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> {
         named(installed),
         named(now)
     ))
-}
-
-pub(super) fn refuse_another_kind(cx: &Context, found: &Found) -> Result<(), ActionError> {
-    match now(cx, &found.name)? {
-        Some(record) => check_kind(&found.entry, &record).map_err(ActionError::conflict),
-        None => Ok(()),
-    }
 }
 
 pub(super) fn void_app(cx: &Context, name: &str) -> Option<Entry> {

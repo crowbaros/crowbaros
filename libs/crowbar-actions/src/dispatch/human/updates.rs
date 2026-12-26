@@ -67,7 +67,7 @@ fn check(found: &UpdatesFound) -> String {
             .filter(|app| {
                 matches!(
                     app.status,
-                    VendorAppCheckStatus::Unreachable | VendorAppCheckStatus::Failed
+                    VendorAppCheckStatus::Unreachable | VendorAppCheckStatus::Failed | VendorAppCheckStatus::Held
                 )
             })
             .map(|app| {
@@ -209,7 +209,7 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
     }
     lines.extend(result.failed.iter().map(|failed| {
         let what = match failed.kind {
-            FailedKind::App | FailedKind::System => "Not updated",
+            FailedKind::App | FailedKind::Held | FailedKind::System => "Not updated",
             FailedKind::UncheckedVoid | FailedKind::UncheckedVendors => "Not checked",
         };
         format!("{what}: {}: {}", failed.shown(), failed.message)

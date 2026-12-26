@@ -538,6 +538,23 @@ pub(crate) fn open_from_launcher(
     })
 }
 
+pub(crate) fn open_from_app(model: &Entity<Model>, action: agent::ThreadAction, cx: &mut App) -> bool {
+    let m = model.read(cx);
+    let active = Some(&m.snapshot.active.output).filter(|output| !output.is_empty());
+    let output = active.or_else(|| m.displays.first()).cloned().unwrap_or_default();
+    let width = match cx.displays().as_slice() {
+        [only] => f32::from(only.bounds().size.width).round(),
+        _ => 0.,
+    };
+    close_active_popover(model, cx);
+    if let agent::ThreadAction::Open(key) = action {
+        return open_target_on_display(model, Some(key), output, width, None, cx);
+    }
+    open_on_display(model, output, width, None, cx, |surface, window, cx| {
+        surface.action(action, window, cx);
+    })
+}
+
 /// Opens (or focuses) the Agent drawer directly onto `target_key` (thread ID or
 /// `draft:...` ID), focusing the composer ready to review or send.
 pub(crate) fn open_to_target(

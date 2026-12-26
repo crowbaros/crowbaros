@@ -5151,7 +5151,7 @@ class VendorAppsChecks(unittest.TestCase):
             "install-out Crowbar Check Tool: A stand-in tool for Base's boot check\n"
             'install-out   Origin:  http://127.0.0.1:40123/repos/stand-in/tool, release v1.0.0\n'
             'install-out   File:    tool.tar.gz\n'
-            f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
+            f"install-out   SHA-256: {'3' * 64} (the checksum its release gives the file)\n"
             'install-out Downloading http://127.0.0.1:40123/download/tool.tar.gz\n'
             'install-out The download matches its SHA-256.\n'
             'install-out No signature was checked: crowbar vendor-apps checks none yet.\n'
@@ -5320,7 +5320,7 @@ class VendorAppsChecks(unittest.TestCase):
                 ('shipped root 644', 'shipped root 666'),
                 ('install-rc 0', 'install-rc 1'),
                 ('Using your recipe', 'Using the recipe'),
-                ("(GitHub's digest of the file)", '(nowhere)'),
+                ("(the checksum its release gives the file)", '(nowhere)'),
                 ('The download matches its SHA-256.', 'The download was not checked.'),
                 ('install-out No signature was checked', 'install-out A signature was checked'),
                 ('install-out Linked', 'install-out Password: \ninstall-out Linked'),

@@ -84,7 +84,7 @@ fn write_commands(out: &mut String, key: &str, commands: &[RootCommand]) {
 }
 
 impl App {
-    fn write_table(&self, out: &mut String) {
+    pub(super) fn write_table(&self, out: &mut String) {
         out.push_str("\n[app]\n");
         let _ = writeln!(out, "name = {}", toml_str(&self.name));
         if let Some(group) = self.group {
@@ -105,6 +105,9 @@ impl App {
         }
         if self.plate {
             out.push_str("plate = true\n");
+        }
+        if let Some(thread) = &self.thread {
+            let _ = writeln!(out, "thread = {}", toml_str(thread));
         }
     }
 }
@@ -302,7 +305,7 @@ fn toml_inline_value(v: &toml::Value) -> Option<String> {
     }
 }
 
-fn toml_str(s: &str) -> String {
+pub(super) fn toml_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for ch in s.chars() {

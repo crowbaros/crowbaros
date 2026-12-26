@@ -36,7 +36,7 @@ pub(crate) use mark::{activity_mark, activity_summary, bar_mark_asset, render_ma
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
+    handle_agent_event, open_activity_from_launcher, open_from_app, open_from_launcher, open_to_target, preload_drawer,
     project_actions_changed, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
     spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };

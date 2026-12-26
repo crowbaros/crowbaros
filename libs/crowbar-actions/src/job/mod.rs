@@ -78,6 +78,9 @@ pub enum JobRequest {
     Install {
         name: String,
         revision: String,
+        /// The release that the person was shown, for a recipe of their own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
     },
     Update {
         name: String,

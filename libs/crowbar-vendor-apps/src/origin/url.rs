@@ -2,19 +2,19 @@
 //! latest version, and the release's files are paths under the site, in
 //! which `{version}` stands for the version.
 
-use super::{Asset, Release};
-use crate::fetch;
-use crowbar_actions::vendor_apps::recipe::{Checksum, Recipe, with_version};
+use super::{Asset, Told};
+use crate::fetch::Place;
+use crowbar_actions::vendor_apps::recipe::{Checksum, Recipe, TakenFrom, with_version};
 
 /// The release the recipe names: the version `origin.tag` gives, or the
 /// one the site's `origin.latest` file holds.
-pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
+pub(super) fn release(recipe: &Recipe, url: &str, machine: &str, place: &Place) -> Result<Told, String> {
     let url = url.trim_end_matches('/');
     let version = match (&recipe.origin.tag, &recipe.origin.latest) {
         (Some(tag), _) => check_version(tag).map_err(|e| format!("`origin.tag`: {e}"))?,
         (None, Some(latest)) => {
             let address = format!("{url}/{latest}");
-            let text = fetch::text(&address, "text/plain", &recipe.origin.redirects)?;
+            let text = place.text(&address, "text/plain")?;
             check_version(&text).map_err(|e| format!("{address}: {e}"))?
         }
         (None, None) => return Err("`origin.url` needs `origin.latest` or `origin.tag`".into()),
@@ -29,8 +29,8 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
         Checksum::Sums { file } | Checksum::Manifest { file, .. } => names.push(with_version(file, &version)),
         Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
     }
-    Ok(Release {
-        origin: url.to_string(),
+    Ok(Told {
+        origin: TakenFrom::of(recipe, machine, Some(&version))?.address,
         assets: names
             .into_iter()
             .map(|name| Asset {
@@ -42,7 +42,6 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
             })
             .collect(),
         tag: version,
-        redirects: recipe.origin.redirects.clone(),
     })
 }
 
@@ -116,20 +115,22 @@ tool = "tool"
         )
         .unwrap();
         let recipe = entry.download().unwrap();
-        let release = release(recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
+        let site = recipe.origin.url.as_deref().unwrap();
+        let release = release(recipe, site, "x86_64", &Place::new(site, &[])).unwrap();
+        let url = |name: &str| {
+            let asset = release.assets.iter().find(|asset| asset.name == name);
+            asset.unwrap().url.clone()
+        };
         let asset = recipe.asset_of("aarch64", &release.tag).unwrap();
-        assert_eq!(
-            release.asset(&asset).unwrap().url,
-            "https://example.org/releases/tool-1.2.3-arm64"
-        );
+        assert_eq!(url(&asset), "https://example.org/releases/tool-1.2.3-arm64");
         assert_eq!(release.tag, "1.2.3");
-        assert_eq!(release.origin, "https://example.org/releases");
+        assert_eq!(release.origin, "https://example.org/releases/1.2.3/linux-x64");
         assert_eq!(
-            release.asset("1.2.3/linux-x64/tool").unwrap().url,
+            url("1.2.3/linux-x64/tool"),
             "https://example.org/releases/1.2.3/linux-x64/tool"
         );
         assert_eq!(
-            release.asset("1.2.3/manifest.json").unwrap().url,
+            url("1.2.3/manifest.json"),
             "https://example.org/releases/1.2.3/manifest.json"
         );
     }

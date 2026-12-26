@@ -125,6 +125,28 @@ impl Rig {
 }
 
 #[test]
+fn an_app_whose_own_recipe_is_saved_after_the_look_waits_no_more() {
+    let mut rig = Rig::new();
+    rig.keep(START, START, &json!([mesa()]), &json!([zoom()]), "");
+    let record = rig.service.machine.install_record("zoom");
+    let recipe = rig.service.machine.own_recipe("zoom");
+    for (file, written, ready) in [
+        (&record, START - 9, 2),
+        (&recipe, START - 9, 2),
+        (&recipe, START + 1, 1),
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "{}").unwrap();
+        let written = UNIX_EPOCH + Duration::from_secs(written);
+        fs::File::open(file).unwrap().set_modified(written).unwrap();
+        rig.service.changed = true;
+        rig.look(START + 2);
+        assert_eq!(rig.ready(), ready, "{}", file.display());
+    }
+    assert_eq!(rig.asked(), [""; 0]);
+}
+
+#[test]
 fn a_check_looks_at_void_and_the_vendors_every_six_hours_and_installs_nothing() {
     let mut rig = Rig::new();
     rig.a_look_finds(START, &json!([mesa()]), &json!([]), &json!([]));

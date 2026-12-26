@@ -506,6 +506,7 @@ fn a_void_app_added_and_removed_among_the_packages_keeps_the_keyboard_in_its_row
     let request = JobRequest::Install {
         name: "tailscale".into(),
         revision: "0".repeat(64),
+        release: None,
     };
     assert_eq!(page.machine.asked(), [Asked::Start(request)]);
     page.job(Some(installing(None)));

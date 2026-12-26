@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::entry::{AppKind, Entry, MAX_RECIPE_BYTES};
-use super::model::Recipe;
+use super::model::{ASKS_FOR_A_VERSION, Recipe};
 use super::validate::check_name;
 
 /// Where CrowbarOS's own recipes are, owned by root.
@@ -10,6 +10,9 @@ pub const SHIPPED_RECIPES_DIR: &str = "/usr/share/crowbaros/recipes";
 /// Names another folder for the shipped recipes, for the tests alone: they
 /// cannot write to /usr/share.
 const SHIPPED_OVERRIDE: &str = "CROWBAR_INSTALL_SHIPPED_RECIPES";
+const ASK_FOR_A_PASSWORD: [&str; 13] = [
+    "chsh", "doas", "gpg", "login", "passwd", "pinentry", "pkexec", "run0", "ssh", "ssh-add", "su", "sudo", "sudoedit",
+];
 
 /// A recipe as the command found it.
 pub struct Found {
@@ -30,8 +33,9 @@ pub struct Found {
 impl Found {
     /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
     /// the person's own may add Void packages, runs no command as root, and has
-    /// root put no file in place. It is no app of Void's packages alone, and
-    /// names no next step.
+    /// root put no file in place. It is no app of Void's packages alone, names
+    /// no next step, asks the app for its version in one plain word, and adds
+    /// no command that a person would give a password to.
     pub fn allowed(&self) -> Result<(), String> {
         if !self.mine {
             return Ok(());
@@ -48,6 +52,18 @@ impl Found {
         let recipe = self.entry.download();
         if recipe.is_some_and(|recipe| recipe.system.is_some()) {
             return Err("only a recipe that comes with CrowbarOS can add files as root (`[system]`)".into());
+        }
+        if recipe.is_some_and(|recipe| !recipe.asks_plainly_for_its_version()) {
+            return Err(format!(
+                "`version` of a recipe of your own is the program with one of {} after it, and no other argument",
+                ASKS_FOR_A_VERSION.map(|word| format!("`{word}`")).join(", ")
+            ));
+        }
+        let added = recipe.map_or_default(Recipe::commands_added);
+        if let Some(name) = added.into_iter().find(|name| ASK_FOR_A_PASSWORD.contains(name)) {
+            return Err(format!(
+                "a recipe of your own adds no command called `{name}`, which people give their password to. Link the program under another name"
+            ));
         }
         match recipe.and_then(|recipe| recipe.root.as_ref()) {
             Some(root) if !(root.install.is_empty() && root.remove.is_empty()) => Err(

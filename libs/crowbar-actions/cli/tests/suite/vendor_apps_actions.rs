@@ -63,7 +63,7 @@ pub(super) fn tarball(bin_name: &str, script: &[u8]) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(bytes);
     format!("{:x}", h.finalize())
@@ -72,6 +72,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub(super) struct StandIn {
     port: u16,
     pub(super) routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pub(super) asked: Arc<Mutex<Vec<String>>>,
     downloads: Arc<AtomicU32>,
 }
 
@@ -81,7 +82,9 @@ impl StandIn {
         let port = listener.local_addr().unwrap().port();
         let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let downloads = Arc::new(AtomicU32::new(0));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let served = routes.clone();
+        let asked_here = asked.clone();
         let dl = downloads.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -101,6 +104,7 @@ impl StandIn {
                 if path.starts_with("/download/") {
                     dl.fetch_add(1, Ordering::SeqCst);
                 }
+                asked_here.lock().unwrap().push(path.clone());
                 let body = served.lock().unwrap().get(&path).cloned();
                 let (status, body) = match body {
                     Some(b) => ("200 OK", b),
@@ -117,6 +121,7 @@ impl StandIn {
         Self {
             port,
             routes,
+            asked,
             downloads,
         }
     }
@@ -159,7 +164,8 @@ fn run_crowbar(
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", shipped)
-        .env("CROWBAR_ROOT_HELPER_SOCKET", root_sock);
+        .env("CROWBAR_ROOT_HELPER_SOCKET", root_sock)
+        .env("CROWBAR_TEST_SYSTEM", home.join("no-system"));
     if let Some(tid) = thread_id {
         cmd.env("CROWBAR_THREAD_ID", tid);
     }

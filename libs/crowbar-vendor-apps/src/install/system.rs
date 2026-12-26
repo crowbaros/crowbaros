@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::Context;
 use crate::digest::{Expected, Hashes};
-use crate::origin::{Asset, Release};
+use crate::origin::{Asset, Release, Told};
 use crate::output::Output;
 use crate::store::Record;
 use crate::{beneath, checksum, fetch, format, origin};
@@ -32,7 +32,7 @@ fn rule(cx: &Context, name: &str) -> Result<SystemFilesRule, ActionError> {
 pub(super) fn release(cx: &Context, found: &Found, machine: &str) -> Result<Release, String> {
     let recipe = found.download()?;
     if recipe.system.is_none() {
-        return origin::release(recipe, machine);
+        return origin::release(found, machine);
     }
     let listed = rule(cx, &found.name).map_err(|e| e.message)?.release;
     let repository = recipe.origin.apt.as_deref().unwrap_or_default().trim_end_matches('/');
@@ -51,39 +51,34 @@ pub(super) fn release(cx: &Context, found: &Found, machine: &str) -> Result<Rele
             size: Some(file.bytes),
         })
     };
-    Ok(Release {
+    let told = Told {
         origin: format!("{repository}, as CrowbarOS lists it, {}", packages.join(" and ")),
         assets: packages.iter().enumerate().map(asset).collect::<Result<_, String>>()?,
         tag: listed.version,
-        redirects: recipe.origin.redirects.clone(),
-    })
+    };
+    Release::of(found, machine, told)
 }
 
-pub(super) fn expected(recipe: &Recipe, release: &Release, asset: &Asset, machine: &str) -> Result<Expected, String> {
-    let mut expected = checksum::expected(&recipe.checksum, release, asset, machine)?;
+pub(super) fn expected(recipe: &Recipe, release: &Release, machine: &str) -> Result<Expected, String> {
+    expected_of(recipe, release, release.file()?, machine)
+}
+
+fn expected_of(recipe: &Recipe, release: &Release, asset: &Asset, machine: &str) -> Result<Expected, String> {
+    let mut expected = checksum::expected(recipe, release, asset, machine)?;
     if recipe.system.is_some() {
         expected.source = LISTED.into();
     }
     Ok(expected)
 }
 
-pub(super) fn download_size(recipe: &Recipe, release: &Release, asset: &Asset) -> Option<u64> {
-    match recipe.system {
-        Some(_) => release.assets.iter().map(|asset| asset.size).sum(),
-        None => asset.size,
-    }
-}
-
-pub(super) fn more_packages(
+pub(super) fn expected_of_the_others(
     recipe: &Recipe,
     release: &Release,
-    asset: &str,
     machine: &str,
-) -> Result<Vec<(String, Expected)>, String> {
-    let others = release.assets.iter().filter(|other| other.name != asset);
+) -> Result<Vec<Expected>, String> {
+    let others = release.files()?.into_iter().skip(1);
     others
-        .filter(|_| recipe.system.is_some())
-        .map(|other| Ok((other.name.clone(), expected(recipe, release, other, machine)?)))
+        .map(|other| expected_of(recipe, release, other, machine))
         .collect()
 }
 

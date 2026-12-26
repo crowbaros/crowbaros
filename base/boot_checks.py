@@ -1312,7 +1312,7 @@ def vendor_apps_install_works(out):
             and only(lines, "install-rc") == "0"
             and any(line.startswith("Using your recipe ") for line in install)
             and any(line.startswith("Origin:  http://127.0.0.1:") for line in install)
-            and any(re.fullmatch(r"SHA-256: [0-9a-f]{64} \(GitHub's digest of the file\)", line)
+            and any(re.fullmatch(r"SHA-256: [0-9a-f]{64} \(the checksum its release gives the file\)", line)
                     for line in install)
             and shown is not None and fetched is not None and shown < fetched
             and "The download matches its SHA-256." in install

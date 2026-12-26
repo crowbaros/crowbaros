@@ -725,7 +725,7 @@ fn a_recipe_that_would_leave_root_s_files_behind_is_not_installed_over_them() {
 
 #[test]
 fn a_recipe_of_the_person_s_own_with_system_files_is_refused_everywhere() {
-    let (person, helper, _) = ready();
+    let (person, helper, rule) = ready();
     let recipe = std::fs::read_to_string(person.root.join("shipped/example.toml")).unwrap();
     let input = json!({"name": "example", "toml": recipe}).to_string();
     let why = "only a recipe that comes with CrowbarOS can add files as root";
@@ -734,11 +734,29 @@ fn a_recipe_of_the_person_s_own_with_system_files_is_refused_everywhere() {
     assert!(said.contains(why), "{said}");
     assert!(!person.at(".config/crowbaros/recipes").exists());
 
-    std::fs::create_dir_all(person.at(".config/crowbaros/recipes")).unwrap();
-    std::fs::write(person.at(".config/crowbaros/recipes/example.toml"), recipe).unwrap();
+    let own = person.at(".config/crowbaros/recipes/example.toml");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, &recipe).unwrap();
     for act in ["show", "install"] {
         let said = run(&person, &helper, &["vendor-apps", act, "example"]).unwrap_err();
         assert!(said.contains(why), "{act}: {said}");
     }
+    assert_eq!(helper.acts(), []);
+
+    std::fs::remove_file(&own).unwrap();
+    run(&person, &helper, &["vendor-apps", "install", "example"]).unwrap();
+    helper.acts();
+    helper.has(Some(&rule));
+    std::fs::write(&own, recipe).unwrap();
+    for act in ["install", "update"] {
+        let said = run(&person, &helper, &["vendor-apps", act, "example"]).unwrap_err();
+        assert!(said.contains(why), "{act}: {said}");
+    }
+    let shown = json_of(&person, &helper, &["vendor-apps", "show", "example", "--json"]);
+    let listed = json_of(&person, &helper, &["vendor-apps", "list", "--json"]);
+    for told in [&shown["source"], &listed["apps"][0]["source"]] {
+        assert_eq!(*told, "refused");
+    }
+    assert!(shown["recipe_error"].as_str().unwrap().contains(why), "{shown}");
     assert_eq!(helper.acts(), []);
 }

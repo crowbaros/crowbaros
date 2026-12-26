@@ -3,6 +3,7 @@
 //! persistent layer windows, and the shell event loop.
 
 mod agent;
+mod agent_intake;
 mod agent_workspaces;
 mod appearance;
 mod calendar;
@@ -162,6 +163,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::QuoteIntake(intake) => {
                 global_quote::handle_quote_intake(model, intake, cx);
+            }
+            Event::AgentIntake(intake) => {
+                agent_intake::handle(model, &intake, cx);
             }
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),

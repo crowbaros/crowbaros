@@ -176,6 +176,8 @@ pub struct Updated {
 #[serde(rename_all = "snake_case")]
 pub enum FailedKind {
     App,
+    /// An app that no update takes until the person installs it again.
+    Held,
     /// Void's packages as a whole.
     System,
     /// Void's packages, whose updates could not be looked up.
@@ -558,7 +560,8 @@ fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<
         let Some(result) = &mut job.result else {
             return;
         };
-        let is_the_app = |failed: &NotUpdated| failed.kind == FailedKind::App && failed.name == app.name;
+        let is_the_app =
+            |failed: &NotUpdated| matches!(failed.kind, FailedKind::App | FailedKind::Held) && failed.name == app.name;
         let Some(at) = result.failed.iter().position(is_the_app) else {
             return;
         };
@@ -581,7 +584,9 @@ fn no_longer_failed(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<
 /// Takes out of [`ReadyUpdates`] what is no longer as the last look found it,
 /// whichever program changed it: a package that `installed`, from
 /// [`installed_versions`](super::installed_versions), has at another version,
-/// and an app installed again or removed since.
+/// and an app installed again or removed since, or whose own recipe the person
+/// or a program of theirs has saved since. An app that no update takes stays
+/// when its recipe is saved: only the next look tells whether one takes it.
 pub fn leave_what_waits(
     jobs: &Jobs,
     installed: &HashMap<String, String>,

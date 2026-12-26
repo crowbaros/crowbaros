@@ -593,7 +593,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::LauncherPrompt { text, send } => {
-                if text.trim().is_empty() || !self.can_open_from_launcher() || send && self.first_message_waits() {
+                if text.trim().is_empty() || self.refuses_prompt(send).is_some() {
                     return false;
                 }
                 self.new_draft(None, Some(text), effects);

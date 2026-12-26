@@ -1,7 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::apps::PERSONAL_BIN;
 
 use crowbar_ipc::root_helper::{MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, RootAct, misleads};
 use serde::{Deserialize, Serialize};
+
+/// Where GitHub's own API answers.
+pub const GITHUB_API: &str = "https://api.github.com";
+pub(super) const GITHUB_SITE: &str = "https://github.com/";
 
 /// The architectures a recipe may name a file for, as Rust names them.
 pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
@@ -9,6 +16,10 @@ pub(super) const ARCHITECTURES: &[&str] = &["x86_64", "aarch64"];
 /// libc: `x86_64-musl`. A machine with musl takes that file where a recipe
 /// names one, and its architecture's otherwise.
 pub(super) const MUSL: &str = "-musl";
+
+pub(super) const ASKS_FOR_A_VERSION: [&str; 5] = ["--version", "-V", "-v", "-version", "version"];
+
+pub(super) const MISLEADS: &str = "holds a control character, or one that is drawn as nothing or as another space";
 
 /// Maximum bytes in a release tag substituted into `[root]` command arguments.
 const MAX_ROOT_VERSION_BYTES: usize = 64;
@@ -143,6 +154,13 @@ impl Origin {
     /// Each package to take from the apt repository.
     pub fn every_package(&self) -> Vec<&str> {
         self.package.iter().chain(&self.packages).map(String::as_str).collect()
+    }
+
+    /// Whether GitHub itself is asked for the releases, and not another API
+    /// that answers as it does.
+    pub fn is_github_s_own(&self) -> bool {
+        let api = self.api.as_deref().unwrap_or(GITHUB_API);
+        self.github.is_some() && api.trim_end_matches('/') == GITHUB_API
     }
 }
 
@@ -348,9 +366,7 @@ pub(super) fn check_root_command(cmd: &RootCommand) -> Result<(), String> {
         .chain([&cmd.cwd])
         .find(|text| text.chars().any(misleads))
     {
-        return Err(format!(
-            "{text:?} holds a control character, or one that is drawn as nothing or as another space"
-        ));
+        return Err(format!("{text:?} {MISLEADS}"));
     }
     Ok(())
 }
@@ -461,6 +477,37 @@ impl Recipe {
         self.root.as_ref().map_or(&[], |root| &root.packages)
     }
 
+    pub(super) fn asks_plainly_for_its_version(&self) -> bool {
+        matches!(&self.version[..], [] | [_, _])
+            && self
+                .version
+                .iter()
+                .skip(1)
+                .all(|word| ASKS_FOR_A_VERSION.contains(&word.as_str()))
+    }
+
+    /// The commands that installing the app adds to the person's own: each
+    /// program it links, and each that its install step makes among them.
+    pub fn commands_added(&self) -> BTreeSet<&str> {
+        let made = self.install.iter().flat_map(|step| &step.creates);
+        let made = made.filter_map(|path| Path::new(path).strip_prefix(PERSONAL_BIN).ok()?.to_str());
+        self.links.keys().map(String::as_str).chain(made).collect()
+    }
+
+    /// The commands of the recipe that run as the person, each with the variables
+    /// it gets: its vendor's own install step, the one before a removal, and
+    /// the one that asks for the version where that says or gets more than
+    /// it needs.
+    pub fn commands(&self) -> Vec<(&BTreeMap<String, String>, &[String])> {
+        const NOTHING: &BTreeMap<String, String> = &BTreeMap::new();
+        let is_plain = self.version_env.is_empty() && self.asks_plainly_for_its_version();
+        let version = (!is_plain).then_some((&self.version_env, &self.version[..]));
+        let install = self.install.as_ref().map(|step| (NOTHING, &step.run[..]));
+        let removal = self.remove.as_ref().map(|removal| (NOTHING, &removal.before[..]));
+        let named = [version, install, removal].into_iter().flatten();
+        named.filter(|(_, words)| !words.is_empty()).collect()
+    }
+
     /// Whether installing the app gives it a launcher entry.
     pub fn has_launcher_entry(&self) -> bool {
         self.format == Format::Appimage || self.desktop.is_some()
@@ -496,7 +543,12 @@ impl Recipe {
     /// Human-readable origin summary for listing and details views.
     pub fn origin_summary(&self) -> String {
         if let Some(repo) = &self.origin.github {
-            format!("github:{repo}")
+            match self.origin.api.as_deref() {
+                Some(api) if !self.origin.is_github_s_own() => {
+                    format!("{}/repos/{repo}", api.trim_end_matches('/'))
+                }
+                _ => format!("github:{repo}"),
+            }
         } else if let Some(url) = &self.origin.url {
             url.clone()
         } else if let Some(folder) = &self.origin.manifests {
@@ -542,10 +594,7 @@ impl Recipe {
     /// The name of the file to take for this machine from the release of
     /// this version.
     pub fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
-        let asset = self
-            .asset(machine)?
-            .replace("{version-no-v}", version.strip_prefix('v').unwrap_or(version));
-        Ok(with_version(&asset, version))
+        Ok(with_either_version(self.asset(machine)?, version))
     }
 
     /// Each link's name and the file it points at, for this architecture.
@@ -567,6 +616,11 @@ impl InstallStep {
     pub fn makes_program(&self, program: &str) -> bool {
         makes_program(&self.creates, program)
     }
+}
+
+pub(super) fn with_either_version(text: &str, version: &str) -> String {
+    let text = text.replace("{version-no-v}", version.strip_prefix('v').unwrap_or(version));
+    with_version(&text, version)
 }
 
 /// `{version}` in a recipe's text stands for the release's version.

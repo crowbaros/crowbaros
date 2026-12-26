@@ -287,7 +287,7 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
     let sha: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
     assert!(out.contains("Using CrowbarOS's recipe"), "{out}");
     assert!(
-        out.contains("Origin:") && out.contains(&format!("SHA-256: {sha} (GitHub's digest")),
+        out.contains("Origin:") && out.contains(&format!("SHA-256: {sha} (the checksum its release gives")),
         "{out}"
     );
     assert!(out.contains("The download matches its SHA-256."), "{out}");

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE};
-use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, VoidApp};
+use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE, own_recipes_folder};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, TakenFrom, VoidApp};
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +25,8 @@ pub(crate) const BACKUP: &str = ".backup-";
 
 /// The paths from the home of a person's recipe and of the icon beside it.
 pub(crate) fn recipe_files(name: &str) -> [String; 3] {
-    let folder = recipes_folder();
+    let folder = own_recipes_folder();
     ["toml", "svg", "png"].map(|extension| format!("{}/{name}.{extension}", folder.display()))
-}
-
-fn recipes_folder() -> PathBuf {
-    Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }
 
 pub(crate) const DOWNLOAD: &str = ".download-";
@@ -156,14 +152,14 @@ impl Home {
 
     /// `~/.config/crowbaros/recipes`, where the person's own recipes are.
     pub(crate) fn recipes(&self) -> PathBuf {
-        self.home.join(recipes_folder())
+        self.home.join(own_recipes_folder())
     }
 
     /// Writes a person's recipe atomically into `~/.config/crowbaros/recipes/<name>.toml`,
     /// refusing any symlink on the way or at the destination.
     pub(crate) fn write_recipe(&self, name: &str, toml: &str) -> Result<PathBuf, String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
-        let dir = beneath::ensure_dir(&self.home, &recipes_folder())?;
+        let dir = beneath::ensure_dir(&self.home, &own_recipes_folder())?;
         let file = format!("{name}.toml");
         if let Some(kind) = dir.kind(file.as_ref())
             && kind != beneath::Kind::File
@@ -179,7 +175,7 @@ impl Home {
 
     pub(crate) fn remove_recipe(&self, name: &str) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
-        let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {
+        let Some(dir) = beneath::dir(&self.home, &own_recipes_folder(), false)? else {
             return Ok(());
         };
         let recipe = format!("{name}.toml");
@@ -562,6 +558,12 @@ pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) taken_from: Option<TakenFrom>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) web: Option<String>,
     /// The recipe of an installed Void app, of which nothing is written: XBPS
     /// says that it is there.
@@ -622,6 +624,14 @@ impl Record {
             void: Some(Box::new(entry)),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn came_from(&self) -> Option<TakenFrom> {
+        let as_named = || TakenFrom {
+            address: self.origin.clone(),
+            ..TakenFrom::default()
+        };
+        (self.kind() == AppKind::Download).then(|| self.taken_from.clone().unwrap_or_else(as_named))
     }
 
     pub(crate) fn void_app(&self) -> Option<&VoidApp> {

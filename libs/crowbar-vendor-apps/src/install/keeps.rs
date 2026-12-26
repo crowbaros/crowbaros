@@ -6,7 +6,7 @@ use crate::store::Record;
 use crate::{InUse, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
-use crowbar_actions::vendor_apps::recipe::{Entry, Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Found, Removal, check_creates, check_keeps, check_work};
 use crowbar_actions::vendor_apps::{VendorAppProcess, WHOSE_IS_UNKNOWN};
 
 #[derive(Default)]
@@ -59,8 +59,7 @@ pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Re
             .find(name)?
             .and_then(|found| installed::as_installed(found, Some(record)).ok()),
     };
-    let entry = found.as_ref().map(|found| &found.entry);
-    let removal = removal_now(record.removal.as_ref(), entry).unwrap_or_default();
+    let removal = removal_now(Some(record), found.as_ref()).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
 }
 
@@ -72,8 +71,8 @@ pub(super) fn work_there(cx: &Context, removal: Option<&Removal>) -> Vec<String>
     removal.map_or_default(|removal| removal.work.iter().filter(holds_any).cloned().collect())
 }
 
-pub(super) fn running_now(cx: &Context, name: &str, entry: Option<&Entry>, record: &Record) -> Vec<VendorAppProcess> {
-    let removal = removal_now(record.removal.as_ref(), entry);
+pub(super) fn running_now(cx: &Context, name: &str, found: Option<&Found>, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(Some(record), found);
     running_beside(
         cx,
         name,

@@ -7,7 +7,7 @@ use super::claims::{self, For};
 use super::keeps::{self, for_the_trash};
 use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::packages::PART_OF_THE_SYSTEM;
-use super::{AsRoot, Context, Other, installed, label, noting_packages, other_apps, packages, run_root_acts};
+use super::{AsRoot, Context, Other, installed, label, names, noting_packages, other_apps, packages, run_root_acts};
 use crate::output::Output;
 use crate::store::{Lock, Record, SetUp, SetUpApps};
 use crate::{journal, trash};
@@ -132,6 +132,8 @@ pub(super) fn latest(app: &VoidApp, missing: &[String]) -> Result<VendorAppRelea
             release: known.version,
             bytes: None,
             checksum_source,
+            taken_from: None,
+            id: None,
         });
     }
     let pending = software::pending_install(missing).map_err(|e| e.message)?;
@@ -141,6 +143,8 @@ pub(super) fn latest(app: &VoidApp, missing: &[String]) -> Result<VendorAppRelea
         release: release.ok_or_else(|| format!("Void's repositories do not say which {} they have.", app.package()))?,
         bytes: Some(pending.iter().map(|package| package.download).sum()),
         checksum_source,
+        taken_from: None,
+        id: None,
     })
 }
 
@@ -193,7 +197,7 @@ pub(super) fn install(
     };
     let _needs = {
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-        installed::refuse_another_kind(cx, found)?;
+        names::refuse_a_name_in_use(cx, found)?;
         claims::for_what_it_needs(cx, name, For::Install, &app.packages)?
     };
     let mut acts = Vec::new();

@@ -98,7 +98,8 @@ fn a_job_is_begun_once_however_often_its_button_is_pressed(cx: &mut TestAppConte
     for times in [3, 2] {
         page.app.update_in(page.win, |app, w, cx| {
             for _ in 0..times {
-                app.act(Act::Install(sample::app("brave-browser")), w, cx);
+                let id = sample::app("brave-browser");
+                app.act(Act::Install { id, release: None }, w, cx);
             }
         });
         page.win.run_until_parked();

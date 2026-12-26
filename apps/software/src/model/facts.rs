@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::{AppItem, From, IconRef, ItemId, Mine, State};
+use super::item::{AppItem, From, IconRef, ItemId, Mine, State, place};
 use super::search::NOT_TESTED;
 use super::setup::{self, of_the_app, turns_on};
 use super::shelf::{CROWBAR, Shelf, VoidRow};
@@ -9,10 +9,11 @@ use super::version::version_in;
 use crowbar_actions::software::updates::listed;
 use crowbar_actions::software::{PendingPackage, SoftwarePackage};
 use crowbar_actions::text::size;
-use crowbar_actions::vendor_apps::VendorAppDetails;
-use crowbar_actions::vendor_apps::recipe::paragraphs;
+use crowbar_actions::vendor_apps::recipe::{TakenFrom, paragraphs};
+use crowbar_actions::vendor_apps::{Held, VendorAppDetails};
 
 const A_LITTLE: u64 = 5_000_000;
+const ON_GITHUB: &str = "https://github.com/";
 /// What is said of a web app that no installed browser can open.
 pub const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
 const A_SYSTEM_PACKAGE: &str = "Your yes once, to install a system package";
@@ -35,6 +36,11 @@ impl Details {
             Self::Web(web) => Some(&web.app),
             Self::Package(_) => None,
         }
+    }
+
+    /// Whether no update takes the app until it is installed again.
+    pub fn is_held(&self) -> bool {
+        self.of_an_app().is_some_and(|app| app.held.is_some())
     }
 
     /// Takes a setup that was not done as done until it is read again, since
@@ -86,11 +92,14 @@ fn fact(label: &'static str, value: impl Into<String>) -> Fact {
 }
 
 /// `item` with what its details say needs it, which they know better than the
-/// lists do.
-pub(super) fn with_needs(item: &AppItem, details: Option<&Details>) -> AppItem {
+/// lists do, and with no update while none takes it.
+pub(super) fn as_told(item: &AppItem, details: Option<&Details>) -> AppItem {
     let knows = |app: &&VendorAppDetails| app.installed && app.removes_packages_error.is_none();
     let app = details.and_then(Details::of_an_app).filter(knows);
     let mut item = item.clone();
+    if item.state == State::UpdateReady && details.is_some_and(Details::is_held) {
+        item.state = State::Installed;
+    }
     if let Some(setup) = app.and_then(|app| app.setup.as_ref()) {
         item.needed_by.clone_from(&setup.needed_by);
     }
@@ -232,6 +241,8 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
     vec![
         Some(origin(item, app)),
         checked_by(app).filter(|_| is_own && !app.installed),
+        its_commands(&app.commands).filter(|_| is_own && app.held.is_none()),
+        adds_commands(&app.commands_added).filter(|_| is_own && app.held.is_none()),
         version.map(|version| Fact {
             small: (!of_the_update.is_empty()).then(|| of_the_update.join(" ")),
             ..fact("Version", shown(version))
@@ -243,13 +254,17 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         also_adds(&adds, app.missing_packages_bytes.filter(|_| of_void.is_none())),
         turns_on(app).map(|words| fact("Also does", words)),
         is_new.then(|| Fact {
-            small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
+            small: is_own.then(|| match item.thread {
+                Some(_) => "Recipes the Agent writes can never install the maker's files as root.".into(),
+                None => "A recipe of your own can never install the maker's files as root.".into(),
+            }),
             ..match of_void {
                 Some(_) => fact("Needs", setup::needs(app).unwrap_or(plain)),
                 None => fact("Needs", needs(adds.len(), app.system.is_some())),
             }
         }),
         match app.updates_itself {
+            _ if app.held.is_some() => Some(fact("Updates", "Not until you install it again")),
             Some(true) => Some(fact("Updates", "It updates itself")),
             _ => (is_own && !item.has_no_recipe()).then(|| fact("Updates", "With everything else")),
         },
@@ -294,13 +309,83 @@ fn origin(item: &AppItem, app: &VendorAppDetails) -> Fact {
             }),
             ..fact("From", maker)
         },
-        From::Place(place) => Fact {
-            small: github.map(|_| "The project's own releases on GitHub.".into()),
-            ..fact("From", place)
-        },
+        From::Place(place) => {
+            let latest = latest_from(app).filter(|_| !app.installed);
+            let from = latest.or(app.taken_from.as_ref());
+            from.map_or_else(|| fact("From", place), taken_from)
+        }
         From::Web(place) => fact("From", place),
         From::Void => void(),
     }
+}
+
+fn latest_from(app: &VendorAppDetails) -> Option<&TakenFrom> {
+    app.latest.as_ref()?.taken_from.as_ref()
+}
+
+fn taken_from(from: &TakenFrom) -> Fact {
+    let is_on_github = from.address.starts_with(ON_GITHUB);
+    let package = from.package.as_ref();
+    let hosts: Vec<&str> = from.redirects.iter().map(String::as_str).collect();
+    let small = [
+        is_on_github.then(|| "Releases of this repository on GitHub.".to_owned()),
+        package.map(|package| {
+            format!(
+                "The package {} of {}/{}.",
+                package.name, package.suite, package.component
+            )
+        }),
+        from.file
+            .as_ref()
+            .map(|file| format!("The file itself is at {}.", place(file))),
+        from.checksum
+            .as_ref()
+            .map(|folder| format!("Its checksum is in {}.", place(folder))),
+        from.latest
+            .as_ref()
+            .map(|folder| format!("Its latest version is read in {}.", place(folder))),
+        (!from.redirects.is_empty()).then(|| format!("The files may come from {} instead.", listed(&hosts))),
+    ];
+    let small: Vec<String> = small.into_iter().flatten().collect();
+    Fact {
+        small: (!small.is_empty()).then(|| small.join(" ")),
+        ..fact("From", place(&from.address))
+    }
+}
+
+pub(super) fn its_commands(commands: &[String]) -> Option<Fact> {
+    let value = match commands.len() {
+        0 => return None,
+        1 => "This command from its recipe, which can do anything you can",
+        _ => "These commands from its recipe, which can do anything you can",
+    };
+    Some(Fact {
+        names: Some(commands.join("\n")),
+        ..fact("Runs", value)
+    })
+}
+
+fn adds_commands(names: &[String]) -> Option<Fact> {
+    let value = match names.len() {
+        0 => return None,
+        1 => "This command for your terminal",
+        _ => "These commands for your terminal",
+    };
+    Some(Fact {
+        names: Some(names.join(", ")),
+        ..fact("Adds", value)
+    })
+}
+
+pub(super) fn of_what_is_held(app: &VendorAppDetails, held: &Held) -> Vec<Fact> {
+    let of_it = [
+        Some(taken_from(&held.taken_from)),
+        checked_by(app),
+        its_commands(&app.commands),
+        adds_commands(&app.commands_added),
+        also_adds(&app.missing_packages, None),
+    ];
+    of_it.into_iter().flatten().collect()
 }
 
 fn host(origin: &str) -> &str {
@@ -308,11 +393,17 @@ fn host(origin: &str) -> &str {
     rest.split(['/', ' ', '?', '#']).next().unwrap_or(rest)
 }
 
+fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
+}
+
 fn checked_by(app: &VendorAppDetails) -> Option<Fact> {
     if let Some(latest) = &app.latest {
         return Some(Fact {
             small: Some("Looked up just now, and it is there.".into()),
-            ..fact("Checked by", &latest.checksum_source)
+            ..fact("Checked by", sentence(&latest.checksum_source))
         });
     }
     app.latest_error.as_ref().map(|why| fact("Checked by", why))

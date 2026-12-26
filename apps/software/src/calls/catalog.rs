@@ -2,12 +2,12 @@
 
 use super::{Said, in_words};
 use crate::model::failure::said;
-use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
+use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol, place};
 use crate::model::shelf::{InstalledApp, Reading};
 use crowbar_actions::apps::{entry_files, personal_application_dir};
 use crowbar_actions::job::NextStep;
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
-use crowbar_actions::vendor_apps::recipe::{AppKind, Source, WebApp};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Source, TakenFrom, WebApp};
 use crowbar_actions::vendor_apps::{VendorAppList, VendorAppSummary};
 use crowbar_vendor_apps::{Catalog, RecipeRevision};
 
@@ -35,7 +35,11 @@ fn is_of_a_void_app(entry: &str, catalog: &Catalog) -> bool {
 
 fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
     let with_no_recipe = catalog.with_no_recipe.iter().map(with_no_recipe);
-    let mut apps: Vec<AppItem> = catalog.apps.iter().map(item).chain(with_no_recipe).collect();
+    let known = catalog
+        .apps
+        .iter()
+        .map(|app| item(app, catalog.taken_from.get(&app.found.name)));
+    let mut apps: Vec<AppItem> = known.chain(with_no_recipe).collect();
     for app in &mut apps {
         if catalog.files_missing.iter().any(|name| name == app.id.name()) {
             app.state = State::FilesMissing;
@@ -62,7 +66,7 @@ pub(super) fn is_a_web_app(entry: &str, catalog: &Reading) -> bool {
         .any(|app| app.is_web() && app.opens.as_deref() == Some(entry))
 }
 
-fn item(known: &CatalogApp) -> AppItem {
+fn item(known: &CatalogApp, taken_from: Option<&TakenFrom>) -> AppItem {
     let found = &known.found;
     let app = &found.entry.app;
     let its_own = || format!("{}.desktop", found.name);
@@ -72,7 +76,7 @@ fn item(known: &CatalogApp) -> AppItem {
             found.entry.description.clone(),
             match &app.maker {
                 Some(maker) if !found.mine => From::Maker(maker.clone()),
-                _ => From::Place(place(&recipe.origin_summary())),
+                _ => From::Place(taken_from.map_or_else(|| recipe.origin_summary(), |from| place(&from.address))),
             },
         ),
         Source::Void(app) => (app.entry.clone(), found.entry.description.clone(), From::Void),
@@ -114,6 +118,7 @@ fn item(known: &CatalogApp) -> AppItem {
             Source::Void(app) => app.packages.clone(),
             Source::Download(_) | Source::Web(_) => Vec::new(),
         },
+        thread: app.thread.clone().filter(|_| found.mine),
     }
 }
 
@@ -149,6 +154,7 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         revision: None,
         next: None,
         packages: app.packages.clone(),
+        thread: None,
     }
 }
 
@@ -156,16 +162,6 @@ const fn symbol(from: &From) -> Symbol {
     match from {
         From::Web(_) => Symbol::Website,
         From::Maker(_) | From::Place(_) | From::Void => Symbol::App,
-    }
-}
-
-fn place(origin: &str) -> String {
-    match origin.strip_prefix("github:") {
-        Some(repo) => format!("github.com/{repo}"),
-        None => {
-            let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
-            rest.split(['/', ' ']).next().unwrap_or(rest).to_owned()
-        }
     }
 }
 
@@ -230,6 +226,10 @@ source = "github-digest"
 fast-web = "fast-web.AppImage"
 "#;
 
+    fn from(app: &CatalogApp) -> TakenFrom {
+        TakenFrom::of(app.found.download().unwrap(), "x86_64", None).unwrap()
+    }
+
     fn known(name: &str, mine: bool, present: bool) -> CatalogApp {
         CatalogApp {
             found: Found {
@@ -253,8 +253,10 @@ fast-web = "fast-web.AppImage"
 
     #[test]
     fn an_own_recipe_is_told_from_a_shipped_one_of_the_same_name_wherever_it_is_named() {
+        let own = known("fast-web", true, false);
         let catalog = Catalog {
-            apps: vec![known("fast-web", true, false), known("google-chrome", false, false)],
+            taken_from: [("fast-web".to_owned(), from(&own))].into(),
+            apps: vec![own, known("google-chrome", false, false)],
             ..Catalog::default()
         };
         let [own, shipped] = &apps(of(&catalog, &|_| true))[..] else {
@@ -276,11 +278,40 @@ fast-web = "fast-web.AppImage"
             );
             let mut app = known("fast-web", mine, true);
             app.found.entry = Entry::parse("fast-web", &toml).unwrap();
-            item(&app)
+            item(&app, Some(&from(&app)))
         };
         let words = |mine| crate::model::installed::line(&made(mine));
         assert_eq!(words(false), "From Google");
         assert_eq!(words(true), "From github.com/example/fast-web");
+    }
+
+    #[test]
+    fn a_download_is_from_the_whole_of_the_place_that_the_engine_named() {
+        let app = known("fast-web", true, false);
+        for (address, shown) in [
+            ("https://github.com/example/tool", "github.com/example/tool"),
+            (
+                "https://gitlab.example.org/official/,/somebody/-/raw/main/",
+                "gitlab.example.org/official/,/somebody/-/raw/main",
+            ),
+            ("http://127.0.0.1:8080/repos/a/b", "http://127.0.0.1:8080/repos/a/b"),
+        ] {
+            let from = TakenFrom {
+                address: address.into(),
+                ..TakenFrom::default()
+            };
+            assert_eq!(item(&app, Some(&from)).from, From::Place(shown.into()));
+        }
+    }
+
+    #[test]
+    fn the_thread_of_a_recipe_counts_only_in_one_of_the_person_s_own() {
+        let toml = RECIPE.replace("[app]", "[app]\nthread = \"t-0123456789ab\"");
+        for mine in [true, false] {
+            let mut app = known("fast-web", mine, false);
+            app.found.entry = Entry::parse("fast-web", &toml).unwrap();
+            assert_eq!(item(&app, None).thread.is_some(), mine);
+        }
     }
 
     fn website(name: &str, mine: bool, present: bool) -> CatalogApp {
@@ -292,17 +323,20 @@ fast-web = "fast-web.AppImage"
 
     #[test]
     fn a_website_says_its_own_address_unless_crowbar_ships_it() {
-        let shipped = item(&website("notion", false, false));
+        let shipped = item(&website("notion", false, false), None);
         assert_eq!(shipped.line, "Notes, docs and team projects");
         assert_eq!(shipped.from, From::Web("app.notion.com".into()));
         assert_eq!(shipped.spoken(), "Notion, Notes, docs and team projects, Web app");
-        let own = item(&website("notes", true, false));
+        let own = item(&website("notes", true, false), None);
         assert_eq!(own.from, From::Web("app.notion.com/x/".into()));
         assert_eq!(own.spoken(), "Notion, Website at app.notion.com, Web app");
         assert_eq!(own.label(), "Notion (notes)");
         let mut replacing = website("notion", true, false);
         replacing.found.replaces = Some("/usr/share/notion.toml".into());
-        assert_eq!(item(&replacing).tag(), Some("Your recipe, in place of CrowbarOS's"));
+        assert_eq!(
+            item(&replacing, None).tag(),
+            Some("Your recipe, in place of CrowbarOS's")
+        );
     }
 
     #[test]

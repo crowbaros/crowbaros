@@ -228,6 +228,7 @@ fn a_web_app_is_marked_in_a_list_and_no_release_of_it_is_looked_up(cx: &mut Test
     let request = JobRequest::Install {
         name: "discord".into(),
         revision: "0".repeat(64),
+        release: None,
     };
     assert!(page.machine.asked().contains(&Asked::Start(request)));
 }
@@ -658,7 +659,7 @@ fn an_own_recipe_is_told_from_a_shipped_one_in_every_list(cx: &mut TestAppContex
     page.win.run_until_parked();
     let tree = page.tree();
     tree.assert_visible(Role::Group, "Spotify, Send files to nearby devices, Your recipe");
-    tree.assert_visible(Role::Button, "Install Spotify (localsend)");
+    tree.assert_visible(Role::Button, "Look over Spotify (localsend)");
     tree.assert_visible(Role::Button, "Install Spotify");
     page.reads(Part::Catalog, own(State::Installed));
     page.keys("ctrl-2");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::agent;
 use super::layout::Layout;
 use super::logo::logo;
 use super::parts::{
@@ -8,6 +9,7 @@ use super::parts::{
 use super::view::{MAIN, PACKAGE_ICON, View};
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
+use crowbaros_software::model::agent::found;
 use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{
@@ -74,10 +76,12 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let panels: Vec<_> = shown.panels.into_iter().enumerate().collect();
     let panels = panels.into_iter().map(|(at, panel)| said(view, at, panel, w, cx));
     let panels: Vec<_> = panels.collect();
+    let found = found(item).map(|found| agent::found(view, found, w, cx));
     page()
         .child(top(view, &title, at_the_end, w, cx))
         .children(waits.map(|why| pen.quiet("page-waits", Role::Status, why)))
         .children(panels)
+        .children(found)
         .children(about)
         .when(!shown.facts.is_empty(), |page| page.child(facts(view, shown.facts)))
         .children(shown.within.map(|within| apps_in_it(view, within, w, cx)))
@@ -264,6 +268,9 @@ pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mu
             text(("panel-words", at), role, shown.words).when(is_told, |words| words.aria_label(spoken)),
             p,
         ))
+        .when(!shown.facts.is_empty(), |panel| {
+            panel.child(fact_rows(view, "panel-fact", shown.facts))
+        })
         .children(printed)
         .children(button)
 }
@@ -339,48 +346,51 @@ fn apps_in_it(view: &View<'_>, within: Within, w: &mut Window, cx: &mut App) -> 
 }
 
 fn facts(view: &View<'_>, facts: Vec<Fact>) -> Div {
+    fact_rows(view, "fact", facts)
+        .pt(px(20.))
+        .border_t_1()
+        .border_color(rgb(rule(view.pen.p)))
+}
+
+fn fact_rows(view: &View<'_>, of: &'static str, facts: Vec<Fact>) -> Div {
     let pen = view.pen;
     let p = pen.p;
     let is_compact = view.layout == Layout::Compact;
-    stack(if is_compact { 12. } else { 10. })
-        .pt(px(20.))
-        .border_t_1()
-        .border_color(rgb(rule(p)))
-        .children(facts.into_iter().map(|fact| {
-            let spoken: Vec<&str> = [Some(fact.value.as_str()), fact.small.as_deref(), fact.names.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect();
-            let name = format!("{}: {}", fact.label, spoken.join(". "));
-            let label = div().text_color(rgb(p.muted)).child(fact.label);
-            let value = div()
-                .flex_1()
-                .min_w_0()
-                .child(numbers(div()).child(fact.value))
-                .children(fact.small.map(|small| {
-                    numbers(div())
-                        .text_size(p.interface.px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(small)
-                }))
-                .children(fact.names.map(|names| {
-                    div()
-                        .font(p.mono.font())
-                        .text_size(p.mono.px(11.))
-                        .text_color(rgb(p.muted))
-                        .child(names)
-                }));
-            let row = div()
-                .id(SharedString::from(format!("fact-{}", fact.label)))
-                .role(Role::Group)
-                .aria_label(name)
-                .flex();
-            if is_compact {
-                row.flex_col().gap(px(2.)).child(label).child(value.flex_none())
-            } else {
-                row.gap(px(20.))
-                    .child(label.flex_none().w(p.grow(FACT_NAMES)))
-                    .child(value)
-            }
-        }))
+    stack(if is_compact { 12. } else { 10. }).children(facts.into_iter().map(|fact| {
+        let spoken: Vec<&str> = [Some(fact.value.as_str()), fact.small.as_deref(), fact.names.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let name = format!("{}: {}", fact.label, spoken.join(". "));
+        let label = div().text_color(rgb(p.muted)).child(fact.label);
+        let value = div()
+            .flex_1()
+            .min_w_0()
+            .child(numbers(div()).child(fact.value))
+            .children(fact.small.map(|small| {
+                numbers(div())
+                    .text_size(p.interface.px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(small)
+            }))
+            .children(fact.names.map(|names| {
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(11.))
+                    .text_color(rgb(p.muted))
+                    .child(names)
+            }));
+        let row = div()
+            .id(SharedString::from(format!("{of}-{}", fact.label)))
+            .role(Role::Group)
+            .aria_label(name)
+            .flex();
+        if is_compact {
+            row.flex_col().gap(px(2.)).child(label).child(value.flex_none())
+        } else {
+            row.gap(px(20.))
+                .child(label.flex_none().w(p.grow(FACT_NAMES)))
+                .child(value)
+        }
+    }))
 }

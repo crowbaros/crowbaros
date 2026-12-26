@@ -3,11 +3,14 @@ use std::path::Path;
 
 use crowbar_ipc::root_helper::{
     MAX_ACTS_BESIDE_SYSTEM_FILES, MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_app_name, is_valid_xbps_package_name,
+    misleads,
 };
+use url::Url;
 
 use super::app::check_line;
 use super::model::{
-    ARCHITECTURES, Checksum, Field, Format, MUSL, Origin, Recipe, Removal, RootSteps, Start, System, check_root_command,
+    ARCHITECTURES, Checksum, Field, Format, MISLEADS, MUSL, Origin, Recipe, Removal, RootSteps, Start, System,
+    check_root_command, with_either_version, with_version,
 };
 
 pub(crate) const MAX_HOLDS: usize = 180;
@@ -84,7 +87,7 @@ impl Recipe {
                 let Some(folder) = &origin.manifests else {
                     return Err("`origin` must name one of `github`, `url`, `apt`, and `manifests`".into());
                 };
-                check_site(folder).map_err(|e| e.replace("`origin.url`", "`origin.manifests`"))?;
+                check_site("origin.manifests", folder)?;
                 if origin.api.is_some() || origin.latest.is_some() {
                     return Err("`origin.api` and `origin.latest` are not for release manifests".into());
                 }
@@ -93,7 +96,7 @@ impl Recipe {
                 }
             }
             (None, None, Some(apt)) => {
-                check_site(apt).map_err(|e| e.replace("`origin.url`", "`origin.apt`"))?;
+                check_site("origin.apt", apt)?;
                 if let Some(key) = packages {
                     if self.system.is_none() {
                         return Err("`origin.packages` is for a recipe with `[system]`".into());
@@ -113,14 +116,19 @@ impl Recipe {
                     return Err("`origin.api` and `origin.latest` are not for an apt repository".into());
                 }
             }
-            (Some(repository), None, None) => check_repository(repository)?,
+            (Some(repository), None, None) => {
+                check_repository(repository)?;
+                if let Some(api) = origin.api.as_ref().filter(|_| !origin.is_github_s_own()) {
+                    check_site("origin.api", api)?;
+                }
+            }
             (None, Some(url), None) => {
-                check_site(url)?;
+                check_site("origin.url", url)?;
                 if origin.api.is_some() {
                     return Err("`origin.api` is for GitHub, not a vendor's site".into());
                 }
                 match &origin.latest {
-                    Some(latest) => check_site_path(latest).map_err(|e| format!("`origin.latest`: {e}"))?,
+                    Some(latest) => check_site_path(latest, latest).map_err(|e| format!("`origin.latest`: {e}"))?,
                     None if origin.tag.is_none() => {
                         return Err("`origin.url` needs `origin.latest`, the file that names the latest version, or `origin.tag`".into());
                     }
@@ -167,10 +175,10 @@ impl Recipe {
             return Err("`origin.latest` is for a vendor's site (`origin.url`)".into());
         }
         // Validate asset values per origin: apt arch, URL/manifest relative path, or GitHub filename.
-        let check_file = |file: &str| match (&origin.url, apt) {
+        let check_file = |file: &str, with_version: fn(&str, &str) -> String| match (&origin.url, apt) {
             (_, true) => check_apt_word(file),
-            (Some(_), false) => check_site_path(file),
-            (None, false) if manifests => check_site_path(file),
+            (Some(_), false) => check_site_path(file, &with_version(file, "1")),
+            (None, false) if manifests => check_site_path(file, file),
             (None, false) => check_file_name(file),
         };
         if self.assets.is_empty() {
@@ -184,13 +192,13 @@ impl Recipe {
                     ARCHITECTURES.join(", ")
                 ));
             }
-            check_file(file).map_err(|e| format!("`assets.{machine}`: {e}"))?;
+            check_file(file, with_either_version).map_err(|e| format!("`assets.{machine}`: {e}"))?;
         }
         match &self.checksum {
             Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
-            Checksum::Sums { file } => check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?,
+            Checksum::Sums { file } => check_file(file, with_version).map_err(|e| format!("`checksum.file`: {e}"))?,
             Checksum::Manifest { file, field } => {
-                check_file(file).map_err(|e| format!("`checksum.file`: {e}"))?;
+                check_file(file, with_version).map_err(|e| format!("`checksum.file`: {e}"))?;
                 let fields: Vec<(&str, &str)> = match field {
                     Field::One(field) => vec![("", field)],
                     Field::ByMachine(fields) => {
@@ -291,6 +299,16 @@ impl Recipe {
             }
             for path in &step.creates {
                 check_creates(path)?;
+            }
+        }
+        for (key, words) in [
+            ("version", Some(&self.version)),
+            ("install.run", self.install.as_ref().map(|step| &step.run)),
+            ("install.creates", self.install.as_ref().map(|step| &step.creates)),
+            ("remove.before", self.remove.as_ref().map(|removal| &removal.before)),
+        ] {
+            if let Some(word) = words.and_then(|words| words.iter().find(|word| word.chars().any(misleads))) {
+                return Err(format!("`{key}`: {word:?} {MISLEADS}"));
             }
         }
         if let Some(removal) = &self.remove {
@@ -451,8 +469,8 @@ fn check_variable(name: &str, value: &str) -> Result<(), String> {
             "`version_env` names {name:?}, which is not an environment variable: use letters, digits and `_`, not starting with a digit"
         ));
     }
-    if value.chars().any(char::is_control) {
-        return Err(format!("`version_env.{name}` must be one line of text"));
+    if value.chars().any(misleads) {
+        return Err(format!("`version_env.{name}` {MISLEADS}"));
     }
     Ok(())
 }
@@ -621,28 +639,47 @@ fn check_own_path(key: &str, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_site(url: &str) -> Result<(), String> {
+const GITHUB_HOSTS: [&str; 2] = ["github.com", "githubusercontent.com"];
+const LONGEST_ADDRESS: usize = 300;
+
+fn is_asked_as_written(address: &str) -> bool {
+    let plain = |address: &str| address.trim_end_matches('/').to_owned();
+    address.len() <= LONGEST_ADDRESS
+        && !address.contains(['%', '?', '#'])
+        && Url::parse(address).is_ok_and(|asked| plain(asked.as_str()) == plain(address))
+}
+
+fn check_site(key: &str, url: &str) -> Result<(), String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
-    match rest {
-        Some(rest)
-            if !rest.is_empty()
-                && !rest.contains(['?', '#'])
-                && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) =>
-        {
-            Ok(())
-        }
-        _ => Err(format!("`origin.url` must be a site's address, not {url:?}")),
+    let host = rest.map_or("", |rest| rest.split('/').next().unwrap_or(rest));
+    let refused = || {
+        format!(
+            "`{key}` must be a site's address as its server is asked for it, up to {LONGEST_ADDRESS} characters with no `%`, `.` or `..` part, not {url:?}"
+        )
+    };
+    check_host(host).map_err(|_| refused())?;
+    let name = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    let is_under = |site: &str| {
+        name.strip_suffix(site)
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    };
+    if GITHUB_HOSTS.into_iter().any(is_under) {
+        return Err(format!(
+            "`{key}` is an address of GitHub's, where a file under a project's name can be anybody's: name the repository in `origin.github`, which takes its releases"
+        ));
+    }
+    if is_asked_as_written(url) {
+        Ok(())
+    } else {
+        Err(refused())
     }
 }
 
 /// A path under a vendor's site: plain parts, with nothing that would
 /// change the address asked.
-fn check_site_path(path: &str) -> Result<(), String> {
+fn check_site_path(path: &str, of_a_release: &str) -> Result<(), String> {
     check_relative(path)?;
-    if path
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || "?#%\\".contains(c))
-    {
+    if path.ends_with('/') || !is_asked_as_written(&format!("https://site/{of_a_release}")) {
         return Err(format!("{path:?} is not a path under the site"));
     }
     Ok(())

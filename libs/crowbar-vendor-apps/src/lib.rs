@@ -40,7 +40,7 @@ use crowbar_actions::job::{OnProgress, text_alone};
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, CatalogWatcher};
 use crowbar_actions::vendor_apps::drawing::{self, Drawing};
-use crowbar_actions::vendor_apps::recipe::AppKind;
+use crowbar_actions::vendor_apps::recipe::{AppKind, TakenFrom};
 use crowbar_actions::vendor_apps::{
     PlannedUpdates, ShownWebsite, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult,
     VendorAppInstallResult, VendorAppList, VendorAppNextResult, VendorAppProcess, VendorAppRemoveResult,
@@ -171,6 +171,9 @@ pub struct Catalog {
     /// Every app the recipes describe, and whether it is there. An installed
     /// web app has the address it opens.
     pub apps: Vec<CatalogApp>,
+    /// Where the files of an installed download came from, or where its recipe
+    /// takes them from, by the app's name.
+    pub taken_from: BTreeMap<String, TakenFrom>,
     /// The installed apps whose recipe is gone, refused, or for an app of
     /// another kind than is installed, without versions.
     pub with_no_recipe: Vec<VendorAppSummary>,
@@ -186,12 +189,9 @@ pub struct Catalog {
 pub fn catalog() -> Result<Catalog, ActionError> {
     let cx = Context::from_env()?;
     let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
-    let (apps, with_no_recipe) = install::told_by_recipe(&cx, known);
     Ok(Catalog {
-        apps,
-        with_no_recipe,
-        files_missing: install::with_files_missing(&cx),
         warnings,
+        ..install::told_by_recipe(&cx, known)
     })
 }
 
@@ -357,6 +357,7 @@ pub fn install_confirmed(
     let args = VendorAppsInstallArgs {
         name: name.to_string(),
         revision: Some(revision.to_string()),
+        release: None,
     };
     Engine.install(&root_helper::default_socket_path(), &args, &text_alone(on_output))
 }

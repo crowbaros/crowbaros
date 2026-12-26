@@ -79,6 +79,17 @@ fn collect_desktop_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(S
     }
 }
 
+/// The file that gives a system `applications` directory the entry `id`, by the
+/// same rule that names it for the launcher: a folder's name and `-` stand before
+/// that of a file in it.
+pub fn system_entry(applications: &Path, id: &str) -> Option<PathBuf> {
+    let mut entries = Vec::new();
+    collect_desktop_files(applications, applications, 0, &mut entries);
+    entries
+        .into_iter()
+        .find_map(|(name, file)| (name == id).then_some(file))
+}
+
 pub(crate) fn entry_folders(dir: PathBuf, out: &mut Vec<PathBuf>) {
     let mut waiting = vec![(dir, 0)];
     while let Some((dir, depth)) = waiting.pop() {

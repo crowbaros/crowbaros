@@ -479,7 +479,7 @@ impl VendorAppsPort for FakeVendorApps {
         args: &VendorAppsInstallArgs,
         on: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
-        let VendorAppsInstallArgs { name, revision } = args;
+        let VendorAppsInstallArgs { name, revision, .. } = args;
         self.called(format!("install {name} {revision:?} {}", root_helper_socket.display()));
         on(Progress::Step(crate::job::StepName::Download));
         on(Progress::Text(OutputStream::Stdout, "Downloading...\n"));

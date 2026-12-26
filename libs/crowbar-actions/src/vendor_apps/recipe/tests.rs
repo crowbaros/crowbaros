@@ -868,8 +868,8 @@ fn the_version_command_s_variables_are_named_as_variables_and_belong_to_a_comman
         ("{ \"A=B\" = \"x\" }", "not an environment variable"),
         ("{ \"\" = \"x\" }", "not an environment variable"),
         ("{ \"1A\" = \"x\" }", "not an environment variable"),
-        ("{ A = \"x\\u0000\" }", "one line of text"),
-        ("{ A = \"x\\ny\" }", "one line of text"),
+        ("{ A = \"x\\u0000\" }", "control character"),
+        ("{ A = \"x\\ny\" }", "control character"),
     ] {
         let error = parse(&OLLAMA.replace(set, &format!("version_env = {bad}"))).unwrap_err();
         assert!(error.contains("`version_env") && error.contains(what), "{bad}: {error}");
@@ -1182,6 +1182,144 @@ fn only_a_blank_line_starts_a_paragraph_of_what_is_said_about_an_app() {
     ] {
         assert_eq!(paragraphs(about), said, "{about:?}");
     }
+}
+
+#[test]
+fn a_note_that_would_change_the_recipe_is_written_with_the_whole_of_it_anew() {
+    for text in [
+        CODEX.replace("[app]", "[ app ]"),
+        CODEX.replace("[app]", "[app] # what people see"),
+        LINEAR.replace("[web]", "about = \"\"\"\n[app]\nthread = 1\"\"\"\n[web]"),
+    ] {
+        let entry = Entry::parse("tool", &text).unwrap();
+        let (saved, toml) = saved_by("tool", entry.clone(), text, Some("t-0123456789ab"));
+        assert_eq!(saved.app.thread.as_deref(), Some("t-0123456789ab"));
+        assert_eq!(Entry::parse("tool", &toml).unwrap(), saved, "{toml}");
+        assert_eq!((saved.app.about, saved.source), (entry.app.about, entry.source));
+    }
+}
+
+#[test]
+fn a_recipe_s_thread_is_an_id_and_nothing_else() {
+    assert!(codex_with("thread", "\"t-0123456789ab\"").is_ok());
+    for bad in ["\"\"", "\"../t-1\"", "\"t 1\"", "1"] {
+        assert!(codex_with("thread", bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_recipe_says_where_its_releases_are_asked_for_and_cannot_dress_the_address_up() {
+    let summary = |api: &str| {
+        let text = CODEX.replace(
+            "github = \"openai/codex\"",
+            &format!("github = \"openai/codex\"\n{api}"),
+        );
+        parse(&text).map(|recipe| recipe.origin_summary())
+    };
+    assert_eq!(summary("").unwrap(), "github:openai/codex");
+    assert_eq!(
+        summary("api = \"https://api.github.com/\"").unwrap(),
+        "github:openai/codex"
+    );
+    assert_eq!(
+        summary("api = \"https://example.org\"").unwrap(),
+        "https://example.org/repos/openai/codex"
+    );
+    for bad in [
+        "https://github.com@example.org",
+        "https://github.com\\\\.example.org",
+        "https://g\u{456}thub.com",
+        "https://example.org/\u{202e}moc.buhtig",
+        "https://example.org/a b",
+    ] {
+        assert!(summary(&format!("api = \"{bad}\"")).is_err(), "{bad}");
+        let site = CLAUDE_CODE.replace("https://downloads.claude.ai/claude-code-releases", bad);
+        assert!(parse(&site).unwrap_err().contains("`origin.url`"), "{bad}");
+    }
+}
+
+#[test]
+fn a_command_of_a_recipe_is_words_that_can_be_read() {
+    for (key, words) in [
+        ("version", "version = [\"codex\", \"--ver\\u200bsion\"]"),
+        ("remove.before", "before = [\"codex\", \"a\\nb\"]"),
+    ] {
+        let name = key.rsplit('.').next().unwrap();
+        let line = CODEX
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} = ")))
+            .unwrap();
+        let said = parse(&CODEX.replace(line, words)).unwrap_err();
+        assert!(
+            said.contains(&format!("`{key}`")) && said.contains("control character"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn the_commands_of_a_recipe_leave_out_the_one_that_only_asks_for_the_version() {
+    let commands = |text: &str| -> Vec<String> {
+        let recipe = parse(text).unwrap();
+        recipe
+            .commands()
+            .into_iter()
+            .map(|(_, words)| words.join(" "))
+            .collect()
+    };
+    assert_eq!(commands(CODEX), ["codex app-server daemon stop"]);
+    assert_eq!(commands(CLAUDE_CODE), ["claude install {version}"]);
+    assert_eq!(commands(OLLAMA), ["ollama --version"], "it gets a variable");
+    assert_eq!(commands(ZED), [""; 0]);
+    let more = CODEX.replace("\"--version\"", "\"-e\", \"1\"");
+    assert_eq!(commands(&more)[0], "codex -e 1");
+}
+
+#[test]
+fn github_is_reached_by_a_repository_s_releases_alone() {
+    let codex = |api: &str| {
+        let named = format!("github = \"openai/codex\"\napi = \"{api}\"");
+        CODEX.replace("github = \"openai/codex\"", &named)
+    };
+    let recipe = |key: &str, address: &str| match key {
+        "api" => codex(address),
+        "url" => CLAUDE_CODE.replace("https://downloads.claude.ai/claude-code-releases", address),
+        "apt" => GOOGLE_CHROME.replace("https://dl.google.com/linux/chrome/deb", address),
+        _ => ANTIGRAVITY_CLI.replace(
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests",
+            address,
+        ),
+    };
+    for key in ["api", "url", "apt", "manifests"] {
+        for address in [
+            "https://github.com/openai/codex",
+            "https://GitHub.com/openai/codex/raw/main",
+            "https://www.github.com:443/openai/codex",
+            "http://github.com",
+            "https://raw.githubusercontent.com/openai/codex/main",
+            "https://api.github.com/repos/openai/codex",
+        ] {
+            let said = parse(&recipe(key, address)).unwrap_err();
+            assert!(
+                said.contains(&format!("`origin.{key}` is an address of GitHub's")),
+                "{address}: {said}"
+            );
+        }
+        for address in ["https://openai.github.io/codex", "https://notgithub.com/openai"] {
+            assert_eq!(parse(&recipe(key, address)).err(), None, "{key} {address}");
+        }
+        for address in [
+            "https://%67ithub.com/openai",
+            "https://github.com./openai",
+            "https:///openai",
+        ] {
+            assert!(parse(&recipe(key, address)).is_err(), "{key} {address}");
+        }
+    }
+    for own in ["https://api.github.com", "https://api.github.com/"] {
+        assert!(parse(&codex(own)).unwrap().origin.is_github_s_own());
+    }
+    assert!(!parse(&codex("https://example.org")).unwrap().origin.is_github_s_own());
 }
 
 #[test]
@@ -1510,17 +1648,32 @@ fn app() -> impl Strategy<Value = App> {
         prop::collection::vec("[a-z0-9é\"]{2,24}", 0..=12),
         prop::option::of(Just("https://example.org/a?b=%20c".to_string())),
         any::<bool>(),
+        prop::option::of("[A-Za-z0-9_-]{1,40}"),
     )
-        .prop_map(|(name, group, maker, about, notes, words, homepage, plate)| App {
-            name,
-            group,
-            maker,
-            about,
-            notes,
-            words,
-            homepage,
-            plate,
-        })
+        .prop_map(
+            |(name, group, maker, about, notes, words, homepage, plate, thread)| App {
+                name,
+                group,
+                maker,
+                about,
+                notes,
+                words,
+                homepage,
+                plate,
+                thread,
+            },
+        )
+}
+
+fn read_by_hand(text: &str) -> String {
+    let mut lines = vec!["# Kept by hand.".to_string()];
+    for line in text.lines() {
+        lines.push(line.to_string());
+        if line == "[app]" {
+            lines.push("# What people see.".into());
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 fn dot_path() -> impl Strategy<Value = String> {
@@ -1563,6 +1716,37 @@ proptest! {
     }
 
     #[test]
+    fn a_recipe_names_who_saved_it_last_and_keeps_every_other_line(
+        text in prop::sample::select(vec![
+            ANTIGRAVITY_CLI, CLAUDE_CODE, CODEX, CURSOR, GOOGLE_CHROME, OLLAMA, SLACK, SPOTIFY, T3_CODE, ZED, LINEAR,
+        ]),
+        has_a_table in any::<bool>(),
+        by in prop::collection::vec(prop::option::of("t-[0-9a-f]{12}"), 1..4),
+    ) {
+        let mut text = read_by_hand(text);
+        if !has_a_table {
+            let (before, rest) = text.split_once("[app]").unwrap();
+            let after = rest.find("\n[").map_or("", |at| &rest[at..]);
+            text = format!("{before}{after}");
+        }
+        let without = |text: &str| -> Vec<String> {
+            text.lines().filter(|line| !line.starts_with("thread = ")).map(str::to_owned).collect()
+        };
+        let written = Entry::parse("tool", &text).unwrap();
+        let mut now = (written.clone(), text.clone());
+        for thread in &by {
+            now = saved_by("tool", now.0, now.1, thread.as_deref());
+            prop_assert_eq!(&Entry::parse("tool", &now.1).unwrap(), &now.0);
+            prop_assert_eq!(&now.0.app.thread, thread);
+            prop_assert_eq!(&Entry { app: App { thread: None, ..now.0.app.clone() }, ..now.0.clone() }, &written);
+            prop_assert!(now.1.starts_with(&text) || has_a_table, "{}", now.1);
+            if has_a_table {
+                prop_assert_eq!(without(&now.1), without(&text));
+            }
+        }
+    }
+
+    #[test]
     fn only_the_void_packages_missing_are_asked_for_and_every_root_command_is(
         packages in prop::collection::btree_map("lib[a-z]{1,6}", any::<bool>(), 0..6),
         commands in 0usize..4,
@@ -1599,6 +1783,8 @@ fn a_recipe_with_system_files_reads_with_the_list_it_names() {
         recipe.origin_summary(),
         "https://downloads.1password.com/linux/debian/amd64 (1password, 1password-cli)"
     );
+    let from = TakenFrom::of(recipe, "x86_64", None).unwrap();
+    assert_eq!(from.package.unwrap().name, "1password, 1password-cli");
     assert_eq!(one_password(&entry.to_toml()).unwrap(), entry);
     let rule: SystemFilesRule = serde_json::from_str(ONE_PASSWORD_FILES).unwrap();
     rule.check().unwrap();

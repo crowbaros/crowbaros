@@ -16,7 +16,7 @@ pub mod recipe;
 use crate::error::ActionError;
 use crate::job::{NextStep, OnProgress};
 use crowbar_ipc::package_use::PackageFiles;
-use recipe::{AppKind, EntryInput, Group, Next, RootCommand};
+use recipe::{AppKind, EntryInput, Group, Next, RootCommand, TakenFrom};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,10 @@ pub struct VendorAppsInstallArgs {
     /// install of a recipe that has changed since is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
+    /// The [`id`](VendorAppRelease::id) of the release as the caller read it.
+    /// An install that would take another one is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
 }
 
 /// Arguments for `vendor-apps remove`.
@@ -230,6 +234,22 @@ pub struct VendorAppDetails {
     pub recipe_error: Option<String>,
     pub toml: Option<String>,
     pub origin: Option<String>,
+    /// Where the files of an installed download came from, or where its recipe
+    /// takes them from while it is not installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_from: Option<TakenFrom>,
+    /// The commands of the recipe that run as the person, but for one that only
+    /// asks for the version. Each is one line, as a shell reads it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// The commands that installing it adds to the person's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands_added: Vec<String>,
+    /// Why no update takes an app installed with a recipe of the person's own
+    /// until they install it again. That its release moved is only found where
+    /// the latest release was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
     /// The page a web app opens at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
@@ -338,6 +358,29 @@ pub struct VendorAppSystemProgram {
     pub group: String,
 }
 
+/// Why no update takes an app until the person installs it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    pub why: HeldBy,
+    /// Where installing it again takes the files from.
+    pub taken_from: TakenFrom,
+}
+
+/// What an app is held by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBy {
+    /// The recipe is another one than the app was installed with.
+    RecipeChanged,
+    /// It is not noted which recipe the app was installed with. It may be this
+    /// very one.
+    RecipeNotNoted,
+    /// The recipe is the same, and its release has the file or its checksum in
+    /// a place that was not named when the app was installed.
+    ReleaseMoved,
+}
+
 /// What an app of Void's packages needs of the system besides them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -406,6 +449,15 @@ pub struct VendorAppRelease {
     pub bytes: Option<u64>,
     /// Where its checksum is published.
     pub checksum_source: String,
+    /// Where the files of this release are. None for an app of Void's packages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_from: Option<TakenFrom>,
+    /// The SHA-256, in hex, of the recipe and of the release as they are told
+    /// here: its version, the file and its places, its checksum and what gives
+    /// that. An install takes it to be held to them. None for an app of Void's
+    /// packages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// Live release probe returned by `vendor-apps save` when `check_release` is true.
@@ -599,6 +651,9 @@ pub enum VendorAppCheckStatus {
     /// Its latest release was found and could not be used: its recipe is gone
     /// or unsupported, or the release has no file for this machine.
     Failed,
+    /// No update takes it until the person installs it again, as [`HeldBy`]
+    /// says why.
+    Held,
 }
 
 /// Per-app outcome in `vendor-apps check`.

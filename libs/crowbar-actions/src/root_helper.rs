@@ -153,7 +153,9 @@ pub(crate) fn own_cgroup() -> io::Result<Vec<u8>> {
     std::fs::read("/proc/self/cgroup")
 }
 
-pub(crate) fn own_thread() -> Option<String> {
+/// The thread this process belongs to, or `None` for the person's own. Its
+/// control group says, and `CROWBAR_THREAD_ID` where that names no thread.
+pub fn own_thread() -> Option<String> {
     let named = thread_id_from_env().filter(|thread| is_valid_thread_cgroup_name(thread));
     thread_of(named.clone(), &own_cgroup().unwrap_or_default()).unwrap_or(named)
 }

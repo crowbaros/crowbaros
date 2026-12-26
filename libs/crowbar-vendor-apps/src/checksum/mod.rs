@@ -8,26 +8,19 @@ pub(crate) mod sums;
 
 use crate::digest::{Algorithm, Expected, sha256_hex, sha512_hex};
 use crate::origin::{Asset, Release};
-use crowbar_actions::vendor_apps::recipe::{Checksum, with_version};
+use crowbar_actions::vendor_apps::recipe::{Checksum, Recipe};
 
-/// The checksum `asset`, this machine's file, must have. `machine` is the
-/// key the recipe's `assets` names it by.
-pub(crate) fn expected(
-    checksum: &Checksum,
-    release: &Release,
-    asset: &Asset,
-    machine: &str,
-) -> Result<Expected, String> {
-    match checksum {
-        Checksum::GithubDigest {} => github::expected(asset),
-        Checksum::Sums { file } => {
+/// The checksum `asset`, a file of the release, must have. `machine` is the
+/// key the recipe's `assets` names this machine's file by.
+pub(crate) fn expected(recipe: &Recipe, release: &Release, asset: &Asset, machine: &str) -> Result<Expected, String> {
+    match &recipe.checksum {
+        Checksum::GithubDigest {} => github::expected(asset, recipe.origin.is_github_s_own()),
+        Checksum::Sums { .. } => {
             // Checksum files list basenames without the vendor site's directory prefix.
             let name = asset.name.rsplit('/').next().unwrap_or(&asset.name);
-            sums::expected(release, &with_version(file, &release.tag), name)
+            sums::expected(release, name)
         }
-        Checksum::Manifest { file, field } => {
-            manifest::expected(release, &with_version(file, &release.tag), field.for_machine(machine)?)
-        }
+        Checksum::Manifest { field, .. } => manifest::expected(release, field.for_machine(machine)?),
         Checksum::Apt {} => apt(asset),
         Checksum::Manifests {} => from_manifest(asset),
     }

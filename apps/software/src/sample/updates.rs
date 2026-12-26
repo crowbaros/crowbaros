@@ -3,6 +3,7 @@
 
 use crowbar_actions::job::JobState;
 use crowbar_actions::software::updates::{ReadyUpdates, UpdateReport};
+use crowbar_actions::vendor_apps::VendorAppCheckItem;
 use serde_json::{Value, json};
 
 /// The snapshots of the last three updates, newest first.
@@ -58,6 +59,15 @@ pub fn left(checked_at: u64) -> ReadyUpdates {
     left.packages.clear();
     left.apps.retain(|app| app.name == "ghostty");
     left
+}
+
+/// An app of the person's own recipe that no update takes.
+pub fn held() -> Vec<VendorAppCheckItem> {
+    serde_json::from_value(json!([{
+        "name": "localsend", "label": "LocalSend (localsend)", "status": "held",
+        "message": "Its files come from another place than when you installed it, so CrowbarOS leaves it as it is until you install it again.",
+    }]))
+    .unwrap_or_default()
 }
 
 /// The update of a picture, begun at `began` and over at `ended`.
@@ -136,6 +146,7 @@ mod tests {
         let download = ready.apps.iter().filter_map(|app| app.download).sum::<u64>()
             + ready.packages.iter().map(|package| package.download).sum::<u64>();
         assert_eq!(crowbar_actions::text::size(download), "758 MB");
+        assert_eq!(held().len(), 1);
         for scene in [Scene::Updating, Scene::Result, Scene::Stopped, Scene::UpToDate] {
             assert!(report(scene, 1, 2).job.is_some(), "{scene:?}");
         }

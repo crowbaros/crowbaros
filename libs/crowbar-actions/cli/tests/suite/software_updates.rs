@@ -263,7 +263,8 @@ fn an_app_that_runs_through_its_update_is_named_to_be_opened_again() {
 #[test]
 fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     let machine = Machine::new();
-    for name in ["good", "broken", "needy", "rooted"] {
+    machine.own_recipe("mine", "");
+    for name in ["altered", "good", "broken", "mine", "needy", "rooted"] {
         machine.install(name);
         machine.publish(name, "2.0");
     }
@@ -272,7 +273,8 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
         b"not what was published".to_vec(),
     );
     machine.recipe("good", "\n[app]\nname = \"Fine Tool\"\n");
-    machine.own_recipe("needy", "\n[root]\npackages = [\"nss\", \"nano\"]\n");
+    machine.own_recipe("altered", "\n[app]\nname = \"Altered\"\n");
+    machine.recipe("needy", "\n[root]\npackages = [\"nss\", \"nano\"]\n");
     machine.recipe(
         "rooted",
         "\n[[root.install]]\nargv = [\"/usr/bin/true\"]\ncwd = \"/\"\n",
@@ -291,7 +293,14 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     };
     assert_eq!(
         labels(&found["apps"]),
-        ["Broken", "Fine Tool", "Needy (needy)", "Rooted"]
+        [
+            "Altered (altered)",
+            "Broken",
+            "Fine Tool",
+            "Mine (mine)",
+            "Needy",
+            "Rooted"
+        ]
     );
 
     let after = machine.dir.0.join("bin/installed");
@@ -342,16 +351,24 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
             .map(|entry| entry["name"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(names(&result["updated"]), ["good", "needy", "mesa", "nss"]);
-    assert_eq!(names(&result["failed"]), ["rooted", "broken"]);
-    assert_eq!(labels(&result["updated"]), ["Fine Tool", "Needy (needy)"]);
-    assert_eq!(labels(&result["failed"]), ["Rooted", "Broken"]);
+    assert_eq!(names(&result["updated"]), ["good", "mine", "needy", "mesa", "nss"]);
+    assert_eq!(names(&result["failed"]), ["altered", "rooted", "broken"]);
+    assert_eq!(labels(&result["updated"]), ["Fine Tool", "Mine (mine)", "Needy"]);
+    assert_eq!(labels(&result["failed"]), ["Altered (altered)", "Rooted", "Broken"]);
+    assert_eq!(result["failed"][0]["kind"], "held");
+    let held = ReadyUpdates::read(&machine.jobs()).held;
+    let told: Vec<_> = held
+        .iter()
+        .map(|app| (app.name.as_str(), app.message.as_deref()))
+        .collect();
+    assert_eq!(told, [("altered", result["failed"][0]["message"].as_str())]);
+    assert_eq!(result["failed"][1]["kind"], "app");
     assert_eq!(
-        result["failed"][0]["message"],
+        result["failed"][1]["message"],
         "Its recipe runs a command as root. Update it by itself."
     );
     assert!(
-        result["failed"][1]["message"]
+        result["failed"][2]["message"]
             .as_str()
             .unwrap()
             .contains("does not match its SHA-256")
@@ -359,20 +376,24 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     assert_eq!(result["restart"], json!(["kernel", "graphics_driver", "core_library"]));
     assert_eq!(report["job"]["update"]["snapshot"], LABEL);
     assert_eq!(machine.version("good"), "good 2.0");
+    assert_eq!(machine.version("mine"), "mine 2.0");
     assert_eq!(machine.version("needy"), "needy 2.0");
+    assert_eq!(machine.version("altered"), "altered 1.0");
     assert_eq!(machine.version("broken"), "broken 1.0");
     assert_eq!(machine.version("rooted"), "rooted 1.0");
 
     assert_eq!(machine.json(&["software", "progress", "--json"]), report);
     let told = machine.run(&["software", "progress"]);
     let told = String::from_utf8(told.stdout).unwrap();
-    assert!(told.contains("Updated 2 apps and 2 Void packages."), "{told}");
+    assert!(told.contains("Updated 3 apps and 2 Void packages."), "{told}");
     assert!(told.contains("Not updated: Broken:"), "{told}");
+    let left = "Not updated: Altered (altered): Its recipe has changed since you installed it";
+    assert!(told.contains(left), "{told}");
     assert!(
         told.contains("Restart to use the new kernel, the new graphics driver and the new C library:"),
         "{told}"
     );
-    assert!(told.contains("Needy (needy)  1.0 -> v2.0"), "{told}");
+    assert!(told.contains("Mine (mine)  1.0 -> v2.0"), "{told}");
     assert!(
         told.contains("crowbar snapshots restore update-20261225-150500"),
         "{told}"

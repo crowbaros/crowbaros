@@ -15,7 +15,7 @@ use crate::{journal, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::OnProgress;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus};
+use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem};
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
 
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
@@ -66,14 +66,10 @@ pub(crate) fn plan_updates(cx: Context, root_helper_socket: &Path, on: OnProgres
             }
             Ok(None) => {}
             Err(missed) => {
-                let status = match &missed {
-                    Missed::Unreached(_) => VendorAppCheckStatus::Unreachable,
-                    Missed::Unusable(_) => VendorAppCheckStatus::Failed,
-                };
                 planned.missed.push(VendorAppCheckItem {
                     label: label(&planned.cx, &name),
                     name,
-                    status,
+                    status: missed.status(),
                     release: None,
                     version: None,
                     message: Some(ActionError::from(missed).message),
@@ -124,7 +120,7 @@ impl Planned {
                 .ok()
                 .map(|line| version::number(line).unwrap_or(line).to_string()),
             release: newer.release.tag.clone(),
-            download: newer.download_size(),
+            download: newer.release.size_told(),
             packages: unmet_packages(recipe, out),
         };
         let ready = Ready {

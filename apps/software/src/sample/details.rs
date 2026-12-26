@@ -6,9 +6,9 @@ use crate::model::item::{AppItem, From, ItemId, Mine};
 use crate::model::page::{Details, PackageDetails, WebDetails};
 use crate::model::shelf::VoidRow;
 use crowbar_actions::software::SoftwarePackage;
-use crowbar_actions::vendor_apps::recipe::AppKind;
+use crowbar_actions::vendor_apps::recipe::{AppKind, TakenFrom};
 use crowbar_actions::vendor_apps::{
-    VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease, VendorAppSetup,
+    Held, HeldBy, VendorAppDetails, VendorAppKeeps, VendorAppProcess, VendorAppRelease, VendorAppSetup,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -59,6 +59,87 @@ pub fn details_from(id: &ItemId, icons: &Path) -> Option<Details> {
         ItemId::Package(name) => Some(Details::Package(Box::new(package(name, icons)?))),
         ItemId::Website(_) => None,
     }
+}
+
+fn from(address: &str) -> TakenFrom {
+    TakenFrom {
+        address: address.into(),
+        ..TakenFrom::default()
+    }
+}
+
+/// What is told of `LocalSend` from a site many share, with commands of its
+/// recipe's own.
+pub fn from_a_shared_site() -> Details {
+    let place = TakenFrom {
+        checksum: Some("https://gitlab.example.org/localsend/checksums/-/raw/main".into()),
+        redirects: vec!["cdn.example.org".into()],
+        ..from("https://gitlab.example.org/another-person/localsend/-/package_files/downloads/linux/stable/1.18.0")
+    };
+    of_the_own_recipe(|app| {
+        app.commands = vec![
+            "bin/localsend setup --yes".into(),
+            "localsend register --server https://example.org/a-long-address/that/does/not/fit --name 'My desk'".into(),
+        ];
+        app.commands_added = vec!["localsend".into(), "localsend-send".into()];
+        if let Some(latest) = &mut app.latest {
+            latest.checksum_source = "the file SHA256SUMS".into();
+            latest.taken_from = Some(place.clone());
+        }
+        app.taken_from = Some(place);
+    })
+}
+
+/// What is told of an installed `LocalSend` whose recipe is another one now.
+pub fn with_a_changed_recipe() -> Details {
+    of_the_own_recipe(|app| {
+        app.installed = true;
+        app.version = Some("1.17.0".into());
+        let taken_from = TakenFrom {
+            file: Some("https://files.example.net/localsend/1.18.0/localsend.tar.gz".into()),
+            ..from("https://downloads.example.org/another-maker/localsend/linux.json")
+        };
+        if let Some(latest) = &mut app.latest {
+            latest.checksum_source = "the SHA-512 the manifest gives the file".into();
+            latest.taken_from = Some(taken_from.clone());
+        }
+        app.commands = vec!["bin/localsend setup --yes".into()];
+        app.commands_added = vec!["localsend".into()];
+        app.held = Some(Held {
+            why: HeldBy::RecipeChanged,
+            taken_from,
+        });
+    })
+}
+
+/// What is told of an installed `LocalSend` whose release has its file in
+/// another place now.
+pub fn with_a_moved_release() -> Details {
+    let place = |file: &str| TakenFrom {
+        file: Some(file.into()),
+        ..from("https://downloads.example.org/localsend/linux.json")
+    };
+    of_the_own_recipe(|app| {
+        app.installed = true;
+        app.version = Some("1.17.0".into());
+        app.taken_from = Some(place("https://files.example.org/localsend/1.17.0/localsend.tar.gz"));
+        app.commands_added = vec!["localsend".into()];
+        let taken_from = place("https://files.example.net/uploads/localsend-1.18.0.tar.gz");
+        if let Some(latest) = &mut app.latest {
+            latest.checksum_source = "the SHA-512 the manifest gives the file".into();
+            latest.taken_from = Some(taken_from.clone());
+        }
+        app.held = Some(Held {
+            why: HeldBy::ReleaseMoved,
+            taken_from,
+        });
+    })
+}
+
+fn of_the_own_recipe(change: impl FnOnce(&mut VendorAppDetails)) -> Details {
+    let mut told = app(&own_recipe());
+    change(&mut told);
+    Details::App(Box::new(told))
 }
 
 fn package(name: &str, icons: &Path) -> Option<PackageDetails> {
@@ -162,6 +243,10 @@ fn app(item: &AppItem) -> VendorAppDetails {
         description: item.line.clone(),
         kind: AppKind::Download,
         address: None,
+        taken_from: None,
+        commands: Vec::new(),
+        commands_added: Vec::new(),
+        held: None,
         group: item.group,
         maker: match &item.from {
             From::Maker(maker) => Some(maker.clone()),
@@ -204,6 +289,8 @@ fn app(item: &AppItem) -> VendorAppDetails {
             release: (*release).into(),
             bytes: Some(megabytes * MB),
             checksum_source: "the maker's own index".into(),
+            taken_from: None,
+            id: Some("3".repeat(64)),
         }),
         latest_error: None,
         setup: None,
@@ -246,11 +333,14 @@ fn app(item: &AppItem) -> VendorAppDetails {
         "localsend" => {
             app.about = None;
             app.origin = Some("github:localsend/localsend".into());
+            app.taken_from = Some(from("https://github.com/localsend/localsend"));
             app.toml = Some(LOCALSEND.into());
             app.latest = Some(VendorAppRelease {
                 release: "1.18.0".into(),
                 bytes: None,
                 checksum_source: "GitHub's checksum for the file".into(),
+                taken_from: app.taken_from.clone(),
+                id: Some("2".repeat(64)),
             });
         }
         _ => {}

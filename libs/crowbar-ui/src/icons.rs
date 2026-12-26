@@ -102,6 +102,7 @@ catalog! {
     Redact => "redact",
     Redo => "redo",
     Refresh => "refresh",
+    Robot => "robot",
     Sample => "sample",
     Search => "search",
     Settings => "settings",

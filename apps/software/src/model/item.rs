@@ -67,6 +67,8 @@ pub struct AppItem {
     /// same app until it is installed by itself, so that no list shows it a
     /// second time under a package's name.
     pub packages: Vec<String>,
+    /// The thread that a recipe of the person's own says saved it.
+    pub thread: Option<String>,
 }
 
 impl AppItem {
@@ -90,6 +92,11 @@ impl AppItem {
     /// nothing can update it.
     pub const fn has_no_recipe(&self) -> bool {
         matches!(self.id, ItemId::App(_)) && self.revision.is_none()
+    }
+
+    /// Whether its page has to say where it comes from before it is installed.
+    pub fn is_for_the_person_to_check(&self) -> bool {
+        self.mine != Mine::No && !self.is_web()
     }
 
     /// The Void packages this row stands for. An app of the catalog that is not
@@ -236,6 +243,13 @@ impl From {
             Self::Web(_) => WEB_APP.into(),
         }
     }
+}
+
+/// An address as people read it, whole but for `https://` and a slash at its
+/// end.
+pub fn place(address: &str) -> String {
+    let rest = address.strip_prefix("https://").unwrap_or(address);
+    rest.strip_suffix('/').unwrap_or(rest).to_owned()
 }
 
 /// Whose recipe an app has.

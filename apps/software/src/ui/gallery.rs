@@ -14,6 +14,7 @@ use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
 use crowbar_ui::{UiPalette, sync_component_theme};
 use crowbar_vendor_apps::{LookedUp, Website};
 use crowbaros_software::model::act::{Act, FormAct, Listed, Route, Tab};
+use crowbaros_software::model::agent::{Asked, Went};
 use crowbaros_software::model::failure;
 use crowbaros_software::model::item::{ItemId, Mine, State};
 use crowbaros_software::model::job::{Doing, Ended, How, JobView, Underway};
@@ -39,11 +40,17 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 48] = [
+pub(crate) const SCENES: [&str; 56] = [
     "discover",
     "search",
     "no-match",
     "own-recipe",
+    "found-by-agent",
+    "shared-site",
+    "changed-recipe",
+    "moved-release",
+    "agent-not-ready",
+    "agent-asked",
     "app-page",
     "installing",
     "updates",
@@ -51,6 +58,8 @@ pub(crate) const SCENES: [&str; 48] = [
     "update-result",
     "update-stopped",
     "up-to-date",
+    "held-app",
+    "updates-and-held-app",
     "installed",
     "remove",
     "system-packages",
@@ -119,16 +128,16 @@ impl Picture {
         Ok(picture)
     }
 
-    fn palette(&self) -> UiPalette {
+    fn palette(&self) -> (UiPalette, Option<u32>) {
         let id = if self.is_light {
             "nullkeel-light"
         } else {
             "nullkeel-dark"
         };
         let theme = builtin_themes().into_iter().find(|theme| theme.id == id);
-        theme
-            .map_or_else(UiPalette::default, |theme| UiPalette::from_theme(&theme))
-            .with_text_size(self.text.unwrap_or_default())
+        let agent = theme.as_ref().map(|theme| theme.colors.agent());
+        let palette = theme.map_or_else(UiPalette::default, |theme| UiPalette::from_theme(&theme));
+        (palette.with_text_size(self.text.unwrap_or_default()), agent)
     }
 }
 
@@ -145,6 +154,15 @@ fn ready(scene: &str) -> ReadyUpdates {
         "up-to-date" => ReadyUpdates {
             checked_at: today_at(15, 5),
             ..ReadyUpdates::default()
+        },
+        "held-app" => ReadyUpdates {
+            checked_at: today_at(15, 5),
+            held: updates::held(),
+            ..ReadyUpdates::default()
+        },
+        "updates-and-held-app" => ReadyUpdates {
+            held: updates::held(),
+            ..updates::ready(today_at(14, 40))
         },
         _ => updates::ready(today_at(14, 40)),
     }
@@ -184,6 +202,26 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
                     warnings: Vec::new(),
                 },
             );
+        }
+        "found-by-agent" | "shared-site" | "changed-recipe" | "moved-release" | "held-app" | "updates-and-held-app" => {
+            let mut found = sample::found_by_the_agent();
+            if scene == "shared-site" {
+                machine.say(found.id.clone(), Ok(sample::from_a_shared_site()));
+            }
+            let held = match scene {
+                "changed-recipe" => Some(sample::with_a_changed_recipe()),
+                "moved-release" | "held-app" | "updates-and-held-app" => Some(sample::with_a_moved_release()),
+                _ => None,
+            };
+            if let Some(held) = held {
+                found.state = State::Installed;
+                found.opens = Some("localsend.desktop".into());
+                machine.say(found.id.clone(), Ok(held));
+            }
+            let mut apps = sample::catalog(icons);
+            apps.push(found);
+            let warnings = Vec::new();
+            machine.set(Part::Catalog, Reading::Catalog { apps, warnings });
         }
         "own-website" | "own-web-apps" => {
             let mut apps = sample::catalog(icons);
@@ -342,7 +380,9 @@ fn route(scene: &str) -> Route {
     let app = |name| ItemId::App(String::from(name));
     match scene {
         "app-page" | "installing" | "install-failed" | "failure-details" => Route::Item(app("spotify")),
-        "own-recipe" => Route::Item(app("localsend")),
+        "own-recipe" | "found-by-agent" | "shared-site" | "changed-recipe" | "moved-release" => {
+            Route::Item(app("localsend"))
+        }
         "web-apps" | "own-web-apps" => Route::Discover(Some(Tab::WebApps)),
         "website-empty" => Route::Website,
         "discover-chat" => Route::Discover(Some(Tab::Group(Group::Chat))),
@@ -377,11 +417,12 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
     );
     software.opened.are_details_open = scene == "failure-details";
     setup::pose_the_window(scene, &mut software);
-    let palette = picture.palette();
+    let (palette, agent) = picture.palette();
     sync_component_theme(palette, cx);
     software.pen.p = palette;
+    software.pen.agent = agent.unwrap_or(software.pen.agent);
     let update = match scene {
-        "updates" => Some(None),
+        "updates" | "held-app" | "updates-and-held-app" => Some(None),
         "updating" => Some(Some(updates::Scene::Updating)),
         "update-result" => Some(Some(updates::Scene::Result)),
         "update-stopped" => Some(Some(updates::Scene::Stopped)),
@@ -409,7 +450,7 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
     let query = match scene {
         "search" => "notion",
         "void-away" => "spot",
-        "no-match" => "localsend",
+        "no-match" | "agent-not-ready" | "agent-asked" => "localsend",
         "search-named" => "c",
         "added-collection-found" => "black box",
         "website-offered" => CALENDAR,
@@ -417,5 +458,19 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
     };
     software.search.update(cx, |field, cx| field.set_value(query, w, cx));
     software.search_for(query.into(), w, cx);
+    let asked = |went| Asked {
+        is_asking: false,
+        went: Some(went),
+    };
+    if scene == "agent-not-ready" {
+        let why = "Lever is offline. Your words are in a draft in the Agent’s surface.";
+        software
+            .opened
+            .asked
+            .insert(query.into(), asked(Went::Waits(why.into())));
+    }
+    if scene == "agent-asked" {
+        software.opened.asked.insert(query.into(), asked(Went::Sent));
+    }
     software
 }

@@ -83,7 +83,22 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   app that updates itself is left to, and the command says so. An app
   removed, or installed again, by another run while its release was looked
   up is left as it then is. An app that was running, and still runs the
-  version before, is said to.
+  version before, is said to. A recipe of the person's own is used only as it
+  was when the app was installed with it: once its file is another one, down to a
+  comment, or takes the place of the shipped one, the app is left as it is and
+  the command says so. The app is left too when the recipe is the same and its
+  release has the file, or the file of its checksum, in another place than the one
+  installed had: another host, another folder, or another name for the app's file.
+  Only a name that holds the release's version may change, and only in its numbers:
+  the version, and any other number in it, such as a build number. So
+  `tool-1.6.4-4620` may become `tool-1.7.0-99`, and `tool1-1.6.4` may become
+  `tool2-1.7.0`. The version is the dotted number in the release's tag, such as
+  `1.6.4` in `v1.6.4-beta.2`. A tag with none, such as `r5`, tells no version, so no
+  name may change. A place under the address the recipe names, or on a host that
+  `origin.redirects` names, was named before and is used. Installing it again uses
+  the recipe and the release as they are, with no removal first. The install record's
+  `revision` is the SHA-256 of the recipe's text, and `taken_from` and `release` say
+  where the files came from.
 - **Check.** The same lookup and comparison as Update, for each installed
   app that does not update itself, with nothing downloaded beyond the
   release's metadata and published checksums and nothing installed. It says
@@ -142,8 +157,16 @@ is how the tests serve a stand-in release.
 A redirect stays on the host it came from, or leads to a host the recipe
 names in `origin.redirects`. Any other is refused, and that host is never
 asked. The rule holds at each step, for a release's metadata, its checksums
-and its file alike. An `https` address that spells out its own port, `:443`, is
-on the same host as one that does not. With `origin.github`, GitHub's own file hosts,
+and its file alike. A recipe of the person's own is held to more, since they
+decide by the places its page names: each file is asked for under the place named
+for it alone, so a redirect to another folder of the same host is refused too. On a
+site that is the folder the recipe puts the file in, for a repository the
+repository, and for a file that a release or a manifest names elsewhere its very
+address. The place ends at a `/`: `/app%2Fother` is not under `/app`. For a site
+that moves its files on its own host, name that host in `origin.redirects`, and the
+page says that the files may come from anywhere on it. An `https` address that
+spells out its own port, `:443`, is on the same host as one that does not. With
+`origin.github`, GitHub's own file hosts,
 `release-assets.githubusercontent.com` and `objects.githubusercontent.com`,
 need no entry. What comes from a named host still has to match the checksum
 the release publishes.
@@ -295,22 +318,22 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `[app]` | shipped: yes, your own: no | What people see of the app: `name`, `group`, `maker`, `about`, `notes`, `words`, `homepage` and `plate`. See [What people see](#what-people-see). |
 | `format` | yes | `tarball`: a tar archive compressed with gzip, or with zstd where the file's name ends in `.zst`, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
-| `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
+| `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. In a recipe of the person's own exactly one of `--version`, `-V`, `-v`, `-version` and `version` follows it. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
 | `version_env` | no | Environment variables for that command, as a table, for an app that would otherwise report something other than the program installed: `{ OLLAMA_HOST = "127.0.0.1:1" }`. At most 16, each name up to 64 bytes and each value up to 1024. |
 | `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
-| `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
+| `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. It is written as its server is asked for it, up to 300 characters, with no `%`, no `.` or `..` part and no port that its scheme has anyway, and so are the other addresses here and the paths under them. Neither it nor `origin.apt`, `origin.manifests` or `origin.api` may be on `github.com` or `githubusercontent.com`, where a file under a project's name can be from anybody's fork. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
 | `origin.apt` | | A vendor's apt repository, for a Debian package, and only for one. |
 | `origin.manifests` | | A vendor's folder of release manifests, one JSON file for each machine, which `assets` names. See [Release manifests](#release-manifests). |
 | `origin.suite`, `origin.component`, `origin.package` | with `origin.apt` | The repository's suite, such as `stable`, its component, such as `main`, and the package to take from it. |
 | `origin.packages` | in place of `origin.package`, only with `[system]` | The packages to take, for an app that comes in several. |
 | `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. Not for release manifests, which name only the latest. |
-| `origin.redirects` | no | The other hosts the origin may redirect to, as a list, each spelled out as `host` or `host:port`, with no wildcard. A redirect to any other host is refused. |
-| `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
+| `origin.redirects` | no | The other hosts the origin may redirect to, as a list, each spelled out as `host` or `host:port`, with no wildcard. A redirect to any other host is refused. In a recipe of the person's own, its own host is named here too where a redirect leaves the folder. |
+| `origin.api` | no | Where GitHub's API answers. Only the tests name another. A recipe that does is shown as coming from there, not from GitHub. |
 | `assets.<machine>` | at least one | The file to take from the release, for `x86_64` or `aarch64`, or for either with musl's libc, `x86_64-musl` or `aarch64-musl`. A machine with musl takes the `-musl` file where the recipe names one, and its architecture's otherwise. On a vendor's site it is a path under `origin.url`. In an apt repository it is the machine's Debian architecture, such as `amd64`, and the index names the file. For release manifests it is the machine's manifest, a path under `origin.manifests`, and the manifest names the file. |
 | `checksum.source` | yes | `github-digest`: GitHub's own SHA-256 of the file, which its API gives with each release file. `sums`: a file of checksums in the same release, `<sha256>  <file>` a line, named by `checksum.file`. `manifest`: the field `checksum.field` of the JSON manifest `checksum.file` in the same release. `apt`: the SHA-256 the apt repository's index gives the package, for a package from `origin.apt`, and only for one. `manifests`: the SHA-512, or the SHA-256, the machine's release manifest gives the file, for a file from `origin.manifests`, and only for one. |
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
-| `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
+| `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. `~/.local/bin` comes first in `PATH`, so a recipe of the person's own may take no name here, or in `install.creates`, that a program in `/usr/bin` or `/usr/local/bin` has when it is installed, and never one that people give a password to, such as `sudo` or `ssh`. Nor may it have a launcher entry under the name of one the system has, whether the app's own, a website's, or one named in `install.creates`. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it or names another, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
@@ -322,6 +345,9 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 `{version}` stands for the release's version, its tag on GitHub, in the
 paths under a vendor's site, in `checksum.file`, and in `install.run`.
 In asset names, `{version-no-v}` drops one leading `v` from the tag.
+A tag is up to 128 plain letters, digits and `._+-/@`. A release whose tag is
+anything else is refused, since the tag is shown to the person. `origin.tag` may
+not have a `/`.
 
 ### What people see
 
@@ -343,6 +369,7 @@ that differ by one of those look the same. Write such a name without it.
 | `app.notes` | no | What to know before installing it, such as what does not work: up to 3 lines of up to 160 characters. |
 | `app.words` | no | Up to 12 lowercase words that find the app besides its name, each 2 to 24 characters. |
 | `app.homepage` | no | The app's own page, an `https` address. |
+| `app.thread` | never by hand | The thread that saved the recipe. `vendor-apps save` writes it for a thread's call, in place of any the recipe named, and takes it out for the person's. Software leads back to the thread with it. It is no proof of who wrote the file. |
 | `app.plate` | no | `true` when the icon is a dark mark that a dark theme would hide, so it is shown on a light plate. |
 
 **The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside
@@ -371,10 +398,12 @@ settings. At its next start it would then write its own first files over the per
 macros and AutoText.
 
 While the app has a recipe that can be read, that recipe says what `keeps`,
-`work` and `holds` are, also for an app installed before it changed. A recipe
+`work` and `holds` are, also for an app installed before it changed. One of the
+person's own does so only while it is the one the app was installed with. Once it
+is another, the record says all of `[remove]` until the app is installed again. A recipe
 that names nothing says that the app keeps nothing, so nothing of it is offered
 for deletion, while the step before removal that the install's record has still
-runs. The record says what the app keeps only where there is no recipe. A recipe
+runs. Otherwise the record says what the app keeps only where there is no recipe. A recipe
 that is there and cannot be read may say otherwise than the record, so then
 nothing of the app goes to the Trash, no command to delete it is given and
 no Void package goes. Removing the app without `--trash` still works, from the
@@ -574,7 +603,7 @@ address cannot hold is percent-encoded. `http://` is refused.
 The recipe is saved among the person's own, named for the host:
 `website-calendar.google.com`, and `website-calendar.google.com-2` for a second
 page there. Where any file that an app of that name would write or remove is there
-already, the next number is taken. A person's launcher entry takes the place of
+already, or the system has a launcher entry of that name, the next number is taken. A person's launcher entry takes the place of
 the system's of the same name, and `website-` keeps an address such as
 `https://chromium/` from taking the place of an installed app. The description is `Website at calendar.google.com`,
 since the name can be the site's own words. A host too long for it loses its
@@ -926,8 +955,8 @@ agy = "antigravity"
   with `version`, `url`, and `sha512` or `sha256`, each a string; any other
   keys are not read. The version must be one as `origin.latest` holds it,
   such as `1.5.25`.
-- **The file.** `url` must be an `https` address with no query or
-  fragment, whose last part is a plain file name: that name is the file's,
+- **The file.** `url` must be an `https` address with no query, fragment or
+  `..` part, whose last part is a plain file name: that name is the file's,
   as the install shows it and its record keeps it. It may be on another
   host than the manifest, as Google's is.
 - **The checksum.** It comes from the same manifest, so
@@ -1377,6 +1406,9 @@ A person or Lever can create or update a recipe in
 - With `check_release: true`, queries the upstream origin, resolves this
   machine's asset, and checks the checksum source before writing the file, so
   Lever can verify a new recipe works before running `vendor-apps install`.
+- Always refuses a command or launcher entry under a name this system has, and a
+  recipe for another kind of app than is installed under its name, as
+  `vendor-apps install` does.
 
 ## Build and test
 

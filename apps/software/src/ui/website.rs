@@ -17,7 +17,7 @@ use crowbaros_software::model::shelf::Shelf;
 use crowbaros_software::model::website::{ADD_A_WEBSITE, ADD_IT, NOT_DRAWN, WebsiteForm, head, is_an_address};
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions, Role, SharedString,
-    Subscription, Task, Window, div, prelude::*, px,
+    Stateful, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::Arc;
@@ -355,7 +355,7 @@ fn line(id: &'static str, words: impl Into<SharedString>, is_wrong: bool, p: UiP
         .into_any_element()
 }
 
-pub(super) fn offer(view: &View<'_>, query: &str, w: &Window, cx: &mut App) -> Option<Div> {
+pub(super) fn offer(view: &View<'_>, query: &str, w: &Window, cx: &mut App) -> Option<Stateful<Div>> {
     let add = Pen::plain(ADD_IT, Act::Form(FormAct::Begin(query.to_owned())));
-    is_an_address(query).then(|| actions().child(view.pen.button("add-as-a-website", &add, w, cx)))
+    is_an_address(query).then(|| view.pen.button("add-as-a-website", &add, w, cx))
 }

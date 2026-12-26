@@ -116,7 +116,9 @@ fn latest_schema() -> Value {
         "properties": {
             "release": { "type": "string" },
             "bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The size of the download, where it is said." },
-            "checksum_source": { "type": "string" }
+            "checksum_source": { "type": "string" },
+            "taken_from": taken_from_schema("Where this release's files are."),
+            "id": { "type": "string", "description": "Names the recipe, the release, its file and what checks it as they are told here. vendor-apps install takes it as release, to install nothing else." }
         },
         "required": ["release", "bytes", "checksum_source"],
         "additionalProperties": false
@@ -151,6 +153,42 @@ fn system_schema() -> Value {
             "error": { "type": ["string", "null"], "description": "Why part of this is not known. A null in_place then says nothing." }
         },
         "required": ["folder", "release", "files", "programs", "groups", "in_place", "changing", "error"],
+        "additionalProperties": false
+    })
+}
+
+fn taken_from_schema(says: &str) -> Value {
+    let package = json!({
+        "type": "object",
+        "properties": { "name": { "type": "string" }, "suite": { "type": "string" }, "component": { "type": "string" } },
+        "required": ["name", "suite", "component"],
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "description": says,
+        "properties": {
+            "address": { "type": "string", "description": "The GitHub repository, the folder on a site, the apt repository or the release manifest." },
+            "package": package,
+            "checksum": { "type": "string", "description": "The folder of the checksum's file, where it is elsewhere." },
+            "latest": { "type": "string", "description": "The folder of the file that names the latest version, where it is another one." },
+            "file": { "type": "string", "description": "The file itself, where the release names one elsewhere." },
+            "redirects": { "type": "array", "items": { "type": "string" }, "description": "The other hosts that may be led to." }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+    })
+}
+
+fn held_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Given for a recipe of the person's own that no update uses until vendor-apps install does: it changed since the app was installed (recipe_changed), it is not noted which one that was with (recipe_not_noted), or its release names a file in a place that was not named then (release_moved, found with release alone).",
+        "properties": {
+            "why": { "type": "string", "enum": ["recipe_changed", "recipe_not_noted", "release_moved"] },
+            "taken_from": taken_from_schema("Where installing it again takes the files from.")
+        },
+        "required": ["why", "taken_from"],
         "additionalProperties": false
     })
 }
@@ -205,6 +243,10 @@ fn vendor_app_details_schema() -> Value {
             "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path cannot be used. Correct a mistake in that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
+            "taken_from": taken_from_schema("Where an installed download came from, or where its recipe takes it from."),
+            "commands": { "type": "array", "items": { "type": "string" }, "description": "The recipe's commands that run as the person, but for one that only asks for the version." },
+            "commands_added": { "type": "array", "items": { "type": "string" }, "description": "The commands that installing it adds for the person." },
+            "held": held_schema(),
             "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
             "entry": { "type": ["string", "null"] },
             "installed": { "type": "boolean" },
@@ -350,7 +392,7 @@ fn vendor_app_save_input_schema() -> Value {
                     "version": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Command that prints the installed version (e.g. ['codex', '--version']). Omit for appimage."
+                        "description": "Command that prints the installed version: the program and one of --version, -V, -v, -version or version (e.g. ['codex', '--version']). Omit for appimage."
                     },
                     "version_env": {
                         "type": "object",
@@ -363,7 +405,7 @@ fn vendor_app_save_input_schema() -> Value {
                         "description": "Exactly one of github ('owner/repo'), url (+ latest or tag), apt (+ suite, component, package), or manifests (a folder of per-machine JSON release manifests, each giving version, url, and sha512 or sha256).",
                         "properties": {
                             "github": { "type": "string" },
-                            "url": { "type": "string", "description": "HTTPS base URL on the vendor's site." },
+                            "url": { "type": "string", "description": "HTTPS base URL on the vendor's site, never on GitHub, whose releases github takes." },
                             "latest": { "type": "string", "description": "Path under url holding the latest version string." },
                             "apt": { "type": "string", "description": "HTTPS base URL of an apt repository (format='deb' only)." },
                             "suite": { "type": "string", "description": "Apt suite (e.g. 'stable')." },
@@ -381,7 +423,7 @@ fn vendor_app_save_input_schema() -> Value {
                     },
                     "assets": {
                         "type": "object",
-                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt, or the machine's manifest path under origin.manifests). Supports {version}.",
+                        "description": "Map of machine ('x86_64', 'aarch64', 'x86_64-musl', 'aarch64-musl') to release asset filename/path (or Debian arch like 'amd64' for apt, or the machine's manifest path under origin.manifests). {version} stands for the release's tag, such as v1.2.0, and {version-no-v} for it without a leading v. Use one wherever the name holds the version, since a name that spells it out fits no later release.",
                         "additionalProperties": { "type": "string" }
                     },
                     "checksum": {
@@ -564,7 +606,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Create or update a person's vendor-app recipe.".to_string(),
-            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Software can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Software can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. It is refused when a command or launcher entry it adds has a name this system has, or when another kind of app is installed under its name. It installs nothing, and its [root] may name packages alone. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: vendor_app_save_input_schema(),
@@ -610,6 +652,12 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "minLength": 64,
                         "maxLength": 64,
                         "description": "The SHA-256, in hex, of the recipe file as it was read. The install is refused when the recipe has changed since."
+                    },
+                    "release": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64,
+                        "description": "The id of latest that vendor-apps show gave with release. The install is refused when the release is another one now, or names another file."
                     }
                 },
                 "required": ["name"],
@@ -760,7 +808,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped, a web app has nothing to update, and an app of Void's packages updates with the system. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped, a web app has nothing to update, and an app of Void's packages updates with the system. An app is left as it is once the person's own recipe is another one than it was installed with, or its release names a file in a place that was not named then. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -830,7 +878,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Check installed vendor apps for newer releases, installing nothing.".to_string(),
-            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), it is a website with nothing to update or an app of Void's packages, which updates with the system (each only when named), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
+            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), it is a website with nothing to update or an app of Void's packages, which updates with the system (each only when named), its vendor could not be reached, the release found could not be used, or no update takes it until it is installed again (held), as message says why. An app with a release available lists its own processes running now.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({

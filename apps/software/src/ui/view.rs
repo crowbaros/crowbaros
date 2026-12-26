@@ -5,8 +5,9 @@ use super::logo::logo;
 use super::parts::{
     beside_a_line, heading, held, is_marked, link, marked, muted, numbers, progress, small, small_button, stack,
 };
-use crowbar_ui::{ButtonVariant, FocusPool, UiPalette, action_button, bind_activate};
+use crowbar_ui::{ButtonLabel, ButtonVariant, FocusPool, Icon, UiPalette, action_button, bind_activate};
 use crowbaros_software::model::act::{Act, Route};
+use crowbaros_software::model::agent::Asked;
 use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{Button, Details, Look, RowEnd, row_end};
@@ -17,6 +18,7 @@ use gpui::{
     AnyElement, App, Div, FocusHandle, Role, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub(super) type Tell = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -31,6 +33,7 @@ const BEFORE_THE_NAME: f32 = 1000.;
 #[derive(Clone)]
 pub(super) struct Pen {
     pub(super) p: UiPalette,
+    pub(super) agent: u32,
     tell: Tell,
     focus: Rc<RefCell<FocusPool<String>>>,
 }
@@ -55,6 +58,7 @@ pub(super) struct Opened {
     pub(super) is_recipe_open: bool,
     pub(super) are_details_open: bool,
     pub(super) are_pages_open: bool,
+    pub(super) asked: HashMap<String, Asked>,
 }
 
 pub(super) struct Named {
@@ -68,9 +72,10 @@ pub(super) struct Named {
 }
 
 impl Pen {
-    pub(super) fn new(p: UiPalette, tell: Tell) -> Self {
+    pub(super) fn new(p: UiPalette, agent: u32, tell: Tell) -> Self {
         Self {
             p,
+            agent,
             tell,
             focus: Rc::default(),
         }
@@ -86,6 +91,22 @@ impl Pen {
     }
 
     pub(super) fn button(&self, id: &str, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
+        self.labelled(id, button.label.clone().into(), button, w, cx)
+    }
+
+    pub(super) fn marked_button(
+        &self,
+        id: &str,
+        icon: Icon,
+        button: &Button,
+        w: &Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let label = ButtonLabel::leading(icon, button.label.clone());
+        self.labelled(id, label, button, w, cx)
+    }
+
+    fn labelled(&self, id: &str, label: ButtonLabel, button: &Button, w: &Window, cx: &mut App) -> Stateful<Div> {
         let enabled = button.blocked.is_none();
         let focus = self.focus(id, cx);
         let is_focused = focus.is_focused(w);
@@ -93,7 +114,7 @@ impl Pen {
         let drawn = action_button(
             SharedString::from(id.to_owned()),
             focus.as_ref(),
-            button.label.clone(),
+            label,
             self.p,
             w,
             match button.look {

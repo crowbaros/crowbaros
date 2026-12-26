@@ -2,6 +2,7 @@
 //! What the window asks of the machine. [`Machine`] is the port, and
 //! [`ThisMachine`] carries it out through CrowbarOS's actions.
 
+mod agent;
 mod catalog;
 mod database;
 pub mod icons;
@@ -85,6 +86,14 @@ pub trait Machine: Send + Sync {
     /// Begins that step and opens the page it goes on at in the person's
     /// browser. True for one that is done already, which opens nothing.
     fn begin_step(&self, app: &str) -> Said<bool>;
+
+    /// Asks the Agent to find an app and save its recipe, in a new thread. The
+    /// answer is why the words wait there as a draft, or `None` once they were
+    /// sent.
+    fn ask_agent(&self, app: &str) -> Said<Option<String>>;
+
+    /// Opens the Agent's surface on this thread.
+    fn open_thread(&self, thread: &str) -> Said<()>;
 }
 
 /// The watches [`Machine::watch`] began. They end with it.
@@ -221,6 +230,14 @@ impl Machine for ThisMachine {
     fn discard(&self, app: &str) -> Said<()> {
         let discarded = Engine.discard(app).map(drop);
         discarded.map_err(|error| in_words(&error, "Its recipe couldn't be discarded."))
+    }
+
+    fn ask_agent(&self, app: &str) -> Said<Option<String>> {
+        agent::ask(app)
+    }
+
+    fn open_thread(&self, thread: &str) -> Said<()> {
+        agent::open_thread(thread)
     }
 
     fn look_up_site(&self, typed: &str, tell: Hears<Said<LookedUp>>) -> Awaited {

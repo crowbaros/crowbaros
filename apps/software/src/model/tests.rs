@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod agent;
 mod form;
 mod jobs;
 mod pages;
@@ -8,7 +9,7 @@ mod searches;
 mod setup;
 mod websites;
 
-use super::act::Route;
+use super::act::{Act, Route};
 use super::item::{ItemId, State};
 use super::page::{Button, Details, Head, RowEnd, row_end};
 use super::shelf::{Loaded, Part, Reading, Shelf, VoidRow};
@@ -53,6 +54,13 @@ fn told(id: &ItemId, change: impl FnOnce(&mut VendorAppDetails)) -> Loaded<Detai
     };
     change(&mut told);
     Loaded::Ready(Details::App(told))
+}
+
+fn to_install(id: &ItemId, release: Option<&str>) -> Act {
+    Act::Install {
+        id: id.clone(),
+        release: release.map(|digit| digit.repeat(64)),
+    }
 }
 
 fn labels(head: &Head) -> Vec<&str> {

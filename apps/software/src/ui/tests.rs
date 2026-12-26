@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod agent;
 mod focus;
 mod keyboard;
 mod navigation;
@@ -181,6 +182,7 @@ fn install_asks_for_a_job_and_a_refusal_is_said(cx: &mut TestAppContext) {
     let request = JobRequest::Install {
         name: "brave-browser".into(),
         revision: "0".repeat(64),
+        release: None,
     };
     assert_eq!(page.machine.asked(), [Asked::Start(request)]);
     page.machine

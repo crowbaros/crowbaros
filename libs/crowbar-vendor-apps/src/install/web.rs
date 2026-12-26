@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use super::{Context, installed, label, refuse_systems_root};
+use super::{Context, label, names, refuse_systems_root};
 use crate::desktop_entry;
 use crate::format::appimage::Icon;
 use crate::journal::{self, Journal};
@@ -57,7 +55,7 @@ fn put_in_place(
 ) -> Result<VendorAppInstallResult, ActionError> {
     let name = &found.name;
     journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
-    installed::refuse_another_kind(cx, found)?;
+    names::refuse_a_name_in_use(cx, found)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
     out.step(StepName::Install);
     let entry = desktop_entry::of_web_app(name, &found.entry, web, icon.is_some());
@@ -273,16 +271,12 @@ fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
             cx.home.applications().join(format!("{name}.desktop")),
             cx.home.icons().join(ICON_FOLDER).join(format!("{name}.png")),
         ];
-        cx.places.file(name).is_none() && !journal::kept(&cx.home, name) && its_own.iter().all(|path| is_nothing(path))
+        names::is_free(cx, name, &its_own)
     };
     std::iter::once(plain.clone())
         .chain((2..=MOST_AT_ONE_HOST).map(|nth| format!("{plain}-{nth}")))
         .find(is_free)
         .ok_or_else(|| ActionError::conflict(format!("There are too many apps of {host} already.")))
-}
-
-fn is_nothing(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_err()
 }
 
 #[cfg(test)]
@@ -299,7 +293,7 @@ mod tests {
     use url::Url;
 
     fn context(dir: &TempDir) -> Context {
-        let home = Home::at(dir.path());
+        let home = Home::at(dir.path()).on_system(dir.path());
         Context {
             places: Places {
                 person: home.recipes(),
@@ -322,6 +316,7 @@ mod tests {
             ".local/share/crowbaros/apps/.journal-website-a.example.json",
             ".local/share/applications/website-a.example.desktop",
             ".local/share/icons/hicolor/256x256/apps/website-a.example.png",
+            "usr/share/applications/website-a.example.desktop",
         ] {
             let dir = TempDir::new().unwrap();
             let cx = context(&dir);

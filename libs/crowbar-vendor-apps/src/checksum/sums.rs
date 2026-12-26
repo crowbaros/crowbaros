@@ -2,12 +2,10 @@
 //! for each file, `<sha256>  <name>`, or `<sha256> *<name>`.
 
 use crate::digest::{Expected, sha256_hex};
-use crate::fetch;
 use crate::origin::Release;
 
-pub(crate) fn expected(release: &Release, sums: &str, file: &str) -> Result<Expected, String> {
-    let asset = release.asset(sums)?;
-    let text = fetch::text(&asset.url, "text/plain", &release.redirects)?;
+pub(crate) fn expected(release: &Release, file: &str) -> Result<Expected, String> {
+    let (sums, text) = release.checksums("text/plain")?;
     let sha256 = find(&text, file).map_err(|e| format!("{sums}: {e}"))?;
     Ok(Expected::sha256(
         sha256,

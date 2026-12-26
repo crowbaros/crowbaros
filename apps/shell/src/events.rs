@@ -31,6 +31,7 @@ pub(crate) enum Event {
     Quote(crate::compositor::QuoteGesture),
     /// An external app, extension, or `crowbar quote` submitted a quote over the quote intake socket.
     QuoteIntake(crate::quote_intake::QuoteIntake),
+    AgentIntake(crate::quote_intake::AgentIntake),
     /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
     StopAgent,
     /// A window is opening where the drawer would cover it, and Fulcrum
@@ -214,9 +215,12 @@ impl From<crate::launcher_client::updates::Ready> for Event {
     }
 }
 
-impl From<crate::quote_intake::QuoteIntake> for Event {
-    fn from(intake: crate::quote_intake::QuoteIntake) -> Self {
-        Event::QuoteIntake(intake)
+impl From<crate::quote_intake::Intake> for Event {
+    fn from(intake: crate::quote_intake::Intake) -> Self {
+        match intake {
+            crate::quote_intake::Intake::Quote(quote) => Event::QuoteIntake(*quote),
+            crate::quote_intake::Intake::Agent(request) => Event::AgentIntake(request),
+        }
     }
 }
 

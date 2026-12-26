@@ -2,7 +2,7 @@
 //! Apps from Void's packages: one app for its packages wherever they are, what
 //! is left of its setup, and the step that is the person's own.
 
-use super::{app, labels, package, shelf, shelf_of, told};
+use super::{app, labels, package, shelf, shelf_of, to_install, told};
 use crate::calls::Machine;
 use crate::model::act::{Act, Route};
 use crate::model::elsewhere::{elsewhere, is_over, step_left_by};
@@ -312,7 +312,8 @@ fn an_unfinished_setup_says_what_is_missing_and_finishing_it_is_the_one_thing_to
                 request::of(&finish.act, &shelf),
                 Some(JobRequest::Install {
                     name: "tailscale".into(),
-                    revision: "0".repeat(64)
+                    revision: "0".repeat(64),
+                    release: None,
                 })
             );
         }
@@ -654,7 +655,7 @@ fn a_setup_that_was_cut_off_leads_to_finishing_it_from_every_other_page_while_it
         if let Some(finish) = told.button {
             assert_eq!(
                 (finish.label.as_str(), &finish.act, &finish.blocked),
-                ("Finish setup", &Act::Install(app("tailscale")), &None)
+                ("Finish setup", &to_install(&app("tailscale"), None), &None)
             );
             with_packages(&mut shelf, vec![row("tailscale")]);
             let told = elsewhere(&the_job(doing, how, Some(WHY)), &shelf).unwrap();
@@ -796,7 +797,7 @@ fn the_package_of_a_void_app_is_installed_as_the_app_from_the_list_of_all_packag
     };
     assert_eq!(
         (install.name.as_str(), &install.act),
-        ("Install Tailscale", &Act::Install(app("tailscale")))
+        ("Install Tailscale", &to_install(&app("tailscale"), None))
     );
     let there = with_tailscale(|_| {});
     assert_eq!(package_end("tailscale", &there), RowEnd::Installed);
@@ -862,7 +863,7 @@ fn any_step() -> impl Strategy<Value = Option<Step>> {
 }
 
 fn the_one_that_leads(panel: Option<&Panel>, head: &Head) -> [Option<crate::model::page::Button>; 2] {
-    let leads = |button: &&crate::model::page::Button| matches!(button.act, Act::Install(_) | Act::BeginStep(_));
+    let leads = |button: &&crate::model::page::Button| matches!(button.act, Act::Install { .. } | Act::BeginStep(_));
     let Head::Buttons(buttons) = head else {
         panic!("no job of its own runs");
     };
@@ -1123,7 +1124,7 @@ proptest! {
         match package_end(&asked, &shelf) {
             RowEnd::Button(install) => {
                 prop_assert!(!there.contains(&asked));
-                prop_assert_eq!(&install.act, &Act::Install(leads_to.clone()));
+                prop_assert_eq!(&install.act, &to_install(&leads_to, None));
                 let named = shelf.item(&leads_to).map_or_else(|| asked.clone(), |app| app.label());
                 prop_assert_eq!(install.name, format!("Install {named}"));
             }

@@ -290,6 +290,7 @@ impl Known {
             } else {
                 Vec::new()
             },
+            thread: None,
         }
     }
 }
@@ -315,6 +316,15 @@ pub fn own_recipe() -> AppItem {
         revision: Some("1".repeat(64)),
         next: None,
         packages: Vec::new(),
+        thread: None,
+    }
+}
+
+/// `LocalSend`, from a recipe the Agent saved.
+pub fn found_by_the_agent() -> AppItem {
+    AppItem {
+        thread: Some("t-0123456789ab".into()),
+        ..own_recipe()
     }
 }
 
