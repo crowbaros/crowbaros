@@ -1862,6 +1862,8 @@ pub struct WaitWire {
     pub on: String,
     /// What it waits on, in words the person reads.
     pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Whether it waits again after its turn starts.
     #[serde(default)]
     pub repeat: bool,

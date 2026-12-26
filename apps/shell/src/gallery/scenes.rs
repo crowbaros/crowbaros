@@ -2138,7 +2138,7 @@ pub(super) fn scene(name: &str) -> Scene {
             },
             then: vec![action(ThreadAction::Waits)],
         },
-        "waits" | "waits-list" | "waits-folded" => Scene {
+        "waits" | "waits-list" | "waits-folded" | "waits-one" => Scene {
             events: vec![
                 connected(Some(waits_thread())),
                 home(),
@@ -2147,7 +2147,11 @@ pub(super) fn scene(name: &str) -> Scene {
                 offer(),
                 efforts(),
                 commands("t-site"),
-                waits(),
+                if name == "waits-one" {
+                    AgentEvent::Waits(vec![backup_wait()])
+                } else {
+                    waits()
+                },
             ],
             then: match name {
                 "waits-list" => vec![action(ThreadAction::List)],

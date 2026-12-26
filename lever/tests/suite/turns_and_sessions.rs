@@ -1084,7 +1084,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                     "match": "Wait later",
                     "steps": [
                         { "kind": "mcp_call", "id": "cw", "tool": "set_wait",
-                          "arguments": { "on": "time", "in_minutes": 600 }, "reply": "Set." }
+                          "arguments": { "on": "time", "in_minutes": 600, "note": "Check the build log." }, "reply": "Set." }
                     ]
                 },
                 {

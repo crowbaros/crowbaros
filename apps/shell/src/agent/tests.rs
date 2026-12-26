@@ -5855,6 +5855,7 @@ fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
         thread: thread.into(),
         on: "time".into(),
         what: "Every day".into(),
+        note: Some("Check the backup log.".into()),
         repeat: true,
         held: held.map(Into::into),
         next: Some(1_796_457_600),
@@ -5868,7 +5869,7 @@ fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
 fn lever_s_waits_and_each_change_to_them_are_read_and_a_wait_s_turn_is_not_the_person_s() {
     let wait = serde_json::json!({
         "wait": "w-1", "thread": "t-1", "on": "time", "what": "Every day", "repeat": true,
-        "next": 1_796_457_600, "set": 1_796_450_000, "turns": 2
+        "note": "Check the backup log.", "next": 1_796_457_600, "set": 1_796_450_000, "turns": 2
     });
     assert_eq!(
         parse_agent_event(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
@@ -5890,15 +5891,16 @@ fn lever_s_waits_and_each_change_to_them_are_read_and_a_wait_s_turn_is_not_the_p
             wait: a_wait("w-1", "t-1", None),
         })
     );
+    let message = "Check the backup log.\n\n[A wait you set came: Every day.]";
     match parse_agent_event(&serde_json::json!({
-        "event": "message", "thread": "t-1", "turn": 3, "text": "[A wait you set came: Every day.]",
+        "event": "message", "thread": "t-1", "turn": 3, "text": message,
         "origin": "wait", "wait": "w-1"
     })) {
         Some(AgentEvent::Message { origin, .. }) => assert_eq!(origin, Some(crowbar_protocol::lever::TurnOrigin::Wait)),
         other => panic!("{other:?}"),
     }
     let turn = parse_turn(&serde_json::json!({
-        "turn": 3, "message": "[A wait you set came: Every day.]", "origin": "wait", "state": "done"
+        "turn": 3, "message": message, "origin": "wait", "state": "done"
     }))
     .unwrap();
     assert!(turn.from_wait && !turn.from_harness);
@@ -5999,7 +6001,7 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
         AgentEvent::Message {
             thread: "t-1".into(),
             turn: 2,
-            text: "[A wait you set came: Every day.]".into(),
+            text: "Check the backup log.\n\n[A wait you set came: Every day.]".into(),
             origin: Some(crowbar_protocol::lever::TurnOrigin::Wait),
             images: Vec::new(),
             documents: Vec::new(),

@@ -15,7 +15,7 @@ use super::{
     focus::activate_button,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
     style, tracked,
-    waits::wait_title,
+    waits::{note_label, wait_title},
 };
 use crate::{
     agent::{self, AgentIntent, AgentRenderSnapshot, CopyWhat, ThreadAction, display_folder_path},
@@ -908,14 +908,17 @@ impl AgentSurface {
                     chrono::Local::now().date_naive(),
                     crowbar_ui::time_format::current(cx),
                 );
-                detail = detail.child(
-                    div()
-                        .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
-                        .role(Role::Label)
-                        .aria_label(title.clone())
-                        .w_full()
-                        .child(title),
-                );
+                detail = detail
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
+                            .role(Role::Label)
+                            .aria_label(title.clone())
+                            .w_full()
+                            .whitespace_normal()
+                            .child(title),
+                    )
+                    .children(note_label(wait, "detail"));
             }
             let attachments = rows::Attachments::of(place.state.threads());
             for child in place

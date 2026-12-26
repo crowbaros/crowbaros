@@ -946,7 +946,7 @@ fn a_side_turn_a_saved_wait_starts_after_a_restart_is_held_to_the_parent() {
         .db
         .execute(
             "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-             VALUES ('w-example',?1,'time','{\"every\":3600}','Hourly',1,?2,?3)",
+             VALUES ('w-example',?1,'time','{\"every\":3600,\"note\":\"Check the build log.\"}','Hourly',1,?2,?3)",
             (&side, unix_now() - 1, unix_now() - 10),
         )
         .unwrap();

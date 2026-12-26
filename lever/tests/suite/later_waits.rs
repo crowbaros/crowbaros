@@ -142,6 +142,7 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     let set = tool_result(&events, "SET=");
     let wait_id = set["wait"].as_str().expect("a wait ID").to_string();
     assert_eq!(set["on"], "window_opened");
+    assert!(set.get("note").is_none());
     assert_eq!(set["what"], "A window opens (app foot, title with \"build\")");
     let shown = next_wait_event(&mut watcher, "waiting");
     assert_eq!(shown["wait"]["wait"], wait_id.as_str());
@@ -158,7 +159,10 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], wait_id.as_str());
     let text = message["text"].as_str().unwrap();
-    assert!(text.contains("A window opens (app foot"), "{text}");
+    assert!(
+        text.starts_with("[A wait you set came: A window opens (app foot"),
+        "{text}"
+    );
     assert!(text.contains(r#""event":"window_opened""#), "{text}");
     assert!(
         text.contains(r#""app_id":"foot""#) && text.contains(r#""id":"0x4""#),
@@ -197,9 +201,10 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
             "turns": [
                 came_turn(),
                 { "match": "schedule", "steps": [
-                    set_wait_step("c1", json!({ "on": "time", "in_minutes": 0.02 }), "ONCE"),
-                    set_wait_step("c2", json!({ "on": "time", "at": at, "every_minutes": 30 }), "EVERY"),
-                    set_wait_step("c3", json!({ "on": "time", "every_minutes": 2 }), "TOO_OFTEN")
+                    set_wait_step("c1", json!({ "on": "time", "in_minutes": 0.02, "note": "Read the report." }), "ONCE"),
+                    set_wait_step("c2", json!({ "on": "time", "at": at, "every_minutes": 30, "note": "Review changes to the report." }), "EVERY"),
+                    set_wait_step("c3", json!({ "on": "time", "every_minutes": 2, "note": "Check the build." }), "TOO_OFTEN"),
+                    set_wait_step("c4", json!({ "on": "time", "in_minutes": 30 }), "MISSING")
                 ] }
             ]
         }),
@@ -209,6 +214,15 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
     let once = tool_result(&events, "ONCE=");
     let every = tool_result(&events, "EVERY=");
     assert!(once["wait"].is_string(), "{once}");
+    assert_eq!(once["note"], "Read the report.");
+    assert_eq!(every["note"], "Review changes to the report.");
+    let missing = tool_result(&events, "MISSING=");
+    assert!(
+        missing
+            .as_str()
+            .is_some_and(|s| s.contains("note") && s.contains("what to do")),
+        "{missing}"
+    );
     assert_eq!(every["repeat"], true);
     assert_eq!(every["next"], at);
     let too_often = tool_result(&events, "TOO_OFTEN=");
@@ -226,6 +240,15 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
         came.push(message);
     }
     let of = |wait: &Value| came.iter().find(|m| m["wait"] == *wait).expect("its turn").clone();
+    for wait in [&once, &every] {
+        let message = of(&wait["wait"]);
+        assert!(
+            message["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{}\n\n[A wait you set came: ", wait["note"].as_str().unwrap()))
+        );
+    }
     assert!(of(&once["wait"])["text"].as_str().unwrap().contains("has ended"));
     assert!(of(&every["wait"])["text"].as_str().unwrap().contains("waits again"));
 
@@ -237,6 +260,7 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
     let waits = list_waits(&lever.person);
     assert_eq!(waits.len(), 1, "the one for once has ended: {waits:?}");
     assert_eq!(waits[0]["next"], at + 30 * 60);
+    assert_eq!(waits[0]["note"], every["note"]);
     assert_eq!(
         waits[0]["what"].as_str().unwrap().split(',').next(),
         Some("Every 30 minutes")
@@ -248,6 +272,7 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
 #[test]
 fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_not() {
     let dir = TempDir::new();
+    let note = format!("Read the report.\nInclude the final paragraph. {}", "日".repeat(300));
     let script = write_script(
         &dir.0,
         &json!({
@@ -255,7 +280,7 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
             "turns": [
                 came_turn(),
                 { "match": "set", "steps": [
-                    set_wait_step("c1", json!({ "on": "time", "in_minutes": 600 }), "SET"),
+                    set_wait_step("c1", json!({ "on": "time", "in_minutes": 600, "note": note }), "SET"),
                     { "kind": "mcp_call", "id": "c2", "tool": "list_waits", "arguments": {}, "reply": "LIST={mcp_result}\n|" }
                 ] },
                 { "match": "end", "steps": [
@@ -286,15 +311,19 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
     let listed = tool_result(&events, "LIST=");
     assert_eq!(listed["waits"][0]["wait"], set["wait"]);
     assert_eq!(listed["waits"][0]["what"], set["what"]);
+    assert_eq!(set["note"], note);
+    assert_eq!(listed["waits"][0]["note"], note);
     assert!(set["what"].as_str().unwrap().starts_with("At "));
 
     let (mut watcher, waits) = watch_waits(&lever.person);
     assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0]["note"], note);
     write_frame(&mut watcher, &json!({ "op": "end-wait", "wait": set["wait"] })).unwrap();
     let reply = read_until(&mut watcher, |frame| frame.get("reply").is_some());
     assert_eq!(reply["reply"], "ok");
     let ended = next_wait_event(&mut watcher, "ended");
     assert_eq!(ended["why"], "ended");
+    assert_eq!(ended["wait"]["note"], note);
     write_frame(&mut watcher, &json!({ "op": "end-wait", "wait": set["wait"] })).unwrap();
     let reply = read_until(&mut watcher, |frame| frame.get("reply").is_some());
     assert_eq!(reply["code"], "no-wait");
@@ -315,9 +344,9 @@ fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
                 came_turn(),
                 { "match": "set", "steps": [
                     { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true },
-                    { "kind": "mcp_call", "id": "c1", "tool": "set_wait", "arguments": { "on": "process_exited" },
+                    { "kind": "mcp_call", "id": "c1", "tool": "set_wait", "arguments": { "on": "process_exited", "note": "Check how the build ended." },
                       "pid_from_file": pid_file.to_str().unwrap(), "reply": "PROC={mcp_result}\n|" },
-                    set_wait_step("c2", json!({ "on": "time", "in_minutes": 600 }), "LATER")
+                    set_wait_step("c2", json!({ "on": "time", "in_minutes": 600, "note": "Review the release plan." }), "LATER")
                 ] }
             ]
         }),
@@ -344,6 +373,8 @@ fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
     let waits = list_waits(&lever.person);
     let ids: Vec<&Value> = waits.iter().map(|w| &w["wait"]).collect();
     assert_eq!(ids, vec![&proc_wait["wait"], &later["wait"]], "{waits:?}");
+    assert_eq!(waits[0]["note"], "Check how the build ended.");
+    assert_eq!(waits[1]["note"], "Review the release plan.");
 
     let mut peer = handshake(&lever.person);
     resume(&mut peer, &tid);
@@ -351,6 +382,10 @@ fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], proc_wait["wait"]);
     let text = message["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Check how the build ended.\n\n[A wait you set came: "),
+        "{text}"
+    );
     assert!(text.contains(r#""event":"process_exited""#), "{text}");
     assert!(text.contains(&format!(r#""pid":{pid}"#)), "{text}");
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
@@ -373,7 +408,7 @@ fn a_thread_has_at_most_eight_waits_and_one_that_comes_too_often_is_held() {
     for n in 1..9 {
         steps.push(set_wait_step(
             &format!("w{n}"),
-            json!({ "on": "time", "in_minutes": 600 + n }),
+            json!({ "on": "time", "in_minutes": 600 + n, "note": "Review the release plan." }),
             &format!("T{n}"),
         ));
     }
@@ -425,7 +460,7 @@ fn after_a_stop_no_wait_starts_a_turn_until_the_persons_next_message_and_the_wai
                 came_turn(),
                 { "match": "set", "steps": [
                     set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), "WIN"),
-                    set_wait_step("c2", json!({ "on": "time", "in_minutes": 0.06 }), "SOON")
+                    set_wait_step("c2", json!({ "on": "time", "in_minutes": 0.06, "note": "Review the release plan." }), "SOON")
                 ] },
                 { "match": "hello", "steps": [ { "kind": "text", "text": "Hello." } ] }
             ]

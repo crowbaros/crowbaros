@@ -6,20 +6,31 @@ use super::*;
 use crate::agent::controller::child::RecheckState;
 use crate::drawer::{
     WorkspaceTarget,
-    waits::{wait_title, wait_when},
+    waits::{note_label, wait_title, wait_when},
 };
+use crate::quote_card::preview_snippet;
 use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
 pub(super) fn wait_came_line(message: &str) -> String {
-    let first = message.lines().next().unwrap_or_default();
+    let (note, details) = message
+        .rsplit_once("\n\n")
+        .map_or((None, message), |(note, details)| (Some(note), details));
+    let first = details.lines().next().unwrap_or_default();
     match first
         .strip_prefix("[A wait you set came: ")
         .and_then(|rest| rest.strip_suffix(".]"))
     {
-        Some(what) if !what.trim().is_empty() => format!("A wait came: {what}"),
+        Some(what) if !what.trim().is_empty() => format!("A wait came: {}", wait_summary(note, what)),
         _ => "A wait the Agent set came".to_string(),
+    }
+}
+
+fn wait_summary(note: Option<&str>, what: &str) -> String {
+    match note {
+        Some(note) => format!("{} · {what}", preview_snippet(note, 48)),
+        None => what.to_owned(),
     }
 }
 
@@ -1786,7 +1797,7 @@ impl AgentSurface {
         let summary_text = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => {
-                    let title = wait_title(w, today, format);
+                    let title = wait_summary(w.note.as_deref(), &wait_title(w, today, format));
                     if wait_is_held(w) {
                         format!("Waiting · {title} (held)")
                     } else if wait_is_passed(w) {
@@ -1989,8 +2000,10 @@ impl AgentSurface {
                         rows = rows.child(
                             div()
                                 .w_full()
+                                .flex_none()
                                 .flex()
-                                .items_center()
+                                .when(wait.note.is_some(), Styled::items_start)
+                                .when(wait.note.is_none(), Styled::items_center)
                                 .gap(px(8.))
                                 .child(div().flex_none().child(icon(
                                     wait_icon(&wait.on),
@@ -2004,15 +2017,10 @@ impl AgentSurface {
                                         .flex()
                                         .flex_col()
                                         .gap(px(1.))
-                                        .child(
-                                            div()
-                                                .text_size(p.interface.px(style::SMALL))
-                                                .line_height(p.interface.line(18.))
-                                                .text_color(rgb(p.text))
-                                                .text_ellipsis()
-                                                .line_clamp(2)
-                                                .child(title),
-                                        )
+                                        .text_size(p.interface.px(style::SMALL))
+                                        .line_height(p.interface.line(18.))
+                                        .text_color(rgb(p.text))
+                                        .child(div().text_ellipsis().line_clamp(2).child(title))
                                         .child(
                                             div()
                                                 .text_size(p.interface.px(style::META))
@@ -2020,7 +2028,8 @@ impl AgentSurface {
                                                 .text_color(rgb(color))
                                                 .text_ellipsis()
                                                 .child(line),
-                                        ),
+                                        )
+                                        .children(note_label(wait, "agent")),
                                 )
                                 .when_some(stop, gpui::ParentElement::child),
                         );

@@ -718,8 +718,12 @@ mod share_tests {
             assert!(detail.lines().count() <= 401);
         }
         let private = "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>";
-        let detail = shown("set_wait", &serde_json::json!({"prompt":private, "when":"later"})).unwrap();
-        assert!(!detail.contains("PRIVATE") && detail.contains("later"), "{detail}");
+        let detail = shown(
+            "set_wait",
+            &serde_json::json!({"note":private, "on":"time", "in_minutes":30}),
+        )
+        .unwrap();
+        assert!(!detail.contains("PRIVATE") && detail.contains("time"), "{detail}");
         assert_eq!(
             shown(mcp::TOOL_MAKE_PROJECT, &serde_json::json!({"name":"atlas"})).as_deref(),
             Some("~/Projects/atlas")

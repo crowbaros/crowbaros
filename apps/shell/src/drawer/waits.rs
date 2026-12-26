@@ -2,6 +2,23 @@
 
 use crate::agent;
 use crowbar_actions::time_format::{self, TimeFormat};
+use gpui::{
+    InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+};
+
+pub(super) fn note_label(wait: &agent::types::WaitWire, scope: &str) -> Option<impl IntoElement> {
+    let note = wait.note.as_ref()?;
+    Some(
+        div()
+            .id(SharedString::from(format!("{scope}-wait-note-{}", wait.wait)))
+            .role(Role::Label)
+            .aria_label(note.clone())
+            .w_full()
+            .flex_none()
+            .whitespace_normal()
+            .child(note.clone()),
+    )
+}
 
 /// When a wait on the clock next comes, in the person's own time.
 pub(super) fn wait_when(next: i64, today: chrono::NaiveDate, format: TimeFormat) -> String {

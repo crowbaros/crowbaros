@@ -206,6 +206,7 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
             } else {
                 "A window opens (app foot)".into()
             },
+            note: (on == "time").then(|| "Check the build log.".into()),
             repeat,
             held: held.map(Into::into),
             next,
@@ -271,6 +272,12 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         "A wait came: Process 4182 (npm) ends"
     );
     assert_eq!(wait_came_line("something else"), "A wait the Agent set came");
+    assert_eq!(
+        wait_came_line(
+            "Check the report.\n\nSummarize it.\n\n[A wait you set came: Every day.]\n{}\nThe wait w-1 waits again."
+        ),
+        "A wait came: Check the report. Summarize it. · Every day"
+    );
 }
 
 #[test]
@@ -9923,6 +9930,7 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
         thread: "t-1".into(),
         on: "time".into(),
         what: "In two minutes".into(),
+        note: Some("Check the build log.".into()),
         repeat: false,
         held: None,
         next: Some(1_000 + 135),
@@ -10073,6 +10081,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
                     "thread": "parent",
                     "on": "time",
                     "what": "Every hour",
+                    "note": "Check the build log.",
                     "repeat": true,
                     "held": "stop",
                     "set": 100,
@@ -10146,6 +10155,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
                     "thread": "parent",
                     "on": "time",
                     "what": "Morning check",
+                    "note": "Check the build log.",
                     "repeat": false,
                     "held": "passed",
                     "set": 100,
@@ -11010,6 +11020,10 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     cx.update(crate::ui::bind_keys);
     let model = child_drawer(cx);
     let now = crate::agent::unix_now();
+    let note = format!(
+        "Check the deploy log.\nReport any errors in {}. End.",
+        "東京".repeat(120)
+    );
 
     model.update(cx, |m, _| {
         m.preferences.reduced_motion = false;
@@ -11040,6 +11054,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                     "thread": "parent",
                     "on": "time",
                     "what": "Very long scheduled wait description that must ellipsize cleanly on narrow drawers",
+                    "note": note,
                     "repeat": true,
                     "next": now + 185,
                     "set": now - 50,
@@ -11069,6 +11084,15 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             let logical_right = rect.x1 / scale;
             if node.role() == gpui::Role::Status && node.label().is_some_and(|l| l.starts_with("Waiting · ")) {
                 saw_summary = true;
+                let summary = node.label().unwrap();
+                assert!(
+                    summary.starts_with("Waiting · Check the deploy log. Report any errors in 東京"),
+                    "{summary}"
+                );
+                assert!(
+                    summary.contains("… · Very long scheduled wait") && !summary.contains("End."),
+                    "{summary}"
+                );
                 assert!(
                     logical_right <= f64::from(width) + 1.0,
                     "waiting summary clipped past {width}px ({rect:?}, scale={scale})"
@@ -11109,6 +11133,15 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     view.read_with(win, |v, cx| {
         assert!(!v.model.read(cx).agent.render_snapshot().waits_folded);
     });
+    let open = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, label) = open
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::Label && n.label() == Some(note.as_str()))
+        .unwrap();
+    let bounds = label.bounds().unwrap();
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    assert!(bounds.x1 / scale <= 381. && bounds.height() / scale > 36., "{bounds:?}");
 
     let end_wait_effects = model.update(win, |m, _| {
         m.agent
@@ -11196,6 +11229,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                     "thread": "parent",
                     "on": "time",
                     "what": "Missed morning check",
+                    "note": "Check the build log.",
                     "repeat": false,
                     "held": "passed",
                     "set": now - 400,
@@ -11380,6 +11414,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "thread": "parent",
                         "on": "file_changed",
                         "what": "Cargo.toml changes",
+                        "note": "Check the changed dependencies.",
                         "repeat": false,
                         "set": now - 10,
                         "turns": 0,
@@ -11390,6 +11425,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "thread": "parent",
                         "on": "notification_arrived",
                         "what": "CI notification",
+                        "note": "Look up the failed check.",
                         "repeat": true,
                         "held": "too-often",
                         "set": now - 10,
@@ -11406,6 +11442,8 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
 
     let multi_tree = crowbar_ui::capture_window_tree(win).unwrap();
     let multi_labels: Vec<&str> = multi_tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+    assert!(multi_labels.contains(&"Check the changed dependencies."));
+    assert!(multi_labels.contains(&"Look up the failed check."));
     assert!(
         multi_labels.contains(&"Waiting · 3 waits (1 held)"),
         "multiple waits show combined summary with held count: {multi_labels:?}"

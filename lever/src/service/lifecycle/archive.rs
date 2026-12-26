@@ -95,12 +95,20 @@ impl Service {
                 include_name(&mut preview.request_titles, &request.title);
             }
             for wait in &thread.waits {
+                let name = crate::service::later::wait_note(wait).map(|note| {
+                    format!(
+                        "{} · {}",
+                        note.split_whitespace().collect::<Vec<_>>().join(" "),
+                        wait.what
+                    )
+                });
+                let name = name.as_deref().unwrap_or(&wait.what);
                 if wait.kind == "time" {
                     preview.schedules += 1;
-                    include_name(&mut preview.schedule_names, &wait.what);
+                    include_name(&mut preview.schedule_names, name);
                 } else {
                     preview.waits += 1;
-                    include_name(&mut preview.wait_names, &wait.what);
+                    include_name(&mut preview.wait_names, name);
                 }
             }
             live.push((working, asking, requests));

@@ -1663,7 +1663,7 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         .with_ymd_and_hms(2099, 12, 5, 15, 5, 0)
         .unwrap()
         .timestamp();
-    let wait = |id: &str, repeat: bool, what: &str| json!({"wait":id,"thread":"notes","on":"time","what":what,"repeat":repeat,"next":next,"set":1,"turns":0});
+    let wait = |id: &str, repeat: bool, what: &str, note: &str| json!({"wait":id,"thread":"notes","on":"time","what":what,"note":note,"repeat":repeat,"next":next,"set":1,"turns":0});
     deliver(
         &view,
         win,
@@ -1673,8 +1673,8 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         &view,
         win,
         json!({"reply":"waits","waits":[
-            wait("w-once", false, "At 2099-12-05 15:05 UTC"),
-            wait("w-daily", true, "Every day")
+            wait("w-once", false, "At 2099-12-05 15:05 UTC", "Read the report.\nSummarize the findings."),
+            wait("w-daily", true, "Every day", "Check the backup log.")
         ]}),
     );
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
@@ -1688,6 +1688,8 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         win.run_until_parked();
         assert!(has(win, Role::Label, shown), "{shown}");
         assert!(has(win, Role::Label, "Every day"));
+        assert!(has(win, Role::Label, "Read the report.\nSummarize the findings."));
+        assert!(has(win, Role::Label, "Check the backup log."));
         assert!(!has(win, Role::Label, "At 2099-12-05 15:05 UTC"));
     }
 }

@@ -1939,7 +1939,7 @@ fn a_refused_auto_steer_cannot_queue_after_a_new_grant_or_reveal_a_changed_title
 
 impl Pair {
     fn add_wait(&self) {
-        self.db.execute("INSERT INTO waits (id,thread_id,kind,spec,what,repeat,next_at,created_at) VALUES ('w-example',?1,'time','{\"every\":3600}','Hourly',1,?2,?3)",(&self.target,unix_now()+3600,unix_now())).unwrap();
+        self.db.execute("INSERT INTO waits (id,thread_id,kind,spec,what,repeat,next_at,created_at) VALUES ('w-example',?1,'time','{\"every\":3600,\"note\":\"Check the build log.\"}','Hourly',1,?2,?3)",(&self.target,unix_now()+3600,unix_now())).unwrap();
     }
 }
 

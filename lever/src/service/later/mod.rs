@@ -23,12 +23,12 @@
 
 mod schedule;
 
-pub(super) use schedule::LaterWaits;
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
     WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on, parse_set_wait, state_of, wait_event,
     wait_wire,
 };
+pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
 
 use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};
@@ -66,9 +66,6 @@ impl Service {
         };
         for record in waits {
             self.watch_later_wait(&record);
-            if record.pending.is_some() {
-                self.later.pending.insert(record.id.clone());
-            }
         }
         // Restore stopped threads so a Stop outlasts restarts until the person's next message.
         match self.store.waits_stopped_threads() {
@@ -171,6 +168,9 @@ impl Service {
         let Some(on) = parse_on(record) else {
             return;
         };
+        if record.pending.is_some() {
+            self.later.pending.insert(record.id.clone());
+        }
         let pidfd = match &on {
             On::Process { pid, start_time, .. } => {
                 // Reject recycled PIDs whose start_time changed while Lever was not running.
@@ -688,8 +688,9 @@ impl Service {
             return None;
         }
         let ends = !record.repeat;
+        let note = wait_note(&record).map_or_else(String::new, |note| format!("{note}\n\n"));
         let text = format!(
-            "[A wait you set came: {}.]\n{}\n{}",
+            "{note}[A wait you set came: {}.]\n{}\n{}",
             record.what,
             event,
             if ends {
@@ -783,7 +784,8 @@ impl Service {
             if let Some(cmd) = &command {
                 what = format!("Process {pid} ({cmd}) ends");
             }
-            spec = json!({ "pid": pid, "start_time": start_time, "command": command });
+            spec["start_time"] = json!(start_time);
+            spec["command"] = json!(command);
             on = On::Process {
                 pid,
                 start_time,
@@ -814,7 +816,7 @@ impl Service {
                     return fail(msg);
                 }
                 what = file_what(rel.as_deref());
-                spec = json!({ "path": rel });
+                spec["path"] = json!(rel);
                 on = On::Event(EventMatcher::FileChanged { path: rel });
             }
             _ => {}
@@ -848,7 +850,7 @@ impl Service {
             return fail("Lever could not watch that process. It may have ended already.".to_string());
         }
         let mut reply = serde_json::to_value(wait_wire(&record)).unwrap_or_default();
-        reply["note"] = json!(if record.repeat {
+        reply["instructions"] = json!(if record.repeat {
             "Your thread's next turn starts each time it comes. End it with end_wait."
         } else {
             "Your thread's next turn starts when it comes, and the wait ends."

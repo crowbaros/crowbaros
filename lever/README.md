@@ -1882,10 +1882,19 @@ ACP today:
   connection release it. None of these stops the other thread. The
   machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
-  The `set_wait` tool sets one. When its event comes, the thread's next turn
-  starts with a message Lever writes: what the wait waited on, the event as
-  the in-turn `wait` tool returns it, and whether the wait goes on. The turn
-  is recorded with `"origin":"wait"`, and its `message` event carries
+  The `set_wait` tool takes a `note` saying what to do when the wait comes.
+  Every `time` wait needs one. For an event it is optional. The note
+  can hold up to 1,024 UTF-8 bytes of visible text. It should make sense
+  without the conversation. Say what to do, what to check and where to
+  report the result. For example, “Check the last run in `backup.log` and
+  report any failed uploads in this thread.” Leave out secrets, private
+  files and shared content. A note cannot start with a slash command.
+
+  When the wait comes, Lever puts the full note first in the new turn,
+  even after a restart, compaction or move to another harness. The condition,
+  the event as the in-turn `wait` tool returns it and whether the wait goes
+  on follow the note. An event wait without a note starts with those details.
+  Lever records the turn with `"origin":"wait"`. Its `message` event carries
   `"origin":"wait"` and the wait's ID (`"wait"`). One transaction saves
   the turn with its origin and ends the wait or sets it to wait again.
   If the write fails, the event stays pending through a restart. After
@@ -1932,12 +1941,13 @@ ACP today:
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits, and `end_wait(wait)` ends one of
-  them. Both are allowed by default in Ask first. `set_wait` is the Agent
-  setting itself to work later, so the thread's mode judges it: Ask first asks
-  the person, as for any tool that changes something
-  (`crowbar_set_wait`). Lever keeps each wait in its database with its
-  thread, through a restart of Lever or the machine. A wait ends when its
+  `list_waits` lists the thread's waits with their full notes.
+  `end_wait(wait)` ends one of them. Both are allowed by default in Ask
+  first. With `set_wait` the Agent sets itself to work later, so in Ask
+  first the person approves the call (`crowbar_set_wait`).
+  Lever keeps each wait and its note with the thread in the
+  [database it opens](#which-databases-lever-opens), through a restart
+  of Lever or the machine. A wait ends when its
   turn starts and it was for once, when the person or the Agent ends it, or
   when its thread is deleted. Archiving its thread holds it until the
   person's next message there.
@@ -8120,17 +8130,17 @@ Request:
 Reply:
 
 ```json
-{"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
+{"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","note":"Check the backup log.\nReport failed uploads here.","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
 ```
 
 Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
 (`window_opened`, `window_closed`, `process_exited`, `service_started`,
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
-waits on in words, whether it waits again after its turn (`repeat`), when it
-was `set` and how many `turns` it has started, and when present: why it is
-`held` (`stop`, `moved`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
-when its event came and its turn starts once the thread is free. Times are in
-seconds since 1970.
+waits on in words, its full `note` if it has one, whether it waits again after
+its turn (`repeat`), when it was `set` and how many `turns` it has started.
+When present, `held` says why it is held (`stop`, `moved`, `too-often` or
+`passed`), `next` says when a schedule comes and `came` means its event came
+and its turn starts once the thread is free. Times are in seconds since 1970.
 
 Errors: `invalid-request`, `storage-error`.
 
