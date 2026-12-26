@@ -24,6 +24,7 @@ found the day before.
 | App | Release | What was found |
 | --- | --- | --- |
 | Obsidian, Slack, Signal | `1.16.2`, `4.53.304`, `8.39.1` | Their own code names no folder in `~/.cache` |
+| LibreOffice, Syncthing, Telegram | As in the record of the Void apps | None there. They keep their caches in the folders that the record of the Void apps names |
 | Codex, Antigravity CLI | `0.180.0`, `1.6.4` | Neither made one in an empty home, with no network and no sign-in |
 | Visual Studio Code | `1.151.1` | `~/.cache/Microsoft/DeveloperTools` and `~/.cache/typescript`, which other programs share |
 | Cursor | `3.36.4` | The same two, and `~/.cache/cursor-compile-cache`, which its code calls the command-line tool's |
