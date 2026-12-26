@@ -5,7 +5,7 @@ use super::parts::{actions, group_title, muted, page, panel, stack};
 use super::view::{Pen, View};
 use crowbar_ui::bind_activate;
 use crowbaros_software::model::act::Act;
-use crowbaros_software::model::item::{AppItem, ItemId};
+use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::page::{Button, Look};
 use crowbaros_software::model::remove::{LEAVE_IT, OFFER, TrashOffer, question};
 use gpui::{App, Div, Role, Stateful, Window, accesskit::Toggled, div, prelude::*, px, rgb};
@@ -27,7 +27,8 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     };
     let title = Title {
         name: &item.name,
-        is_technical: matches!(&item.id, ItemId::Package(name) if *name == item.name),
+        is_technical: item.is_technical(),
+        package: item.package(),
         line: &item.line,
         icon: &item.icon,
     };

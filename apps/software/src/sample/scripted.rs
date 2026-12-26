@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{catalog, details, installed, installing, packages, updates, void};
+use super::details::once_added;
+use super::{catalog, details_from, installed, installing, packages_with, updates, void_from};
 use crate::calls::{Machine, Said, Tell, Watching};
 use crate::model::item::ItemId;
 use crate::model::page::Details;
@@ -8,7 +9,7 @@ use crate::model::shelf::{Loaded, Part, Reading};
 use crowbar_actions::job::JobRequest;
 use crowbar_vendor_apps::InUse;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A machine that answers what it was told to and writes down what it was
@@ -17,6 +18,7 @@ pub struct Scripted(Mutex<Script>);
 
 #[derive(Default)]
 struct Script {
+    icons: PathBuf,
     readings: HashMap<Part, Reading>,
     details: HashMap<ItemId, Said<Details>>,
     owners: HashMap<String, Said<ItemId>>,
@@ -27,8 +29,21 @@ struct Script {
 
 impl Script {
     fn told(&self, id: &ItemId) -> Said<Details> {
-        let told = self.details.get(id).cloned();
-        told.unwrap_or_else(|| details(id).ok_or_else(|| "There is no such app.".into()))
+        if let Some(told) = self.details.get(id) {
+            return told.clone();
+        }
+        let told = details_from(id, &self.icons).ok_or("There is no such app.")?;
+        Ok(match told {
+            Details::Package(package) if self.has(id.name()) => Details::Package(Box::new(once_added(*package))),
+            told => told,
+        })
+    }
+
+    fn has(&self, package: &str) -> bool {
+        let Some(Reading::Packages(Loaded::Ready(there))) = self.readings.get(&Part::Packages) else {
+            return false;
+        };
+        there.rows.iter().any(|row| row.name == package)
     }
 }
 
@@ -56,8 +71,11 @@ impl Scripted {
                 },
             ),
             (Part::Installed, Reading::Installed(Loaded::Ready(installed()))),
-            (Part::Packages, Reading::Packages(Loaded::Ready(packages()))),
-            (Part::Void, Reading::Void(Loaded::Ready(void()))),
+            (
+                Part::Packages,
+                Reading::Packages(Loaded::Ready(packages_with(&[], icons))),
+            ),
+            (Part::Void, Reading::Void(Loaded::Ready(void_from(icons)))),
             (Part::Updates, Reading::Updates(updates::ready(0))),
             (
                 Part::Job,
@@ -69,6 +87,7 @@ impl Scripted {
             (Part::Network, Reading::Network { online: true }),
         ];
         Self(Mutex::new(Script {
+            icons: icons.into(),
             readings: readings.into(),
             ..Script::default()
         }))

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::packaged::apps_of;
 use super::{MB, catalog, own_recipe, own_website};
 use crate::model::item::{AppItem, From, ItemId, Mine};
 use crate::model::page::{Details, PackageDetails, WebDetails};
@@ -38,6 +39,11 @@ source = "github-digest"
 
 /// What the page of an app or a package says.
 pub fn details(id: &ItemId) -> Option<Details> {
+    details_from(id, Path::new(""))
+}
+
+/// The same with the icons of the apps in a package in `icons`.
+pub fn details_from(id: &ItemId, icons: &Path) -> Option<Details> {
     match id {
         ItemId::App(_) => {
             let known = catalog(Path::new("")).into_iter().chain([own_recipe(), own_website()]);
@@ -50,20 +56,21 @@ pub fn details(id: &ItemId) -> Option<Details> {
                 _ => Details::App(Box::new(app(&item))),
             })
         }
-        ItemId::Package(name) => Some(Details::Package(Box::new(package(name)?))),
+        ItemId::Package(name) => Some(Details::Package(Box::new(package(name, icons)?))),
     }
 }
 
-fn package(name: &str) -> Option<PackageDetails> {
+fn package(name: &str, icons: &Path) -> Option<PackageDetails> {
     static VOID: LazyLock<Vec<VoidRow>> = LazyLock::new(super::void);
     let row = VOID.iter().find(|row| row.name == name)?.clone();
+    let (app, other_apps) = apps_of(name, icons);
     let is_there = super::packages().rows.iter().any(|there| there.name == name);
-    Some(PackageDetails {
+    let details = PackageDetails {
         package: SoftwarePackage {
             name: row.name,
             description: row.line,
-            installed: is_there,
-            installed_version: is_there.then(|| row.version.clone()),
+            installed: false,
+            installed_version: None,
             version: row.version,
             installed_size: Some("12MB".into()),
             download_size: Some("4MB".into()),
@@ -71,12 +78,33 @@ fn package(name: &str) -> Option<PackageDetails> {
             homepage: None,
             repository: None,
             architecture: None,
-            app: None,
-            other_apps: Vec::new(),
+            app,
+            other_apps,
         },
         download: Some(4 * MB),
         also: Vec::new(),
-    })
+        opens: Vec::new(),
+    };
+    Some(if is_there { once_added(details) } else { details })
+}
+
+pub(super) fn once_added(details: PackageDetails) -> PackageDetails {
+    let version = details.package.version.clone();
+    let apps = details
+        .package
+        .app
+        .as_deref()
+        .into_iter()
+        .chain(&details.package.other_apps);
+    PackageDetails {
+        opens: apps.map(|app| app.entry.clone()).collect(),
+        package: SoftwarePackage {
+            installed: true,
+            installed_version: Some(version),
+            ..details.package
+        },
+        ..details
+    }
 }
 
 fn website(item: &AppItem, place: &str) -> VendorAppDetails {

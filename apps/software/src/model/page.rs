@@ -2,7 +2,7 @@
 
 use super::act::{Act, Route};
 use super::facts;
-pub use super::facts::{Details, Fact, NO_BROWSER, PackageDetails, WebDetails};
+pub use super::facts::{Details, Fact, InIt, NO_BROWSER, PackageDetails, WebDetails, Within};
 use super::item::{AppItem, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
@@ -14,12 +14,15 @@ pub struct AppPage {
     pub name: String,
     /// Whether the name is a package's own, drawn in the technical type.
     pub is_technical: bool,
+    /// The Void package it is in, beside the name of its app.
+    pub package: Option<String>,
     pub line: String,
     pub icon: IconRef,
     pub head: Head,
     pub panels: Vec<Panel>,
     pub about: Vec<String>,
     pub facts: Vec<Fact>,
+    pub within: Option<Within>,
     /// The text of the person's own recipe.
     pub recipe: Option<String>,
     /// Why the facts are not all there: `Reading…`, or what failed.
@@ -214,7 +217,18 @@ pub fn remove_package_button(row: &SystemRow, shelf: &Shelf) -> Option<Button> {
 }
 
 fn open(item: &AppItem, entry: &str, look: Look) -> Button {
-    button("Open", &item.label(), Act::Open(entry.into()), look, None)
+    let app = match &item.id {
+        ItemId::App(_) => item.label(),
+        ItemId::Package(_) => item.name.clone(),
+    };
+    button("Open", &app, Act::Open(entry.into()), look, None)
+}
+
+/// The button that starts one of the apps in a package, or `None` while it is
+/// not there.
+pub fn open_button(app: &InIt) -> Option<Button> {
+    let entry = app.opens.clone()?;
+    Some(button("Open", &app.name, Act::Open(entry), Look::Quiet, None))
 }
 
 fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
@@ -261,23 +275,29 @@ fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
 /// without them is shown first.
 pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage {
     let read = details.ready();
-    let item = &facts::with_needs(item, read);
+    let item = &AppItem {
+        opens: facts::opens(item, read),
+        ..facts::with_needs(item, read)
+    };
+    let job = running(&item.id, shelf);
     AppPage {
         name: item.name.clone(),
-        is_technical: matches!(&item.id, ItemId::Package(name) if *name == item.name),
+        is_technical: item.is_technical(),
+        package: item.package().map(str::to_owned),
         line: if item.is_web() {
             format!("{} · {WEB_APP}", item.line)
         } else {
             item.line.clone()
         },
         icon: item.icon.clone(),
-        head: match running(&item.id, shelf) {
+        head: match job {
             Some(job) => Head::Job(job.clone()),
             None => Head::Buttons(buttons(item, shelf)),
         },
         panels: panels(item, read, shelf),
         about: read.map_or_else(Vec::new, |read| facts::about(item, read)),
         facts: read.map_or_else(Vec::new, |read| facts::facts(item, read, shelf)),
+        within: read.and_then(|read| facts::within(read, item.is_installed() && job.is_none())),
         recipe: read
             .and_then(Details::of_an_app)
             .filter(|_| item.mine != Mine::No)

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app, details, package, shelf, told};
+use super::{app, details, package, shelf, shelf_of, told};
 use crate::model::act::{Act, Route};
 use crate::model::item::{ItemId, State};
-use crate::model::job::Underway;
-use crate::model::page::{Details, Head, page, remove_package_button};
+use crate::model::job::{JobView, Underway};
+use crate::model::page::{Details, Head, page, remove_button, remove_package_button};
 use crate::model::remove::question;
-use crate::model::shelf::{Loaded, Reading, Shelf};
+use crate::model::shelf::{Loaded, Part, Reading, Shelf};
 use crate::model::system::Why;
-use crate::sample;
+use crate::sample::{self, scripted::Scripted};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppProcess};
 use proptest::prelude::*;
+use std::path::Path;
 
 fn offers_removal(shelf: &Shelf, id: &ItemId) -> bool {
     let item = shelf.item(id).unwrap();
@@ -206,6 +207,99 @@ fn a_question_that_a_link_asks_of_what_has_to_stay_cannot_be_answered_with_remov
     assert_eq!(
         blocked(&shelf, package("krita")).as_deref(),
         Some("An update is running. One at a time.")
+    );
+}
+
+const WITH_APPS: [&str; 6] = ["budgie-desktop", "calibre", "cups", "krita", "nvidia", "puzzles"];
+
+#[test]
+fn a_package_is_removed_by_its_own_name_and_the_question_says_which_apps_go_with_it() {
+    let machine = Scripted::new(Path::new(""));
+    let added = sample::packages_with(&WITH_APPS, Path::new(""));
+    machine.set(Part::Packages, Reading::Packages(Loaded::Ready(added)));
+    let shelf = shelf_of(&machine);
+    for (name, shown, line, has) in [
+        (
+            "nvidia",
+            "NVIDIA X Server Settings",
+            "NVIDIA drivers for linux",
+            Some("It has NVIDIA X Server Settings."),
+        ),
+        (
+            "cups",
+            "Manage Printing",
+            "Common Unix Printing System",
+            Some("It has Manage Printing."),
+        ),
+        (
+            "budgie-desktop",
+            "Budgie Screenshot",
+            "Modern desktop environment from the Solus Project",
+            Some("It has Budgie Screenshot."),
+        ),
+        (
+            "calibre",
+            "Calibre",
+            "Ebook management application",
+            Some("It has Calibre, E-book editor, E-book viewer and LRF viewer."),
+        ),
+        (
+            "puzzles",
+            "puzzles",
+            "Simon Tatham's Portable Puzzle Collection",
+            Some(
+                "It has Bridges, Cube, Dominosa, Fifteen, Filling, Flip, Flood, Galaxies, Guess, Mines, Tents and Black Box.",
+            ),
+        ),
+        ("krita", "Krita", "Painting and image editing program", None),
+    ] {
+        let id = package(name);
+        let item = shelf.item(&id).unwrap();
+        assert_eq!((item.name.as_str(), item.line.as_str()), (shown, line));
+        for told in [Loaded::Loading, details(&id)] {
+            let asked = question(&item, &told, false, &shelf);
+            assert_eq!(asked.title, format!("Remove {name}?"));
+            let notes: Vec<&str> = has
+                .into_iter()
+                .chain(["Its own settings stay in your home folder."])
+                .collect();
+            assert_eq!(asked.notes, notes);
+            assert_eq!(asked.blocked, None);
+        }
+        let of_the_list = remove_package_button(shelf.package(name).unwrap(), &shelf).unwrap();
+        for button in [remove_button(&item, &shelf).unwrap(), of_the_list] {
+            assert_eq!(button.name, format!("Remove {name}…"));
+        }
+        assert_eq!(JobView::of_a_removal(&item).title(), format!("Removing {name}"));
+    }
+}
+
+#[test]
+fn a_question_says_an_app_with_two_launcher_entries_once() {
+    let shelf = shelf();
+    let id = package("calibre");
+    let Loaded::Ready(Details::Package(mut told)) = details(&id) else {
+        panic!("it is a package");
+    };
+    told.package.other_apps = told.package.app.iter().map(|app| (**app).clone()).collect();
+    told.package.name = "calibre-gui".into();
+    let mut item = shelf.item(&id).unwrap();
+    item.id = package("calibre-gui");
+    item.state = State::Installed;
+    let asked = question(&item, &Loaded::Ready(Details::Package(told)), false, &shelf);
+    assert_eq!(asked.notes[0], "It has Calibre.");
+}
+
+#[test]
+fn a_question_asked_before_void_is_read_names_the_app_that_was_added() {
+    let mut shelf = Shelf::default();
+    let added = sample::packages_with(&["cups"], Path::new(""));
+    shelf.take(Reading::Packages(Loaded::Ready(added)));
+    let item = shelf.item(&package("cups")).unwrap();
+    let asked = question(&item, &Loaded::Loading, false, &shelf);
+    assert_eq!(
+        (asked.title.as_str(), asked.notes[0].as_str()),
+        ("Remove cups?", "It has Manage Printing.")
     );
 }
 

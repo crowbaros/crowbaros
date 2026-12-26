@@ -63,7 +63,7 @@ fn an_app_and_a_package_of_one_name_are_two_rows_to_the_keyboard(cx: &mut TestAp
     page.win.simulate_input("cod");
     page.win.run_until_parked();
     let stops = [
-        "Code - OSS",
+        "Code - OSS (vscode)",
         "Open Code - OSS",
         "Visual Studio Code",
         "Install Visual Studio Code",

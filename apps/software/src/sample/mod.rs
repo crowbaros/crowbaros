@@ -5,11 +5,12 @@
 
 mod apps;
 mod details;
+mod packaged;
 pub mod scripted;
 pub mod updates;
 
-pub use apps::{catalog, installed, own_recipe, own_website, packages, void};
-pub use details::details;
+pub use apps::{catalog, installed, own_recipe, own_website, packages, packages_with, void, void_from};
+pub use details::{details, details_from};
 
 use crate::model::item::ItemId;
 use crate::model::job::{Doing, JobView};

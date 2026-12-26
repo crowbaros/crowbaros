@@ -14,6 +14,7 @@ use super::{discover, installed};
 use crate::calls::Machine;
 use crate::sample::{self, app, scripted::Scripted};
 use crowbar_actions::vendor_apps::VendorAppDetails;
+use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use proptest::prelude::*;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -32,6 +33,16 @@ fn shelf_of(machine: &Scripted) -> Shelf {
 
 fn details(id: &ItemId) -> Loaded<Details> {
     sample::details(id).ok_or_else(String::new).into()
+}
+
+fn packaged(name: &str) -> Box<PackagedApp> {
+    Box::new(PackagedApp {
+        entry: "app.desktop".into(),
+        name: name.into(),
+        line: String::new(),
+        categories: Vec::new(),
+        icon: None,
+    })
 }
 
 fn told(id: &ItemId, change: impl FnOnce(&mut VendorAppDetails)) -> Loaded<Details> {

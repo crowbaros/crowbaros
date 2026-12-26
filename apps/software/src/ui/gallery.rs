@@ -32,7 +32,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 29] = [
+pub(crate) const SCENES: [&str; 36] = [
     "discover",
     "search",
     "no-match",
@@ -62,6 +62,13 @@ pub(crate) const SCENES: [&str; 29] = [
     "web-app",
     "own-website",
     "remove-web-app",
+    "search-named",
+    "named-package",
+    "collection",
+    "added-collection",
+    "added-collection-found",
+    "remove-named",
+    "installed-named",
 ];
 
 impl Picture {
@@ -200,6 +207,17 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
                 machine.say(id, Ok(Details::Package(mesa)));
             }
         }
+        "search-named" => machine.set(
+            Part::Catalog,
+            Reading::Catalog {
+                apps: Vec::new(),
+                warnings: Vec::new(),
+            },
+        ),
+        "added-collection" | "added-collection-found" | "remove-named" | "installed-named" => {
+            let there = sample::packages_with(&["cups", "krita", "nvidia", "puzzles"], icons);
+            machine.set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+        }
         "offline" => machine.set(Part::Network, Reading::Network { online: false }),
         "packages-away" => machine.set(
             Part::Packages,
@@ -253,9 +271,12 @@ fn route(scene: &str) -> Route {
         "own-website" => Route::Item(app("website-news.ycombinator.com")),
         "remove" => Route::Remove(app("google-chrome")),
         "remove-web-app" => Route::Remove(app("linear")),
-        "installed" | "removing" | "nothing-installed" | "failed-and-offline" => Route::Installed,
+        "installed" | "installed-named" | "removing" | "nothing-installed" | "failed-and-offline" => Route::Installed,
         "packages-away" => Route::Item(ItemId::Package("git".into())),
         "package" => Route::Item(ItemId::Package("mesa".into())),
+        "named-package" => Route::Item(ItemId::Package("calibre".into())),
+        "collection" | "added-collection" => Route::Item(ItemId::Package("puzzles".into())),
+        "remove-named" => Route::Remove(ItemId::Package("nvidia".into())),
         "all-of-void" => Route::System(Listed::AllOfVoid),
         "system-packages" => Route::System(Listed::Installed),
         _ => Route::Discover(None),
@@ -301,6 +322,8 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
         "search" => "notion",
         "void-away" => "spot",
         "no-match" => "localsend",
+        "search-named" => "c",
+        "added-collection-found" => "black box",
         _ => return software,
     };
     software.search.update(cx, |field, cx| field.set_value(query, w, cx));

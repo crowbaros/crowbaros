@@ -2,13 +2,15 @@
 
 use super::layout::Layout;
 use super::logo::logo;
-use super::parts::{actions, fold, message, muted, numbers, page, panel, printed, prose, rule, stack, text};
-use super::view::{MAIN, View};
+use super::parts::{
+    actions, fold, group_title, message, muted, numbers, page, panel, printed, prose, rule, stack, text,
+};
+use super::view::{MAIN, PACKAGE_ICON, View};
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
 use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
-use crowbaros_software::model::page::{Button, Fact, Head, Look, Missing, Panel, page as page_of};
+use crowbaros_software::model::page::{Button, Fact, Head, Look, Missing, Panel, Within, open_button, page as page_of};
 use crowbaros_software::model::shelf::Part;
 use gpui::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -33,6 +35,7 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let title = Title {
         name: &shown.name,
         is_technical: shown.is_technical,
+        package: shown.package.as_deref(),
         line: &shown.line,
         icon: &shown.icon,
     };
@@ -75,6 +78,7 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
         .children(panels)
         .children(about)
         .when(!shown.facts.is_empty(), |page| page.child(facts(view, shown.facts)))
+        .children(shown.within.map(|within| apps_in_it(view, within, w, cx)))
         .children(missing)
         .children(recipe)
 }
@@ -82,6 +86,7 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
 pub(super) struct Title<'a> {
     pub(super) name: &'a str,
     pub(super) is_technical: bool,
+    pub(super) package: Option<&'a str>,
     pub(super) line: &'a str,
     pub(super) icon: &'a IconRef,
 }
@@ -131,6 +136,13 @@ pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w
         .when(title.is_technical, |name| {
             name.font(p.mono.font()).font_weight(FontWeight::BOLD)
         });
+    let package = title.package.map(|package| {
+        muted("package-name", Role::Label, package.to_owned(), p)
+            .min_w_0()
+            .max_w_full()
+            .font(p.mono.font())
+            .text_size(p.mono.px(13.))
+    });
     let who = div()
         .flex()
         .flex_1()
@@ -141,7 +153,15 @@ pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w
         .child(
             stack(4.)
                 .flex_1()
-                .child(name)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(px(10.))
+                        .child(name.min_w_0().max_w_full())
+                        .children(package),
+                )
                 .child(muted("page-line", Role::Label, title.line.to_owned(), p)),
         );
     let head = if is_compact {
@@ -155,12 +175,11 @@ pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w
 fn choices(view: &View<'_>, buttons: &[Button], w: &Window, cx: &mut App) -> Div {
     let drawn: Vec<_> = buttons
         .iter()
-        .enumerate()
-        .map(|(at, button)| {
+        .map(|button| {
             let id = if button.look == Look::Primary {
                 MAIN.to_owned()
             } else {
-                format!("action-{at}")
+                format!("action-{}", button.label)
             };
             view.pen
                 .button(&id, button, w, cx)
@@ -261,6 +280,58 @@ fn details(view: &View<'_>, all: String, w: &Window, cx: &mut App) -> Div {
                 .child(all),
         )
     })
+}
+
+fn apps_in_it(view: &View<'_>, within: Within, w: &mut Window, cx: &mut App) -> Div {
+    let pen = view.pen;
+    let p = pen.p;
+    let apps = within.apps.into_iter().enumerate().map(|(at, app)| {
+        let said: Vec<&str> = [app.name.as_str(), app.line.as_str()]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect();
+        let open = open_button(&app).map(|open| pen.small(&format!("open-{at}"), &open, w, cx));
+        div()
+            .id(("in-it", at))
+            .role(Role::ListItem)
+            .aria_label(said.join(", "))
+            .min_w_0()
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(logo(&app.icon, PACKAGE_ICON, p, w, cx))
+            .child(
+                stack(0.)
+                    .flex_1()
+                    .child(div().font_weight(p.interface.emphasis()).child(app.name))
+                    .when(!app.line.is_empty(), |words| {
+                        words.child(
+                            div()
+                                .text_size(p.interface.px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(app.line),
+                        )
+                    }),
+            )
+            .children(open)
+    });
+    let apps: Vec<_> = apps.collect();
+    stack(8.)
+        .pt(px(20.))
+        .border_t_1()
+        .border_color(rgb(rule(p)))
+        .child(group_title("apps-in-it", within.title, p))
+        .child(
+            div()
+                .id("in-it")
+                .role(Role::List)
+                .aria_label(within.title)
+                .grid()
+                .grid_cols(view.layout.columns(p, w))
+                .gap_x(px(24.))
+                .children(apps),
+        )
 }
 
 fn facts(view: &View<'_>, facts: Vec<Fact>) -> Div {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use crowbar_actions::vendor_apps::recipe::Group;
 use std::path::PathBuf;
 
@@ -54,8 +55,9 @@ pub struct AppItem {
     /// Identifies the recipe this was read from. An install names it, so that
     /// a recipe that has changed since is refused.
     pub revision: Option<String>,
-    /// The Void packages an app of the catalog is made of, so that no list
-    /// shows it a second time under a package's name.
+    /// The Void packages an app of the catalog is made of, and one that is the
+    /// same app until it is installed by itself, so that no list shows it a
+    /// second time under a package's name.
     pub packages: Vec<String>,
 }
 
@@ -77,6 +79,11 @@ impl AppItem {
             ItemId::App(_) => None,
         };
         itself.into_iter().chain(&self.packages).map(String::as_str)
+    }
+
+    /// Whether CrowbarOS ships a recipe for it that downloads its maker's release.
+    pub fn is_a_shipped_download(&self) -> bool {
+        self.mine == Mine::No && !self.has_no_recipe() && matches!(self.from, From::Maker(_) | From::Place(_))
     }
 
     /// Whether it is a website in a window of its own.
@@ -102,11 +109,37 @@ impl AppItem {
         self.whose().or(self.is_web().then_some(WEB_APP))
     }
 
-    /// Its name where no tag stands beside it, with its recipe's file name
-    /// unless CrowbarOS ships that recipe.
+    /// The name of its Void package, where it is shown by that of an app in it.
+    pub fn package(&self) -> Option<&str> {
+        match &self.id {
+            ItemId::Package(package) if *package != self.name => Some(package),
+            ItemId::Package(_) | ItemId::App(_) => None,
+        }
+    }
+
+    /// Whether its name is a Void package's own, and not that of an app in it.
+    pub fn is_technical(&self) -> bool {
+        matches!(self.id, ItemId::Package(_)) && self.icon.symbol == Symbol::Package
+    }
+
+    /// What an install or a removal is of. For an app of the catalog that is its
+    /// name, with its recipe's file name unless CrowbarOS ships that recipe. For
+    /// a Void package it is the package, which can be far more than its app.
     pub fn label(&self) -> String {
+        let ItemId::App(app) = &self.id else {
+            return self.id.name().into();
+        };
         let is_known = self.mine == Mine::No && !self.has_no_recipe();
-        crowbar_actions::vendor_apps::label(&self.name, self.id.name(), is_known)
+        crowbar_actions::vendor_apps::label(&self.name, app, is_known)
+    }
+
+    /// Its name, with its package's or its recipe's file name where those have
+    /// to be told: `NVIDIA X Server Settings (nvidia)`.
+    pub fn full_name(&self) -> String {
+        match self.package() {
+            Some(package) => crowbar_actions::vendor_apps::label(&self.name, package, false),
+            None => self.label(),
+        }
     }
 
     /// Its whole row in words, for a screen reader.
@@ -114,6 +147,7 @@ impl AppItem {
         let installed = self.is_installed().then_some("installed");
         let parts = [
             Some(self.name.as_str()),
+            self.package(),
             Some(self.line.as_str()),
             self.tag(),
             installed,
@@ -178,12 +212,19 @@ impl IconRef {
     pub const fn symbol(symbol: Symbol) -> Self {
         Self { picture: None, symbol }
     }
+
+    pub(crate) fn of_a_packaged(app: &PackagedApp) -> Self {
+        Self {
+            picture: app.icon.clone().map(|path| Picture::File { path, plate: false }),
+            symbol: Symbol::App,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Picture {
-    /// A file beside a recipe. `plate` puts a light plate behind it on a dark
-    /// theme.
+    /// A file beside a recipe, or one that Base ships for an app in a Void
+    /// package. `plate` puts a light plate behind it on a dark theme.
     File { path: PathBuf, plate: bool },
     /// The icon the launcher entry of this ID names.
     Entry(String),
