@@ -12,6 +12,9 @@ pub const APPS_FOLDER: &str = ".local/share/crowbaros/apps";
 /// The record of an install, in the app's own folder. It is written last, so
 /// a folder without one is an install that did not finish.
 pub const INSTALL_RECORD: &str = ".crowbar-install.json";
+/// The note beside those folders of what was set up for each Void app. It
+/// changes when a setup begins and when it ends.
+pub const SETUP_NOTE: &str = ".set-up.json";
 
 const XBPS_DATABASE: &str = "/var/db/xbps";
 const PROGRAMS: &str = "/usr/bin";

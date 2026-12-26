@@ -1933,8 +1933,8 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Software parity.** Software (`apps/software`) lists and inspects vendor
   apps in its own process through `crowbar_vendor_apps`, with the answers' types
   from `crowbar_actions::vendor_apps`. It installs, updates and removes them as
-  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved and of
-  an app installed or removed elsewhere.
+  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved, and of
+  an app installed, set up or removed elsewhere.
 
 - **Web apps.** `apps::check_address` says which address may be written to a
   launcher entry, by the parser that reads what a person types, and `apps::site`

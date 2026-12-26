@@ -196,7 +196,8 @@ pub fn catalog() -> Result<Catalog, ActionError> {
 }
 
 /// Calls `on_change` on a thread of its own each time [`catalog`] may read
-/// otherwise, until it answers false or the handle is dropped.
+/// otherwise, or the setup of a Void app began or ended, until it answers false
+/// or the handle is dropped.
 pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result<WatchHandle, ActionError> {
     let cx = Context::from_env()?;
     CatalogWatcher::new(&cx.places, &cx.home.machine())

@@ -5,13 +5,14 @@ use std::path::PathBuf;
 
 use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher, Target, WatchHandle};
 
-use super::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use super::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE};
 use crate::error::ActionError;
 use crate::vendor_apps::recipe::Places;
 use crate::watch::{DirFileWatcher, Stamp, stamp};
 
 /// Follows what [`read`](super::read) reads: the recipes with their icons, and
-/// which of the apps are installed, at which release.
+/// which of the apps are installed, at which release. It also follows the note of
+/// what is set up for the Void apps.
 pub struct CatalogWatcher {
     recipes: [PathBuf; 2],
     apps: PathBuf,
@@ -70,7 +71,8 @@ impl CatalogWatcher {
         let recipes = self.recipes.iter().flat_map(names).filter(is_recipe);
         let records = names(&self.apps).into_iter().map(|app| app.join(INSTALL_RECORD));
         let stamped = |file: PathBuf| stamp(&file).map(|stamp| (file, Some(stamp)));
-        recipes.chain(records).filter_map(stamped).collect()
+        let of_apps = records.chain([self.apps.join(SETUP_NOTE)]);
+        recipes.chain(of_apps).filter_map(stamped).collect()
     }
 }
 
@@ -138,6 +140,8 @@ mod tests {
             (".local/share/crowbaros/apps/zed/zed", "unpacked", false),
             (".local/share/crowbaros/apps/zed/.crowbar-install.json", "{}", true),
             (".local/share/crowbaros/apps/zed/log", "running", false),
+            (".local/share/crowbaros/apps/.set-up.json", "{\"mesh\":{}}", true),
+            (".local/share/crowbaros/apps/.packages.json", "{}", false),
             (
                 ".local/share/crowbaros/apps/zed/.crowbar-install.json",
                 "{\"a\":1}",

@@ -317,6 +317,7 @@ impl Software {
             eprintln!("PACKAGES loaded={}", packages.rows.len());
         }
         let is_catalog = matches!(reading, Reading::Catalog { .. });
+        let is_of_the_installed = matches!(reading, Reading::Installed(_));
         let was_adding = under_way(&self.shelf).cloned();
         if let Reading::Job { app, .. } = &reading
             && self.begins != Some(Begins::Asked)
@@ -399,7 +400,12 @@ impl Software {
             let notice = self.notice.take();
             self.go_back(w, cx);
             self.notice = notice;
-        } else if !again.is_empty() || has_changed || is_of_another || is_back_online {
+        } else if !again.is_empty()
+            || has_changed
+            || is_of_another
+            || is_back_online
+            || is_of_the_installed && self.has_an_older_setup()
+        {
             self.read_details(w, cx);
         }
         for part in again {
@@ -615,6 +621,16 @@ impl Software {
         {
             w.focus(&self.pen.focus(MAIN, cx), cx);
         }
+    }
+
+    fn has_an_older_setup(&self) -> bool {
+        let told = self.opened.details.ready().and_then(Details::of_an_app);
+        let setup = told.filter(|app| app.installed).and_then(|app| app.setup.as_ref());
+        let (Route::Item(id) | Route::Remove(id), Some(setup)) = (&self.route, setup) else {
+            return false;
+        };
+        let known = self.shelf.item(id).and_then(|item| self.shelf.has_setup_left(&item));
+        known.is_some_and(|is_unfinished| is_unfinished != setup.unfinished)
     }
 
     fn asks_about(&self) -> Option<AppItem> {

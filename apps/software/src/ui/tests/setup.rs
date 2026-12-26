@@ -692,3 +692,17 @@ fn the_page_of_an_app_with_a_service_is_read_again_once_its_window_is_in_front(c
     comes_back(&mut page);
     page.tree().assert_visible(Role::Button, "Finish setup of Signal");
 }
+
+#[gpui::test]
+fn a_page_shown_while_another_program_sets_the_app_up_says_so_once_that_is_done(cx: &mut TestAppContext) {
+    let mut page = installed(cx, true);
+    page.reads(Part::Installed, listed(true));
+    page.machine.asked();
+    page.reads(Part::Installed, listed(true));
+    assert_eq!(page.machine.asked(), [], "nothing is new");
+    page.tree().assert_visible(Role::Button, FINISH);
+    page.machine.say(tailscale(), told(false));
+    page.reads(Part::Installed, listed(false));
+    page.tree().assert_visible(Role::Button, SIGN_IN);
+    assert!(!has(&mut page, Role::Button, FINISH));
+}
