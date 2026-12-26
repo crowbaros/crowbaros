@@ -1519,7 +1519,7 @@ fn rescue_off_or_removed_instance_and_quiet_waits_and_queued_messages() {
                         "kind": "mcp_call",
                         "id": "w1",
                         "tool": "set_wait",
-                        "arguments": { "on": "file_changed", "path": watch_file_1.to_str().unwrap() },
+                        "arguments": { "on": "file_changed", "path": watch_file_1.to_str().unwrap(), "note": "Read the rescue report.\nSend a summary here." },
                         "reply": "W1={mcp_result}"
                     }]
                 },
@@ -1634,6 +1634,17 @@ fn rescue_off_or_removed_instance_and_quiet_waits_and_queued_messages() {
     let r1 = resume(&mut peer, &tid1);
     assert_eq!(r1["session_instance"], "acp-b", "{r1}");
     assert_eq!(r1["turns"][1]["answer"], "Rescued on B.", "{r1}");
+    let turn = &r1["turns"][1];
+    assert_eq!(turn["origin"], "wait");
+    let message = turn["message"].as_str().unwrap();
+    assert!(message.starts_with("Read the rescue report.\nSend a summary here.\n\n[A wait you set came: "));
+    let entries = live_log_entries(&log_b);
+    let prompt = entries
+        .iter()
+        .find(|entry| entry["method"] == "session/prompt")
+        .unwrap();
+    let blocks = prompt["params"]["prompt"].as_array().unwrap();
+    assert_eq!(blocks.last().unwrap()["text"], message);
 
     let (_, t2_c) = send_req(
         &mut peer,

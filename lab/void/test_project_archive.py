@@ -46,16 +46,26 @@ class ProjectArchive(unittest.TestCase):
                                  [(archive.IDLE, folders[0]), (archive.WATCH, folders[1])])
                 waits = db.execute('SELECT thread_id,kind FROM waits ORDER BY id').fetchall()
                 self.assertEqual(waits, [(archive.WATCH, 'time'), (archive.WATCH, 'notification_arrived')])
+                clock = db.execute("SELECT spec FROM waits WHERE kind='time'").fetchone()[0]
+                self.assertEqual(json.loads(clock), {'every': 3600, 'note': archive.WAIT_NOTE})
                 spec = db.execute("SELECT spec FROM waits WHERE kind='notification_arrived'").fetchone()[0]
                 self.assertEqual(json.loads(spec), {'app': 'Archive fixture news'})
                 self.assertEqual(Path(folders[1], 'chapter.txt').read_text(), 'Chapter one')
                 with self.assertRaisesRegex(ValueError, 'empty lab'):
                     exec(archive.seed_script(database, folders), {})
 
+    def test_the_drawer_can_omit_empty_waits_and_list_other_threads(self):
+        self.assertEqual(archive.drawer_waits({'state': {}}), [])
+        clock = dict(thread=archive.WATCH, on='time', note=archive.WAIT_NOTE)
+        waits = [dict(clock, thread=archive.IDLE), clock]
+        self.assertEqual(archive.drawer_waits({'state': {'waits': waits}}), [clock])
+
     def test_both_holds_and_the_same_stopped_records_are_required_on_restore(self):
         for reason in (None, 'stop'):
-            waits = [{'on': 'time', 'held': reason}, {'on': 'notification_arrived', 'held': reason}]
+            waits = [{'on': 'time', 'held': reason, 'note': archive.WAIT_NOTE},
+                     {'on': 'notification_arrived', 'held': reason}]
             self.assertTrue(archive.held(waits, reason))
+            self.assertFalse(archive.held([dict(waits[0], note=''), waits[1]], reason))
             self.assertFalse(archive.held(waits[:1], reason))
             self.assertFalse(archive.held([waits[0]] * 2, reason))
             self.assertFalse(archive.held([waits[0], dict(waits[1], held='passed')], reason))

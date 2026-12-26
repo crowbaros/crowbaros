@@ -24,12 +24,12 @@ mod schedule;
 #[cfg(test)]
 mod tests;
 
-pub(super) use schedule::LaterWaits;
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, MIN_TURN_GAP, On,
     START_RETRY, WATCHER_RETRY, file_what, format_utc, gap_after_restart, hour_full, next_after, parse_on,
     parse_set_wait, state_of, wait_event, wait_wire,
 };
+pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
 
 use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};
@@ -71,9 +71,6 @@ impl Service {
         };
         for record in waits {
             self.watch_later_wait(&record);
-            if record.pending.is_some() {
-                self.later.pending.insert(record.id.clone());
-            }
         }
         // Restore stopped threads so a Stop outlasts restarts until the person's next message.
         match self.store.waits_stopped_threads() {
@@ -176,6 +173,9 @@ impl Service {
         let Some(on) = parse_on(record) else {
             return;
         };
+        if record.pending.is_some() {
+            self.later.pending.insert(record.id.clone());
+        }
         let pidfd = match &on {
             On::Process { pid, start_time, .. } => {
                 // Reject recycled PIDs whose start_time changed while Lever was not running.
@@ -697,8 +697,17 @@ impl Service {
             return None;
         }
         let ends = !record.repeat;
+        let note = match wait_note(&record) {
+            Some(note) => format!("{note}\n\n"),
+            None if record.kind == "time" => {
+                self.later.pending.remove(id);
+                self.later.live.remove(id);
+                return None;
+            }
+            None => String::new(),
+        };
         let text = format!(
-            "[A wait you set came: {}.]\n{}\n{}",
+            "{note}[A wait you set came: {}.]\n{}\n{}",
             record.what,
             event,
             if ends {
@@ -796,7 +805,8 @@ impl Service {
             if let Some(cmd) = &command {
                 what = format!("Process {pid} ({cmd}) ends");
             }
-            spec = json!({ "pid": pid, "start_time": start_time, "command": command });
+            spec["start_time"] = json!(start_time);
+            spec["command"] = json!(command);
             on = On::Process {
                 pid,
                 start_time,
@@ -827,7 +837,7 @@ impl Service {
                     return fail(msg);
                 }
                 what = file_what(rel.as_deref());
-                spec = json!({ "path": rel });
+                spec["path"] = json!(rel);
                 on = On::Event(EventMatcher::FileChanged { path: rel });
             }
             _ => {}
@@ -861,7 +871,7 @@ impl Service {
             return fail("Lever could not watch that process. It may have ended already.".to_string());
         }
         let mut reply = serde_json::to_value(wait_wire(&record)).unwrap_or_default();
-        reply["note"] = json!(if record.repeat && matches!(on, On::Event(_)) {
+        reply["instructions"] = json!(if record.repeat && matches!(on, On::Event(_)) {
             "The latest match starts a turn at least a minute after the last. End the wait with end_wait."
         } else if record.repeat {
             "Your thread's next turn starts each time it comes. End it with end_wait."

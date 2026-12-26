@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 170] = [
+pub(crate) const SCENES: [&str; 171] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -247,6 +247,7 @@ pub(crate) const SCENES: [&str; 170] = [
     "closing-paused",
     "long",
     "waits",
+    "waits-one",
     "waits-list",
     "waits-folded",
     "waits-many",
@@ -1315,6 +1316,15 @@ mod tests {
                 "live-compaction" => {
                     let footer = state.turns()[0].live_footer().expect("live footer");
                     assert!(footer.compaction.is_some(), "{name}");
+                }
+                "waits-one" => {
+                    let saved = state.waits_of("t-site");
+                    assert_eq!(saved.len(), 1);
+                    assert_eq!(
+                        saved[0].note.as_deref(),
+                        Some("Check the site's backup log and report any failures.")
+                    );
+                    assert!(controller.render_snapshot().waits_folded);
                 }
                 "waits" => {
                     assert_eq!(state.waits_of("t-site").len(), 3, "{name}");

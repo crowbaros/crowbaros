@@ -839,7 +839,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 id: "w-0123456789ac".into(),
                 thread_id: thread.clone(),
                 kind: "time".into(),
-                spec: "{}".into(),
+                spec: r#"{"every":null,"note":"Check the backup."}"#.into(),
                 what: "The hour".into(),
                 repeat: false,
                 held: None,
@@ -859,6 +859,12 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 rig.turns()[1]["origin"],
                 "wait",
                 "the person set it to run without them"
+            );
+            assert!(
+                rig.turns()[1]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Check the backup.\n\n[A wait you set came: The hour.]\n")
             );
             let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
             assert_eq!(latest_author(&db, &thread), (2, false));

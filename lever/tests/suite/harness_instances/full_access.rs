@@ -114,6 +114,42 @@ fn command(id: &str) -> Value {
 }
 
 #[test]
+fn antigravity_asks_only_for_a_complete_wait_and_preserves_its_note() {
+    let private = "See <shared-clipboard>\nPRIVATE_EXCERPT\n</shared-clipboard>";
+    let valid = json!({"on":"time","in_minutes":30,"note":format!("Read the report.\n{}", "文".repeat(300))});
+    let lab = Lab::start(&json!([{"steps":[
+        {"kind":"title","title":"Reminders"},
+        lever_tool("share", "set_wait", &json!({"on":"time","in_minutes":30,"note":private})),
+        lever_tool("empty", "set_wait", &json!({})),
+        lever_tool("unknown", "set_wait", &json!({"in_minutes":30,"note":"Missing trigger"})),
+        lever_tool("blank", "set_wait", &json!({"on":"   "})),
+        lever_tool("wrong", "set_wait", &json!({"on":"unknown"})),
+        lever_tool("hidden", "set_wait", &json!({"on":"time","in_minutes":30,"note":"Check \u{1b}this"})),
+        lever_tool("oversized", "set_wait", &json!({"on":"time","in_minutes":30,"note":"文".repeat(6000)})),
+        lever_tool("valid", "set_wait", &valid)
+    ]}]));
+    let mut peer = lab.peer();
+    let thread = start(&mut peer, "ask-first", "make reminders");
+    let requests = finish(&mut peer, &thread, "once");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["title"], "crowbar_set_wait");
+    assert_eq!(
+        serde_json::from_str::<Value>(requests[0]["detail"].as_str().unwrap()).unwrap(),
+        valid
+    );
+    let mut heard = lab.heard();
+    assert_eq!(heard.pop().as_deref(), Some("allow"));
+    assert_eq!(heard, ["cancelled"; 7]);
+    let record = resume(&mut peer, &thread);
+    assert_eq!(record["turns"][0]["requests"].as_array().unwrap().len(), 1);
+    assert!(!record.to_string().contains("PRIVATE_EXCERPT"));
+    assert!(!lab.lever.log_text().contains("PRIVATE_EXCERPT"));
+    let waits = ask_lever(&mut peer, json!({"op":"waits"}));
+    assert_eq!(waits["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(waits["waits"][0]["note"], valid["note"]);
+}
+
+#[test]
 fn full_access_allows_each_request_once_and_asks_in_no_other_thread() {
     let mut steps = vec![json!({"kind":"title","title":"Many"})];
     for (i, theme) in ["dark", "light", "warm-paper"].iter().enumerate() {
@@ -339,6 +375,7 @@ fn acts_as_root_reach_the_root_helper_in_every_mode_with_no_harness_request() {
 
 #[test]
 fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_arguments() {
+    let reminder = json!({"on":"time","in_minutes":30,"note":"Check the draft."});
     for (mode, guarded) in [
         ("ask-first", true),
         ("accept-edits", true),
@@ -349,7 +386,7 @@ fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_argum
             lever_tool("read", "appearance_get", &json!({})),
             lever_tool("waits", "list_waits", &json!({})),
             lever_tool("set", "appearance_set", &json!({"theme":"dark"})),
-            lever_tool("wait", "set_wait", &json!({"when":"later","prompt":"Check the draft"}))
+            lever_tool("wait", "set_wait", &reminder)
         ]}]));
         let mut peer = lab.peer();
         let thread = start(&mut peer, mode, "go");
@@ -374,7 +411,7 @@ fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_argum
         let detail: Value = serde_json::from_str(set["detail"].as_str().unwrap()).unwrap();
         assert_eq!(detail, json!({"theme":"dark"}));
         let detail: Value = serde_json::from_str(wait["detail"].as_str().unwrap()).unwrap();
-        assert_eq!(detail, json!({"when":"later","prompt":"Check the draft"}));
+        assert_eq!(detail, reminder);
     }
 }
 

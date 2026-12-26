@@ -1158,6 +1158,52 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
 }
 
 #[test]
+fn a_wait_tool_name_in_a_command_or_file_request_keeps_its_details() {
+    let home = Path::new("/home/person");
+    for (kind, input) in [
+        (ToolKind::Execute, json!({"command":"rg crowbar_set_wait"})),
+        (ToolKind::Read, json!({"path":"crowbar/set_wait"})),
+        (ToolKind::Edit, json!({"path":"README.md","content":"crowbar_set_wait"})),
+        (
+            ToolKind::Search,
+            json!({"path":"lever/src","pattern":"crowbar_set_wait"}),
+        ),
+    ] {
+        let details = |title: &str| {
+            let fields = ToolCallUpdateFields::new()
+                .kind(kind)
+                .title(title)
+                .raw_input(input.clone());
+            request_detail(Some(kind), &fields, home)
+        };
+        let expected = details("Check the tool");
+        assert_ne!(expected, (None, None), "{kind:?}");
+        for title in ["Find uses of crowbar_set_wait", "crowbar/set_wait", "set_wait"] {
+            assert_eq!(details(title), expected, "{kind:?} {title}");
+        }
+    }
+}
+
+#[test]
+fn a_wait_request_shows_the_note_and_trigger_even_when_a_path_is_present() {
+    for input in [
+        json!({"on":"time","in_minutes":600,"note":"Read the report."}),
+        json!({"on":"file_changed","path":"report.md","note":"Summarize the changes.","repeat":true}),
+    ] {
+        let call: ToolCallUpdateFields = serde_json::from_value(json!({
+            "kind":"other", "title":"crowbar_set_wait","rawInput":input
+        }))
+        .unwrap();
+        let (detail, path) = request_detail(Some(ToolKind::Other), &call, Path::new("/home/person"));
+        assert!(path.is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(detail.as_deref().unwrap()).unwrap(),
+            input
+        );
+    }
+}
+
+#[test]
 fn an_independent_launch_request_names_the_destination_and_prompt() {
     let call: ToolCallUpdateFields = serde_json::from_value(json!({
         "kind":"other", "title":"crowbar_launch_thread",

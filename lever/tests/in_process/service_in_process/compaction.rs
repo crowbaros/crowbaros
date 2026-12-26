@@ -816,6 +816,20 @@ fn act_output_enforces_share_fingerprints_pending_audits_personal_words_and_acti
         .unwrap();
     assert_eq!(mcp_reply["reply"], "mcp-result", "{mcp_reply}");
 
+    let wait = svc.handle_request(
+        51,
+        true,
+        true,
+        &json!({"op":"mcp-call","auth":auth,"session":session,"tool":"set_wait",
+              "arguments":{"on":"notification_arrived","note":format!("Review {secret}")}}),
+        &mut log,
+    );
+    let refused = wait.reply.unwrap();
+    assert_eq!(refused["ok"], false);
+    assert!(refused["text"].as_str().unwrap().contains("note"));
+    assert!(!refused.to_string().contains(secret));
+    assert!(wait.broadcasts.is_empty());
+
     handle.push_events([
         HarnessEvent::Act {
             thread_id: thread.clone(),
