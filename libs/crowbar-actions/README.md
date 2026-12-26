@@ -1431,17 +1431,18 @@ its recipe is saved, since only the next look tells whether an update takes it.
 For an app that Software updates, either may come first, so the app's old version
 is kept with it in `failed`.
 
-An app that is updated by itself also leaves `failed` or `alone` in the last result and
-is named in `updated` there, so an outcome of `nothing_to_do` becomes `updated`, and
-`finished_at` the time of the app's update. Where a later look found updates that
-still wait, that result has nothing left to show but them: it stays `nothing_to_do`,
-without the app, and one that names a failure or a restart keeps its time. An app
-that is removed leaves them too.
-Software does that when its job ends, `vendor-apps update` after each app, whatever
-becomes of the next one, and `vendor-apps remove` at its end. If another job keeps a
-command from doing so, it says that the result may still name the app, and the app's
-next update takes it out. An update of everything under way names what its own look
-found.
+An app that is updated by itself also leaves `failed` or `alone` in the last
+result and is named in `updated` there, so an outcome of `nothing_to_do` becomes
+`updated`, and `finished_at` the time of the app's update. Where a later look
+found updates that still wait, they come first: a `nothing_to_do` result that
+names no restart and no other failure stays one, without the app, whether the app
+had failed or was left out, so Updates shows what waits. One that still names
+something becomes `updated` and keeps its time. An app that is removed leaves them
+too. Software does that when its job ends, `vendor-apps update` after each app,
+whatever becomes of the next one, and `vendor-apps remove` at its end. If another
+job keeps a command from doing so, it says that the result may still name the app,
+and the app's next update takes it out. An update of everything under way names
+what its own look found.
 
 ### Jobs
 
