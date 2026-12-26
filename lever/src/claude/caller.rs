@@ -6,14 +6,20 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const DENIED: &str = "Only the main session on the current turn can use this tool.";
-const PROMPT: &str = "lever-prompt";
+pub(super) const PROMPT: &str = "lever-prompt";
+pub(super) const SCHEDULE: &str = "lever-schedule";
+pub(super) const SCHEDULE_STOP: &str = "lever-schedule-stop";
 const CALL: &str = "lever-delegation";
 
 pub(super) fn hooks() -> Value {
     let names = mcp::MAIN_TOOLS.join("|");
     json!({
         "UserPromptSubmit":[{"hookCallbackIds":[PROMPT]}],
-        "PreToolUse":[{"matcher":format!("^{MCP_TOOL_PREFIX}({names})$"),"hookCallbackIds":[CALL]}]
+        "Stop":[{"hookCallbackIds":[SCHEDULE_STOP]}],
+        "PreToolUse":[
+            {"matcher":format!("^{MCP_TOOL_PREFIX}({names})$"),"hookCallbackIds":[CALL]},
+            {"matcher":"^CronCreate$","hookCallbackIds":[SCHEDULE]}
+        ]
     })
 }
 
@@ -43,7 +49,7 @@ pub(super) struct ParentCalls {
     request_calls: HashMap<String, (String, Value)>,
 }
 
-fn main_only(value: &Value) -> bool {
+pub(super) fn main_only(value: &Value) -> bool {
     [
         "agent_id",
         "agentId",

@@ -1,0 +1,335 @@
+use super::{heard, idle_claude, init, lifecycle, send};
+use crate::claude::ClaudeHarness;
+use crate::harness::{Harness, HarnessEvent};
+use chrono::Utc;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+fn creating(id: &str, prompt: &str) -> Value {
+    json!({"type":"assistant","session_id":"s","parent_tool_use_id":null,
+        "message":{"role":"assistant","content":[{"type":"tool_use","name":"CronCreate","id":id,
+            "input":{"prompt":prompt,"cron":"0 7 * * *"}}]}})
+}
+
+fn result(id: &str, data: Value) -> Value {
+    json!({"type":"user","session_id":"s","parent_tool_use_id":null,"tool_use_result":data,
+        "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"Done."}]}})
+}
+
+fn job(id: &str, next: i64) -> Value {
+    json!({"id":id,"nextFireAt":next,"durable":false,"recurring":false,"humanSchedule":"Once at 7:00 AM"})
+}
+
+fn hook(id: &str, event: &str, prompt: &str, jobs: Value) -> Value {
+    let callback = if event == "Stop" {
+        "lever-schedule-stop"
+    } else {
+        "lever-prompt"
+    };
+    json!({"type":"control_request","request_id":format!("hook-{id}-{event}"),"request":{
+        "subtype":"hook_callback","callback_id":callback,"input":{"session_id":"s",
+        "hook_event_name":event,"prompt_id":id,"prompt":prompt,"session_crons":jobs}}})
+}
+
+fn delivering(h: &mut ClaudeHarness, id: &str, prompt: &str) {
+    let mut start = lifecycle(id, "started");
+    start["wakeup_source"] = json!("schedule_wakeup");
+    heard(h, start);
+    heard(h, hook(id, "UserPromptSubmit", prompt, Value::Null));
+}
+
+fn other(mut message: Value, n: u8) -> Value {
+    match n {
+        0 => {}
+        1 => message["session_id"] = json!("someone-else"),
+        2 => message["parent_tool_use_id"] = json!("parent"),
+        3 => message["isReplay"] = json!(true),
+        4 => message["agent_id"] = json!("helper"),
+        5 => message["agentId"] = json!("helper"),
+        6 => message["parentToolUseId"] = json!("parent"),
+        7 => message["message"]["role"] = json!("system"),
+        8 => message["message"]["is_replay"] = json!(true),
+        _ => {
+            message.as_object_mut().unwrap().remove("parent_tool_use_id");
+        }
+    }
+    message
+}
+
+proptest! {
+    #[test]
+    fn only_an_owned_successful_result_can_hold_a_slot(
+        request in prop_oneof![3=>Just(0u8), 1=>1..=9u8],
+        reply in prop_oneof![3=>Just(0u8), 1=>1..=9u8],
+        durable in prop_oneof![2=>Just(Some(false)), 1=>Just(Some(true)), 1=>Just(None)],
+        success in any::<bool>(),
+        same_id in any::<bool>(),
+        prompt in "[a-zA-Z ]{2,50}",
+    ) {
+        let mut h=idle_claude();
+        send(&mut h,1);
+        let call=other(creating("call",&prompt),request);
+        heard(&mut h,call.clone());
+        prop_assert!(h.session_wait().is_none());
+        let mut data=job("abcd1234",Utc::now().timestamp_millis()+500_000);
+        data["durable"]=json!(durable);
+        let mut message=other(result(if same_id{"call"}else{"other"},data),reply);
+        message["message"]["content"][0]["is_error"]=json!(!success);
+        heard(&mut h,message.clone());
+        let accepted=request==0 && reply==0 && same_id && success && durable==Some(false) && !prompt.trim().is_empty();
+        let wait=h.session_wait();
+        prop_assert_eq!(wait.is_some(),accepted);
+        heard(&mut h,call);
+        heard(&mut h,message);
+        prop_assert_eq!(h.session_wait(),wait);
+    }
+}
+
+#[test]
+fn a_delivery_matches_the_full_prompt_even_if_the_visible_notes_are_identical() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Utc::now().timestamp_millis();
+    let prefix = "draft ".repeat(48);
+    for (id, suffix, at) in [("a", "one", now - 5500), ("b", "two", now - 1000)] {
+        heard(&mut h, creating(id, &format!("{prefix}{suffix}")));
+        heard(&mut h, result(id, job(id, at)));
+    }
+    let both = h.session_wait().unwrap();
+    assert_eq!(both.what, "2 Claude Code jobs");
+    delivering(&mut h, "command", &format!("{prefix}two"));
+    let left = h.session_wait().unwrap();
+    assert_ne!(left.wait, both.wait);
+    assert_eq!(left.what, "Claude Code job");
+    assert_eq!(left.next, Some((now - 5500) / 1000));
+    delivering(&mut h, "command", &format!("{prefix}one"));
+    assert_eq!(h.session_wait().unwrap(), left);
+    delivering(&mut h, "another", &format!("{prefix}one"));
+    assert!(h.session_wait().is_none() && h.scheduled_session().is_none());
+}
+
+#[test]
+fn a_repeat_uses_native_times_after_firing_and_expires_without_guessing_the_next_time() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Utc::now().timestamp_millis();
+    let mut data = job("a", now);
+    data["recurring"] = json!(true);
+    data["maxAgeMs"] = json!(45_000);
+    data["humanSchedule"] = json!("Every minute");
+    heard(&mut h, creating("c", "Draft"));
+    heard(&mut h, result("c", data));
+    let first = h.session_wait().unwrap();
+    delivering(&mut h, "scheduled", "Draft");
+    let fired = h.session_wait().unwrap();
+    assert_eq!(fired.wait, first.wait);
+    assert_eq!(fired.turns, 1);
+    assert_eq!(fired.next, None);
+    let refreshed =
+        json!([{"id":"a","schedule":"* * * * *","recurring":true,"prompt":"Draft","next_fire_at":now+32001}]);
+    heard(&mut h, hook("older", "Stop", "", refreshed.clone()));
+    assert_eq!(h.session_wait().unwrap(), fired);
+    heard(&mut h, hook("scheduled", "Stop", "", refreshed));
+    let latest = h.session_wait().unwrap();
+    assert_eq!(latest.next, Some((now + 32001) / 1000));
+    assert_eq!(latest.wait, first.wait);
+    h.schedule.expire(now + 46000);
+    assert!(h.session_wait().is_none());
+    assert!(h.next_timeout().is_none());
+}
+
+#[test]
+fn a_late_or_unrelated_notice_cannot_relabel_a_subagent_turn() {
+    let mut h = idle_claude();
+    let mut start = lifecycle("cron", "started");
+    start["wakeup_source"] = json!("schedule_wakeup");
+    start["session_id"] = json!("other");
+    heard(&mut h, start);
+    assert!(matches!(heard(&mut h,init()).as_slice(), [HarnessEvent::OwnTurnBegan{message,..}] if message.is_empty()));
+}
+
+#[test]
+fn sensitive_and_shared_text_is_absent_from_the_note_and_still_matches_delivery() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let text = "Read a <shared-clipboard>private clip</shared-clipboard> later with personal token";
+    heard(&mut h, creating("test", text));
+    heard(&mut h, result("test", job("native", Utc::now().timestamp_millis())));
+    h.schedule_recorded(&|s| !s.contains("personal token"));
+    let shown = h.session_wait().unwrap();
+    let note = shown.note.as_ref().unwrap();
+    assert!(!note.contains("private clip") && !note.contains("personal token"));
+    delivering(&mut h, "due", text);
+    assert!(h.session_wait().is_none());
+}
+
+fn tool(id: &str, name: &str, input: Value) -> Value {
+    let mut message = creating(id, "Unused");
+    let block = &mut message["message"]["content"][0];
+    block["name"] = json!(name);
+    block["input"] = input;
+    message
+}
+
+#[test]
+fn only_a_matching_wakeup_submission_can_end_the_replacement() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Utc::now().timestamp_millis();
+    let mut group = None;
+    for (i, prompt) in ["Earlier", "Current"].into_iter().enumerate() {
+        let id = format!("wake-{i}");
+        heard(
+            &mut h,
+            tool(
+                &id,
+                "ScheduleWakeup",
+                json!({"delaySeconds":60,"reason":"Read again.","prompt":prompt}),
+            ),
+        );
+        heard(&mut h, result(&id, json!({"scheduledFor":now})));
+        assert!(!h.session_wait().unwrap().note.as_deref().unwrap().contains(prompt));
+        h.schedule_recorded(&|_| true);
+        let wait = h.session_wait().unwrap();
+        assert_eq!(wait.what, "Claude Code job");
+        assert!(wait.note.as_deref().unwrap().contains(prompt));
+        assert_ne!(group.as_ref(), Some(&wait.wait));
+        group = Some(wait.wait.clone());
+    }
+    let current = h.session_wait();
+    let notice = |id: &str, time: i64| {
+        let mut start = lifecycle(id, "started");
+        start["wakeup_source"] = json!("loop_wakeup");
+        start["scheduled_for"] = json!(time);
+        start
+    };
+    for (id, time, prompt) in [
+        ("old", now, "Earlier"),
+        ("early", now - 1000, "Current"),
+        ("stale", now, "Current"),
+    ] {
+        heard(&mut h, notice(id, time));
+        if id == "stale" {
+            heard(&mut h, lifecycle(id, "cancelled"));
+        }
+        heard(&mut h, hook(id, "UserPromptSubmit", prompt, Value::Null));
+        assert_eq!(h.session_wait(), current);
+    }
+    h.schedule.expire(now + 3600000);
+    assert_eq!(h.session_wait(), current);
+    heard(&mut h, notice("right", now));
+    heard(&mut h, hook("right", "UserPromptSubmit", "Current", Value::Null));
+    assert!(h.session_wait().is_none());
+    assert!(!h.scheduling());
+}
+
+#[test]
+fn a_late_result_cannot_schedule_another_prompt_or_overwrite_a_newer_wakeup() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    heard(&mut h, creating("pending", "First"));
+    let now = Utc::now().timestamp_millis();
+    heard(&mut h, json!({"type":"result","session_id":"s","subtype":"success"}));
+    send(&mut h, 2);
+    heard(&mut h, result("pending", job("first", now + 30_000)));
+    assert!(h.session_wait().is_none());
+    for id in ["earlier", "latest"] {
+        heard(
+            &mut h,
+            tool(id, "ScheduleWakeup", json!({"prompt":id,"delaySeconds":120})),
+        );
+    }
+    heard(&mut h, result("latest", json!({"scheduledFor":now+120_000})));
+    let latest = h.session_wait().unwrap();
+    heard(&mut h, result("earlier", json!({"scheduledFor":now+150_000})));
+    assert_eq!(h.session_wait().unwrap(), latest);
+}
+
+#[test]
+fn lists_can_refresh_an_owned_job_but_cannot_claim_a_project_job_or_rewind() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Utc::now().timestamp_millis();
+    heard(&mut h, creating("create", "Draft"));
+    heard(&mut h, result("create", job("native", now + 1_000)));
+    let original = h.session_wait().unwrap();
+    let listed = |id: &str, next: i64| json!({"id":id,"prompt":"Draft","nextFireAt":next,"durable":false});
+    let project = json!({"id":"project","nextFireAt":now+3_000,"prompt":"Shared"});
+    for (id, jobs, at) in [
+        ("valid", json!([project, listed("native", now + 4_000)]), now + 4_000),
+        (
+            "duplicate",
+            json!([listed("native", now + 5_000), listed("native", now + 6_000)]),
+            now + 4_000,
+        ),
+        ("earlier", json!([listed("native", now + 2_000)]), now + 4_000),
+        ("other", json!([listed("other", now + 7_000)]), now + 4_000),
+    ] {
+        heard(&mut h, tool(id, "CronList", json!({})));
+        heard(&mut h, result(id, json!({"jobs":jobs})));
+        let wait = h.session_wait().unwrap();
+        assert_eq!(wait.wait, original.wait);
+        assert_eq!(wait.next, Some(at / 1000));
+        assert_eq!(wait.what, "Claude Code job");
+    }
+}
+
+#[test]
+fn missing_refused_and_invalid_tools_create_no_wait() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    for (id, input, output) in [
+        ("missing", json!({"prompt":"Draft"}), job("a", 20)),
+        (
+            "project",
+            json!({"prompt":"Draft","cron":"* * * * *","durable":true}),
+            job("b", 20),
+        ),
+        (
+            "malformed",
+            json!({"prompt":"Draft","cron":"* * * * *"}),
+            json!({"error":"Unknown tool"}),
+        ),
+        ("refused", json!({"prompt":"Draft","cron":"* * * * *"}), job("c", 20)),
+    ] {
+        heard(&mut h, tool(id, "CronCreate", input));
+        let mut reply = result(id, output);
+        reply["message"]["content"][0]["is_error"] = json!(id == "refused");
+        heard(&mut h, reply);
+        heard(&mut h, result(id, job("late", 20)));
+        assert!(h.session_wait().is_none() && h.scheduled_session().is_none());
+    }
+}
+
+#[test]
+fn deleting_a_wakeup_only_ends_the_one_present_for_the_call() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Utc::now().timestamp_millis();
+    let wake = |h: &mut ClaudeHarness, id: &str| {
+        heard(
+            h,
+            tool(id, "ScheduleWakeup", json!({"delaySeconds":120,"prompt":"Draft"})),
+        );
+        heard(h, result(id, json!({"scheduledFor":now+120_000})));
+    };
+    let delete = |id: &str| tool(id, "CronDelete", json!({"id":"aabbccdd"}));
+    let ended = |id: &str| result(id, json!({"id":"aabbccdd","endedLoopWakeup":true}));
+    heard(&mut h, creating("create", "Draft"));
+    heard(&mut h, result("create", job("cron", now + 80_000)));
+    wake(&mut h, "wake");
+    heard(&mut h, delete("older"));
+    wake(&mut h, "replacement");
+    let both = h.session_wait().unwrap();
+    heard(&mut h, ended("older"));
+    heard(&mut h, delete("unknown"));
+    heard(&mut h, result("unknown", json!({"id":"aabbccdd"})));
+    assert_eq!(h.session_wait().unwrap(), both);
+    heard(&mut h, delete("current"));
+    heard(&mut h, ended("current"));
+    let left = h.session_wait().unwrap();
+    assert_ne!(left.wait, both.wait);
+    assert_eq!(left.what, "Claude Code job");
+    assert_eq!(left.next, Some((now + 80_000) / 1000));
+    assert_eq!(h.scheduled_session(), Some("s"));
+}

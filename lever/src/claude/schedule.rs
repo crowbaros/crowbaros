@@ -1,0 +1,475 @@
+use super::caller;
+use chrono::{DateTime, Local, Utc};
+use crowbar_protocol::lever::WaitWire;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum JobId {
+    Wakeup,
+    Cron(String),
+}
+
+struct Prompt {
+    fingerprint: [u8; 32],
+    display: Label,
+}
+
+impl Prompt {
+    fn matches(&self, text: &str) -> bool {
+        self.fingerprint == <[u8; 32]>::from(Sha256::digest(text))
+    }
+}
+
+struct Repeat {
+    description: Label,
+    expires: i64,
+}
+
+struct Job {
+    created_by: String,
+    prompt: Prompt,
+    repeat: Option<Repeat>,
+    set: i64,
+    next: Option<i64>,
+    turns: u64,
+}
+
+enum Call {
+    Create(Prompt),
+    Delete { id: String, created_by: String },
+    List(Option<String>),
+    Wakeup(Prompt),
+    StopWakeup,
+}
+
+enum Source {
+    Cron,
+    Wakeup(i64),
+    Submitted,
+}
+
+#[derive(Default)]
+pub(super) struct Schedule {
+    calls: Vec<(String, Call)>,
+    pub(super) hooks: Vec<String>,
+    jobs: BTreeMap<JobId, Job>,
+    pub(super) wait: Option<Arc<WaitWire>>,
+    delivery: Option<(String, Source)>,
+    commands: HashSet<String>,
+    prompt_id: Option<String>,
+}
+
+fn milliseconds(value: &Value) -> Option<i64> {
+    let time = value.as_f64()?.ceil() as i64;
+    (time > 0 && DateTime::from_timestamp_millis(time).is_some()).then_some(time)
+}
+
+fn local(time: i64) -> String {
+    DateTime::from_timestamp_millis(time)
+        .map_or_default(|date| date.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S %:z").to_string())
+}
+
+enum Label {
+    Unchecked(String),
+    Public(String),
+    Private,
+}
+
+impl Label {
+    fn text(&self) -> &str {
+        match self {
+            Self::Public(text) => text,
+            Self::Unchecked(_) | Self::Private => "[private]",
+        }
+    }
+
+    fn check(&mut self, visible: &dyn Fn(&str) -> bool) -> bool {
+        let Self::Unchecked(text) = self else { return false };
+        if text.trim().is_empty() || !visible(text) {
+            *self = Self::Private;
+            return false;
+        }
+        let short: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect();
+        if *text != short && !visible(&short) {
+            *self = Self::Private;
+            return false;
+        }
+        *self = Self::Public(short);
+        true
+    }
+}
+
+impl Schedule {
+    pub(super) fn resumes_jobs(&self) -> bool {
+        self.jobs.keys().any(|id| matches!(id, JobId::Cron(_)))
+            || self.calls.iter().any(|(_, call)| matches!(call, Call::Create(_)))
+    }
+
+    pub(super) fn protect(&mut self, visible: &dyn Fn(&str) -> bool) {
+        for (_, call) in &mut self.calls {
+            if let Call::Create(prompt) | Call::Wakeup(prompt) = call {
+                prompt.display.check(visible);
+            }
+        }
+        let mut changed = false;
+        for job in self.jobs.values_mut() {
+            changed |= job.prompt.display.check(visible);
+            if let Some(repeat) = &mut job.repeat {
+                changed |= repeat.description.check(visible);
+            }
+        }
+        if changed && let Some(wait) = self.wait.clone() {
+            self.show(&wait.thread, false);
+        }
+    }
+
+    pub(super) fn scheduling(&self) -> bool {
+        self.wait.is_some()
+            || self
+                .calls
+                .iter()
+                .any(|(_, call)| matches!(call, Call::Create(_) | Call::Wakeup(_)))
+    }
+
+    fn id(&self) -> Option<String> {
+        self.wait.as_ref().map(|wait| wait.wait.clone())
+    }
+
+    fn show(&mut self, thread: &str, changed: bool) {
+        let Some(set) = self.jobs.values().map(|job| job.set).min() else {
+            self.wait = None;
+            return;
+        };
+        let mut note = String::from("Stop or restart ends all Claude Code jobs in this thread.");
+        let mut jobs = self.jobs.values().collect::<Vec<_>>();
+        jobs.sort_by_key(|job| job.next.unwrap_or(i64::MAX));
+        for job in &jobs {
+            let _ = write!(note, "\n{}", job.prompt.display.text());
+            if let Some(repeat) = &job.repeat {
+                let _ = write!(note, " · {}", repeat.description.text());
+            }
+            if let Some(next) = job.next {
+                let _ = write!(note, " · Next {}", local(next));
+            }
+            if let Some(repeat) = &job.repeat {
+                let _ = write!(note, " · Ends {}", local(repeat.expires));
+            }
+        }
+        let wait = self
+            .id()
+            .filter(|_| !changed)
+            .unwrap_or_else(|| format!("w-{}", crate::sys::random_hex(12)));
+        self.wait = Some(Arc::new(WaitWire {
+            wait,
+            thread: thread.into(),
+            on: "session".into(),
+            what: if jobs.len() == 1 {
+                "Claude Code job".into()
+            } else {
+                format!("{} Claude Code jobs", jobs.len())
+            },
+            note: Some(note),
+            repeat: jobs.iter().any(|job| job.repeat.is_some()),
+            held: None,
+            next: jobs[0].next.map(|ms| ms / 1000),
+            set: set / 1000,
+            turns: jobs.iter().map(|job| job.turns).sum(),
+            came: false,
+        }));
+    }
+
+    pub(super) fn call(&mut self, id: &str, name: &str, input: &Value, display: String) {
+        let prompt = || {
+            input["prompt"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| Prompt {
+                    fingerprint: Sha256::digest(s).into(),
+                    display: Label::Unchecked(display),
+                })
+        };
+        let call = match name {
+            "CronCreate" if input["durable"] != true && input["cron"].is_string() => {
+                let Some(prompt) = prompt() else { return };
+                Call::Create(prompt)
+            }
+            "CronDelete" => {
+                let Some(id) = input["id"].as_str() else { return };
+                let Some(job) = self
+                    .jobs
+                    .get(&JobId::Cron(id.into()))
+                    .or_else(|| self.jobs.get(&JobId::Wakeup))
+                else {
+                    return;
+                };
+                Call::Delete {
+                    id: id.into(),
+                    created_by: job.created_by.clone(),
+                }
+            }
+            "CronList" => Call::List(self.id()),
+            "ScheduleWakeup" if input["stop"] == true => Call::StopWakeup,
+            "ScheduleWakeup" => {
+                let Some(prompt) = prompt() else { return };
+                Call::Wakeup(prompt)
+            }
+            _ => return,
+        };
+        self.calls.push((id.into(), call));
+    }
+
+    fn forget_older_wakeups(&mut self, before: usize) {
+        self.calls
+            .extract_if(..before, |(_, call)| matches!(call, Call::Wakeup(_) | Call::StopWakeup))
+            .for_each(drop);
+    }
+
+    pub(super) fn result(&mut self, thread: &str, id: &str, result: Option<&Value>, now: i64) {
+        let Some(at) = self.calls.iter().position(|(pending, _)| pending == id) else {
+            return;
+        };
+        let (created_by, call) = self.calls.remove(at);
+        let Some(data) = result else { return };
+        match call {
+            Call::Create(prompt) if data["durable"] == false => {
+                let (Some(id), Some(next), Some(recurring)) = (
+                    data["id"].as_str().filter(|s| !s.is_empty()),
+                    milliseconds(&data["nextFireAt"]),
+                    data["recurring"].as_bool(),
+                ) else {
+                    return;
+                };
+                let repeat = if recurring {
+                    let Some(age) = data["maxAgeMs"].as_i64().filter(|age| *age > 0) else {
+                        return;
+                    };
+                    let Some(expires) = now
+                        .checked_add(age)
+                        .filter(|end| DateTime::from_timestamp_millis(*end).is_some())
+                    else {
+                        return;
+                    };
+                    Some(Repeat {
+                        description: Label::Unchecked(data["humanSchedule"].as_str().unwrap_or("Repeating").into()),
+                        expires,
+                    })
+                } else {
+                    None
+                };
+                let id = JobId::Cron(id.into());
+                if self.jobs.contains_key(&id) {
+                    return;
+                }
+                self.jobs.insert(
+                    id,
+                    Job {
+                        created_by,
+                        prompt,
+                        repeat,
+                        set: now,
+                        next: Some(next),
+                        turns: 0,
+                    },
+                );
+            }
+            Call::Delete { id, created_by } if data["id"] == id => {
+                let target = if data["endedLoopWakeup"] == true {
+                    JobId::Wakeup
+                } else {
+                    JobId::Cron(id)
+                };
+                if self.jobs.get(&target).is_none_or(|job| job.created_by != created_by) {
+                    return;
+                }
+                self.jobs.remove(&target);
+            }
+            Call::List(snapshot) if snapshot == self.id() => {
+                self.refresh(thread, &data["jobs"], "nextFireAt", now);
+                return;
+            }
+            Call::Wakeup(prompt) if data["stopped"] != true => {
+                let Some(next) = milliseconds(&data["scheduledFor"]) else {
+                    return;
+                };
+                self.forget_older_wakeups(at);
+                self.jobs.insert(
+                    JobId::Wakeup,
+                    Job {
+                        created_by,
+                        prompt,
+                        repeat: None,
+                        set: now,
+                        next: Some(next),
+                        turns: 0,
+                    },
+                );
+            }
+            Call::StopWakeup if data["stopped"] == true => {
+                self.forget_older_wakeups(at);
+                if self.jobs.remove(&JobId::Wakeup).is_none() {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        self.show(thread, true);
+    }
+
+    fn refresh(&mut self, thread: &str, jobs: &Value, field: &str, now: i64) {
+        let Some(list) = jobs.as_array() else { return };
+        let mut ids = HashSet::new();
+        if list
+            .iter()
+            .any(|item| item["id"].as_str().is_none_or(|id| id.is_empty() || !ids.insert(id)))
+        {
+            return;
+        }
+        let mut changed = false;
+        for item in list {
+            if field == "nextFireAt" && item["durable"] != false {
+                continue;
+            }
+            let Some(id) = item["id"].as_str() else { return };
+            let Some(job) = self.jobs.get_mut(&JobId::Cron(id.into())) else {
+                continue;
+            };
+            if item["prompt"].as_str().is_some_and(|prompt| job.prompt.matches(prompt))
+                && let Some(next) = milliseconds(&item[field])
+                && next > now
+                && job.next.is_none_or(|at| next > at)
+            {
+                job.next = Some(next);
+                changed = true;
+            }
+        }
+        if changed {
+            self.show(thread, false);
+        }
+    }
+
+    pub(super) fn timeout(&self) -> Option<Duration> {
+        let end = self
+            .jobs
+            .values()
+            .filter_map(|job| job.repeat.as_ref().map(|repeat| repeat.expires))
+            .min()?;
+        let left = end.saturating_sub(Utc::now().timestamp_millis()).clamp(0, 60_000);
+        Some(Duration::from_millis(left as u64))
+    }
+
+    pub(super) fn expire(&mut self, now: i64) {
+        let before = self.jobs.len();
+        self.jobs
+            .retain(|_, job| job.repeat.as_ref().is_none_or(|repeat| repeat.expires > now));
+        if self.jobs.len() != before
+            && let Some(wait) = self.wait.clone()
+        {
+            self.show(&wait.thread, true);
+        }
+    }
+
+    pub(super) fn finished(&mut self) {
+        self.calls.clear();
+        self.delivery = None;
+        self.prompt_id = None;
+    }
+
+    pub(super) fn lifecycle(&mut self, value: &Value) {
+        let Some(id) = value["command_uuid"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if value["state"] != "started" {
+            if self.delivery.as_ref().is_some_and(|(current, _)| current == id) {
+                self.delivery = None;
+            }
+            return;
+        }
+        let source = match value["wakeup_source"].as_str() {
+            Some("loop_wakeup") => {
+                let Some(next) = milliseconds(&value["scheduled_for"]) else {
+                    return;
+                };
+                Source::Wakeup(next)
+            }
+            Some("schedule_wakeup") => Source::Cron,
+            _ => {
+                self.delivery = None;
+                return;
+            }
+        };
+        if self.commands.insert(id.into()) {
+            self.delivery = Some((id.into(), source));
+        }
+    }
+
+    pub(super) fn hook(&mut self, thread: &str, request: &Value, now: i64) {
+        let input = &request["input"];
+        let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        if request["callback_id"] == caller::PROMPT && input["hook_event_name"] == "UserPromptSubmit" {
+            self.prompt_id = Some(id.into());
+            if let Some(prompt) = input["prompt"].as_str() {
+                self.submitted(thread, prompt, now);
+            }
+        } else if request["callback_id"] == caller::SCHEDULE_STOP
+            && input["hook_event_name"] == "Stop"
+            && self.prompt_id.as_deref() == Some(id)
+        {
+            self.prompt_id = None;
+            self.refresh(thread, &input["session_crons"], "next_fire_at", now);
+        }
+    }
+
+    fn submitted(&mut self, thread: &str, prompt: &str, now: i64) {
+        let Some((_, source)) = self.delivery.as_mut() else {
+            return;
+        };
+        let source = std::mem::replace(source, Source::Submitted);
+        let Some((id, job)) = self
+            .jobs
+            .iter_mut()
+            .filter(|(id, job)| match (&source, id) {
+                (Source::Wakeup(next), JobId::Wakeup) => job.next == Some(*next),
+                (Source::Cron, JobId::Cron(_)) => job.next.is_none_or(|at| at <= now + 1000),
+                _ => false,
+            })
+            .filter(|(_, job)| job.prompt.matches(prompt))
+            .min_by_key(|(_, job)| job.next.unwrap_or(i64::MAX))
+        else {
+            return;
+        };
+        let once = job.repeat.is_none();
+        if once {
+            let key = id.clone();
+            self.jobs.remove(&key);
+        } else {
+            job.next = None;
+            job.turns += 1;
+        }
+        self.show(thread, once);
+    }
+
+    pub(super) fn heading(&mut self) -> String {
+        if self
+            .delivery
+            .take()
+            .is_some_and(|(_, source)| matches!(source, Source::Submitted))
+        {
+            "Claude Code started a scheduled turn".into()
+        } else {
+            String::new()
+        }
+    }
+}

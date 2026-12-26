@@ -62,6 +62,7 @@ pub(crate) struct FakeFulcrumState {
     pub thread_socket_paths: HashMap<String, PathBuf>,
     pub window_owners: HashMap<String, String>,
     pub shares: Option<HashSet<(String, String)>>,
+    pub clipboard_and_selection: Option<(String, String)>,
     pub locked: bool,
     pub disconnect_thread: Option<String>,
     pub simulated_cgroups: Option<PathBuf>,
@@ -680,6 +681,36 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                                 message: "Not shared.".into(),
                             },
                         );
+                    }
+                    Request::ReadClipboard { id, kind, .. }
+                        if kind == crowbar_agent_ops_v1::clipboard_kind::CLIPBOARD_AND_SELECTION =>
+                    {
+                        use crowbar_agent_clipboard_read_v1::Event;
+                        use std::io::Write;
+                        if let Some((clip, selected)) = state.lock().unwrap().clipboard_and_selection.take() {
+                            let text = |s: String| {
+                                let (read, mut write) = std::io::pipe().unwrap();
+                                write.write_all(s.as_bytes()).unwrap();
+                                read.into()
+                            };
+                            wl_send(
+                                &mut conn,
+                                id.0,
+                                Event::Clipboard {
+                                    mime_type: "text/plain".into(),
+                                    fd: text(clip),
+                                },
+                            );
+                            wl_send(
+                                &mut conn,
+                                id.0,
+                                Event::Selection {
+                                    mime_type: "text/plain".into(),
+                                    fd: text(selected),
+                                },
+                            );
+                            wl_send(&mut conn, id.0, Event::Done);
+                        }
                     }
                     _ => {}
                 }

@@ -2,11 +2,12 @@
 //! what the thread has on its way is withdrawn, what waits behind its turn
 //! is dropped, and what works for it is asked to stop.
 
-use super::Service;
 use super::journal::PendingStop;
 use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
 };
+use super::{HarnessKey, Service};
+use crate::harness::Harness;
 use crate::log::Log;
 use crate::service::harness_gone::ProcessEnd;
 use crate::store::{GroupStop, TaskStop};
@@ -15,6 +16,40 @@ use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
 
 impl Service {
+    pub(super) fn handle_end_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
+        let Some(wait) = self.session_waits().find(|wait| wait.wait == id) else {
+            return self.end_saved_wait(id, log);
+        };
+        let key = HarnessKey::Thread(wait.thread.clone());
+        if self.slot_has_other_work(&key)
+            || self
+                .thread_harness(&wait.thread)
+                .is_some_and(|h| h.has_background_work() || h.has_background_archive())
+            || self.threads_with_processes().any(|thread| thread == wait.thread)
+        {
+            return error_outcome(
+                ErrorCode::Working,
+                "Other work is using this session. Wait for it to finish or stop the whole thread.",
+            );
+        }
+        if let Some(session) = self
+            .thread_harness(&wait.thread)
+            .and_then(|h| h.scheduled_session())
+            .map(str::to_owned)
+            && let Err(error) = self.record().retire_scheduled_session(&wait.thread, &session)
+        {
+            store_failed(log, &error);
+            return error_outcome(ErrorCode::StorageError, "Lever could not save the Stop. Try again.");
+        }
+        let ended = self.kill_harness_slot(&key, "to end its scheduled jobs", log);
+        self.reply_later_all(ended.replies);
+        RequestOutcome {
+            reply: Some(ok_reply()),
+            subscribe: None,
+            broadcasts: ended.broadcasts,
+        }
+    }
+
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         self.secret_files().stop(None);
         self.forget_stopped_secrets();
@@ -361,7 +396,7 @@ impl Service {
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
-        if self.stop_process_group(thread_id) {
+        if self.thread_harness(thread_id).is_some_and(Harness::scheduling) || self.stop_process_group(thread_id) {
             let ended = self.end_thread_processes(thread_id, ProcessEnd::Stop, log);
             self.reply_later_all(ended.replies);
             broadcasts.extend(ended.broadcasts);

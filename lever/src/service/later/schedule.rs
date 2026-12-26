@@ -222,11 +222,15 @@ pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
 }
 
 pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>) -> Broadcast {
+    wire_event(wait_wire(record), state, why)
+}
+
+pub(super) fn wire_event(wait: WaitWire, state: &str, why: Option<&str>) -> Broadcast {
     Broadcast {
         thread_id: WAITS_SUBSCRIPTION.to_string(),
         message: WireEvent::Wait {
             state: state.to_string(),
-            wait: wait_wire(record),
+            wait,
             why: why.map(str::to_string),
         }
         .into(),

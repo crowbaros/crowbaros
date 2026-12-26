@@ -17,6 +17,7 @@ mod repeat;
 mod resume;
 mod retries;
 mod returns;
+mod scheduled;
 mod sides;
 mod thread_reads;
 mod videos;
@@ -244,7 +245,7 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
     let (turn, sub) = store.upsert_subagent(&patch, 102).unwrap();
     assert_eq!((turn, sub.state.as_str()), (1, "working"));
 
-    let woke = store.begin_harness_turn("t-book", 103).unwrap();
+    let woke = store.begin_harness_turn("t-book", "", 103).unwrap();
     assert_eq!(woke, 2);
     assert_eq!(
         store.latest_turn("t-book").unwrap(),
@@ -274,13 +275,13 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
         .unwrap();
-    let woke_again = store.begin_harness_turn("t-book", 110);
+    let woke_again = store.begin_harness_turn("t-book", "", 110);
     assert!(
         woke_again.is_err(),
         "the thread is not touched, so the turn is not begun"
     );
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let woke_again = store.begin_harness_turn("t-book", 111).unwrap();
+    let woke_again = store.begin_harness_turn("t-book", "", 111).unwrap();
     store
         .finish_turn("t-book", woke_again, &TurnState::Done, None, 112)
         .unwrap();

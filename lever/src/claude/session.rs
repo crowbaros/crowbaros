@@ -154,7 +154,7 @@ impl ClaudeHarness {
             request["request"]["systemPromptSnapshot"] = false.into();
         }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);
-        if requested_hooks {
+        if !unsaved {
             request["request"]["hooks"] = super::caller::hooks();
         }
         transport.send_json(&request);

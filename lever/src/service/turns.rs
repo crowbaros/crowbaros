@@ -16,7 +16,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Failure, task_failure};
+use crate::harness::{Failure, Harness, task_failure};
 use crate::log::Log;
 use crate::store::{
     AttachedDelegate, CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession,
@@ -2233,6 +2233,7 @@ impl Service {
             .threads_at_work()
             .cloned()
             .chain(self.threads_with_processes())
+            .chain(self.session_waits().map(|wait| wait.thread.clone()))
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
             .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
             .chain(self.terminal_reads.thread_ids())
@@ -2262,7 +2263,8 @@ impl Service {
     /// Whether something of a thread works, waits, or is on its way, so
     /// that a Stop of it has something to stop.
     pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
-        self.turns.works(thread_id)
+        self.thread_harness(thread_id).is_some_and(Harness::scheduling)
+            || self.turns.works(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
@@ -2762,6 +2764,15 @@ impl Service {
             };
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
+            }
+            if let Some(session) = effective_existing.filter(|s| !s.is_empty())
+                && let Err(error) = self.recorded().check_session_resume(
+                    &slot_instance,
+                    self.continuation_key_for_instance(&slot_instance).as_deref(),
+                    session,
+                )
+            {
+                return self.fail_turn(thread_id, turn, error, log);
             }
             if self.awaits_instructions(thread_id, turn) {
                 return Vec::new();
@@ -3501,6 +3512,17 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<u64> {
+        self.turn_for_session_message(thread_id, opens, "", broadcasts, log)
+    }
+
+    pub(super) fn turn_for_session_message(
+        &mut self,
+        thread_id: &str,
+        opens: bool,
+        message: &str,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<u64> {
         // If harness starts speaking before a subagent-held prompt dispatches (without prior speech), fail unsent turn so it becomes its own turn.
         if opens
             && self.turns.had_subagent(thread_id)
@@ -3592,7 +3614,10 @@ impl Service {
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id);
         let separate = held || ends_its_own_turns;
-        let Ok(turn) = self.record().harness_turn_opened(thread_id, separate, now, log) else {
+        let Ok(turn) = self
+            .record()
+            .harness_turn_opened(thread_id, separate, message, now, log)
+        else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held {
                 self.request_kill_for_thread(
@@ -3626,7 +3651,7 @@ impl Service {
             message: WireEvent::Message {
                 thread: thread_id.to_string(),
                 turn,
-                text: String::new(),
+                text: message.into(),
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -3688,6 +3713,7 @@ impl Service {
     }
 
     fn detach_session_for_move(&mut self, thread_id: &str, retired_turn: Option<u64>) {
+        self.end_session_wait(thread_id);
         self.park_and_clear_pending_fork_discards(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.detach_session(thread_id, retired_turn);

@@ -584,7 +584,7 @@ impl FakeHarness {
             | HarnessEvent::NoteOnce { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
             | HarnessEvent::PromptFinished { thread_id, .. }
-            | HarnessEvent::OwnTurnBegan { thread_id }
+            | HarnessEvent::OwnTurnBegan { thread_id, .. }
             | HarnessEvent::OwnTurnFinished { thread_id, .. }
             | HarnessEvent::HistoryLoaded { thread_id, .. }
             | HarnessEvent::HistoryLoadFailed { thread_id, .. } => self.owner.as_deref() == Some(thread_id.as_str()),

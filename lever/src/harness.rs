@@ -9,7 +9,7 @@ use crate::mcp::McpServerSpec;
 pub use crate::project::copies::{PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use crowbar_protocol::lever::{
     AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, ProjectCopy, Review, StartFailure,
-    TurnOrigin, WriteScope,
+    TurnOrigin, WaitWire, WriteScope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -988,6 +988,7 @@ pub enum HarnessEvent {
     /// background work reports back.
     OwnTurnBegan {
         thread_id: String,
+        message: String,
     },
     /// A turn the harness began ended.
     OwnTurnFinished {
@@ -1355,6 +1356,25 @@ pub trait Harness {
     fn own_turn_abandoned(&self) -> Option<std::time::Instant> {
         None
     }
+
+    /// Work scheduled in this process. Ending its wait ends the process.
+    fn session_wait(&self) -> Option<Arc<WaitWire>> {
+        None
+    }
+
+    /// Whether a Stop must end this process to cancel scheduled work,
+    /// including a call that could still set a wait.
+    fn scheduling(&self) -> bool {
+        self.session_wait().is_some()
+    }
+
+    /// A session that would restore scheduled jobs in another process.
+    fn scheduled_session(&self) -> Option<&str> {
+        None
+    }
+
+    /// Release any scheduler hooks after the session has been recorded.
+    fn schedule_recorded(&mut self, _visible: &dyn Fn(&str) -> bool) {}
 
     /// Whether work the harness left running between turns still runs in its
     /// process, such as a background command.

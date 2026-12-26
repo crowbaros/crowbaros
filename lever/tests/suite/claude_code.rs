@@ -6,6 +6,7 @@ mod follow_ups;
 mod long_commands;
 mod own_turns;
 pub(crate) mod project_actions;
+mod scheduled;
 mod unanswered;
 
 use crate::common;

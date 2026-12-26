@@ -201,6 +201,11 @@ impl HarnessSlots {
         self.slots.get(key).map(|s| s.harness.as_ref())
     }
 
+    pub(super) fn session_wait(&self, key: &HarnessKey) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
+        let thread = key.thread_id()?;
+        self.harness(key)?.session_wait().filter(|wait| wait.thread == thread)
+    }
+
     /// The harness in a slot, for the caller to send to or read from.
     pub(super) fn harness_mut(&mut self, key: &HarnessKey) -> Option<&mut Box<dyn Harness>> {
         self.slots.get_mut(key).map(|s| &mut s.harness)
@@ -640,8 +645,23 @@ impl HarnessSlots {
 }
 
 impl Service {
-    fn remove_harness_slot(&mut self, key: &HarnessKey) -> Option<ManagedHarness> {
+    pub(super) fn end_session_wait(&mut self, thread: &str) {
+        if let Some(wait) = self.session_wait(thread) {
+            self.defer_broadcast(super::later::session_wait_event(&wait, "ended"));
+        }
+    }
+
+    fn remove_harness_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Option<ManagedHarness> {
+        if let Some(thread) = key.thread_id() {
+            self.end_session_wait(thread);
+        }
         let mut slot = self.harnesses.slots.remove(key)?;
+        if let Some(thread) = key.thread_id()
+            && let Some(session) = slot.harness.scheduled_session()
+            && let Err(error) = self.record().retire_scheduled_session(thread, session)
+        {
+            super::wire::store_failed(log, &error);
+        }
         if let Some(thread) = key.thread_id()
             && let Some(suggestion) = &mut slot.suggestion
             && let Some(withdrawal) = suggestion.cancel(thread)
@@ -751,6 +771,17 @@ impl Service {
             return None;
         }
         self.recorded().history_turn(thread, session, is_subagent)
+    }
+
+    pub(super) fn session_wait(&self, thread: &str) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
+        self.harnesses.session_wait(&HarnessKey::Thread(thread.into()))
+    }
+
+    pub(super) fn session_waits(&self) -> impl Iterator<Item = std::sync::Arc<crowbar_protocol::lever::WaitWire>> + '_ {
+        self.harnesses
+            .slots
+            .keys()
+            .filter_map(|key| self.harnesses.session_wait(key))
     }
 
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
@@ -2121,7 +2152,7 @@ impl Service {
         self.park_pending_fork_discard_on_stop(key, Some(log));
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.remove_harness_slot(key) {
+        if let Some(slot) = self.remove_harness_slot(key, log) {
             if (slot.processes.has_children() || self.checking_children(key, &slot))
                 && let Some(thread) = key.thread_id()
             {
@@ -2327,7 +2358,7 @@ impl Service {
         self.park_pending_fork_discard(key, Some(log));
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.remove_harness_slot(key) {
+        if let Some(slot) = self.remove_harness_slot(key, log) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -2358,7 +2389,7 @@ impl Service {
         self.park_pending_fork_discard(&key, Some(log));
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.remove_harness_slot(&key) {
+        if let Some(slot) = self.remove_harness_slot(&key, log) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -2392,7 +2423,7 @@ impl Service {
         let mut stopped_instance = None;
         let mut off_protocol = None;
         let mut by_itself = false;
-        if let Some(slot) = self.remove_harness_slot(key) {
+        if let Some(slot) = self.remove_harness_slot(key, log) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault().map(str::to_owned);
             by_itself = fault.is_none();
@@ -2835,7 +2866,7 @@ mod tests {
             .store
             .create_discovered_thread(thread, "Book", "/tmp", "inst", "OpenCode", "book", "ask-first", 1, 1)
             .unwrap();
-        service.store.begin_harness_turn(thread, 1).unwrap();
+        service.store.begin_harness_turn(thread, "", 1).unwrap();
         service
             .store
             .finish_turn(thread, 1, &crowbar_protocol::lever::TurnState::Done, None, 2)

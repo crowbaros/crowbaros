@@ -539,7 +539,7 @@ fn work_belongs_to_the_open_task_of_the_turn_that_gave_it() {
     assert_eq!(within(&first), Some(own.clone()));
     assert_eq!(within(&own), None);
     tree.end("a", &TurnState::Done);
-    tree.store.begin_harness_turn("a", 22).unwrap();
+    tree.store.begin_harness_turn("a", "", 22).unwrap();
     let beside = tree.give("a", &["c"]).remove(0);
     assert_eq!(within(&beside), Some(own.clone()), "the harness went on with the task");
     tree.end("a", &TurnState::Done);

@@ -275,9 +275,9 @@ impl Store {
     /// Begins a turn the harness began itself, with no message from the
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
-    pub fn begin_harness_turn(&self, thread_id: &str, now: i64) -> Result<u64, String> {
+    pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            self.create_turn(thread_id, "", Some(TurnOrigin::Harness), now)
+            self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)
         })
     }
 
