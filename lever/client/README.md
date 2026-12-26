@@ -48,6 +48,7 @@ crowbar-agent --resume ID --unqueue Q  # take back message Q that waits in a thr
 crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                        # make a thread a project in ~/Projects/N or DIR
 crowbar-agent --stop ID                # stop a thread and its attached work
+crowbar-agent stop-command THREAD ACT
 crowbar-agent home --help              # manage personal instructions and skills
 crowbar-agent harnesses                # list harness instances and their state
 crowbar-agent harnesses check [ID]     # re-probe harness instance state
@@ -575,6 +576,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the turn to end (a second Ctrl-C leaves immediately). Between turns, Ctrl-C
   leaves. `--stop ID` asks Lever to stop the thread from another terminal
   and returns immediately. `--list` and `--resume ID` show how the turn ended.
+- **A command can keep running after the answer.** Open the thread with
+  `crowbar-agent --resume ID`. Each background command or server shows a
+  [`crowbar-agent stop-command THREAD ACT`](../README.md#stop-command)
+  line with its own IDs. Run that line to stop just that command. Other
+  commands and reminders carry on. The result appears on the turn that
+  started the command.
 - **A client that goes away stops nothing.** When its terminal closes or its
   SSH connection drops, the turn goes on in Lever. `--list` shows it as
   `(working)`, `--resume ID` picks it up, and `--stop ID` or Ctrl-C stops it.

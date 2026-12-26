@@ -1449,6 +1449,7 @@ impl<'a> Recorded<'a> {
             .filter(|s| s.thread_id == thread)
             .map(|s| s.turn)
             .chain(live)
+            .chain(self.turns.first_command_turn(thread))
             .fold(recent, u64::min);
         Ok((recent, first))
     }

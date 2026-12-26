@@ -112,6 +112,47 @@ fn late_command_exits_and_stop_belong_to_the_original_turn_and_process() {
 }
 
 #[test]
+fn resuming_a_long_thread_keeps_each_command_until_it_ends() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "leave two commands");
+    turn_events(&mut peer, &thread, turn);
+    for message in ["check the build", "leave a helper command"] {
+        let (_, next) = send(&mut peer, Some(&thread), message);
+        turn_events(&mut peer, &thread, next);
+    }
+    let first = resume(&mut peer, &thread);
+    let job = &first["turns"][0]["acts"][1];
+    let helper = &first["turns"][2]["subagents"][0]["acts"][0];
+    for act in [job, helper] {
+        assert_eq!(act["state"], "background");
+    }
+    for _ in 0..64 {
+        let (_, next) = send(&mut peer, Some(&thread), "hello");
+        turn_events(&mut peer, &thread, next);
+    }
+    let mut reader = handshake(&lever.surface);
+    let latest = resume(&mut reader, &thread);
+    assert_eq!(latest["turns"][0]["turn"], 1);
+    assert_eq!(latest["turns"][0]["acts"][1], *job);
+    for (act, first_turn) in [(job, 3), (helper, 4)] {
+        let stop = json!({"op":"stop-command", "thread":thread, "act":act["act"]});
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        wait_until("only live commands to keep older turns", || {
+            resume(&mut reader, &thread)["turns"][0]["turn"] == first_turn
+        });
+        if first_turn == 3 {
+            assert_eq!(
+                resume(&mut peer, &thread)["turns"][0]["subagents"][0]["acts"][0],
+                *helper
+            );
+        }
+    }
+    assert_eq!(resume(&mut peer, &thread)["working"], false);
+}
+
+#[test]
 fn a_harness_acknowledging_stop_cannot_leave_other_children_in_the_group() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
