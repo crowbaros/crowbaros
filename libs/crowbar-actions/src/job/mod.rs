@@ -157,7 +157,8 @@ pub struct Step {
 /// A job as its file holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job<R> {
-    /// When it began, in Unix seconds, and its process: `1766700000-4242`.
+    /// When it began, in Unix time, and its process:
+    /// `1766700000.123456789-4242`. No two jobs have the same.
     pub id: String,
     /// The boot it began in, so that a result is told from one before a
     /// restart.
@@ -447,8 +448,8 @@ impl Jobs {
     /// none.
     pub fn read<R: DeserializeOwned>(&self, kind: JobKind) -> Result<Option<(Job<R>, JobState)>, ActionError> {
         let mut read = self.as_written(kind)?;
-        if let Some((job, _)) = &mut read {
-            job.seen = Seen::read(&self.folder).last(kind).as_ref() == Some(&job.id);
+        if let Some((job, state)) = &mut read {
+            job.seen = !state.is_under_way() && Seen::read(&self.folder).last(kind).as_ref() == Some(&job.id);
         }
         Ok(read)
     }
@@ -545,6 +546,7 @@ impl Jobs {
         match self.parsed::<R>(kind)?.filter(|job| job.id == id) {
             Some(mut job) => {
                 amend(&mut job);
+                job.seen = false;
                 held.write(kind, &job)
             }
             None => Ok(()),

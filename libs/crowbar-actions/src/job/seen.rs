@@ -8,7 +8,7 @@ use std::path::Path;
 pub(super) const FILE: &str = "seen.json";
 const LOCK: &str = "seen.lock";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Seen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<String>,
@@ -28,9 +28,14 @@ impl Seen {
         let lock = lock_in(folder, LOCK)?;
         lock.lock()
             .map_err(|e| ActionError::io(format!("Cannot note that this was seen: {e}")))?;
-        let mut seen = Self::read(folder);
+        let was = Self::read(folder);
+        let mut seen = was.clone();
         change(&mut seen)?;
-        keep(&folder.join(FILE), &seen)
+        if seen == was {
+            Ok(())
+        } else {
+            keep(&folder.join(FILE), &seen)
+        }
     }
 
     pub(super) const fn last(&mut self, kind: JobKind) -> &mut Option<String> {

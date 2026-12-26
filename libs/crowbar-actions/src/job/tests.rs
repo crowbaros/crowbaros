@@ -126,11 +126,14 @@ impl Machine {
         fs::write(self.dir.path().join(name), "").unwrap();
     }
 
-    fn begin(&self, kind: JobKind, id: &str) -> Writer<Value> {
-        let writer = self.jobs.hold().unwrap().begin::<Value>(kind, new_job()).unwrap();
-        writer.change(|job| id.clone_into(&mut job.id));
-        fs::write(self.jobs.path(LOCK), id).unwrap();
-        writer
+    fn begin(&self, kind: JobKind) -> Writer<Value> {
+        self.jobs.hold().unwrap().begin(kind, new_job()).unwrap()
+    }
+
+    fn one_that_is_done(&self, kind: JobKind) -> String {
+        let writer = self.begin(kind);
+        writer.change(|job| job.result = Some(json!("done")));
+        writer.id()
     }
 
     fn is_seen(&self, kind: JobKind) -> bool {
@@ -682,13 +685,11 @@ fn a_result_is_seen_once_and_its_log_is_kept_to_a_mebibyte() {
 fn every_window_hears_what_was_put_away_while_the_other_kind_of_job_runs() {
     for (over, runs) in BOTH_WAYS {
         let machine = Machine::new();
-        machine
-            .begin(over, "1766700000-1")
-            .change(|job| job.result = Some(json!("done")));
-        let _running = machine.begin(runs, "1766700000-2");
+        let id = machine.one_that_is_done(over);
+        let _running = machine.begin(runs);
         let mut window = JobWatcher::<Value>::new(machine.jobs.clone(), over).unwrap();
         assert!(!window.current().unwrap().0.seen);
-        machine.jobs.seen("1766700000-1").unwrap();
+        machine.jobs.seen(&id).unwrap();
         let until = Instant::now() + PATIENCE;
         while !window.current().unwrap().0.seen {
             assert!(Instant::now() < until, "no word that {over:?} was put away");
@@ -700,20 +701,42 @@ fn every_window_hears_what_was_put_away_while_the_other_kind_of_job_runs() {
 #[test]
 fn an_unreadable_note_of_what_was_seen_is_replaced_and_a_folder_there_is_named() {
     let machine = Machine::new();
-    machine
-        .begin(JobKind::App, "1766700000-1")
-        .change(|job| job.result = Some(json!("done")));
+    let id = machine.one_that_is_done(JobKind::App);
     let file = machine.jobs.path("seen.json");
     fs::write(&file, "{\"app\": ").unwrap();
     assert!(!machine.is_seen(JobKind::App));
-    machine.jobs.seen("1766700000-1").unwrap();
+    machine.jobs.seen(&id).unwrap();
     assert!(machine.is_seen(JobKind::App));
 
     fs::rename(&file, machine.dir.path().join("aside")).unwrap();
     fs::create_dir(&file).unwrap();
     assert!(!machine.is_seen(JobKind::App));
-    let refused = machine.jobs.seen("1766700000-1").unwrap_err();
+    let refused = machine.jobs.seen(&id).unwrap_err();
     assert!(refused.message.contains("seen.json is in the way"), "{refused}");
+}
+
+#[test]
+fn a_job_begun_in_the_moment_another_was_put_away_is_not_seen() {
+    for (kind, other) in BOTH_WAYS {
+        let machine = Machine::new();
+        let first = machine.one_that_is_done(kind);
+        machine.one_that_is_done(other);
+        machine.jobs.seen(&first).unwrap();
+        assert!(machine.is_seen(kind) && !machine.is_seen(other));
+        let next = machine.begin(kind);
+        assert!(!machine.is_seen(kind));
+        next.change(|job| job.result = Some(json!("done")));
+        assert!(!machine.is_seen(kind));
+    }
+}
+
+#[test]
+fn nothing_is_noted_for_a_job_under_way_or_one_that_is_not_there() {
+    let machine = Machine::new();
+    let running = machine.begin(JobKind::App);
+    machine.jobs.seen(&running.id()).unwrap();
+    machine.jobs.seen("1766700000-1").unwrap();
+    assert!(!machine.jobs.path("seen.json").exists());
 }
 
 const BOTH_WAYS: [(JobKind, JobKind); 2] = [(JobKind::Update, JobKind::App), (JobKind::App, JobKind::Update)];
@@ -746,11 +769,12 @@ proptest::proptest! {
         let machine = Machine::new();
         let mut last: Vec<(JobKind, String, bool)> = Vec::new();
         let mut running: Option<(JobKind, Writer<Value>)> = None;
-        for (at, turn) in turns.into_iter().enumerate() {
+        for turn in turns {
             match turn {
                 Turn::Begin(kind) if running.is_none() => {
-                    let id = format!("1766700000-{}", at + 1);
-                    running = Some((kind, machine.begin(kind, &id)));
+                    let writer = machine.begin(kind);
+                    let id = writer.id();
+                    running = Some((kind, writer));
                     last.retain(|(of, ..)| *of != kind);
                     last.push((kind, id, false));
                 }
