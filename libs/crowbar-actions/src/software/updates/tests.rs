@@ -1940,18 +1940,21 @@ fn an_app_updated_alone_puts_no_result_before_the_updates_that_were_found_since(
 }
 
 #[test]
-fn a_look_under_way_while_a_command_updates_an_app_does_not_list_it_again() {
+fn a_look_that_began_before_a_command_updated_an_app_does_not_list_it_again_and_one_right_after_counts() {
     let rig = Rig::new();
     were_ready(&rig.jobs, &["nano"], &[]);
-    let look = UpdatesFound {
-        checked_at: now(),
-        packages: Some(Vec::new()),
-        apps: vec![item("vault", VendorAppCheckStatus::Available)],
-        problems: Vec::new(),
-    };
     waits_no_more(&rig.jobs, "vault", Some("v2")).unwrap();
-    ReadyUpdates::found(&rig.jobs, &look).unwrap();
-    assert_eq!(waits(&rig.jobs), ["nano"]);
+    let settled_at = ReadyUpdates::read(&rig.jobs).settled_at;
+    for (checked_at, left) in [(settled_at - 1, "nano"), (settled_at, "vault")] {
+        let look = UpdatesFound {
+            checked_at,
+            packages: Some(Vec::new()),
+            apps: vec![item("vault", VendorAppCheckStatus::Available)],
+            problems: Vec::new(),
+        };
+        ReadyUpdates::found(&rig.jobs, &look).unwrap();
+        assert_eq!(waits(&rig.jobs), [left]);
+    }
 }
 
 #[test]
