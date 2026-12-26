@@ -126,6 +126,20 @@ impl Machine {
         fs::write(self.dir.path().join(name), "").unwrap();
     }
 
+    fn begin(&self, kind: JobKind) -> Writer<Value> {
+        self.jobs.hold().unwrap().begin(kind, new_job()).unwrap()
+    }
+
+    fn one_that_is_done(&self, kind: JobKind) -> String {
+        let writer = self.begin(kind);
+        writer.change(|job| job.result = Some(json!("done")));
+        writer.id()
+    }
+
+    fn is_seen(&self, kind: JobKind) -> bool {
+        self.jobs.read::<Value>(kind).unwrap().unwrap().0.seen
+    }
+
     fn wait_for(&self, wanted: JobState) {
         wait_until(&format!("{wanted:?}"), || state(&self.jobs) == wanted);
     }
@@ -667,8 +681,132 @@ fn a_result_is_seen_once_and_its_log_is_kept_to_a_mebibyte() {
     assert!(log.len() < 1024 * 1024);
 }
 
+#[test]
+fn every_window_hears_what_was_put_away_while_the_other_kind_of_job_runs() {
+    for (over, runs) in BOTH_WAYS {
+        let machine = Machine::new();
+        let id = machine.one_that_is_done(over);
+        let _running = machine.begin(runs);
+        let mut window = JobWatcher::<Value>::new(machine.jobs.clone(), over).unwrap();
+        assert!(!window.current().unwrap().0.seen);
+        machine.jobs.seen(&id).unwrap();
+        let until = Instant::now() + PATIENCE;
+        while !window.current().unwrap().0.seen {
+            assert!(Instant::now() < until, "no word that {over:?} was put away");
+            window.wait(PATIENCE).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_note_of_what_was_seen_is_replaced_and_a_folder_there_is_named() {
+    let machine = Machine::new();
+    let id = machine.one_that_is_done(JobKind::App);
+    let file = machine.jobs.path("seen.json");
+    fs::write(&file, "{\"app\": ").unwrap();
+    assert!(!machine.is_seen(JobKind::App));
+    machine.jobs.seen(&id).unwrap();
+    assert!(machine.is_seen(JobKind::App));
+
+    fs::rename(&file, machine.dir.path().join("aside")).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(!machine.is_seen(JobKind::App));
+    let refused = machine.jobs.seen(&id).unwrap_err();
+    assert!(refused.message.contains("seen.json is in the way"), "{refused}");
+}
+
+#[test]
+fn a_job_begun_in_the_moment_another_was_put_away_is_not_seen() {
+    for (kind, other) in BOTH_WAYS {
+        let machine = Machine::new();
+        let first = machine.one_that_is_done(kind);
+        machine.one_that_is_done(other);
+        machine.jobs.seen(&first).unwrap();
+        assert!(machine.is_seen(kind) && !machine.is_seen(other));
+        let next = machine.begin(kind);
+        assert!(!machine.is_seen(kind));
+        next.change(|job| job.result = Some(json!("done")));
+        assert!(!machine.is_seen(kind));
+    }
+}
+
+#[test]
+fn nothing_is_noted_for_a_job_under_way_or_one_that_is_not_there() {
+    let machine = Machine::new();
+    let running = machine.begin(JobKind::App);
+    machine.jobs.seen(&running.id()).unwrap();
+    machine.jobs.seen("1766700000-1").unwrap();
+    assert!(!machine.jobs.path("seen.json").exists());
+}
+
+const BOTH_WAYS: [(JobKind, JobKind); 2] = [(JobKind::Update, JobKind::App), (JobKind::App, JobKind::Update)];
+
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Begin(JobKind),
+    Write,
+    End,
+    PutAway(JobKind),
+    Amend(JobKind),
+}
+
+fn turns() -> impl proptest::strategy::Strategy<Value = Vec<Turn>> {
+    use Turn::{Amend, Begin, End, PutAway, Write};
+    let each = BOTH_WAYS
+        .into_iter()
+        .flat_map(|(kind, _)| [Begin(kind), PutAway(kind), Amend(kind)]);
+    proptest::collection::vec(
+        proptest::sample::select(each.chain([Write, End]).collect::<Vec<_>>()),
+        1..24,
+    )
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn what_was_put_away_stays_away_whatever_is_written_and_nothing_else_does(turns in turns()) {
+        let machine = Machine::new();
+        let mut last: Vec<(JobKind, String, bool)> = Vec::new();
+        let mut running: Option<(JobKind, Writer<Value>)> = None;
+        for turn in turns {
+            match turn {
+                Turn::Begin(kind) if running.is_none() => {
+                    let writer = machine.begin(kind);
+                    let id = writer.id();
+                    running = Some((kind, writer));
+                    last.retain(|(of, ..)| *of != kind);
+                    last.push((kind, id, false));
+                }
+                Turn::Write => {
+                    if let Some((_, writer)) = &running {
+                        writer.begin_step(StepName::Look);
+                    }
+                }
+                Turn::End => {
+                    if let Some((_, writer)) = running.take() {
+                        writer.change(|job| job.result = Some(json!("done")));
+                    }
+                }
+                Turn::PutAway(kind) => {
+                    if let Some((_, id, is_away)) = last.iter_mut().find(|(of, ..)| *of == kind) {
+                        machine.jobs.seen(id).unwrap();
+                        *is_away = running.as_ref().is_none_or(|(of, _)| *of != kind);
+                    }
+                }
+                Turn::Amend(kind) if running.is_none() => {
+                    if let Some((_, id, _)) = last.iter().find(|(of, ..)| *of == kind) {
+                        machine.jobs.amend(kind, id, |job: &mut Job<Value>| job.title.push('.')).unwrap();
+                    }
+                }
+                Turn::Begin(_) | Turn::Amend(_) => {}
+            }
+            for (kind, id, is_away) in &last {
+                let (job, _) = machine.jobs.read::<Value>(*kind).unwrap().unwrap();
+                proptest::prop_assert_eq!((&job.id, job.seen), (id, *is_away), "{:?} after {:?}", kind, turn);
+            }
+        }
+    }
 
     #[test]
     fn progress_never_falls_and_never_passes_its_total(steps in proptest::collection::vec((0..2_000_u64, 1..1_000_u64), 1..12)) {

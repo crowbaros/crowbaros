@@ -50,7 +50,7 @@ The apps Software offers, each described by a recipe: those CrowbarOS ships, and
 _Avoid_: Store, repository
 
 **Vendor app**:
-A program the person installs that Void's repositories do not carry, taken from its vendor's own release. It may have a window, or be a tool with none.
+A program the person installs from its vendor's own release and not from Void's packages, even where Void has it too. It may have a window, or be a tool with none.
 _Avoid_: Third-party app, external app
 
 **Web app**:

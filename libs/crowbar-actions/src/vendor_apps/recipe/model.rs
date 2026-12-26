@@ -28,7 +28,7 @@ const MAX_ROOT_VERSION_BYTES: usize = 64;
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     pub format: Format,
-    /// Whether the app keeps itself up to date, so `--update` leaves it.
+    /// Whether the app keeps itself up to date, so `vendor-apps update` leaves it.
     pub updates_itself: bool,
     /// The command that prints the app's version. Its first word is one of
     /// the programs in `links`. An AppImage names none: its version is read

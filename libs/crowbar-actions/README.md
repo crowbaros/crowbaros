@@ -1423,11 +1423,15 @@ home.
 | `lock` | Held by the running job for its whole life, with the job's ID in it. One job of any kind runs at a time |
 | `update.json`, `update.log` | The current or last update of everything, and up to 1 MiB of its raw output |
 | `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result |
+| `seen.json` | The ID of the last job of each kind whose result the person has put away. `Jobs::seen` notes it under `seen.lock`, a lock of its own, and `Jobs::read` applies it |
 
-- Only the holder of the lock writes, a whole new file each time, so a reader
-  never finds half of one. A change of state is written at once, and progress at
+- Only the holder of the lock writes a job's file, a whole new one each time, so a
+  reader never finds half of one. A change of state is written at once, and progress at
   most once a second. The answer of the command that ran the job comes from
   its memory and not from the file.
+- A result the person puts away stays away, whatever runs then or is written of
+  that job later: no job holds `seen.lock` or writes `seen`. An open window hears of
+  it from its `JobWatcher`.
 - When the yes, the snapshot's label or the result cannot be written, as on a
   full disk, the job empties its own log to make room and tries once more. What a
   clean-up removed, and what it could not, is then said in the log again. If
@@ -1927,9 +1931,11 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   checksum before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
   guessing paths or TOML keys.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
-  person with no root and no ask, as every shipped recipe but Spotify's does. A
-  recipe may declare an optional `[root]` table (`packages = [...]` for Void
-  XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
+  person with no root and no ask. Of the downloads CrowbarOS ships a recipe for,
+  only Spotify's needs root. Installing, setting up or removing a
+  [Void app](recipes/README.md#a-void-app) needs root too. A download's recipe
+  may declare an optional `[root]` table (`packages = [...]` for Void XBPS
+  prerequisites and, in a shipped recipe alone, `[[root.install]]` /
   `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
   `Found::allowed` refuses a root command in a recipe of the person's own.
   Once the release is downloaded and checked, and before changing anything in home,
