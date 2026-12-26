@@ -3,6 +3,7 @@ use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
 };
+use crowbar_protocol::lever::ForkMessage;
 use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
@@ -64,6 +65,98 @@ fn check_links(win: &mut VisualTestContext, expected: &[&str]) {
         .map(|(_, n)| n.label().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(names, expected);
+}
+
+#[gpui::test]
+fn messages_link_to_their_sender_and_keep_the_title_without_a_link_after_deletion(cx: &mut TestAppContext) {
+    let sender = json!({"thread":"t-abc","title":"Check the tables","turn":4});
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1,"origin":"launch","message":"Check these dates","sender":sender,
+            "state":"done","answer":"Done",
+            "steered":[{"text":"Start in June","sender":sender,"at":0}],
+            "queued":[{"queued":"q-1","text":"Also check July","state":"queued","sender":sender}]
+        }),
+    );
+    check_links(win, &["From Check the tables"; 3]);
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let links: Vec<_> = frame
+            .controls
+            .iter()
+            .filter(|(id, _, _)| id.starts_with("message-sender:"))
+            .map(|(_, bounds, _)| *bounds)
+            .collect();
+        assert_eq!(links.len(), 3);
+        for link in &links {
+            assert!(
+                link.left() > px(100.) && link.right() > px(310.) && link.size.width > px(40.),
+                "{links:?}"
+            );
+        }
+    });
+    super::projects::deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"parent","title":"Research"}]}),
+    );
+    win.run_until_parked();
+    check_links(win, &[]);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("From Check the tables"))
+            .count(),
+        3
+    );
+}
+
+#[gpui::test]
+fn the_senders_link_opens_its_thread_and_keeps_the_draft(cx: &mut TestAppContext) {
+    for keyboard in [true, false] {
+        let (view, win) = drawer_with_turn(
+            cx,
+            json!({
+                "turn":1,"state":"done","message":"Check the date",
+                "sender":{"thread":"t-abc","title":"Check the tables","turn":4}
+            }),
+        );
+        check_links(win, &["From Check the tables"]);
+        if keyboard {
+            win.update(|w, cx| {
+                w.focus(&view.read(cx).input.focus_handle(cx), cx);
+                w.refresh();
+            });
+            win.run_until_parked();
+            let mut reached = false;
+            for _ in 0..5 {
+                win.simulate_keystrokes("shift-tab");
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let focused = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+                if focused.1.label() == Some("From Check the tables") {
+                    assert_eq!(focused.1.role(), Role::Link);
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "the sender is outside the keyboard path");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+        } else {
+            click_drawer_control(&view, win, "message-sender:turn-user-1");
+        }
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("t-abc"));
+            assert!(!agent.state().sending());
+            let snapshot = agent.render_snapshot();
+            assert!(snapshot.draft_threads.contains("parent"));
+            let place = snapshot.place.unwrap();
+            assert_eq!((place.turn, place.message), (4, Some(ForkMessage::Message)));
+        });
+    }
 }
 
 #[gpui::test]
@@ -624,8 +717,6 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
 
 #[gpui::test]
 fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(cx: &mut TestAppContext) {
-    use crowbar_protocol::lever::ForkMessage;
-
     let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
     let text = shown(&view, win);
     assert!(

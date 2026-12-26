@@ -2919,6 +2919,11 @@ fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_cal
     assert_eq!(record["turns"][0]["state"], "done", "{record}");
     assert_eq!(record["turns"][0]["message"], "Check the ending");
     assert_eq!(record["turns"][0]["origin"], "launch");
+    let source = rows.iter().find(|row| row["thread"] == parent).unwrap();
+    assert_eq!(
+        record["turns"][0]["sender"],
+        json!({"thread":parent,"turn":turn,"title":source["title"]})
+    );
     assert_eq!(record["mode"], "ask-first");
     assert!(!record.to_string().contains("Parent only"));
 }

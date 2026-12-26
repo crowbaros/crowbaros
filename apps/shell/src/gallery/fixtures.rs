@@ -207,6 +207,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         tasks: Vec::new(),
         turn: number,
         message: message.into(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -650,6 +651,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     second.queued = vec![Queued {
         id: "q1".into(),
         text: "Also tell me how much room the backups take.".into(),
+        sender: None,
         state: "queued".into(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -657,6 +659,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     }];
     second.steered = vec![Steer {
         text: "It runs from cron, not as a service.".into(),
+        sender: None,
         at: 68,
         seq: None,
         created_at: None,
@@ -1388,6 +1391,7 @@ pub(super) fn follow_up_thread(taken: bool, runs_on: bool) -> ResumedThread {
     if taken {
         update.steered = vec![Steer {
             text: text.into(),
+            sender: None,
             at: update.answer.len(),
             seq: Some(2),
             created_at: Some(unix_now() - 20),
@@ -1399,6 +1403,7 @@ pub(super) fn follow_up_thread(taken: bool, runs_on: bool) -> ResumedThread {
         update.queued = vec![Queued {
             id: "q1".into(),
             text: text.into(),
+            sender: None,
             state: "confirming".into(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -1429,6 +1434,7 @@ pub(super) fn holds_messages(turn: &mut Turn) {
     turn.queued = vec![Queued {
         id: "q1".into(),
         text: "Then tell me how much room the backups take.".into(),
+        sender: None,
         state: "queued".into(),
         images: Vec::new(),
         documents: Vec::new(),

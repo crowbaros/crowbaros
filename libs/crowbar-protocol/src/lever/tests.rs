@@ -1379,8 +1379,53 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             images: Vec::new(),
             documents: Vec::new(),
             delegate: None,
+            sender: None,
         })
     );
+}
+
+proptest::proptest! {
+    #[test]
+    fn sender_titles_stay_on_one_bounded_line_across_round_trips(raw in "(?s).{0,512}") {
+        let title = MessageSender::title_line(&raw);
+        proptest::prop_assert!((1..=200).contains(&title.chars().count()));
+        proptest::prop_assert!(!title.contains(UpdateProject::unsafe_character));
+        proptest::prop_assert_eq!(title.split_whitespace().collect::<Vec<_>>().join(" "), title.as_str());
+        proptest::prop_assert_eq!(MessageSender::title_line(&title), title);
+    }
+}
+
+#[test]
+fn sender_titles_cannot_hide_their_name_or_reverse_the_hint_that_follows() {
+    assert_eq!(MessageSender::title_line("\u{202e}"), "Untitled thread");
+    assert_eq!(
+        MessageSender::title_line("Alice\u{2067}and\u{2069}محمد 👩‍💻"),
+        "Alice and محمد 👩‍💻"
+    );
+}
+
+#[test]
+fn message_sender_round_trips_on_turn_and_event_wire() {
+    let sender = serde_json::json!({"thread":"source","title":"Source","turn":2});
+    let turn: TurnWire = serde_json::from_value(serde_json::json!({
+        "turn": 1,
+        "message": "Forwarded",
+        "sender": sender.clone(),
+    }))
+    .unwrap();
+    let sender = turn.sender.unwrap();
+    assert_eq!(sender.thread, "source");
+    assert_eq!(sender.title, "Source");
+    assert_eq!(sender.turn, 2);
+    let event: Event = serde_json::from_value(serde_json::json!({
+        "event": "message",
+        "thread": "destination",
+        "turn": 1,
+        "text": "Forwarded",
+        "sender": sender,
+    }))
+    .unwrap();
+    assert!(matches!(event, Event::Message { sender: Some(_), .. }));
 }
 
 fn words_keep_their_wire_form<W>(known: &[W], words: &[&str])

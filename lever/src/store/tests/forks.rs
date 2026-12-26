@@ -279,3 +279,71 @@ fn fork_before_message_and_steer_keep_only_preceding_history_and_preserve_steer_
         assert!(reopened.fork_thread(&invalid, 408).is_err());
     }
 }
+
+#[test]
+fn a_fork_keeps_the_sender_of_each_message_in_the_history_it_copies() {
+    use crowbar_protocol::lever::MessageSender;
+
+    let store = store_in_temp("fork-sender");
+    project(&store);
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    let sender = MessageSender {
+        thread: "cover".into(),
+        title: "Check the cover".into(),
+        turn: 4,
+    };
+    let second = MessageSender {
+        turn: 7,
+        ..sender.clone()
+    };
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET sender=?1,answer='Monday' WHERE thread_id='parent' AND turn_number=1",
+            [serde_json::to_string(&sender).unwrap()],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO steers(thread_id,turn_number,text,at,seq,created_at,sender)
+         VALUES ('parent',1,'Include the cover',0,1,10,?1)",
+            [serde_json::to_string(&second).unwrap()],
+        )
+        .unwrap();
+    let (fork, _) = store.fork_thread(&request('b'), 15).unwrap();
+    let record = store.get_thread(&fork).unwrap().unwrap();
+    assert_eq!(record.turns[0].sender.as_ref(), Some(&sender));
+    assert_eq!(record.turns[0].steered[0].sender.as_ref(), Some(&second));
+}
+
+#[test]
+fn native_history_cannot_lose_the_sender_of_a_side_or_fork_message() {
+    for sent in [false, true] {
+        let store = store_in_temp("native-sender");
+        project(&store);
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE turns SET sender=?1,answer='Ready',continuation_ref='turn-1' WHERE thread_id='parent'",
+                [sent.then_some(r#"{"thread":"index","title":"Check the book","turn":3}"#)],
+            )
+            .unwrap();
+        let (fork, _) = store.fork_thread(&request('a'), 14).unwrap();
+        open_side(&store, 1);
+        assert_eq!(
+            store.native_side("aside", "claude-code").unwrap().is_some(),
+            !sent,
+            "Side"
+        );
+        assert_eq!(
+            store
+                .native_fork(&fork, 2, "claude-code", crate::excerpts::MAX_HANDOFF_BYTES)
+                .unwrap()
+                .is_some(),
+            !sent,
+            "Fork"
+        );
+    }
+}

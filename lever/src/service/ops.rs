@@ -4510,6 +4510,13 @@ impl Service {
                 images: files.images.clone(),
                 documents: files.documents.clone(),
                 delegate: request.resolved_delegate.clone(),
+                sender: self
+                    .recorded()
+                    .message_sender(&target.thread_id, turn)
+                    .unwrap_or_else(|error| {
+                        store_failed(log, &error);
+                        None
+                    }),
             }
             .into(),
         };

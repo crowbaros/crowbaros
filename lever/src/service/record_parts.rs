@@ -227,6 +227,7 @@ mod tests {
             incomplete: false,
             mode: None,
             origin: None,
+            sender: None,
             started: 0,
             ended: None,
             acts: Vec::new(),

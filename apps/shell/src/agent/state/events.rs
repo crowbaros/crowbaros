@@ -101,6 +101,7 @@ impl AgentState {
         self.turns.push(Turn {
             turn,
             message: String::new(),
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -583,6 +584,7 @@ impl AgentState {
                 images,
                 documents,
                 delegate,
+                sender,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -606,6 +608,9 @@ impl AgentState {
                 }
                 if delegate.is_some() {
                     existing.delegate = delegate;
+                }
+                if sender.is_some() {
+                    existing.sender = sender;
                 }
                 if from_harness {
                     existing.from_harness = true;

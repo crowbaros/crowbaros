@@ -3389,7 +3389,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, message, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
-                        c.file_count, c.incomplete, failure, turns.incomplete
+                        c.file_count, c.incomplete, failure, turns.incomplete, turns.sender
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
@@ -3439,6 +3439,7 @@ impl Store {
                     started: r.get(7)?,
                     ended: r.get(8)?,
                     origin: r.get::<_, Option<String>>(9)?.map(TurnOrigin::from),
+                    sender: Self::read_sender(r, 17)?,
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -3628,7 +3629,7 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, shares, at, images, documents, seq, created_at FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, shares, at, images, documents, seq, created_at, sender FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -3651,6 +3652,7 @@ impl Store {
                         at: r.get::<_, i64>(3)? as u64,
                         seq: r.get::<_, i64>(6)? as u64,
                         created_at: r.get(7)?,
+                        sender: Self::read_sender(r, 8)?,
                     },
                 ))
             })

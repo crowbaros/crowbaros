@@ -3604,8 +3604,10 @@ receives the question.
   or an unsupported fork operation, Lever starts a separate
   session. It quotes up to the latest 32 turns, including text already
   received in a live turn and up to eight recent follow-ups per turn.
-  The entire handoff fits in 64 KiB. It omits desktop context, Shares,
-  attachments, tools and machine-generated prompts. The text is framed as
+  A message, launch or follow-up from another thread names that
+  thread. Lever uses recent text for this history because a native copy
+  can lose the sender. The entire handoff fits in 64 KiB. It omits desktop
+  context, Shares, attachments, tools and machine-generated prompts. The text is framed as
   history that asks for nothing. Side can read the rest with `read_thread`.
 
 With the first prompt Lever says what Side is, which thread is its parent
@@ -5103,9 +5105,10 @@ confirmation, capacity and folder checks apply.
 Each fresh child gets its own brief and conditions. To include more text,
 give an assignment its own `context`, or pass `"earlier_turns":true` beside
 `messages` for the whole group. Lever refuses both together. Earlier turns
-bring the person's message and the Agent's answer from up to eight
+bring the opening message and the Agent's answer from up to eight
 earlier completed ordinary turns of this parent, within 16 KiB of
-escaped JSON. It skips turns with requests, steers, shares, attachments
+escaped JSON. An opening message from another thread carries the
+sender and the message in place of the person's words. It skips turns with requests, steers, shares, attachments
 or extra context. Tool records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
@@ -5285,6 +5288,18 @@ entry alone cannot start a task.
 
 Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 `auto`. Slash commands and attached shares are refused.
+
+Lever saves the sending thread's ID, title and turn when it accepts the
+message. A message keeps this credit while it waits, when the harness
+takes it into a turn and when it starts a turn of its own. The same goes
+for the first message of a thread the Agent launches. The title stays
+as it was when the message was sent, even if the sender is renamed or
+deleted. Lever puts the title on one line, up to 200 characters, and
+uses “Untitled thread” for an empty title. A handoff names the sender
+in the quoted history. A copy of the conversation quotes messages
+from other threads under their own headings. In `read_thread`, a
+message or steer from another thread has a `sender` with `thread`,
+`title` and `turn`. It grants no access to the sending thread.
 
 ```json
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
@@ -6046,10 +6061,11 @@ person wrote.
   client says it on its own, and there is nothing to refuse.
 - `{"op":"transcript","thread":"t-..."}` replies
   `{"reply":"transcript","thread":"t-...","markdown":"..."}`: the thread as
-  Markdown, its title as a heading, then each message under **You** and each
-  answer under **Agent**, with a message the person sent while a turn worked
-  where the harness took it into the answer. It reads Lever's record and
-  starts no harness.
+  Markdown, its title as a heading, then the person's messages under **You**,
+  messages from another thread under **From** and its title, and answers
+  under **Agent**. A message sent while a turn worked appears where the
+  harness took it into the answer. Lever reads the record and starts no
+  harness.
 
 A refusal of one of these five is not an `error` reply. It is
 `{"reply":"thread-refused","thread":"t-...","code":"...","message":"..."}`,
@@ -6670,7 +6686,8 @@ On the first ordinary message, Codex can fork up to 32 plain text turns
 within 64 KiB when both threads share a project choice and working
 folder and neither owns a copy. Lever checks the account, folder, turn
 references, text, detached session, goal and access. A later answer
-cannot enter the fork.
+cannot enter the fork. A message from another thread requires a text
+handoff so the sender stays with the message.
 The origin's `native` flag records successful native continuation.
 When native history cannot be established, a separate session receives
 the current working folder and conversation in a handoff of up to
@@ -8209,7 +8226,16 @@ A request Lever cannot answer gets one of three outcomes:
 Pushed to every connection subscribed to `thread`. Each carries its `"seq"`,
 which the examples below leave out:
 
-- **`message`** — a turn began with the person's message:
+When another thread's Agent sends a message or launches a thread with
+one, the `message`, `queued` and `steered` events carry the sender on the
+message. The same field appears on turns, queued messages and steers
+in a resumed thread. The person's messages omit it.
+
+```json
+{"sender":{"thread":"t-01a2b3c4d5e6","title":"Check the dates","turn":4}}
+```
+
+- **`message`** — a turn began with a message:
 
   ```json
   {"event":"message","thread":"t-01a2b3c4d5e6","turn":1,"text":"List the files"}
@@ -8237,9 +8263,9 @@ which the examples below leave out:
   {"event":"prompt-suggestion","thread":"t-01a2b3c4d5e6","turn":1,"text":"Run the tests"}
   ```
 
-- **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, in place of the
-  message that waited under the same `queued` ID, with optional
+- **`steered`** — the harness took a message into the turn under way. It
+  shows after what of the answer has come, in place of the message that
+  waited under the same `queued` ID, with optional
   `created_at` in Unix seconds and optional `order` sharing the thread-wide
   timeline sequence:
 

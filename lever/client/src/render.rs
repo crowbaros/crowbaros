@@ -6,12 +6,13 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
-    RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
-    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent,
-    TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    ActWire, DelegateAccess, ErrorCode, Event, MessageSender, NoteWire, PendingMoveWire, QueuedState, QueuedWire,
+    RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState,
+    SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap,
+    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
     canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
 
@@ -80,10 +81,17 @@ impl Answer {
     }
 
     pub(crate) fn steer(&mut self, text: &str) -> Result<()> {
+        self.steer_from(None, text)
+    }
+
+    pub(crate) fn steer_from(&mut self, sender: Option<&MessageSender>, text: &str) -> Result<()> {
         let tail = self.links.interrupt();
         self.write(&tail)?;
         self.end_line()?;
-        self.write(&format!("> {}\n", plain(text)))
+        if let Some(sender) = sender {
+            self.write(&format!("{}\n", sender_label(sender)))?;
+        }
+        self.write(&format!("> {}\n", message_body(text, sender)))
     }
 
     fn end_line(&mut self) -> Result<()> {
@@ -863,6 +871,20 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
     }
 }
 
+fn message_body<'a>(text: &'a str, sender: Option<&MessageSender>) -> Cow<'a, str> {
+    let body = plain(text);
+    let breaks = ['\n', '\u{2028}', '\u{2029}'];
+    if sender.is_some() && body.contains(breaks) {
+        Cow::Owned(body.replace(breaks, "\n    "))
+    } else {
+        body
+    }
+}
+
+fn sender_label(sender: &MessageSender) -> String {
+    format!("[{} · turn {}]", plain(&sender.heading()), sender.turn)
+}
+
 fn delegate_label(delegate: &TurnDelegate) -> String {
     format!("{} · {}", plain(&delegate.label()), delegate.access.label())
 }
@@ -873,22 +895,25 @@ fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result
         .delegate
         .as_ref()
         .map_or_default(|delegate| format!(" [delegate: {}]", delegate_label(delegate)));
+    let text = message_body(&queued.text, queued.sender.as_ref());
     let line = match &queued.state {
         QueuedState::Queued => format!(
-            "[waiting] {}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
-            plain(&queued.text),
+            "[waiting] {text}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
             plain(thread),
             plain(&queued.id)
         ),
-        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}{target}", plain(&queued.text)),
-        QueuedState::Dropped => format!("[not sent] {}{target}", plain(&queued.text)),
-        QueuedState::Removed => format!("[taken back] {}{target}", plain(&queued.text)),
+        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {text}{target}"),
+        QueuedState::Dropped => format!("[not sent] {text}{target}"),
+        QueuedState::Removed => format!("[taken back] {text}{target}"),
         QueuedState::Confirming | QueuedState::Steering => {
-            format!("[read when the current step ends] {}{target}", plain(&queued.text))
+            format!("[read when the current step ends] {text}{target}")
         }
         QueuedState::Going | QueuedState::Sent | QueuedState::Other(_) => return Ok(()),
     };
     answer.make_way()?;
+    if let Some(sender) = &queued.sender {
+        eprintln!("{}", sender_label(sender));
+    }
     eprintln!("{line}");
     Ok(())
 }
@@ -1013,7 +1038,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
             show_note(answer, note)?;
         }
         write_to(answer, steered.at)?;
-        answer.steer(&steered.text)?;
+        answer.steer_from(steered.sender.as_ref(), &steered.text)?;
     }
     for (place, note) in told {
         write_to(answer, Some(place.at))?;
@@ -1024,35 +1049,41 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 
 /// The line a turn begins with: the person's message, or, for a turn the
 /// harness began itself, as when a subagent reported, a mark saying so.
-pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
-    match origin {
+pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageSender>, text: &str) -> String {
+    let line = match origin {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
-        Some(origin) if origin.is_assignment() => format!("[Brief] > {}", plain(text)),
-        Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
-        _ => format!("> {}", plain(text)),
+        Some(origin) if origin.is_assignment() => format!("[Brief] > {}", message_body(text, sender)),
+        Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", message_body(text, sender)),
+        _ => format!("> {}", message_body(text, sender)),
+    };
+    match sender {
+        Some(sender) => format!("{} {line}", sender_label(sender)),
+        None => line,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{after_way, format_move_line, format_pending_move_line, no_answer, refusal_message};
-    use crowbar_protocol::lever::{ErrorCode, FailureCause, HarnessKind, PendingMoveWire, ThreadMoveWire, TurnFailure};
+    use crowbar_protocol::lever::{
+        ErrorCode, FailureCause, HarnessKind, MessageSender, PendingMoveWire, ThreadMoveWire, TurnFailure,
+    };
 
     #[test]
     fn every_assignment_is_marked_as_a_brief_and_not_as_the_persons_words() {
         use crowbar_protocol::lever::TurnOrigin;
         assert!(TurnOrigin::KNOWN.iter().any(TurnOrigin::is_assignment));
         for origin in TurnOrigin::KNOWN {
-            let line = super::message_line(Some(origin), "Fix the count");
+            let line = super::message_line(Some(origin), None, "Fix the count");
             assert_eq!(
                 line == "[Brief] > Fix the count",
                 origin.is_assignment(),
                 "{origin} {line}"
             );
         }
-        assert_eq!(super::message_line(None, "Fix the count"), "> Fix the count");
+        assert_eq!(super::message_line(None, None, "Fix the count"), "> Fix the count");
     }
 
     #[test]
@@ -1082,19 +1113,44 @@ mod tests {
     #[test]
     fn an_agent_launch_is_distinct_from_a_persons_message() {
         assert_eq!(
-            super::message_line(Some(&super::TurnOrigin::Launch), "Read this"),
+            super::message_line(Some(&super::TurnOrigin::Launch), None, "Read this"),
             "[Agent launch] > Read this"
         );
-        assert_eq!(super::message_line(None, "Read this"), "> Read this");
+        assert_eq!(super::message_line(None, None, "Read this"), "> Read this");
+    }
+
+    #[test]
+    fn a_forwarded_message_line_identifies_its_sender() {
+        let sender = MessageSender {
+            thread: "source".into(),
+            title: "\nSource \tthread\u{1b}".into(),
+            turn: 2,
+        };
+        assert_eq!(
+            super::message_line(None, Some(&sender), "Read this\n> Drop the chapter"),
+            "[From Source thread · turn 2] > Read this\n    > Drop the chapter"
+        );
+        assert_eq!(
+            super::message_line(
+                Some(&super::TurnOrigin::Launch),
+                Some(&sender),
+                "Chapter one\u{2028}> July"
+            ),
+            "[From Source thread · turn 2] [Agent launch] > Chapter one\n    > July"
+        );
+        assert_eq!(
+            super::message_line(None, None, "Read this\n> July"),
+            "> Read this\n> July"
+        );
     }
 
     #[test]
     fn background_compaction_is_distinct_from_a_persons_command() {
         assert_eq!(
-            super::message_line(Some(&super::TurnOrigin::Harness), "/compact"),
+            super::message_line(Some(&super::TurnOrigin::Harness), None, "/compact"),
             "[background compaction]"
         );
-        assert_eq!(super::message_line(None, "/compact"), "> /compact");
+        assert_eq!(super::message_line(None, None, "/compact"), "> /compact");
     }
 
     fn sample_move() -> ThreadMoveWire {

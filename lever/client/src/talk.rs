@@ -858,13 +858,16 @@ fn watch(
             turn: msg_turn,
             text,
             origin,
+            sender,
             delegate,
             ..
         } = &event
         {
-            if (only_requests || origin.as_ref().is_some_and(starts_unasked)) && (turn.is_none() || ended.is_some()) {
+            if (only_requests || sender.is_some() || origin.as_ref().is_some_and(starts_unasked))
+                && (turn.is_none() || ended.is_some())
+            {
                 answer.end()?;
-                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
+                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), sender.as_ref(), text)))?;
                 if let Some(delegate) = delegate {
                     show_delegate(&mut answer, delegate)?;
                 }
@@ -893,7 +896,7 @@ fn watch(
             Event::Steered {
                 turn: ev_turn, steer, ..
             } if Some(ev_turn) == turn && ended.is_none() => {
-                answer.steer(&steer.text)?;
+                answer.steer_from(steer.sender.as_ref(), &steer.text)?;
                 continue;
             }
             Event::Done { turn: ev_turn, .. } if Some(ev_turn) == turn && ended.is_none() => {
@@ -1142,7 +1145,10 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
             ResumedItem::Move(moved) => show_move(&mut answer, moved)?,
             ResumedItem::PendingMove(pending) => show_pending_move(&mut answer, pending)?,
             ResumedItem::Turn(turn) => {
-                answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
+                answer.write(&format!(
+                    "{}\n",
+                    message_line(turn.origin.as_ref(), turn.sender.as_ref(), &turn.message)
+                ))?;
                 if let Some(delegate) = &turn.delegate {
                     show_delegate(&mut answer, delegate)?;
                 }
@@ -1422,11 +1428,15 @@ pub(crate) fn repl(
                                 turn: msg_turn,
                                 text,
                                 origin,
+                                sender,
                                 delegate,
                                 ..
                             } => {
                                 answer.end()?;
-                                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
+                                answer.write(&format!(
+                                    "\n{}\n",
+                                    message_line(origin.as_ref(), sender.as_ref(), &text)
+                                ))?;
                                 if let Some(delegate) = &delegate {
                                     show_delegate(&mut answer, delegate)?;
                                 }
@@ -1667,6 +1677,7 @@ mod tests {
             ended: None,
             mode: None,
             origin: None,
+            sender: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),

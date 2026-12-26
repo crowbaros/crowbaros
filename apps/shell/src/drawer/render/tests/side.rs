@@ -354,6 +354,34 @@ fn an_older_parent_stays_selected_and_on_the_first_page_beside_its_side() {
 }
 
 #[gpui::test]
+fn a_sender_stays_with_the_message_and_the_steer_in_the_parent_pane(cx: &mut TestAppContext) {
+    let sender = json!({"thread":"two","title":"Question two","turn":1});
+    let mut record = parent();
+    record["turns"][0] = json!({"turn":1,"message":"Check dates","sender":sender,"state":"done",
+        "steered":[{"text":"Only weekdays","at":0,"sender":sender}],"answer":"Monday."});
+    let model = setup_with(cx, true, record);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1400., false, cx));
+    for width in [760., 1024.] {
+        win.simulate_resize(size(px(width), px(860.)));
+        win.run_until_parked();
+        for (scope, bubble) in [
+            ("parent-user-1", "bubble-parent-user-1"),
+            ("parent-steer-1-0", "bubble-parent-steer-1-0"),
+        ] {
+            let link = super::projects::control_bounds(&view, win, &format!("message-sender:{scope}")).unwrap();
+            let message = win.debug_bounds(bubble).unwrap();
+            let link_border = px(1.);
+            assert_eq!(
+                message.top() - link.bottom() - link_border,
+                px(4.),
+                "{scope} at {width}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn the_parent_beside_side_shows_a_sent_thread_quote_as_the_conversation_does(cx: &mut TestAppContext) {
     let sent = "From thread \"Plan\" (message: crowbar-thread://t-5ce#turn-1-reply, \
                 text before: \"Our \", text after: \" is late\"):\n> meeting\n\nWhen?";

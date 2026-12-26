@@ -529,6 +529,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   answers, acts, notes, and errors are shown as their Unicode pictures (`␛` for
   escape) and do nothing. Line ends and tabs stay, and carriage returns are
   dropped.
+- **A message from another thread.** `[From Check the dates · turn 4]`
+  names the thread and turn that sent the message. This also appears on
+  a message waiting behind a turn, one taken into a turn and the first
+  message of a thread the Agent launched. Resuming the thread shows the
+  same title even after the sender is gone.
 - **A message while the Agent works.** `crowbar-agent --resume ID "<request>"`
   sent while the thread works on a turn is taken into that turn where its
   harness can steer one. Lever has the message at once. The client says that the

@@ -2548,6 +2548,13 @@ impl AgentSurface {
         cx.notify();
     }
 
+    fn thread_link_enabled(&self, id: &str, anchored: bool, cx: &App) -> Option<bool> {
+        let state = self.model.read(cx).agent.state();
+        link_targets(state)
+            .find(|row| row.thread == id)
+            .map(|row| can_follow_thread(state, &row.thread, anchored))
+    }
+
     fn open_thread_link(
         &mut self,
         id: String,
@@ -2555,8 +2562,7 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let state = self.model.read(cx).agent.state();
-        if can_follow_thread(state, &id, point.is_some()) && link_targets(state).any(|row| row.thread == id) {
+        if self.thread_link_enabled(&id, point.is_some(), cx) == Some(true) {
             let action = match point {
                 Some(point) => ThreadAction::OpenOrigin { thread: id, point },
                 None => ThreadAction::Open(id),

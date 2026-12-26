@@ -3,7 +3,7 @@ use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
-use crowbar_protocol::lever::{ForkMessage, ForkPoint};
+use crowbar_protocol::lever::{ForkMessage, ForkPoint, MessageSender};
 
 pub(super) struct ParentPane<'a> {
     pub(super) parent: &'a std::sync::Arc<agent::AgentState>,
@@ -39,6 +39,24 @@ impl AgentSurface {
                     .selection_render_ctx(&controller.state, &reading.handle, p, cx)
                     .in_thread(parent.thread(), parent.cwd());
 
+                let message = |scope: &str,
+                               text: &str,
+                               sender: Option<&MessageSender>,
+                               w: &mut Window,
+                               cx: &mut Context<Self>| {
+                    let bubble =
+                        markdown_view::message_bubble(scope, text.to_owned(), p, &surface.quote_sources(cx), &sel);
+                    match sender {
+                        Some(sender) => div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(surface.sender_heading(scope, sender, &reading.handle, p, w, cx))
+                            .child(bubble),
+                        None => bubble,
+                    }
+                };
                 let mut body = div()
                     .w(column)
                     .mx_auto()
@@ -99,13 +117,7 @@ impl AgentSurface {
                                 message: ForkMessage::Message,
                             },
                         );
-                        record = record.child(markdown_view::message_bubble(
-                            &scope,
-                            turn.message.clone(),
-                            p,
-                            &surface.quote_sources(cx),
-                            &sel,
-                        ));
+                        record = record.child(message(&scope, &turn.message, turn.sender.as_ref(), w, cx));
                     }
                     let activity = match &turn.state {
                         agent::TurnState::Working
@@ -192,13 +204,7 @@ impl AgentSurface {
                                         },
                                     );
                                 }
-                                record = record.child(markdown_view::message_bubble(
-                                    &scope,
-                                    steer.text.clone(),
-                                    p,
-                                    &surface.quote_sources(cx),
-                                    &sel,
-                                ));
+                                record = record.child(message(&scope, &steer.text, steer.sender.as_ref(), w, cx));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
                                 record =

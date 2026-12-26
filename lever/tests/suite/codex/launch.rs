@@ -265,6 +265,10 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     assert_eq!(record["title"], "Independent");
     assert_eq!(record["turns"][0]["origin"], "launch");
     assert_eq!(record["turns"][0]["message"], "Check this chapter");
+    let sender = &record["turns"][0]["sender"];
+    assert_eq!(sender["thread"], parent);
+    assert_eq!(sender["turn"], n);
+    assert!(sender["title"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(record.get("parent").is_none());
     assert!(!record.to_string().contains("Private parent question"));
     assert_eq!(record["turns"].as_array().unwrap().len(), 1);

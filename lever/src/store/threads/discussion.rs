@@ -284,7 +284,7 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT turn_number,message,answer FROM turns t
+                "SELECT turn_number,message,answer,sender FROM turns t
              WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
                AND origin IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
                AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=?3
@@ -306,11 +306,13 @@ impl Store {
             }) {
                 continue;
             }
-            let entry = serde_json::json!({
-                "turn": row.get::<_,i64>(0).map_err(failed)?,
-                "person":message,
-                "agent":answer
-            });
+            let turn = row.get::<_, i64>(0).map_err(failed)?;
+            let entry = match Self::read_sender(row, 3).map_err(failed)? {
+                Some(sender) => serde_json::json!({
+                    "turn":turn, "sender":sender, "message":message, "agent":answer
+                }),
+                None => serde_json::json!({"turn":turn, "person":message, "agent":answer}),
+            };
             let size = crate::format::escape_prompt_json(&entry.to_string()).len() + usize::from(!history.is_empty());
             if size > remaining {
                 break;
