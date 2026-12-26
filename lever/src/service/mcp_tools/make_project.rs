@@ -4,6 +4,7 @@ use super::super::wire::{ThreadChange, store_failed, thread_updated};
 use super::{
     Broadcast, Log, ProjectCaller, ProjectTarget, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
+use crate::harness::Harness;
 use crate::project::{PreparedProject, ProjectError};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::ErrorCode;
@@ -107,7 +108,7 @@ impl Service {
                 "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
-        if self.thread_harness(thread).is_some_and(|harness| harness.scheduling()) {
+        if self.thread_harness(thread).is_some_and(Harness::scheduling) {
             return Err((
                 ErrorCode::Working,
                 "Stop the Claude Code jobs in this thread or wait for them to finish before moving it.".into(),
