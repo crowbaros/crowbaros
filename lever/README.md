@@ -195,12 +195,17 @@ Harness instances are never passed on Lever's command line.
   under **Harnesses → Models** in Lever Settings or set
   `"prompt_suggestions": false` on the instance. Predictions may use extra
   tokens. Changing the setting lets running work finish before the harness
-  restarts on demand.
+  restarts on demand. Lever starts a delegate's harness with suggestions
+  off, even when the delegate has its parent's access. If the person
+  makes that thread independent, its next start follows the instance
+  setting unless the thread is read-only.
   - Codex samples the completed turn at low effort with `thread/sample`.
     A new prompt or Stop cancels an outstanding sample. An older
     app-server can decline the request without affecting the answer.
   - Claude Code receives `promptSuggestions` at initialization and can
-    return a prediction after the result.
+    return a prediction after the result. The setting covers the session.
+    Claude Code can still predict a message after an automatic turn in
+    the person's thread. Lever discards that prediction.
   - Lever advertises `session.promptSuggestions` over ACP. A harness can
     replace or withdraw its list, and Lever takes the first plain-text
     suggestion. ACP identifies the session only, so Lever associates

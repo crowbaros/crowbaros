@@ -2111,6 +2111,34 @@ fn claude_side_works_in_its_parents_mode_without_a_restricted_session() {
 }
 
 #[test]
+fn claude_suggests_a_message_for_the_person_and_for_a_delegate_only_after_it_becomes_independent() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let suggestions = || {
+        live_log_entries(&dir.0.join("account/instructions.jsonl"))
+            .into_iter()
+            .map(|entry| entry["promptSuggestions"].as_bool().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(suggestions(), [true]);
+    let receipt = give_with_access(&mut peer, &parent, "work", "parent");
+    let task = &receipt["tasks"][0];
+    let child = task["child"].as_str().unwrap();
+    let ended = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended["task"]["state"], "done", "{ended}");
+    turn_events(&mut peer, &parent, 2);
+    assert_eq!(suggestions(), [true, false]);
+    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":task["task"]}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    drop(peer);
+    drop(lever);
+    let (_lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
+    let (_, turn) = send_to(&mut peer, Some(child), None, "Continue here", &dir.0.join("work"));
+    assert_eq!(turn_events(&mut peer, child, turn).last().unwrap()["event"], "done");
+    assert_eq!(suggestions(), [true, false, true]);
+}
+
+#[test]
 fn claude_reassignment_keeps_the_childs_conversation() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);
