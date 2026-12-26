@@ -165,6 +165,7 @@ existing file, Studio refuses the name and leaves that file alone.
 - [**Show in Files**](../../base/launcher/README.md#open-a-file-link)
   on a file link in the Agent's answer opens its
   containing folder and selects the item. An archive stays intact.
+  On a link to a folder, both **Open** and **Show in Files** open that folder.
   If the item is hidden, the other hidden files stay out of the listing
   until you choose to show them.
 

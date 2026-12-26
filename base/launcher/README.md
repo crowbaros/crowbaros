@@ -219,10 +219,11 @@ link and its target and reads a bounded prefix of a regular file so a
 renamed launcher still goes to Files.
 
 The optional `show_in_files` flag defaults to false. When true, Files
-selects even an ordinary document. The launcher starts the installed
-Files desktop entry with `CROWBAR_FILES_REVEAL=1`. While that variable
-is set, Files treats `--open` as a request to select the file, so an
-archive stays intact.
+selects even an ordinary document. A folder opens directly either way.
+The launcher starts the installed Files desktop entry with
+`CROWBAR_FILES_REVEAL=1`. Only that value makes Files treat `--open`
+as a request to select the file, so an archive stays intact. Files clears
+the variable when it starts another app with `xdg-open`.
 
 A missing path or a dangling link gets the refusal `missing`. The
 launcher replies `unavailable` if it cannot safely open the target or

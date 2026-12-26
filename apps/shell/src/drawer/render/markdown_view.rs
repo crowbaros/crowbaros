@@ -435,7 +435,7 @@ fn styled_selectable_with_padding(
     sel: &SelectionRenderCtx<'_>,
     padding: Pixels,
 ) -> AnyElement {
-    styled_segment(spec, sel).map_or_else(
+    styled_segment(spec, sel, sel.folder).map_or_else(
         || div().into_any_element(),
         |(segment, _)| sel.selectable_with_padding(segment, padding),
     )
@@ -444,6 +444,7 @@ fn styled_selectable_with_padding(
 fn styled_segment(
     spec: StyledLineSpec<'_>,
     sel: &SelectionRenderCtx<'_>,
+    folder: Option<&str>,
 ) -> Option<(SelectableSegmentSpec, Vec<TextRun>)> {
     let StyledLineSpec {
         scope,
@@ -593,7 +594,7 @@ fn styled_segment(
                 .is_some_and(|next| next.range.start == span.range.end && next.look.link == span.look.link);
             if !continues {
                 let label = &display[start..label_end];
-                let link = address_link(label, url, sel.folder);
+                let link = address_link(label, url, folder);
                 let place = match &link {
                     Link::File { path, .. } => (label != path).then(|| path.clone()),
                     _ => (label != url.as_str() || address_hides_host(url)).then(|| link_place(url)),
@@ -831,6 +832,7 @@ fn thread_source(
             join_markdown: join,
         },
         sel,
+        sel.folder,
     )
     .map(|(mut segment, _)| {
         segment.labels = std::iter::once(0..segment.display_text.len()).collect();
@@ -998,6 +1000,7 @@ fn thread_excerpt(
             join_markdown: join,
         },
         sel,
+        sel.quote_folder(&place.thread),
     )
     .map(|(mut segment, runs)| {
         let words = before.len()..segment.display_text.len() - after.len();

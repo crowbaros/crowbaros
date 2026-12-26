@@ -16,10 +16,12 @@ fn unavailable(error: io::Error) -> FileRefusal {
 
 fn desktop_entry(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
-        name.as_encoded_bytes()
-            .trim_ascii_end()
-            .last_chunk::<8>()
+        let name = name.as_encoded_bytes().trim_ascii_end();
+        name.last_chunk::<8>()
             .is_some_and(|end| end.eq_ignore_ascii_case(b".desktop"))
+            || name
+                .last_chunk::<7>()
+                .is_some_and(|end| end.eq_ignore_ascii_case(b".kdelnk"))
     })
 }
 
@@ -41,7 +43,7 @@ fn program(path: &Path) -> Result<bool, FileRefusal> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     Ok(bytes.starts_with(b"#!")
         || bytes.starts_with(b"\x7fELF")
-        || bytes.starts_with(b"MZ")
+        || (bytes.starts_with(b"MZ") && bytes.contains(&0))
         || crowbar_actions::apps::could_be_desktop_entry(bytes, truncated))
 }
 

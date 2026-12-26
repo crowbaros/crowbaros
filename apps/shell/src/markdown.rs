@@ -227,24 +227,26 @@ fn label_end(source: &str) -> Option<usize> {
     None
 }
 
-fn destination_end(source: &str) -> Option<usize> {
+fn link_destination(source: &str) -> Option<(&str, usize)> {
     let start = source.len() - source.trim_start().len();
     if let Some(inside) = source[start..].strip_prefix('<')
         && let Some((path, after)) = inside.split_once('>')
         && !path.contains(['<', '\n'])
-        && after.trim_start().starts_with(')')
     {
-        return Some(source.len() - after.trim_start().len());
+        return finish_destination(source, source.len() - after.len());
     }
     let mut open = 0usize;
     for (at, c) in source.char_indices().skip_while(|(at, _)| *at < start) {
         match c {
             '(' => open += 1,
-            ')' if open == 0 => return Some(at),
+            ')' if open == 0 => return Some((&source[..at], at)),
             ')' => open -= 1,
-            c if c.is_whitespace() && c != ' ' => {
-                let rest = source[at..].trim_start();
-                return (open == 0 && rest.starts_with(')')).then(|| source.len() - rest.len());
+            c if c.is_whitespace() => {
+                return if open == 0 {
+                    finish_destination(source, at)
+                } else {
+                    None
+                };
             }
             _ => {}
         }
@@ -252,9 +254,35 @@ fn destination_end(source: &str) -> Option<usize> {
     None
 }
 
+fn finish_destination(source: &str, end: usize) -> Option<(&str, usize)> {
+    let tail = &source[end..];
+    let title = tail.trim_start();
+    if title.starts_with(')') {
+        let close = source.len() - title.len();
+        return Some((&source[..close], close));
+    }
+    if title.len() == tail.len() || LinkTarget::parse(&source[..end]) != LinkTarget::Other {
+        return None;
+    }
+    let close = match title.as_bytes().first()? {
+        b'"' => '"',
+        b'\'' => '\'',
+        b'(' => ')',
+        _ => return None,
+    };
+    let (words, rest) = title[1..].split_once(close)?;
+    if close == ')' && words.contains('(') {
+        return None;
+    }
+    let rest = rest.trim_start();
+    rest.starts_with(')')
+        .then(|| (&source[..end], source.len() - rest.len()))
+}
+
 pub(crate) fn destination_needs_brackets(target: &str) -> bool {
     target.contains(char::is_whitespace)
-        || (target.contains(['(', ')']) && destination_end(&format!("{target})")) != Some(target.len()))
+        || (target.contains(['(', ')'])
+            && link_destination(&format!("{target})")).map(|(_, end)| end) != Some(target.len()))
 }
 
 fn without_angle_brackets(destination: &str) -> &str {
@@ -360,8 +388,8 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
             b'[' => {
                 let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
-                    let end = destination_end(&rest[mid + 2..])?;
-                    let destination = &rest[mid + 2..mid + 2 + end];
+                    let source = &rest[mid + 2..];
+                    let (destination, end) = link_destination(source)?;
                     let thread = LinkTarget::parse(destination) != LinkTarget::Other;
                     let target = if thread {
                         destination
@@ -371,9 +399,9 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     (!label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.is_empty()
-                        && !destination.contains('\n')
+                        && !source[..end].contains('\n')
                         && (!target.trim().contains(' ')
-                            || (!thread && file::accepts_spaces(target, target != destination.trim()))))
+                            || target != destination.trim() && file::local_destination(target)))
                     .then_some((label, target, thread, mid + 2 + end + 1))
                 });
                 match link {
@@ -1007,13 +1035,52 @@ mod tests {
     }
 
     #[test]
+    fn an_unfinished_file_link_leaves_the_next_link_alone() {
+        for address in ["https://example.org/b", "notes.md"] {
+            let read = line(&format!("(See [draft](docs/plan.md and [Guide]({address}))"));
+            assert_eq!(read.text, "(See [draft](docs/plan.md and Guide)");
+            let links = read.spans.iter().filter_map(|span| span.look.link.as_deref());
+            assert_eq!(links.collect::<Vec<_>>(), [address]);
+        }
+    }
+
+    #[test]
+    fn a_sentence_or_a_function_call_cannot_turn_into_a_file_link() {
+        for source in [
+            "handlers[name](event, ctx.data)",
+            "The word [sic](i.e. as written) stays",
+            "See [1](Smith et al. 2020)",
+            "array[key](a / b)",
+        ] {
+            let read = line(source);
+            assert_eq!(read.text, source);
+            assert!(read.spans.iter().all(|span| span.look.link.is_none()));
+        }
+    }
+
+    #[test]
+    fn the_title_is_not_part_of_a_link_destination() {
+        for (source, target) in [
+            (r#"[Plan](docs/plan.md "The plan")"#, "docs/plan.md"),
+            ("[Plan](docs/plan.md 'The plan')", "docs/plan.md"),
+            (r#"[Plan](<docs/The plan.md> "Plan")"#, "docs/The plan.md"),
+            ("[Plan](docs/plan.md (The plan))", "docs/plan.md"),
+        ] {
+            let read = line(source);
+            assert_eq!(read.text, "Plan", "{source}");
+            assert_eq!(read.spans.len(), 1, "{source}");
+            assert_eq!(read.spans[0].look.link.as_deref(), Some(target), "{source}");
+        }
+    }
+
+    #[test]
     fn local_link_destinations_keep_spaces_and_parentheses_and_only_consume_their_own_text() {
         for (source, path) in [
-            ("docs/Reading list.md:42", "docs/Reading list.md:42"),
+            ("<docs/Reading list.md:42>", "docs/Reading list.md:42"),
             ("<file:///work/First draft (2).md>", "file:///work/First draft (2).md"),
             ("<a name with ) in it>", "a name with ) in it"),
-            ("file:First draft", "file:First draft"),
-            ("./notes (old)/résumé.txt", "./notes (old)/résumé.txt"),
+            ("<file:First draft>", "file:First draft"),
+            ("<./notes (old)/résumé.txt>", "./notes (old)/résumé.txt"),
             (" /tmp/Paper%20one.pdf ", "/tmp/Paper%20one.pdf"),
         ] {
             let read = line(&format!("See [Guide]({source}), then [Web](https://example.org)."));
@@ -1023,6 +1090,8 @@ mod tests {
         }
         for source in [
             "[File](a b)",
+            "[File](notes/two words.md)",
+            "[File](guide.md \"two\nlines\")",
             "[File](docs/two\nlines.md)",
             "[File](<docs/two lines.md)",
         ] {

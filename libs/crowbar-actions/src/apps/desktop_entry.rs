@@ -204,10 +204,15 @@ pub fn could_be_desktop_entry(prefix: &[u8], truncated: bool) -> bool {
     };
     let partial = truncated && !line.ends_with(b"\n");
     let line = line.trim_ascii();
-    [MAIN_GROUP.as_bytes(), b"[KDE Desktop Entry]"]
+    const ACTION: &[u8] = b"[Desktop Action ";
+    [MAIN_GROUP.as_bytes(), b"[KDE Desktop Entry]", ACTION]
         .into_iter()
         .any(|group| {
             group.eq_ignore_ascii_case(line)
+                || (group == ACTION
+                    && line
+                        .get(..group.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(group)))
                 || (partial
                     && group
                         .get(..line.len())
@@ -512,7 +517,7 @@ mod tests {
         #[test]
         fn a_desktop_header_cannot_hide_behind_comments_or_a_bounded_read(
             comments in "( *#[a-zA-Z0-9 ]{0,32}\\r?\\n|[ \\t]*\\n){0,5}",
-            group in proptest::sample::select(vec!["[Desktop Entry]", "[KDE Desktop Entry]"]),
+            group in proptest::sample::select(vec!["[Desktop Entry]", "[KDE Desktop Entry]", "[Desktop Action Read]"]),
         ) {
             let entry = format!("{comments}  {group}\r\nType=Application\nExec=example");
             let bytes = entry.as_bytes();

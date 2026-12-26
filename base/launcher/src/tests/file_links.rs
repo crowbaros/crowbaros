@@ -40,6 +40,7 @@ fn a_file_link_never_hands_a_program_or_a_disguised_launcher_to_the_default_app(
         ("run.sh", 0o701, "#!/bin/sh"),
         ("notes.txt", 0o610, "executable"),
         ("app.desktop", 0o644, "entry"),
+        ("legacy.kdelnk", 0o644, "entry"),
         ("hidden.DeSkToP", 0o644, "entry"),
         (".desktop", 0o644, "entry"),
         ("trailing.desktop ", 0o644, "entry"),
@@ -154,4 +155,26 @@ fn missing_links_are_distinct_from_unsafe_paths_and_failed_launches_and_neither_
     assert_eq!(reply, json!({"ok":false,"error":"unavailable"}));
     assert_eq!(runner.launched.len(), 1);
     assert!(runner.outputs_ran.is_empty());
+}
+
+#[test]
+fn a_text_document_named_for_its_author_opens_in_the_default_app() {
+    let home = Home::new();
+    let file = home.path().join("minutes.txt");
+    fs::write(&file, "MZ: follow up on budget\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(opened(&home, &file, false).args, ["open", "--", file.to_str().unwrap()]);
+}
+
+#[test]
+fn a_desktop_action_before_the_main_group_still_identifies_a_desktop_entry() {
+    let home = Home::new();
+    let file = home.path().join("shortcut.txt");
+    fs::write(
+        &file,
+        "[Desktop Action run]\nName=Run\n\n[Desktop Entry]\nType=Application\n",
+    )
+    .unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    shown(&home, &file, false);
 }

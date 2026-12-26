@@ -1314,14 +1314,19 @@ exercise the choices and verify which prompts reach the harness.
   The drawer reads local `file:` addresses and absolute paths. It resolves
   a relative path in the working folder of the thread that contains the
   answer, including an archived thread or the parent beside a Side.
+  A quote uses the folder of the thread the words came from.
+  For spaces, put angle brackets around the path or write `%20`.
   `[Plan](<notes/First draft.md:42>)` and `[Plan](notes/First%20draft.md)`
-  open the same file. The line number stays out of the copied path.
+  open the same file. A line number such as `:42` and a line and column
+  such as `:42:7` stay out of the copied path. Write `%3A` for a colon
+  that is part of the name.
   For a name without an extension, write `[Readme](./README:42)` or
   `[Readme](file:README:42)`. A bare `README:42` looks like an address
   scheme, so clicking that link copies its address.
   Plain paths, code and excerpts from other apps stay literal.
-  Clicking a relative link without a known working folder, a remote
-  `file:` address or another scheme such as `mailto:` copies its address
+  Clicking a relative link without a known working folder, a path
+  starting with `~/`, a remote `file:` address or another scheme such
+  as `mailto:` copies its address
   and shows **Copied**. So does a web address the launcher refuses, such
   as one with a user name or password, a host outside ASCII (its `xn--` form
   opens) or a malformed escape like `50%`.

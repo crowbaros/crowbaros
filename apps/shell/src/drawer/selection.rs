@@ -709,6 +709,7 @@ impl SelectionFrame {
 pub(crate) struct SelectionRenderCtx<'a> {
     pub(crate) surface: WeakEntity<AgentSurface>,
     state: &'a AgentState,
+    thread: Option<&'a str>,
     pub(super) folder: Option<&'a str>,
     link_targets: OnceCell<HashMap<&'a str, &'a ThreadSummary>>,
     controls: &'a Rc<RefCell<ControlFrame>>,
@@ -748,6 +749,7 @@ impl<'a> SelectionRenderCtx<'a> {
         Self {
             surface,
             state,
+            thread: None,
             folder: None,
             link_targets: OnceCell::new(),
             scroll,
@@ -763,7 +765,16 @@ impl<'a> SelectionRenderCtx<'a> {
         .in_thread(state.thread(), state.cwd())
     }
 
-    pub(super) fn in_thread(mut self, thread: Option<&str>, cwd: Option<&'a str>) -> Self {
+    pub(super) fn quote_folder(&self, thread: &str) -> Option<&str> {
+        if self.thread == Some(thread) {
+            self.folder
+        } else {
+            self.linked_thread(thread).map(|row| row.cwd.as_str())
+        }
+    }
+
+    pub(super) fn in_thread(mut self, thread: Option<&'a str>, cwd: Option<&'a str>) -> Self {
+        self.thread = thread;
         self.folder = cwd.filter(|cwd| !cwd.is_empty()).or_else(|| {
             let thread = thread?;
             self.state

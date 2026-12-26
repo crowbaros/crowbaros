@@ -11,15 +11,17 @@ fn scheme(address: &str) -> Option<(&str, &str)> {
     .then_some((name, rest))
 }
 
-fn without_line(address: &str) -> &str {
-    match address.rsplit_once(':') {
-        Some((path, line))
-            if !path.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            path
+fn without_line(mut address: &str) -> &str {
+    for _ in 0..2 {
+        let Some((path, digits)) = address.rsplit_once(':') else {
+            break;
+        };
+        if path.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            break;
         }
-        _ => address,
+        address = path;
     }
+    address
 }
 
 fn decode(address: &str) -> Option<String> {
@@ -42,13 +44,18 @@ fn decode(address: &str) -> Option<String> {
     (scheme(&decoded).is_none() && local.starts_with('/') == decoded.starts_with('/')).then_some(decoded)
 }
 
-pub(super) fn accepts_spaces(target: &str, bracketed: bool) -> bool {
-    (bracketed || target.contains(['/', '.']) || scheme(target).is_some()) && decode(target).is_some()
+pub(super) fn local_destination(target: &str) -> bool {
+    decode(target).is_some()
 }
 
 pub(crate) fn resolve(address: &str, folder: Option<&str>) -> Option<String> {
     let local = decode(address)?;
-    if local.is_empty() || local.starts_with("//") || local.chars().any(UpdateProject::unsafe_character) {
+    if local.is_empty()
+        || local == "~"
+        || local.starts_with("~/")
+        || local.starts_with("//")
+        || local.chars().any(UpdateProject::unsafe_character)
+    {
         return None;
     }
     let path = Path::new(&local);
@@ -80,6 +87,11 @@ mod tests {
             (".", "/work/Books"),
             ("./notes/", "/work/Books/notes/"),
             ("../next/report.md:42", "/work/Books/../next/report.md"),
+            ("src/main.rs:42:7", "/work/Books/src/main.rs"),
+            ("main.rs:42:7", "/work/Books/main.rs"),
+            ("/work/Books/src/main.rs:42:7", "/work/Books/src/main.rs"),
+            ("file:///work/Books/plan%3A42%3A7", "/work/Books/plan:42:7"),
+            ("file:///work/Books/plan%3A42:7:9", "/work/Books/plan:42"),
             ("./README:42", "/work/Books/README"),
             ("file:README:42", "/work/Books/README"),
             ("file:42", "/work/Books/42"),
@@ -107,6 +119,8 @@ mod tests {
             "file:",
             "https://example.org/file:42",
             "http:42",
+            "~/Documents/plan.md",
+            "%7E/Documents/plan.md",
             "mailto:a@example.org",
             "tel:42",
             "README:42",
@@ -153,6 +167,7 @@ mod tests {
             folder in "/[a-zA-Z0-9/ ]{1,24}/work",
             name in "[a-zA-Z0-9% +?#é中_()-]{1,48}",
             line in 1..=u32::MAX,
+            column in 1..=u32::MAX,
         ) {
             let folder: PathBuf = Path::new(&folder).components().collect();
             let folder = folder.to_str().unwrap();
@@ -160,7 +175,7 @@ mod tests {
             let encoded = crowbar_fs::percent_encode_path(Path::new(&file));
             let expected = format!("{folder}/{file}");
             for path in [encoded.clone(), format!("./{encoded}"), format!("file:{encoded}")] {
-                for target in [&path, &format!("{path}:{line}")] {
+                for target in [&path, &format!("{path}:{line}"), &format!("{path}:{line}:{column}")] {
                     prop_assert_eq!(resolve(target, Some(folder)), Some(expected.clone()));
                     prop_assert_eq!(resolve(target, None), None);
                 }

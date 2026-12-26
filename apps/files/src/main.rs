@@ -25,7 +25,7 @@ use gpui::{
 };
 use state::SavedState;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
@@ -91,6 +91,10 @@ enum CliAction {
     Pick(Picker),
     Launch(PathBuf),
     Open(PathBuf),
+}
+
+fn reveal_requested(value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1"))
 }
 
 fn parse_cli(args: &[OsString], home: &Path, reveal: bool) -> Result<CliAction, String> {
@@ -223,7 +227,7 @@ fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let reveal = std::env::var_os(crowbar_protocol::launcher::FILES_REVEAL_ENV).is_some();
+    let reveal = reveal_requested(std::env::var_os(crowbar_protocol::launcher::FILES_REVEAL_ENV).as_deref());
     let (initial_dir, open_archive, mut picker) = match parse_cli(&args, &home, reveal) {
         Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
         Ok(CliAction::Launch(path)) => (path, false, None),
@@ -384,6 +388,14 @@ mod tests {
         assert_eq!(root_key_context(true, false), "FilesPrompting");
         assert_eq!(root_key_context(true, true), "FilesPrompting");
         assert_eq!(root_key_context(false, true), "FilesOverlay");
+    }
+
+    #[test]
+    fn only_an_explicit_request_to_select_a_file_changes_how_it_opens() {
+        assert!(reveal_requested(Some(OsStr::new("1"))));
+        for setting in [None, Some("0"), Some(""), Some("false")] {
+            assert!(!reveal_requested(setting.map(OsStr::new)));
+        }
     }
 
     #[test]

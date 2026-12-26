@@ -157,7 +157,7 @@ fn a_missing_or_unavailable_file_offers_its_resolved_path_even_when_the_launcher
             "shift-tab menu down enter",
         ),
     ] {
-        let (view, win) = in_folder(cx, "[Draft](./First draft:12)");
+        let (view, win) = in_folder(cx, "[Draft](<./First draft:12>)");
         let launcher = Launcher::answering(&view, win, json!({"ok":false,"error":error}));
         win.simulate_resize(size(px(320.), px(800.)));
         win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
@@ -328,4 +328,42 @@ fn a_subagents_link_uses_the_thread_folder_and_an_absolute_link_needs_no_folder(
         launcher.requests(),
         [json!({"op":"open_file","path":"/work/Helper/details.txt"})]
     );
+}
+
+#[gpui::test]
+fn a_quoted_file_link_uses_the_source_thread_or_offers_to_copy_the_address(cx: &mut TestAppContext) {
+    use crate::agent::quote_place::QuotePlace;
+    use crowbar_protocol::lever::{ForkMessage, ForkPoint};
+
+    let point = ForkPoint {
+        turn: 1,
+        message: ForkMessage::Reply,
+    };
+    let place = QuotePlace::record("Guide", 0..5, "t-abc", Some(point), "Books").unwrap();
+    let sent = format!("{}\n> [Guide](guide.md)\n\nReview this.", place.header().unwrap());
+    let (view, win) = drawer_with_turn(cx, json!({"turn":1,"message":sent,"state":"done","answer":"Yes."}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"thread-updated","thread":"parent","cwd":"/work/Side"}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Question","cwd":"/work/Side"},
+            {"thread":"t-abc","title":"Books","cwd":"/work/Books"}
+        ]}),
+    );
+    let links = names(win, Role::Link);
+    assert!(links.contains(&"Open Guide, /work/Books/guide.md".into()), "{links:?}");
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Question","cwd":"/work/Side"}
+        ]}),
+    );
+    assert!(has(win, Role::Button, "Copy address of Guide, guide.md"));
+    assert!(!has(win, Role::Link, "Open Guide, /work/Side/guide.md"));
 }
