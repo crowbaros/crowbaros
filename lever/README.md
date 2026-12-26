@@ -1956,9 +1956,11 @@ ACP today:
 
     Lever works out each occurrence in the machine's time zone. It checks
     the zone at startup and while it runs. When the zone changes, Lever
-    schedules the next eligible local time in the new zone. A date
-    overdue in both zones still comes once, at the first opportunity.
-    A match already waiting for its turn stays pending. A repeated hour
+    schedules the next eligible local time in the new zone. The time
+    the system installed the zone link counts, even if Lever reads the
+    change after the reminder falls due. A date overdue in both zones
+    still comes once, at the first opportunity. A match already waiting
+    for its turn keeps its original due time. A repeated hour
     uses its first occurrence. A time in a gap moves forward by the size
     of the gap, so 2:30 AM becomes 3:30 AM for a one-hour jump. A shift
     that would put the reminder on another date skips that occurrence.
@@ -1971,6 +1973,8 @@ ACP today:
     seconds since 1970), the due time (`time`) and the current time
     (`now`) in the person's local clock format, and the elapsed delay
     (`late_by_seconds`). The delay includes time waiting for a busy thread.
+    For a delay of a minute or more, the drawer shows when the reminder
+    was due and how late it came. It includes the date for a different day.
 
   A shared window drawing is not one: Fulcrum waits for a draw only under a
   use or capture share, which lasts a turn or is an allowance of its own, so

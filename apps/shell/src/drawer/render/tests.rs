@@ -294,6 +294,21 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         assert_eq!(line, expected);
         assert!(preview.unwrap().starts_with("Read the full report. Summarize"));
     }
+    for (seconds, expected) in [
+        (0, "A wait came at 6:00 PM"),
+        (77, "Due at 6:00 PM · 1m late"),
+        (191_520, "Due Dec 4 at 6:00 PM · 2d late"),
+    ] {
+        let event = serde_json::json!({"event":"time","at":at(4,18),"late_by_seconds":seconds});
+        let message =
+            format!("{note}\n\n[A wait you set came: 6:00 PM every day.]\n{event}\nThe wait w-1 waits again.");
+        assert_eq!(wait_came_line(&message, twelve).0, expected);
+    }
+    let past = serde_json::json!({"event":"time","at":at(4,18)-3,"late_by_seconds":5});
+    assert_eq!(
+        wait_came_line(&format!("[A wait you set came: Check.]\n{past}"), twelve).0,
+        "A wait came at 6:00 PM"
+    );
     assert_eq!(wait_came_line("something else", twelve).0, "A wait the Agent set came");
     assert_eq!(
         wait_came_line(
@@ -11052,6 +11067,15 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
 
 #[test]
 fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note() {
+    check_delivered_clock(0, "A wait came at 11:58 PM", "A wait came at 23:58");
+    check_delivered_clock(
+        191_520,
+        "Due Dec 4 at 11:58 PM · 2d late",
+        "Due Dec 4 at 23:58 · 2d late",
+    );
+}
+
+fn check_delivered_clock(late: i64, twelve: &'static str, twenty_four: &'static str) {
     use chrono::TimeZone;
     use gpui::{px, size};
     use serde_json::json;
@@ -11067,7 +11091,7 @@ fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note() {
     let message = format!(
         "Read the report.\n\n{}\n\n[A wait you set came: At 2026-12-04 23:58 UTC.]\n{}\nThe wait w-1 has ended.",
         "Summarize the findings. ".repeat(24),
-        json!({"matched":true,"event":"time","at":at})
+        json!({"matched":true,"event":"time","at":at,"late_by_seconds":late})
     );
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
@@ -11077,12 +11101,12 @@ fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note() {
         win,
         json!({
             "reply":"resumed","thread":"parent","title":"Reminders","cwd":"/work/project",
-            "turns":[{"turn":1,"origin":"wait","message":message,"answer":"The report is ready.","state":"done","started":at,"ended":at+2}]
+            "turns":[{"turn":1,"origin":"wait","message":message,"answer":"The report is ready.","state":"done","started":at+late,"ended":at+late+2}]
         }),
     );
     for (format, shown) in [
-        (TimeFormat::TwelveHour, "A wait came at 11:58 PM"),
-        (TimeFormat::TwentyFourHour, "A wait came at 23:58"),
+        (TimeFormat::TwelveHour, twelve),
+        (TimeFormat::TwentyFourHour, twenty_four),
     ] {
         updates.force_send(format).unwrap();
         win.run_until_parked();

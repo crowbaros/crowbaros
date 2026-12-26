@@ -72,7 +72,11 @@ impl Calendar {
     }
 
     pub(super) fn next(&self, after: i64, zone: &TimeZone) -> Option<i64> {
-        let mut day = zone.to_datetime(Timestamp::from_second(after).ok()?).date();
+        let day = zone.to_datetime(Timestamp::from_second(after).ok()?).date();
+        self.next_from(day, zone, Some(after))
+    }
+
+    fn next_from(&self, mut day: Date, zone: &TimeZone, after: Option<i64>) -> Option<i64> {
         if let Some(through) = self.through
             && day <= through
         {
@@ -82,7 +86,7 @@ impl Calendar {
             let weekday = WaitDay::ALL[day.weekday().to_monday_zero_offset() as usize];
             if self.rule.weekdays.contains(&weekday)
                 && let Some(at) = self.occurrence(day, zone)
-                && at > after
+                && after.is_none_or(|limit| at > limit)
             {
                 return Some(at);
             }
@@ -101,22 +105,34 @@ impl Calendar {
         Ok(())
     }
 
-    pub(super) fn change_zone(&mut self, record: &mut WaitRecord, now: i64, clock: &Clock) -> Result<bool, String> {
-        if self.zone == clock.zone_name() || record.pending.is_some() {
+    pub(super) fn refresh_schedule(
+        &mut self,
+        record: &mut WaitRecord,
+        now: i64,
+        clock: &Clock,
+    ) -> Result<bool, String> {
+        if record.pending.is_some() {
             return Ok(false);
         }
-        let mut from = now;
-        if let Some(at) = record.next_at.filter(|at| *at <= now)
-            && let Ok(instant) = Timestamp::from_second(at)
-            && let Some(previous) = zone_named(&self.zone)
-        {
-            let day = previous.to_datetime(instant).date();
-            if let Some(due) = self.occurrence(day, &clock.zone) {
-                from = now.min(due);
+        let changed = self.zone != clock.zone_name();
+        if changed {
+            let mut from = clock.zone_since(record.created_at, now);
+            if let Some(at) = record.next_at.filter(|at| *at <= now)
+                && let Ok(instant) = Timestamp::from_second(at)
+                && let Some(previous) = zone_named(&self.zone)
+                && let Some(due) = self.next_from(previous.to_datetime(instant).date(), &clock.zone, None)
+            {
+                from = from.min(due);
             }
+            self.schedule(record, from.saturating_sub(1), clock)?;
         }
-        self.schedule(record, from.saturating_sub(1), clock)?;
-        Ok(true)
+        if let Some(lifted) = record.lifted_at
+            && record.next_at.is_some_and(|due| due <= lifted)
+        {
+            self.advance(record, lifted, clock)?;
+            return Ok(true);
+        }
+        Ok(changed)
     }
 
     pub(super) fn advance(&mut self, record: &mut WaitRecord, now: i64, clock: &Clock) -> Result<(), String> {
@@ -145,6 +161,7 @@ fn zone_named(name: &str) -> Option<TimeZone> {
     TimeZone::tzif(name, &bytes).ok()
 }
 
+#[derive(Clone)]
 pub(super) struct Clock {
     pub(super) zone: TimeZone,
     pub(super) localtime: PathBuf,
@@ -177,6 +194,15 @@ impl Clock {
 
     pub(super) fn zone_name(&self) -> &str {
         self.zone.iana_name().unwrap_or(UTC)
+    }
+
+    fn zone_since(&self, created: i64, now: i64) -> i64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(&self.localtime)
+            .ok()
+            .filter(|link| link.is_symlink())
+            .map(|link| link.mtime().max(created.saturating_add(1)).min(now))
+            .unwrap_or(now)
     }
 
     pub(super) fn refresh(&mut self) -> Result<(), String> {
@@ -212,7 +238,11 @@ impl Clock {
             && !record.repeat
             && let Some(at) = record.next_at
         {
-            return format!("At {}", self.stamp(at, false));
+            let mut clock = self.clone();
+            return match clock.refresh() {
+                Ok(()) => format!("At {}", clock.stamp(at, false)),
+                Err(_) => "Local time unavailable".into(),
+            };
         }
         record.what.clone()
     }

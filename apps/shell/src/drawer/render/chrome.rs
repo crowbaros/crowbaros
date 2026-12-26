@@ -35,11 +35,24 @@ pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Opti
             .as_i64()
             .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
-        let time = crowbar_actions::time_format::clock(format, &at);
-        return (
-            format!("A wait came at {time}"),
-            note.map(|text| preview_snippet(text, 48)),
-        );
+        let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
+        let arrived = chrono::Local
+            .timestamp_opt(at.timestamp().saturating_add(late), 0)
+            .single()
+            .unwrap_or(at);
+        let title = if late < 60 {
+            let time = crowbar_actions::time_format::clock(format, &arrived);
+            format!("A wait came at {time}")
+        } else {
+            let time = crowbar_actions::time_format::clock(format, &at);
+            let date = if at.date_naive() == arrived.date_naive() {
+                String::new()
+            } else {
+                at.format(" %b %-d").to_string()
+            };
+            format!("Due{date} at {time} · {} late", style::ago(late, 0))
+        };
+        return (title, note.map(|text| preview_snippet(text, 48)));
     }
     (format!("A wait came: {}", wait_summary(note, what)), None)
 }

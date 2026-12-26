@@ -384,7 +384,15 @@ impl Service {
             let Some(mut calendar) = calendar(&record) else {
                 continue;
             };
-            match calendar.change_zone(&mut record, now, &self.later.clock) {
+            if self
+                .later
+                .live
+                .get(&record.id)
+                .is_some_and(|live| live.unsaved.is_some())
+            {
+                continue;
+            }
+            match calendar.refresh_schedule(&mut record, now, &self.later.clock) {
                 Ok(false) => continue,
                 Ok(true) => {}
                 Err(err) => {
@@ -403,6 +411,9 @@ impl Service {
     }
 
     fn skip_held_time(&mut self, record: &mut WaitRecord, now: i64) -> Result<(), String> {
+        if self.later.calendar_zone.is_none() && calendar(record).is_some() {
+            return Ok(());
+        }
         if record.kind == "time" && record.repeat && record.next_at.is_some_and(|at| at <= now) {
             advance_time(record, now, &self.later.clock)?;
             self.record().wait_comes_next(record)?;

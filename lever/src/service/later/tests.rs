@@ -326,3 +326,187 @@ fn a_restart_in_another_zone_keeps_one_missed_time_on_its_original_weekday() {
         assert_eq!(record.next_at, Some(local_due + 21 * 86_400));
     });
 }
+
+#[test]
+fn a_time_that_passes_before_the_new_zone_is_noticed_still_comes() {
+    for restart in [false, true] {
+        with_wait(|service, log, _| {
+            use_zone(service, "Etc/GMT+3");
+            let due = (unix_now().div_euclid(60) + 2) * 60;
+            let time = format!("{:02}:{:02}", due / 3600 % 24, due / 60 % 60);
+            let wait = tool_wait(service.handle_mcp_set_wait(
+                "thread",
+                &json!({"on":"time","at":time,"note":"Read the report."}),
+                log,
+            ));
+            let id = wait["wait"].as_str().unwrap();
+            assert_eq!(wait["next"], due + 3 * 3600);
+            service.refresh_wait_clock(due - 10, log);
+            if restart {
+                service.later = LaterWaits::default();
+            }
+            use_zone(service, "UTC");
+            if restart {
+                use std::os::unix::fs::MetadataExt;
+                let installed = std::fs::symlink_metadata(&service.later.clock.localtime)
+                    .unwrap()
+                    .mtime();
+                let created = installed + 1;
+                assert!(created < due);
+                rusqlite::Connection::open(service.store.path())
+                    .unwrap()
+                    .execute(
+                        "UPDATE waits SET created_at = ?1 WHERE id = ?2",
+                        rusqlite::params![created, id],
+                    )
+                    .unwrap();
+            }
+            service.load_later_waits(log);
+            service.refresh_wait_clock(due + 20, log);
+            let mut record = service.store.wait(id).unwrap().unwrap();
+            assert_eq!(record.next_at, Some(due));
+            let event = service.later_wait_came(id, due + 20).unwrap();
+            assert_eq!(event["at"], due);
+            record.pending = Some(event.to_string());
+            advance_time(&mut record, due + 20, &service.later.clock).unwrap();
+            assert_eq!(record.next_at, Some(due + 86_400));
+        });
+    }
+}
+
+#[test]
+fn one_time_reminders_follow_the_zone_in_archive_previews_and_end_notices_before_the_next_poll() {
+    with_wait(|service, log, _| {
+        let project = service
+            .store
+            .open_project(
+                &crate::project::Folder {
+                    path: "/work/Book".into(),
+                    identity: "1:2:3".into(),
+                },
+                None,
+            )
+            .unwrap();
+        rusqlite::Connection::open(service.store.path())
+            .unwrap()
+            .execute(
+                "UPDATE threads SET project_id=?1, project_state='chosen' WHERE id='thread'",
+                [&project],
+            )
+            .unwrap();
+        use_zone(service, "UTC");
+        let at = unix_now().div_euclid(86_400) * 86_400 + 86_400 + 19 * 3600;
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","at":at,"note":"Read the report."}),
+            log,
+        ));
+        assert!(wait["what"].as_str().unwrap().starts_with("At 7:00 PM on "));
+        use_zone(service, "Etc/GMT+4");
+        let preview = serde_json::to_value(service.preview_project_archive(&project, None).reply.unwrap()).unwrap();
+        let name = preview["schedule_names"][0].as_str().unwrap();
+        let record = service.store.wait(wait["wait"].as_str().unwrap()).unwrap().unwrap();
+        let ended = service.end_later_wait(record, "ended", log).unwrap();
+        let event = serde_json::to_value(&ended[0].message).unwrap();
+        assert!(
+            name.contains("At 3:00 PM on ") && event["wait"]["what"].as_str().unwrap().starts_with("At 3:00 PM on "),
+            "{name} {event}"
+        );
+    });
+}
+
+#[test]
+fn a_date_matched_before_a_write_failure_keeps_its_due_time_through_a_zone_change() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let when = unix_now() + 3600;
+        let time = format!("{:02}:{:02}", when / 3600 % 24, when / 60 % 60);
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","at":time,"note":"Read the report."}),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        let due = wait["next"].as_i64().unwrap();
+        service.refresh_wait_clock(due, log);
+        let event = service.later_wait_came(id, due).unwrap();
+        let db = rusqlite::Connection::open(service.store.path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_event BEFORE UPDATE OF pending ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        assert!(service.later_wait_has_event(id, event.clone(), log).is_empty());
+        assert!(service.store.wait(id).unwrap().unwrap().pending.is_none());
+        db.execute_batch("DROP TRIGGER refuse_event").unwrap();
+        use_zone(service, "Etc/GMT+4");
+        service.refresh_wait_clock(due + 90, log);
+        let retry = service.later_wait_came(id, due + 90).unwrap();
+        assert_eq!(retry, event);
+        assert_eq!(service.later_wait_has_event(id, retry, log).len(), 1);
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(record.next_at, Some(due));
+        assert_eq!(record.pending, Some(event.to_string()));
+        advance_time(&mut record, due + 90, &service.later.clock).unwrap();
+        assert_eq!(record.next_at, Some(due + 4 * 3600 + 86_400));
+    });
+}
+
+#[test]
+fn lifting_stop_with_an_unreadable_zone_keeps_the_first_local_time_after_the_message() {
+    with_wait(|service, log, _| {
+        use_zone(service, "Etc/GMT+4");
+        let due = (unix_now().div_euclid(60) + 60) * 60;
+        let time = format!("{:02}:{:02}", (due / 3600 + 20) % 24, due / 60 % 60);
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time", "at":time, "note":"Read the report."}),
+            log,
+        ));
+        assert_eq!(wait["next"], due);
+        let id = wait["wait"].as_str().unwrap();
+        service.hold_waits_for_stop(Some("thread"), log).unwrap();
+        let mut held = service.store.wait(id).unwrap().unwrap();
+        held.next_at = Some(due - 86_400);
+        service.store.set_wait_schedule(&held).unwrap();
+        service.later = LaterWaits::default();
+        service.later.clock.localtime = service.store.path().to_owned();
+        service.lift_waits("thread", log);
+        let lifted = service.store.wait(id).unwrap().unwrap();
+        assert!(lifted.held.is_none());
+        assert_eq!(lifted.spec, held.spec);
+        assert_eq!(lifted.next_at, held.next_at);
+        assert!(service.later_wait_came(id, due - 1).is_none());
+        service.later = LaterWaits::default();
+        use_zone(service, "Etc/GMT+4");
+        service.load_later_waits(log);
+        service.refresh_wait_clock(due + 20, log);
+        assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(due));
+        assert_eq!(service.later_wait_came(id, due + 20).unwrap()["at"], due);
+    });
+}
+
+#[test]
+fn a_skipped_date_in_the_new_zone_does_not_hide_the_following_missed_weekday() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time", "at":"09:00", "weekdays":["friday"], "note":"Read the report."}),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        record.next_at = schedule::parse_rfc3339("2011-12-30T09:00Z");
+        service.store.set_wait_schedule(&record).unwrap();
+        let now = schedule::parse_rfc3339("2012-01-10T00:00Z").unwrap();
+        use_zone(service, "Pacific/Apia");
+        service.refresh_wait_clock(now, log);
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(record.next_at, schedule::parse_rfc3339("2012-01-05T19:00Z"));
+        let event = service.later_wait_came(id, now).unwrap();
+        assert_eq!(event["date"], "2012-01-06");
+        record.pending = Some(event.to_string());
+        advance_time(&mut record, now, &service.later.clock).unwrap();
+        assert_eq!(record.next_at, schedule::parse_rfc3339("2012-01-12T19:00Z"));
+    });
+}
