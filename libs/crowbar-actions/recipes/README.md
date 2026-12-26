@@ -705,7 +705,9 @@ left. An app that someone installed by hand, or whose service was turned off or 
 not run, counts as installed with its setup unfinished: `list` and `show` say
 `setup_unfinished` and `setup.unfinished`. Whether a service runs is read from
 [Base's report](../README.md#services), once that is newer than the last setup. Where XBPS does not know a package, the
-install ends before the ask.
+install ends before the ask. It also does while the system waits to go back to a
+snapshot, [which would undo it](../../../base/helpers/README.md), even where only the
+setup commands are left.
 
 **Removing it** sends one list too: the commands of `void.undo` where the setup
 commands ran, `services disable`, and `software remove`. A service goes off when

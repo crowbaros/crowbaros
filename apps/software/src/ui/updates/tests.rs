@@ -2,7 +2,7 @@ use super::*;
 use crate::ui::Software;
 use crate::ui::tests::window;
 use crowbar_actions::job::{AppResult, Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
-use crowbar_actions::snapshots::Snapshot;
+use crowbar_actions::snapshots::{RESTORE_WAITS, Snapshot};
 use crowbar_actions::software::PendingPackage;
 use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
 use crowbar_actions::software::updates::{CleanedUp, NotUpdated, RestartReason, Updated, UpdatedKind};
@@ -10,6 +10,9 @@ use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, Ven
 use crowbar_protocol::settings::ControlRequest;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use crowbaros_software::model::act::Route;
+use crowbaros_software::model::job::{Doing, Ended, How, JobView};
+use crowbaros_software::model::shelf::Reading;
+use crowbaros_software::sample;
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
 
 const LABEL: &str = "update-20261225-150500";
@@ -33,8 +36,8 @@ const STAND_INS: Calls = Calls {
     restart: || Err(ActionError::permission_denied("Refused at Fulcrum's ask.")),
 };
 
-fn stored(labels: &[&str], pending: Option<&str>) -> SnapshotInventory {
-    SnapshotInventory {
+fn stored(labels: &[&str], pending: Option<&str>) -> Option<SnapshotInventory> {
+    Some(SnapshotInventory {
         snapshots: labels
             .iter()
             .map(|label| Snapshot {
@@ -44,7 +47,7 @@ fn stored(labels: &[&str], pending: Option<&str>) -> SnapshotInventory {
             })
             .collect(),
         pending: pending.map(str::to_string),
-    }
+    })
 }
 
 fn note(jobs: &Jobs, what: &str) {
@@ -1138,7 +1141,7 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     let mut waits = without_room();
     waits.no_snapshot = Some(NoSnapshot {
         reason: NoSnapshotReason::RestorePending,
-        message: "Restart first.".into(),
+        message: RESTORE_WAITS.into(),
         free: None,
         needed: None,
     });
@@ -1146,10 +1149,20 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "Restart to go back");
     assert!(tree.find(Role::Heading, "A restart is waiting").is_none());
+    tree.assert_visible(Role::Label, STOPPED);
     page.set(|app, _| app.goes_back_to = None);
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "A restart is waiting");
-    tree.assert_visible(Role::Alert, "Restart first.");
+    tree.assert_visible(Role::Alert, RESTORE_WAITS);
+    tree.assert_visible(Role::Label, STOPPED);
+    tree.assert_visible(Role::Button, "Try again");
+    assert!(tree.find(Role::Button, "Update without a snapshot").is_none());
+
+    page.set(|app, _| app.report.job.as_mut().unwrap().boot = "an earlier one".into());
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Updates");
+    tree.assert_visible(Role::Button, "Update everything");
+    assert!(tree.find(Role::Heading, "A restart is waiting").is_none());
 
     page.set(|app, cx| {
         app.calls.snapshots = || Ok(stored(&[LABEL], None));
@@ -1160,6 +1173,156 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     tree.assert_visible(Role::Button, "Update everything");
     assert!(tree.find(Role::Heading, "Restart to go back").is_none());
 }
+
+#[gpui::test]
+fn going_back_to_a_snapshot_has_every_page_say_that_the_restart_comes_first(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    let firefox = "Install Firefox";
+    let tree = assert_window_tree(page.win);
+    assert!(!tree.assert_visible(Role::Button, firefox).disabled);
+    assert!(tree.find(Role::Status, RESTORE_WAITS).is_none());
+
+    page.turn_to(Route::Updates);
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&[LABEL], Some(LABEL))));
+    far_down(&mut page);
+    let back = go_back_button(&mut page);
+    page.click(&back);
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Restart to go back");
+    assert!(tree.find(Role::Status, RESTORE_WAITS).is_none());
+
+    page.turn_to(Route::Discover(None));
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Status, RESTORE_WAITS);
+    assert!(tree.assert_visible(Role::Button, firefox).disabled);
+    assert!(!tree.assert_visible(Role::Button, "Install Brave").disabled);
+    for (route, button) in [
+        (Route::Item(ItemId::App("firefox".into())), firefox),
+        (Route::Remove(ItemId::App("signal".into())), "Remove Signal"),
+    ] {
+        page.turn_to(route);
+        let tree = assert_window_tree(page.win);
+        assert!(tree.assert_visible(Role::Button, button).disabled);
+        let says_it = tree.controls.iter().filter(|control| control.name == RESTORE_WAITS);
+        assert_eq!(says_it.count(), 1, "{button}");
+    }
+    page.click("See updates");
+    assert_window_tree(page.win).assert_visible(Role::Heading, "Restart to go back");
+}
+
+#[gpui::test]
+fn after_going_back_only_an_app_that_is_in_the_home_alone_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut done = result(UpdateOutcome::Updated);
+    done.failed = ["spotify", "slack", "kdenlive"]
+        .map(|name| NotUpdated {
+            kind: FailedKind::App,
+            name: name.into(),
+            label: None,
+            version: None,
+            message: "The vendor hung up.".into(),
+        })
+        .into();
+    page.shows(JobState::Finished, job(Some(done)));
+    let can_be_tried = |page: &mut Screen<'_>| {
+        let tree = assert_window_tree(page.win);
+        ["spotify", "slack", "kdenlive"].map(|name| {
+            let again = format!("Try {name} again");
+            let again = tree.find(Role::Button, &again).unwrap_or_else(|| panic!("{again}"));
+            !again.disabled
+        })
+    };
+    assert_eq!(can_be_tried(&mut page), [true; 3]);
+    let back = go_back_button(&mut page);
+    page.click(&back);
+    assert_eq!(can_be_tried(&mut page), [false, true, false]);
+}
+
+#[gpui::test]
+fn a_restore_asked_for_elsewhere_is_known_once_the_window_is_back(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&["before-work"], Some("before-work"))));
+    page.win.deactivate_window();
+    page.win.run_until_parked();
+    assert!(assert_window_tree(page.win).find(Role::Status, RESTORE_WAITS).is_none());
+    page.win.update(|w, _| w.activate_window());
+    page.win.run_until_parked();
+    assert_window_tree(page.win).assert_visible(Role::Status, RESTORE_WAITS);
+}
+
+#[gpui::test]
+fn a_restore_is_forgotten_only_once_root_says_that_the_store_cannot_be_read(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    let mut says_so_after = |read: fn() -> Result<Option<SnapshotInventory>, ActionError>| {
+        page.set(|app, cx| {
+            app.calls.snapshots = read;
+            app.read_snapshots(cx);
+        });
+        page.win.run_until_parked();
+        assert_window_tree(page.win).find(Role::Status, RESTORE_WAITS).is_some()
+    };
+    let waits = || Ok(stored(&["before-work"], Some("before-work")));
+    assert!(says_so_after(waits));
+    assert!(says_so_after(|| Err(ActionError::unavailable(
+        "The root helper is unavailable"
+    ))));
+    assert!(!says_so_after(|| Ok(None)));
+    assert!(says_so_after(waits));
+}
+
+#[gpui::test]
+fn a_job_refused_for_the_restore_gives_the_reason_only_where_the_page_does_not(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&[LABEL], Some(LABEL))));
+    page.set(Updates::read_snapshots);
+    let signal = ItemId::App("signal".into());
+    let refused = JobView {
+        item: signal.clone(),
+        name: "Signal".into(),
+        doing: Doing::Remove,
+        ended: Some(Ended {
+            how: How::Failed,
+            why: Some(RESTORE_WAITS.into()),
+            notes: Vec::new(),
+            printed: Some("Asking for 1 root removal act...".into()),
+        }),
+        ..sample::installing()
+    };
+    page.win.update(|_, cx| {
+        page.app.update(cx, |app, _| {
+            app.shelf.take(Reading::Job {
+                app: Some(refused),
+                updating: None,
+            })
+        })
+    });
+    let alone = "Signal wasn't removed";
+    for (route, words) in [
+        (Route::Installed, format!("{alone}.")),
+        (Route::Item(signal), format!("{alone}.")),
+        (Route::Updates, format!("{alone}. {RESTORE_WAITS}")),
+    ] {
+        let is_on_updates = route == Route::Updates;
+        page.turn_to(route.clone());
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Alert, &words);
+        let says_it = tree
+            .controls
+            .iter()
+            .filter(|control| control.name.contains(RESTORE_WAITS));
+        assert_eq!(says_it.count(), 1, "{route:?}");
+        assert_eq!(
+            tree.find(Role::Status, RESTORE_WAITS).is_none(),
+            is_on_updates,
+            "{route:?}"
+        );
+    }
+}
+
+const STOPPED: &str = "The update stopped before changing anything.";
 
 fn without_room() -> UpdateResult {
     let mut stopped = result(UpdateOutcome::NoSnapshot);
@@ -1196,10 +1359,13 @@ fn a_snapshot_that_failed_says_why_in_a_sentence_and_leaves_raw_output_to_detail
             "What the system said is under Details. ",
         ),
         (
-            "A rollback is already staged for the next boot",
-            "A rollback is already staged for the next boot. ",
+            "Another snapshot operation is in progress",
+            "Another snapshot operation is in progress. ",
         ),
-        ("Restart first.", "Restart first. "),
+        (
+            "The root helper disconnected during reply.",
+            "The root helper disconnected during reply. ",
+        ),
     ] {
         let why = NoSnapshot {
             reason: NoSnapshotReason::Failed,

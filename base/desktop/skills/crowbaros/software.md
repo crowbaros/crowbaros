@@ -28,6 +28,13 @@ snapshot in `job.update.snapshot`, if there is one, as the way back. `cancelled`
 made, nothing is updated: say why and let the person decide. Never pass
 `--without-snapshot` unless they chose that.
 
+After `crowbar snapshots restore`, the restart undoes what changes on the system
+until then. So installs, removals and updates of Void packages, and of apps that need
+them or run commands as root, are refused with "Restart first." Say so, and that they
+can go on after the restart. Never run `xbps` or another command as root to get around
+it.
+Websites, and apps that are only in the home, can still be added.
+
 When the person names an app, look in `crowbar vendor-apps list` first. It has the
 catalog's apps, most of them from outside Void's repositories. A Void package can
 share an app's name and be something else: Void's `notion` is a window manager, and

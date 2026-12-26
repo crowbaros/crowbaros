@@ -58,6 +58,10 @@ pub fn update_snapshot_time(label: &str) -> Option<u64> {
 /// The reason `snapshots create` refuses a label only an update gives.
 pub const UPDATE_LABEL_REFUSED: &str = "Labels like this one are kept for updates. Choose another.";
 
+/// The reason the system's software stays as it is while a restore waits for
+/// the next restart, which would undo any change to it.
+pub const RESTORE_WAITS: &str = "Your system goes back to a snapshot at the next restart. Restart first.";
+
 /// The Void packages a vendor app needs for its new release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

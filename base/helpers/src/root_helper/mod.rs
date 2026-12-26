@@ -275,6 +275,7 @@ trait Backend: Send + Sync {
     /// records of both.
     fn files(&self) -> &Files;
     fn system_files(&self) -> &SystemFiles;
+    fn restore_waits(&self) -> bool;
     fn update_snapshots(&self) -> Result<Vec<String>, Failure>;
     fn snapshot_for_update(
         &self,
@@ -515,6 +516,10 @@ impl Backend for SystemBackend {
 
     fn system_files(&self) -> &SystemFiles {
         &self.system_files
+    }
+
+    fn restore_waits(&self) -> bool {
+        snapshots::restore_waits()
     }
 
     fn update_snapshots(&self) -> Result<Vec<String>, Failure> {

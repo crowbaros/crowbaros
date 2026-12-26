@@ -4,11 +4,12 @@ use super::Notice;
 use super::layout::Layout;
 use super::parts::{across, numbers, strip};
 use super::view::View;
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
 use crowbaros_software::model::elsewhere::elsewhere;
-use crowbaros_software::model::page::{Sign, Working, working};
+use crowbaros_software::model::page::{SEE_UPDATES, Sign, Working, working};
 use crowbaros_software::model::shelf::OFFLINE;
 use gpui::{AnyElement, App, Div, Entity, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_component::input::InputState;
@@ -229,6 +230,19 @@ pub(super) fn strips(
         );
         strips.push(strip);
     }
+    if says_that_it_goes_back(view, route) {
+        let act = Act::Go(Route::Updates);
+        let strip = strip(
+            "goes-back",
+            Role::Status,
+            (Icon::Undo, p.warning),
+            RESTORE_WAITS,
+            [view.pen.link("goes-back-updates", SEE_UPDATES, SEE_UPDATES, act, w, cx)],
+            view.layout,
+            p,
+        );
+        strips.push(strip);
+    }
     if let Some(notice) = notice {
         let (role, sign, words) = match notice {
             Notice::Problem(words) | Notice::CanTryAgain(words, _) => (Role::Alert, (Icon::Info, p.danger), words),
@@ -246,6 +260,10 @@ pub(super) fn strips(
     strips
 }
 
+fn says_that_it_goes_back(view: &View<'_>, route: &Route) -> bool {
+    view.shelf.goes_back && *route != Route::Updates
+}
+
 fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<AnyElement> {
     let pen = view.pen;
     let p = pen.p;
@@ -255,7 +273,11 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     if has_a_page && *route == page {
         return None;
     }
-    let panel = elsewhere(job, view.shelf)?;
+    let mut panel = elsewhere(job, view.shelf)?;
+    if says_that_it_goes_back(view, route) {
+        panel = panel.beside_the_restore();
+    }
+    let words = panel.in_a_line();
     let details = panel.printed.filter(|_| has_a_page).map(|_| {
         let name = format!("Details: {}", panel.title);
         pen.link("ended-details", "Details", name, Act::Fold(Fold::Details), w, cx)
@@ -263,7 +285,6 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     let name = format!("Dismiss {}", panel.title);
     let dismiss = pen.link("ended-dismiss", "Dismiss", name, Act::Seen, w, cx);
     let goes_on = panel.button.map(|button| pen.ask("ended-goes-on", button, w, cx));
-    let words = format!("{}. {}", panel.title, panel.words);
     let (role, sign) = match panel.sign {
         Sign::Done => (Role::Status, (Icon::Check, p.success)),
         Sign::Note => (Role::Status, (Icon::Info, p.muted)),

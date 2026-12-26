@@ -161,6 +161,11 @@ impl Machine {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
+    pub(super) fn goes_back_to(&self, label: &str) {
+        let result = json!({"snapshots": [], "pending": label});
+        self.lists.lock().unwrap().push_back(RootReply::Ok { result });
+    }
+
     pub(super) fn root_helper(&self, answer: impl Fn(&mut FramedStream) + Send + 'static) -> Receiver<RootRequest> {
         self.root_helper_told(move |_, framed| answer(framed))
     }

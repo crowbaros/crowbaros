@@ -19,7 +19,8 @@ use crate::vendor_apps::{
 use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::{
     AppPackages, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_SNAPSHOTS, MAX_UPDATE_APPS, OutputStream,
-    RestartReason, RootReply, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, UpdateTurn,
+    RESTORE_WAITS, RestartReason, RootReply, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
+    UpdateTurn,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -195,10 +196,7 @@ impl Machine<'_> {
             Err(lost) => return Some(because(NoSnapshotReason::Failed, lost.message)),
         };
         if there.pending.is_some() {
-            return Some(because(
-                NoSnapshotReason::RestorePending,
-                "Your system goes back to a snapshot at the next restart. Restart first.".into(),
-            ));
+            return Some(because(NoSnapshotReason::RestorePending, RESTORE_WAITS.into()));
         }
         if there.snapshots.len() >= MAX_SNAPSHOTS {
             return Some(because(
@@ -710,6 +708,13 @@ impl Update<'_> {
         answered.map_err(|error| {
             Box::new(if told.is_a_no(&error) {
                 Ended::with(UpdateOutcome::Refused, error.message)
+            } else if error.message == RESTORE_WAITS {
+                Ended::without_snapshot(NoSnapshot {
+                    reason: NoSnapshotReason::RestorePending,
+                    message: error.message,
+                    free: None,
+                    needed: None,
+                })
             } else if told.snapshot_began && !told.snapshot_made && !root_helper::lost_the_answer(&error) {
                 Ended::without_snapshot(NoSnapshot {
                     reason: NoSnapshotReason::Failed,

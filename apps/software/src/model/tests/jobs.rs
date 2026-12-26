@@ -6,13 +6,14 @@ use crate::model::page::{Panel, Sign, page};
 use crate::model::shelf::{Loaded, Reading};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppResult, Job, JobState};
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_actions::vendor_apps::ROOT_PART_IS_DONE;
 use serde_json::json;
 
 fn job(changes: &serde_json::Value) -> Job<AppResult> {
     let mut job = json!({
         "id": "1-1", "request": {"do": "remove", "name": "first", "trash": false}, "title": "First",
-        "boot": "b", "started_at": 1, "can_stop": false, "seen": false, "steps": [], "result": null
+        "boot": super::this_boot(), "started_at": 1, "can_stop": false, "seen": false, "steps": [], "result": null
     });
     for (key, value) in changes.as_object().unwrap() {
         job[key] = value.clone();
@@ -313,4 +314,27 @@ fn a_no_is_acknowledged_a_cancel_is_not_and_a_job_cut_short_is_a_failure() {
     assert_eq!(without_room.title, "First wasn't removed");
     assert_eq!(without_room.words, "The disk is full. Free some space, then try again.");
     assert_eq!(view(&job(&json!({"seen": true})), JobState::Interrupted, ""), None);
+}
+
+#[test]
+fn after_a_restart_only_a_job_that_was_cut_short_has_something_to_tell() {
+    let of = |boot: &str, result: serde_json::Value| job(&json!({"boot": boot, "result": result}));
+    let failed = json!({"finished_at": 2, "outcome": "failed", "error": ActionError::conflict(RESTORE_WAITS)});
+    let done = json!({"finished_at": 2, "outcome": "done", "next": {"label": "Sign in", "says": "Sign in to it."}});
+    let refused = json!({"finished_at": 2, "outcome": "refused"});
+    for ended in [failed, done, refused] {
+        let now = of(&super::this_boot(), ended.clone());
+        assert!(view(&now, JobState::Finished, "").is_some(), "{ended}");
+        let before = of("an earlier one", ended.clone());
+        assert_eq!(view(&before, JobState::Finished, ""), None, "{ended}");
+    }
+    let cut_short = of("an earlier one", serde_json::Value::Null);
+    let told = result(&view(&cut_short, JobState::Interrupted, "").unwrap()).unwrap();
+    assert_eq!(
+        (told.title.as_str(), told.words.as_str()),
+        (
+            "First wasn't removed",
+            "It was cut short before it was done. Try it again."
+        )
+    );
 }

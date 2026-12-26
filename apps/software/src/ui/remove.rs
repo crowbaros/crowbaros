@@ -3,6 +3,7 @@
 use super::item_page::{Title, top};
 use super::parts::{actions, group_title, muted, page, panel, stack};
 use super::view::{Pen, View};
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_ui::bind_activate;
 use crowbaros_software::model::act::Act;
 use crowbaros_software::model::item::AppItem;
@@ -50,7 +51,11 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
         .children(asked.offer.map(|offer| tick(view, offer, w, cx)))
         .children(has_offer.then(|| pen.quiet("remove-leave", Role::Label, LEAVE_IT)))
         .children(notes)
-        .children(blocked.map(|why| pen.quiet("remove-waits", Role::Status, why)))
+        .children(
+            blocked
+                .filter(|why| why != RESTORE_WAITS)
+                .map(|why| pen.quiet("remove-waits", Role::Status, why)),
+        )
         .child(
             actions()
                 .justify_end()

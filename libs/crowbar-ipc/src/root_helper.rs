@@ -59,9 +59,10 @@ pub use system_files::{
 };
 pub use unseen::{misleads, unseen};
 pub use update::{
-    AppPackages, AppPackagesPart, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_UPDATE_APPS, RestartReason,
-    UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
-    UpdateTurn, is_update_snapshot_label, is_valid_app_name, update_snapshot_label, update_snapshot_time,
+    AppPackages, AppPackagesPart, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_UPDATE_APPS, RESTORE_WAITS,
+    RestartReason, UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep,
+    UpdateStepState, UpdateTurn, is_update_snapshot_label, is_valid_app_name, update_snapshot_label,
+    update_snapshot_time,
 };
 
 use crate::frames;

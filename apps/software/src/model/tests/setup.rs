@@ -513,7 +513,7 @@ fn a_failed_setup_is_told_once_and_not_by_another_name_than_its_button_has() {
     let error = ActionError::io(format!("Batch failed at act 2 of 3: no answer. {SETUP_IS_LEFT}"));
     let job = serde_json::from_value(serde_json::json!({
         "id": "1-1", "request": {"do": "install", "name": "tailscale", "revision": "0"}, "title": "Tailscale",
-        "boot": "b", "started_at": 1, "can_stop": false, "seen": false, "steps": [],
+        "boot": super::this_boot(), "started_at": 1, "can_stop": false, "seen": false, "steps": [],
         "result": {"finished_at": 1, "outcome": "failed", "error": error}
     }));
     let view = crate::model::job::view(&job.unwrap(), crowbar_actions::job::JobState::Finished, "").unwrap();

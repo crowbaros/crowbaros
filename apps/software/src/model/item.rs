@@ -67,6 +67,12 @@ pub struct AppItem {
     /// same app until it is installed by itself, so that no list shows it a
     /// second time under a package's name.
     pub packages: Vec<String>,
+    /// The Void packages that its maker's release needs. An install adds those
+    /// that are missing.
+    pub needs: Vec<String>,
+    /// Whether an install has root put files of the app in place, or run commands
+    /// of its recipe.
+    pub has_root_change_files: bool,
     /// The thread that a recipe of the person's own says saved it.
     pub thread: Option<String>,
 }

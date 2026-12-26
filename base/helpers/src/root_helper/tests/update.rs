@@ -7,8 +7,8 @@ use super::{FakeBackend, NOW, PERSON_UID, exchange_pair, exchange_stream, patien
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
     ActRow, ActWords, AppPackages, AskAct, BatchWords, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_REPLY_FRAME,
-    OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
-    UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
+    OutputStream, PROTOCOL_VERSION, RESTORE_WAITS, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest,
+    UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
 use std::net::Shutdown;
@@ -527,6 +527,50 @@ fn nothing_is_cleaned_up_unless_the_caller_goes_on() {
         assert!(system.at("var/cache/xbps/mesa-2_1.x86_64.xbps").exists(), "{why}");
         assert_eq!(backend.events()[0].outcome, "ok:clean_up_problems=1", "{why}");
     }
+}
+
+#[test]
+fn a_restore_that_comes_while_the_question_waits_leaves_every_part_undone() {
+    for snapshot in [true, false] {
+        let mut backend = person();
+        backend.restore_comes_at_the_ask = true;
+        let request = UpdateRequest {
+            snapshot,
+            ..everything(&["spotify"])
+        };
+        let refused = RootReply::Error {
+            code: RootErrorCode::Conflict,
+            message: RESTORE_WAITS.into(),
+        };
+        assert_eq!(frames_of(&backend, &request, None).unwrap(), [refused]);
+        assert_eq!((backend.asked_as().len(), backend.executed().len()), (1, 0));
+        assert!(backend.made_for_updates.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_restore_that_comes_during_an_update_leaves_the_parts_after_it_undone() {
+    let mut backend = person();
+    backend.restore_comes_with_act = Some(0);
+    let answer = answer(&frames_of(&backend, &everything(&["spotify"]), None).unwrap());
+    assert!(answer.system.unwrap().ok);
+    assert_eq!(answer.apps[0].message.as_deref(), Some(RESTORE_WAITS));
+    assert_eq!(backend.executed(), [system()]);
+}
+
+#[test]
+fn nothing_is_cleaned_up_once_the_system_is_to_go_back_to_a_snapshot() {
+    let mut backend = person();
+    backend.system = Some(aged());
+    let backend = &backend;
+    let frames = frames_with_a_turn(backend, &[], |client| {
+        backend.restore_waits.store(true, Ordering::Relaxed);
+        Some(goes_on(client, &[]))
+    });
+    let answer = answer(&frames);
+    assert!(answer.system.unwrap().ok);
+    assert_eq!(answer.clean_up, Some(CleanedUp::none(RESTORE_WAITS.into())));
+    assert_eq!(backend.system.as_ref().unwrap().ran(), [""; 0]);
 }
 
 #[test]
