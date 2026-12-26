@@ -621,8 +621,15 @@ fn an_app_that_was_installed_again_is_left_as_it_is_and_named_nowhere() {
 fn an_update_whose_result_cannot_be_written_still_answers_with_it() {
     let mut rig = Rig::new();
     let answer = rig.says.pop().unwrap();
-    rig.says.extend([Says::PutsAFolderInTheWay, answer]);
+    rig.says.extend([
+        Says::WaitFor(|job| job.step(StepName::System).unwrap().state == StepState::Done),
+        Says::PutsAFolderInTheWay,
+        answer,
+    ]);
     let report = rig.update(false).0.unwrap();
+    let saved: Job<UpdateResult> = crate::job::kept(&rig.dir.path().join("aside")).unwrap().unwrap();
+    assert_eq!(saved.step(StepName::System).unwrap().state, StepState::Done);
+    assert!(saved.result.is_none());
     assert_eq!(report.state, JobState::Finished);
     assert_eq!(report.result().unwrap().outcome, UpdateOutcome::Updated);
     let job = report.job.unwrap();
