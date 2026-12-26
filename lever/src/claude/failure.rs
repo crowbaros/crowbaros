@@ -78,6 +78,12 @@ fn cause(message: &Value) -> Option<FailureCause> {
     }
 }
 
+pub(super) fn startup_error(result: &Value) -> bool {
+    result["parent_tool_use_id"].is_null()
+        && result.get("num_turns").is_none_or(|turns| turns == 0)
+        && (result["is_error"] == true || result["subtype"] == "error_during_execution")
+}
+
 pub(super) fn result_error(result: &Value) -> String {
     let errors = result["errors"]
         .as_array()

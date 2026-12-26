@@ -360,6 +360,9 @@ impl Limited {
             return Err("Claude Code produced unexpected output during the local tool check.");
         }
         if msg["type"] == "result" {
+            if msg["startup_failure_reason"].is_string() && super::failure::startup_error(msg) {
+                return Ok(Progress::Forward);
+            }
             if !matches!(self.step, Step::Result)
                 || msg["session_id"] != self.id
                 || msg["is_error"] != false

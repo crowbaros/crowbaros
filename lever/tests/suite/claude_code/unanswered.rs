@@ -245,6 +245,23 @@ fn claude_startup_refusals_reach_both_clients_and_only_the_advice_reaches_the_pa
 }
 
 #[test]
+fn a_helpers_result_cannot_pass_for_a_read_only_sessions_startup_failure() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let mut script = startup("worktree_unverified");
+    script["startup_result"]["parent_tool_use_id"] = json!("other-call");
+    common::write_script(&dir.0, &script);
+    give_limited(&mut peer, &parent, "unexpected");
+    let update = read_until(&mut peer, |v| {
+        v["event"] == "task" && (v["task"]["retry"].is_object() || v["task"]["ended"].is_number())
+    });
+    let task = &update["task"];
+    assert_eq!(task["state"], "failed", "{task}");
+    assert!(task["retry"].is_null(), "{task}");
+    assert!(task["error"].as_str().unwrap().contains("started a helper"), "{task}");
+}
+
+#[test]
 fn claude_starts_a_delegate_again_when_a_startup_failure_can_pass() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);

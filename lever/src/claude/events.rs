@@ -78,10 +78,10 @@ impl ClaudeHarness {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
         };
-        if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
+        if self.limited.is_some() && self.handle_limited(&value, events) {
             return;
         }
-        if self.limited.is_some() && self.handle_limited(&value, events) {
+        if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
             return;
         }
         match msg_type {
@@ -199,13 +199,10 @@ impl ClaudeHarness {
 
     fn startup_result(&mut self, result: &Value, events: &mut Vec<HarnessEvent>) -> bool {
         let probe = self.is_probe_slot && !self.initialized && self.transport.is_some();
-        let reason = result["startup_failure_reason"].as_str();
-        if !probe && self.pending_session.is_none()
-            || result["is_error"] != true && result["subtype"] != "error_during_execution"
-            || self.limited.is_some() && reason.is_none()
-        {
+        if !probe && self.pending_session.is_none() || !failure::startup_error(result) {
             return false;
         }
+        let reason = result["startup_failure_reason"].as_str();
         let detail = failure::result_error(result);
         if (reason == Some("resume_target_not_found") || reason.is_none() && is_missing_session_text(&detail))
             && self.perform_missing_resume_retry(events)
