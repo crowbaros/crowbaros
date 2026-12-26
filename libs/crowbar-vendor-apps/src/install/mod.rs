@@ -93,6 +93,7 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
     let installed = cx.home.installed()?.into_iter().filter(|(name, _)| name != app);
     let with_recipe = |(name, record): (String, Record)| {
         let found = cx.places.find(&name)?;
+        let found = found.and_then(|found| installed::as_installed(found, Some(&record)).ok());
         Ok(Other {
             entry: found.map(|found| found.entry),
             name,
@@ -110,7 +111,8 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
 
 pub(super) fn void_apps_but(cx: &Context, app: Option<&str>) -> Result<Vec<Found>, String> {
     let names = cx.places.shipped_names()?.into_iter();
-    let others = names.filter(|name| app != Some(name.as_str()));
+    let has_no_record = |name: &String| !cx.home.machine().install_record(name).is_file();
+    let others = names.filter(|name| app != Some(name.as_str()) && has_no_record(name));
     let found = others.filter_map(|name| cx.places.void_app(&name).transpose());
     let is_there = |found: &Result<Found, String>| {
         let app = found.as_ref().ok().and_then(|found| found.entry.void());

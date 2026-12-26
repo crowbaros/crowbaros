@@ -669,8 +669,8 @@ then, and where there is none, a website names `applications-internet`, for
 which the shell draws its own symbol, and any other app names nothing.
 
 `removable` has the IDs of the entries whose app Software can be asked to
-remove: the person's `<name>.desktop` where that app is installed in the home,
-and each in `/usr/share/applications`, where packages put theirs, that is not in
+remove: the person's `<name>.desktop` where the record of that app's install in the
+home lists it, and each in `/usr/share/applications`, where packages put theirs, that is not in
 `/usr/share/crowbaros/base-apps`. An entry kept from display is left out, and so
 is a package's that such an entry of the person's own hides. An ID that is also in
 `/usr/local/share/applications` is left out, since no package owns that entry.

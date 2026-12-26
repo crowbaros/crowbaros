@@ -300,6 +300,14 @@ fn an_app_and_the_package_of_void_s_that_is_the_same_app_have_a_row_for_each_tha
             let removes = removes.map(|remove| remove.act);
             let question = (has_package && is_added).then(|| Act::Go(Route::Remove(of_void.clone())));
             assert_eq!(removes, question, "{case}");
+            assert_eq!(shelf.stand_in(&of_void), of_void, "each is installed by itself: {case}");
+            if let RowEnd::Button(install) = package_end("ghostty", &shelf) {
+                assert_eq!(
+                    (install.name.as_str(), install.act),
+                    ("Install ghostty", Act::Install(of_void.clone())),
+                    "{case}"
+                );
+            }
         }
     }
 }
@@ -357,13 +365,15 @@ fn catalog_app() -> impl Strategy<Value = AppItem> {
         "[a-c ]{0,6}",
         prop::collection::vec("[a-c]{2,3}", 0..2),
         packages,
+        prop::sample::select(vec![State::NotInstalled, State::Installed]),
     )
-        .prop_map(|(id, name, line, words, packages)| AppItem {
+        .prop_map(|(id, name, line, words, packages, state)| AppItem {
             id: app(&id),
             name: name.to_uppercase(),
             line,
             words,
             packages,
+            state,
             mine: Mine::No,
             from: From::Void,
             ..sample::own_recipe()
@@ -448,7 +458,11 @@ fn place_of(query: &str, row: &VoidRow) -> (bool, u8) {
 }
 
 fn finds(found: &Results<'_>, shelf: &Shelf, row: &VoidRow) -> bool {
-    let is_of_it = |app: &&AppItem| app.stands_for().any(|package| package == row.name);
+    let is_of_it = |app: &&AppItem| match &app.id {
+        ItemId::App(_) if app.is_installed() => app.packages.contains(&row.name),
+        ItemId::App(_) => app.packages.first() == Some(&row.name),
+        id => id.name() == row.name,
+    };
     let its_apps: Vec<_> = shelf.apps().filter(is_of_it).collect();
     if its_apps.is_empty() {
         found.packages.iter().any(|hit| hit.row == row)
@@ -490,7 +504,8 @@ proptest! {
         let each: BTreeSet<&ItemId> = rows.iter().collect();
         prop_assert_eq!(each.len(), rows.len());
         for app in &shelf.catalog {
-            for of_it in &app.packages {
+            let its_rows = if app.is_installed() { app.packages.len() } else { 1 };
+            for of_it in app.packages.iter().take(its_rows) {
                 prop_assert!(!rows.contains(&package(of_it)), "{} is {}", of_it, app.name);
             }
         }

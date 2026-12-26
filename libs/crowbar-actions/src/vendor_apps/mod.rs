@@ -520,6 +520,10 @@ pub const RUNS_ITS_OLD_VERSION: &str = " still runs its old version. Close it an
 /// as removing the Void packages that were installed for the app.
 pub const ROOT_PART_IS_DONE: &str = "What it needed root for is done already.";
 
+/// What a failed install's error ends with when the app is there and part of
+/// its setup is not done.
+pub const SETUP_IS_LEFT: &str = "It is installed, and its setup is unfinished. Install it again to finish that.";
+
 /// Result returned by `vendor-apps discard`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

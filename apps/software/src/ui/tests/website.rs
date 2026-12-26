@@ -70,7 +70,7 @@ fn adds(name: &str, icon: Option<&[u8]>) -> Asked {
     })
 }
 
-fn adding(how: Option<How>) -> JobView {
+pub(super) fn adding(how: Option<How>) -> JobView {
     JobView {
         item: ItemId::Website(AT_NEWS.into()),
         name: format!("Hacker News ({NEWS})"),
@@ -529,7 +529,8 @@ fn a_website_that_was_not_added_leaves_the_form_as_it_was_and_says_why(cx: &mut 
     page.job(Some(adding(Some(How::Failed))));
     let title = format!("Hacker News ({NEWS}) wasn't added");
     page.tree().assert_visible(Role::Heading, &title);
-    page.tree().assert_visible(Role::Alert, "The disk is full.");
+    page.tree()
+        .assert_visible(Role::Alert, &format!("{title}. The disk is full."));
     assert_eq!(page.focused(), "Add Hacker News");
     page.click(Role::Button, "Details");
     page.tree().assert_visible(Role::Label, "No space left on device");
@@ -655,7 +656,7 @@ fn the_form_holds_its_controls_in_every_state_at_every_size(cx: &mut TestAppCont
     }
 }
 
-fn has_text_of(page: &mut Shown<'_>, size: u8) {
+pub(super) fn has_text_of(page: &mut Shown<'_>, size: u8) {
     page.app.update_in(page.win, |app, _, cx| {
         app.pen.p = app.pen.p.with_text_size(TextSize::new(size).unwrap());
         cx.notify();

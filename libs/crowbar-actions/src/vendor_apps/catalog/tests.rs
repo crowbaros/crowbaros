@@ -7,6 +7,36 @@ fn recipes() -> PathBuf {
 }
 
 #[test]
+fn an_entry_in_the_home_is_the_app_s_whose_record_lists_it_and_no_other_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = Machine {
+        home: dir.path().into(),
+        system: dir.path().join("system"),
+    };
+    let entry = "signal.desktop";
+    let write = |file: PathBuf, text: &str| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let owner = || machine.app_of_entry(entry);
+    let lists = r#"{"origin": "github:example/signal", "desktop": [".local/share/applications/signal.desktop"]}"#;
+    write(machine.install_record("signal"), lists);
+    assert_eq!(owner(), None, "the system's entry is a package's");
+    write(
+        dir.path().join(".local/share/applications").join(entry),
+        "[Desktop Entry]\n",
+    );
+    assert_eq!(owner().as_deref(), Some("signal"));
+    for record in ["{}", r#"{"desktop": [".local/share/icons/signal.desktop"]}"#, "broken"] {
+        write(machine.install_record("signal"), record);
+        assert_eq!(owner(), None, "{record}");
+    }
+    write(dir.path().join("system/var/db/xbps/.signal-files.plist"), "");
+    assert_eq!(owner(), None, "a Void app of the same name brings none to the home");
+    assert_eq!(machine.app_of_entry("../signal.desktop"), None);
+}
+
+#[test]
 fn an_app_is_there_once_its_record_is() {
     let dir = tempfile::tempdir().unwrap();
     let places = Places {

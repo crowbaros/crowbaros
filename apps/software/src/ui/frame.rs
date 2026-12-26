@@ -7,7 +7,8 @@ use super::view::View;
 use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
-use crowbaros_software::model::page::{Working, result, working};
+use crowbaros_software::model::elsewhere::elsewhere;
+use crowbaros_software::model::page::{Sign, Working, working};
 use crowbaros_software::model::shelf::OFFLINE;
 use gpui::{AnyElement, App, Div, Entity, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_component::input::InputState;
@@ -254,20 +255,26 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     if has_a_page && *route == page {
         return None;
     }
-    let panel = result(job, view.shelf).filter(|panel| panel.is_alert)?;
+    let panel = elsewhere(job, view.shelf)?;
     let details = panel.printed.filter(|_| has_a_page).map(|_| {
         let name = format!("Details: {}", panel.title);
         pen.link("ended-details", "Details", name, Act::Fold(Fold::Details), w, cx)
     });
     let name = format!("Dismiss {}", panel.title);
     let dismiss = pen.link("ended-dismiss", "Dismiss", name, Act::Seen, w, cx);
+    let goes_on = panel.button.map(|button| pen.ask("ended-goes-on", button, w, cx));
     let words = format!("{}. {}", panel.title, panel.words);
+    let (role, sign) = match panel.sign {
+        Sign::Done => (Role::Status, (Icon::Check, p.success)),
+        Sign::Note => (Role::Status, (Icon::Info, p.muted)),
+        Sign::Alert => (Role::Alert, (Icon::Info, p.danger)),
+    };
     Some(strip(
         "ended",
-        Role::Alert,
-        (Icon::Info, p.danger),
+        role,
+        sign,
         words,
-        details.into_iter().chain([dismiss]),
+        details.into_iter().chain(goes_on).chain([dismiss]),
         view.layout,
         p,
     ))

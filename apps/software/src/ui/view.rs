@@ -48,6 +48,7 @@ pub(super) struct View<'a> {
 
 pub(super) struct Opened {
     pub(super) details: Loaded<Details>,
+    pub(super) is_read: bool,
     pub(super) query: String,
     pub(super) shown: usize,
     pub(super) is_trash_ticked: bool,

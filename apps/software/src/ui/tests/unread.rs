@@ -10,7 +10,7 @@ use crowbaros_software::sample::{self, app, catalog, own_recipe};
 
 const CANNOT: &str = "The installed packages can't be read right now.";
 
-fn catalog_and(own: Option<crowbaros_software::model::item::AppItem>) -> Reading {
+pub(super) fn catalog_and(own: Option<crowbaros_software::model::item::AppItem>) -> Reading {
     let mut apps = catalog(Path::new(""));
     apps.extend(own);
     Reading::Catalog {

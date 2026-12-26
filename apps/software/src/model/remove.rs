@@ -2,7 +2,7 @@
 
 use super::act::Act;
 use super::facts::{stays, what_it_has, with_needs};
-use super::item::{AppItem, ItemId, Mine, State};
+use super::item::{AppItem, From, ItemId, Mine, State};
 use super::job::why_it_stays;
 use super::page::{Details, busy};
 use super::shelf::{Loaded, Shelf};
@@ -108,6 +108,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
             if let Some(setup) = of_void {
                 notes.extend(goes("Turns off its service", &setup.turns_off));
                 notes.extend(goes("Removes the Void package", &app.removes_packages));
+                notes.extend(stay_behind(item, &app.removes_packages, shelf));
                 is_unknown = app.removes_packages_error.is_some();
             } else {
                 if !app.removes_packages.is_empty() {
@@ -154,6 +155,40 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         offer,
         notes,
         blocked: blocked.or_else(|| busy(shelf)).or(still_runs).or(is_measuring),
+    }
+}
+
+/// Why the question about `was` has to be left now that the shelf has `now` in
+/// its place, or nothing. `None` while it is about the same thing, and for what
+/// could not be removed before either.
+pub fn no_longer_about(was: &AppItem, now: Option<&AppItem>) -> Option<String> {
+    let kind = |item: &AppItem| (item.is_web(), item.from == From::Void);
+    let was_called = was.label();
+    if let Some(now) = now.filter(|now| now.id != was.id) {
+        return Some(format!("{was_called} is part of {} now.", now.label()));
+    }
+    let Some(now) = now.filter(|now| now.state != State::NotInstalled) else {
+        return was
+            .can_be_removed()
+            .then(|| format!("{was_called} isn't installed any more."));
+    };
+    (was.can_be_removed() && kind(was) != kind(now))
+        .then(|| format!("{was_called} is another app of that name now. Look at it before you remove it."))
+}
+
+fn stay_behind(item: &AppItem, going: &[String], shelf: &Shelf) -> Option<String> {
+    let is_there = |name: &str| !going.is_empty() && shelf.package(name).is_some();
+    let stays = |name: &&str| is_there(name) && !going.iter().any(|goes| goes == name);
+    let names: Vec<&str> = item.packages.iter().map(String::as_str).filter(stays).collect();
+    match &names[..] {
+        [] => None,
+        [only] => Some(format!(
+            "{only} stays. It was there before, or something else needs it."
+        )),
+        several => Some(format!(
+            "{} stay. They were there before, or something else needs them.",
+            listed(several)
+        )),
     }
 }
 

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine, SETUP_NOTE};
 use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, VoidApp};
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
@@ -39,8 +39,6 @@ pub(crate) const UNPACKED: &str = ".unpacked-";
 const ADDED_PACKAGES: &str = ".packages.json";
 
 pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
-
-const SET_UP: &str = ".set-up.json";
 
 pub(crate) type SetUpApps = BTreeMap<String, SetUp>;
 
@@ -290,13 +288,13 @@ impl Home {
 
     pub(crate) fn since_set_up_changed(&self) -> Option<Duration> {
         let written = |path: &Path| std::fs::metadata(path).and_then(|about| about.modified());
-        let written = written(&self.apps().join(SET_UP)).or_else(|_| written(&self.apps()));
+        let written = written(&self.apps().join(SETUP_NOTE)).or_else(|_| written(&self.apps()));
         Some(written.ok()?.elapsed().unwrap_or(Duration::ZERO))
     }
 
     fn set_up_in(&self, apps: &beneath::Dir) -> Result<SetUpApps, String> {
-        let unread = |e: String| format!("cannot read {}: {e}", self.show(&self.apps().join(SET_UP)));
-        let file = apps.open_to_read(SET_UP.as_ref()).map_err(unread)?;
+        let unread = |e: String| format!("cannot read {}: {e}", self.show(&self.apps().join(SETUP_NOTE)));
+        let file = apps.open_to_read(SETUP_NOTE.as_ref()).map_err(unread)?;
         file.map_or_else(|| Ok(SetUpApps::new()), |file| beneath::read_json(file).map_err(unread))
     }
 
@@ -309,7 +307,7 @@ impl Home {
         if apps == before {
             return Ok(());
         }
-        write_or_remove(&alone, SET_UP, &apps, apps.is_empty())
+        write_or_remove(&alone, SETUP_NOTE, &apps, apps.is_empty())
     }
 
     pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {

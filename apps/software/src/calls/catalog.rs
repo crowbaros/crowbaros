@@ -5,6 +5,7 @@ use crate::model::failure::said;
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::shelf::{InstalledApp, Reading};
 use crowbar_actions::apps::{entry_files, personal_application_dir};
+use crowbar_actions::job::NextStep;
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
 use crowbar_actions::vendor_apps::recipe::{AppKind, Source, WebApp};
 use crowbar_actions::vendor_apps::{VendorAppList, VendorAppSummary};
@@ -108,6 +109,7 @@ fn item(known: &CatalogApp) -> AppItem {
         bytes: None,
         opens,
         revision: Some(RecipeRevision::of(&found.toml).to_string()),
+        next: found.entry.next.as_ref().map(NextStep::from),
         packages: match &found.entry.source {
             Source::Void(app) => app.packages.clone(),
             Source::Download(_) | Source::Web(_) => Vec::new(),
@@ -145,6 +147,7 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         bytes: None,
         opens: app.entry.clone(),
         revision: None,
+        next: None,
         packages: app.packages.clone(),
     }
 }
@@ -185,6 +188,7 @@ fn measured(list: VendorAppList) -> Vec<InstalledApp> {
     installed
         .map(|app| InstalledApp {
             bytes: crowbar_vendor_apps::size(&app.name),
+            setup_unfinished: app.setup_unfinished,
             name: app.name,
             version: app.version,
         })

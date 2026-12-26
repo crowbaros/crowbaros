@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::item::{AppItem, IconRef, ItemId, State, Symbol};
-use super::job::{JobView, Underway};
+use super::job::{Doing, How, JobView, Underway};
 use super::matching::{Lowered, Query};
+use super::step::{Heard, Question, Step, Steps};
 use super::system::{SystemRow, Why, each_once, some_of};
 use super::version::version_in;
 use super::{item, item::Mine};
 use crowbar_actions::software::updates::ReadyUpdates;
+use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use std::collections::HashMap;
 
@@ -36,6 +38,7 @@ pub struct Shelf {
     /// How far an update of everything is, while one runs.
     pub updating: Option<Underway>,
     pub online: bool,
+    steps: Steps,
     measured: Vec<InstalledApp>,
     rows: HashMap<String, usize>,
     of_void: HashMap<String, usize>,
@@ -155,6 +158,7 @@ impl VoidRow {
             bytes: None,
             opens: None,
             revision: None,
+            next: None,
             packages: Vec::new(),
         }
     }
@@ -217,6 +221,8 @@ pub struct InstalledApp {
     pub name: String,
     pub version: Option<String>,
     pub bytes: Option<u64>,
+    /// Whether part of its setup is not done.
+    pub setup_unfinished: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -241,6 +247,7 @@ impl Default for Shelf {
             asked: None,
             updating: None,
             online: true,
+            steps: Steps::default(),
             measured: Vec::new(),
             rows: HashMap::new(),
             of_void: HashMap::new(),
@@ -261,6 +268,13 @@ impl Shelf {
             Reading::Catalog { apps, warnings } => {
                 self.catalog = apps;
                 self.warnings = warnings;
+                let is_there = |id: &ItemId| self.catalog.iter().any(|app| app.id == *id && app.is_installed());
+                self.steps.keep(is_there);
+                let has_gone = |name: &str| {
+                    let is_it = |app: &&AppItem| matches!(&app.id, ItemId::App(app) if app == name);
+                    self.catalog.iter().find(is_it).is_some_and(|app| !app.is_installed())
+                };
+                self.measured.retain(|known| !has_gone(&known.name));
             }
             Reading::Installed(Loaded::Ready(apps)) => self.measured = apps,
             Reading::Installed(_) => {}
@@ -279,8 +293,19 @@ impl Shelf {
             Reading::Updates(ready) => self.updates = ready,
             Reading::Job { app, updating } => {
                 let ran = self.is_busy();
-                self.job = app;
+                let known = std::mem::replace(&mut self.job, app);
                 self.updating = updating;
+                if let Some(job) = &self.job {
+                    let was = known.filter(|known| known.job == job.job);
+                    if was.as_ref().map(|was| was.ended.is_some()) != Some(job.ended.is_some()) {
+                        self.steps.forget(&job.item);
+                    }
+                    let is_done = job.ended.as_ref().is_some_and(|ended| ended.how == How::Done);
+                    if is_done && job.doing == Doing::Install && was.is_some_and(|was| was.ended.is_none()) {
+                        let app = job.item.name().to_owned();
+                        self.know_the_setup_of(&app, false);
+                    }
+                }
                 if ran && !self.is_busy() {
                     again = vec![Part::Catalog, Part::Installed, Part::Packages, Part::Updates];
                 }
@@ -326,8 +351,11 @@ impl Shelf {
             added,
             measured,
             updates,
+            packages,
+            rows,
             ..
         } = self;
+        let row = |name: &String| packages.ready()?.get(*rows.get(name)?);
         for app in catalog.iter_mut().filter(|app| app.is_installed()) {
             let name = app.id.name();
             let found = measured.iter().find(|found| found.name == *name);
@@ -336,6 +364,12 @@ impl Shelf {
             app.bytes = found.and_then(|found| found.bytes);
             let is_ready = !app.has_no_recipe() && updates.apps.iter().any(|ready| ready.name == *name);
             app.state = if is_ready { State::UpdateReady } else { State::Installed };
+            if let Some(package) = app.packages.first().filter(|_| app.is_made_of_packages()) {
+                app.state = package_state(updates, package);
+                app.needed_by = needed_from_outside(&app.packages, &app.label(), row);
+                let sizes = app.packages.iter().filter_map(|name| row(name)?.bytes);
+                app.bytes = app.bytes.or(sizes.reduce(u64::saturating_add));
+            }
         }
         for app in added {
             app.state = package_state(updates, app.id.name());
@@ -384,17 +418,119 @@ impl Shelf {
     /// they added from Void, each once. One of the catalog gives way to its
     /// package of Void's while only that is installed.
     pub fn apps(&self) -> impl Iterator<Item = &AppItem> {
-        let is_in_the_catalog = |package: &AppItem| {
-            let name = package.id.name();
-            self.catalog
-                .iter()
-                .any(|app| app.packages.iter().any(|of_it| of_it == name))
-        };
         let is_listed = |app: &&AppItem| !self.instead.contains_key(app.id.name());
+        let is_its_own = |package: &&AppItem| self.app_of(package.id.name()).is_none();
         self.catalog
             .iter()
             .filter(is_listed)
-            .chain(self.added.iter().filter(move |package| !is_in_the_catalog(package)))
+            .chain(self.added.iter().filter(is_its_own))
+    }
+
+    /// The app of the catalog whose row stands for the Void package of this
+    /// name. An app that is made of it comes before its maker's own release, and
+    /// one whose own package it is before one that needs it too.
+    pub fn app_of(&self, package: &str) -> Option<&AppItem> {
+        let stand_for_it = self
+            .catalog
+            .iter()
+            .filter(|app| app.stands_for().any(|of_it| of_it == package));
+        stand_for_it.min_by_key(|app| (!app.is_made_of_packages(), app.packages[0] != package))
+    }
+
+    /// What a link, a page, an install or a removal of `id` is about: the app
+    /// that is made of it, where one is. A maker's own release has one row with
+    /// its package of Void's, and yet each is installed and removed by itself.
+    pub fn stand_in(&self, id: &ItemId) -> ItemId {
+        let ItemId::Package(package) = id else {
+            return id.clone();
+        };
+        let app = self.app_of(package).filter(|app| app.is_made_of_packages());
+        app.map_or_else(|| id.clone(), |app| app.id.clone())
+    }
+
+    /// How far the person's own step of this app is, or `None` before the app is
+    /// asked.
+    pub fn step(&self, id: &ItemId) -> Option<Step> {
+        self.steps.of(id)
+    }
+
+    /// Whether this app has a question about its step to answer.
+    pub fn waits_for_an_answer(&self, id: &ItemId) -> bool {
+        self.steps.waits_for(id)
+    }
+
+    /// Whether this app has a step that nothing is known of, since it was not asked
+    /// yet or what it said is forgotten.
+    pub fn is_to_be_asked(&self, id: &ItemId) -> bool {
+        self.step(id).is_none() && self.has_a_step(id)
+    }
+
+    /// The question whether the step of this app is done, or `None` where it has
+    /// none, is not there or has not answered the last one.
+    pub fn ask(&mut self, id: &ItemId) -> Option<Question> {
+        self.has_a_step(id).then(|| self.steps.ask(id))?
+    }
+
+    /// The question for the page that the step of this app goes on at, or `None`
+    /// where none can be asked now.
+    pub fn begin(&mut self, id: &ItemId) -> Option<Question> {
+        self.has_a_step(id).then(|| self.steps.begin(id))?
+    }
+
+    /// Takes in whether the step is done, or `None` where the app could not say.
+    /// An answer that is late changes nothing: the app was asked anew, installed
+    /// anew or removed since.
+    pub fn hear(&mut self, question: &Question, is_done: Option<bool>) -> Option<Heard> {
+        self.steps.hear(question, is_done)
+    }
+
+    fn has_a_step(&self, id: &ItemId) -> bool {
+        let is_at_work = self.under_way().is_some_and(|job| job.item == *id);
+        let app = self.catalog.iter().find(|app| app.id == *id);
+        !is_at_work && app.is_some_and(|app| app.is_installed() && app.next.is_some())
+    }
+
+    /// Whether part of the setup of an app is not done, or `None` before that is
+    /// read.
+    pub fn has_setup_left(&self, app: &AppItem) -> Option<bool> {
+        if !app.is_installed() || !app.is_made_of_packages() {
+            return Some(false);
+        }
+        let found = self.measured.iter().find(|found| found.name == app.id.name());
+        found.map(|found| found.setup_unfinished)
+    }
+
+    /// Takes in what a page was told of an app, which is newer than the lists.
+    pub fn learn(&mut self, app: &VendorAppDetails) {
+        let Some(setup) = &app.setup else {
+            return;
+        };
+        let listed = self.item(&ItemId::App(app.name.clone()));
+        if app.installed {
+            self.know_the_setup_of(&app.name, setup.unfinished);
+        } else if listed.is_some_and(|app| app.is_installed()) {
+            self.measured.retain(|known| known.name != app.name);
+        }
+    }
+
+    fn know_the_setup_of(&mut self, app: &str, is_unfinished: bool) {
+        if let Some(known) = self.measured.iter_mut().find(|known| known.name == app) {
+            known.setup_unfinished = is_unfinished;
+            return;
+        }
+        self.measured.push(InstalledApp {
+            name: app.into(),
+            version: None,
+            bytes: None,
+            setup_unfinished: is_unfinished,
+        });
+    }
+
+    /// The packages of an installed app that are not there, once the installed
+    /// packages are read. Its first one is, or it would not be installed.
+    pub(super) fn missing_packages(&self, app: &AppItem) -> Vec<String> {
+        let is_missing = |name: &&String| self.packages.ready().is_some() && self.package(name).is_none();
+        app.packages.iter().skip(1).filter(is_missing).cloned().collect()
     }
 
     /// The installed package of this name.
@@ -420,11 +556,14 @@ impl Shelf {
     /// Whether no app and no package answers to `id`, once all that could say
     /// so is read.
     pub fn is_gone(&self, id: &ItemId) -> bool {
-        let is_read = match id {
-            ItemId::App(_) | ItemId::Website(_) => true,
-            ItemId::Package(_) => self.packages.ready().is_some() && self.void.ready().is_some(),
-        };
-        is_read && self.item(id).is_none()
+        let is_listed = self.void.ready().is_some() || !matches!(id, ItemId::Package(_));
+        is_listed && self.knows_what_is_installed_of(id) && self.item(id).is_none()
+    }
+
+    /// Whether all is read that says whether `id` is installed. Void's own list
+    /// is not needed for that.
+    pub fn knows_what_is_installed_of(&self, id: &ItemId) -> bool {
+        self.packages.ready().is_some() || !matches!(id, ItemId::Package(_))
     }
 
     /// The app or package a page is about.
@@ -446,11 +585,7 @@ impl Shelf {
         Some(AppItem {
             line: installed.line.clone(),
             state: package_state(&self.updates, name),
-            needed_by: match installed.why {
-                Why::PartOfCrowbar => vec![CROWBAR.into()],
-                Why::NeededByOthers => installed.needed_by.clone(),
-                Why::Added | Why::NotNeeded => Vec::new(),
-            },
+            needed_by: needed_by(installed),
             version: Some(installed.version.clone()),
             bytes: installed.bytes,
             ..row.item()
@@ -460,6 +595,37 @@ impl Shelf {
 
 fn places<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String, usize> {
     names.enumerate().map(|(at, name)| (name.clone(), at)).collect()
+}
+
+/// What keeps the app that is made of `packages` from being removed. Those of
+/// its own packages that need its first one go with it.
+fn needed_from_outside<'a>(
+    packages: &[String],
+    app: &str,
+    row: impl Fn(&String) -> Option<&'a SystemRow>,
+) -> Vec<String> {
+    let mut outside = Vec::new();
+    let mut itself: Vec<&String> = packages.first().into_iter().collect();
+    let mut at = 0;
+    while let Some(name) = itself.get(at) {
+        at += 1;
+        for by in row(name).map_or_else(Vec::new, needed_by) {
+            match packages.iter().find(|name| **name == by) {
+                Some(own) if !itself.contains(&own) => itself.push(own),
+                None if by != app && !outside.contains(&by) => outside.push(by),
+                _ => {}
+            }
+        }
+    }
+    outside
+}
+
+fn needed_by(row: &SystemRow) -> Vec<String> {
+    match row.why {
+        Why::PartOfCrowbar => vec![CROWBAR.into()],
+        Why::NeededByOthers => row.needed_by.clone(),
+        Why::Added | Why::NotNeeded => Vec::new(),
+    }
 }
 
 fn package_state(updates: &ReadyUpdates, name: &str) -> State {

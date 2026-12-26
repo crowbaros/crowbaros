@@ -7,6 +7,7 @@ mod database;
 pub mod icons;
 mod jobs;
 mod packages;
+mod step;
 pub mod website;
 
 use crate::model::failure::said;
@@ -17,7 +18,7 @@ use crowbar_actions::apps::{self, AppsStartArgs};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::JobRequest;
 use crowbar_actions::network::{WayOutWatcher, has_a_way_out};
-use crowbar_actions::vendor_apps::recipe::{AppKind, check_name};
+use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
 use crowbar_actions::watch::WatchHandle;
 use crowbar_vendor_apps::{Engine, InUse, LookedUp};
@@ -76,6 +77,14 @@ pub trait Machine: Send + Sync {
     /// It answers at once. An SVG can take long to draw, which goes on for as
     /// long as the answer is kept.
     fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited;
+
+    /// Whether the step that an installed app leaves to the person is done. It
+    /// asks the app.
+    fn is_step_done(&self, app: &str) -> Said<bool>;
+
+    /// Begins that step and opens the page it goes on at in the person's
+    /// browser. True for one that is done already, which opens nothing.
+    fn begin_step(&self, app: &str) -> Said<bool>;
 }
 
 /// The watches [`Machine::watch`] began. They end with it.
@@ -108,12 +117,6 @@ fn without_addresses(mut app: VendorAppDetails) -> VendorAppDetails {
         .map(|why| hidden(why, "Its latest release can't be looked up right now."));
     app.recipe_error = app.recipe_error.map(|why| hidden(why, "Its recipe is refused."));
     app
-}
-
-fn app_of_entry(entry: &str, folder: Option<&Path>, is_installed: &dyn Fn(&str) -> bool) -> Option<ItemId> {
-    let app = entry.strip_suffix(".desktop")?;
-    let is_its_own = check_name(app).is_ok() && folder?.join(entry).is_file() && is_installed(app);
-    is_its_own.then(|| ItemId::App(app.into()))
 }
 
 fn watch_all(tell: &Tell) -> Vec<Result<WatchHandle, ActionError>> {
@@ -183,9 +186,8 @@ impl Machine for ThisMachine {
     }
 
     fn owner_of(&self, entry: &str) -> Said<Option<ItemId>> {
-        let folder = apps::personal_application_dir();
-        match app_of_entry(entry, folder.as_deref(), &|app| Engine.is_installed(app)) {
-            Some(app) => Ok(Some(app)),
+        match crowbar_vendor_apps::app_of_entry(entry) {
+            Some(app) => Ok(Some(ItemId::App(app))),
             None => packages::owner_of_entry(entry),
         }
     }
@@ -228,22 +230,12 @@ impl Machine for ThisMachine {
     fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited {
         website::draw_icon(file, tell)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    fn is_step_done(&self, app: &str) -> Said<bool> {
+        step::is_done(app)
+    }
 
-    #[test]
-    fn a_launcher_entry_is_an_app_s_only_where_the_person_has_one_of_that_name() {
-        let folder = tempfile::tempdir().unwrap();
-        let entry = "signal-desktop.desktop";
-        let owner = |entry: &str, installed: bool| app_of_entry(entry, Some(folder.path()), &|_| installed);
-        assert_eq!(owner(entry, true), None, "the system's entry is a package's");
-        std::fs::write(folder.path().join(entry), "[Desktop Entry]\n").unwrap();
-        assert_eq!(owner(entry, true), Some(ItemId::App("signal-desktop".into())));
-        assert_eq!(owner(entry, false), None);
-        assert_eq!(owner("another.desktop", true), None);
-        assert_eq!(app_of_entry(entry, None, &|_| true), None);
+    fn begin_step(&self, app: &str) -> Said<bool> {
+        step::begin(app)
     }
 }

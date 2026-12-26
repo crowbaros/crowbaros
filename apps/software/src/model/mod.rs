@@ -5,6 +5,7 @@
 pub mod act;
 mod address;
 pub mod discover;
+pub mod elsewhere;
 mod facts;
 pub mod failure;
 pub mod installed;
@@ -16,7 +17,9 @@ pub mod page;
 pub mod remove;
 pub mod request;
 pub mod search;
+pub mod setup;
 pub mod shelf;
+pub mod step;
 pub mod system;
 #[cfg(test)]
 mod tests;

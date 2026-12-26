@@ -2,7 +2,6 @@ use super::icon_cache::Lookup;
 use super::{Budget, Keys, Places, icon_length, wire_icon};
 use crowbar_actions::apps::WEBSITE_ICON;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, Machine};
-use crowbar_actions::vendor_apps::recipe::check_name;
 use crowbar_fs::{PERSON_CONFIG_DIR, open_dir_beneath_nofollow};
 use crowbar_protocol::launcher::{AppOffer, WireIcon};
 use rustix::fs::{AtFlags, statat};
@@ -108,10 +107,7 @@ fn offer(app: CatalogApp) -> (AppOffer, Option<PathBuf>) {
 
 pub(super) fn removable(places: &Places, installed: &Installed) -> BTreeSet<String> {
     let machine = machine(places);
-    let is_an_apps = |id: &&String| {
-        id.strip_suffix(".desktop")
-            .is_some_and(|name| check_name(name).is_ok() && machine.install_record(name).is_file())
-    };
+    let is_an_apps = |id: &&String| machine.app_of_entry(id).is_some();
     let base = base_apps(&places.base_apps);
     let was_added = |id: &&String| {
         !installed.masked.contains(*id)

@@ -8,6 +8,8 @@ use crowbaros_software::model::act::Act;
 use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::page::{Button, Look};
 use crowbaros_software::model::remove::{LEAVE_IT, OFFER, TrashOffer, question};
+use crowbaros_software::model::shelf::Loaded;
+use crowbaros_software::model::system::READING;
 use gpui::{App, Div, Role, Stateful, Window, accesskit::Toggled, div, prelude::*, px, rgb};
 
 pub(super) const CANCEL: &str = "remove-cancel";
@@ -17,13 +19,15 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let p = pen.p;
     let asked = question(item, &view.opened.details, view.opened.is_trash_ticked, view.shelf);
     let cancel = Pen::plain("Cancel", Act::Back);
-    let blocked = asked.blocked.clone();
+    let was_read = !matches!(view.opened.details, Loaded::Loading);
+    let is_read_again = was_read && !view.opened.is_read && item.is_made_of_packages();
+    let blocked = asked.blocked.or_else(|| is_read_again.then(|| READING.into()));
     let remove = Button {
         label: "Remove".into(),
         name: format!("Remove {}", item.label()),
         act: asked.act,
         look: Look::Primary,
-        blocked: asked.blocked,
+        blocked: blocked.clone(),
     };
     let title = Title {
         name: &item.name,

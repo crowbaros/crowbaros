@@ -4,9 +4,9 @@ use super::address::{host, label};
 use super::failure::{DISK_IS_FULL, of_the_system, printed, said};
 use super::item::{AppItem, ItemId};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, Step, StepName, StepState};
+use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, NextStep, Step, StepName, StepState};
 use crowbar_actions::vendor_apps::{
-    LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, WHOSE_IS_UNKNOWN,
+    LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, SETUP_IS_LEFT, WHOSE_IS_UNKNOWN,
 };
 
 /// The job for one app or package, as a page and the sidebar show it.
@@ -24,6 +24,8 @@ pub struct JobView {
     pub percent: Option<u8>,
     pub can_stop: bool,
     pub ended: Option<Ended>,
+    /// The step that the app it installed leaves to the person.
+    pub next: Option<NextStep>,
 }
 
 impl JobView {
@@ -50,6 +52,7 @@ impl JobView {
             percent,
             can_stop: false,
             ended: None,
+            next: None,
         }
     }
 
@@ -188,6 +191,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
             notes,
             printed: printed_by(how, job.result.as_ref(), log),
         }),
+        next: job.result.as_ref().and_then(|result| result.next.clone()),
     })
 }
 
@@ -206,6 +210,7 @@ fn what_failed(error: &ActionError) -> String {
         Some(message) => (message, true),
         None => (error.message.as_str(), false),
     };
+    let message = message.strip_suffix(SETUP_IS_LEFT).unwrap_or(message).trim_end();
     let why = if message.contains(WHOSE_IS_UNKNOWN) {
         NOT_TO_THE_TRASH.into()
     } else if let Some(why) = of_the_system(message) {

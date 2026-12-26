@@ -196,7 +196,8 @@ pub fn catalog() -> Result<Catalog, ActionError> {
 }
 
 /// Calls `on_change` on a thread of its own each time [`catalog`] may read
-/// otherwise, until it answers false or the handle is dropped.
+/// otherwise, or the setup of a Void app began or ended, until it answers false
+/// or the handle is dropped.
 pub fn watch_catalog(on_change: impl FnMut() -> bool + Send + 'static) -> Result<WatchHandle, ActionError> {
     let cx = Context::from_env()?;
     CatalogWatcher::new(&cx.places, &cx.home.machine())
@@ -231,6 +232,11 @@ pub fn in_use(name: &str) -> Result<InUse, ActionError> {
 /// it.
 pub fn packages_in_use() -> Result<BTreeMap<String, Vec<String>>, ActionError> {
     Ok(install::packages_in_use(&Context::from_env()?))
+}
+
+/// The app whose install put the launcher entry of this ID in the home.
+pub fn app_of_entry(entry: &str) -> Option<String> {
+    Context::from_env().ok()?.home.machine().app_of_entry(entry)
 }
 
 /// Lists all known vendor-app recipes and which are installed, with versions.

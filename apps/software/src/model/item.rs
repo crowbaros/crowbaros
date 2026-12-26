@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::address::host;
+use crowbar_actions::job::NextStep;
 use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use crowbar_actions::vendor_apps::recipe::Group;
 use std::path::PathBuf;
@@ -60,6 +61,8 @@ pub struct AppItem {
     /// Identifies the recipe this was read from. An install names it, so that
     /// a recipe that has changed since is refused.
     pub revision: Option<String>,
+    /// The step it leaves to the person once it is installed, such as signing in.
+    pub next: Option<NextStep>,
     /// The Void packages an app of the catalog is made of, and one that is the
     /// same app until it is installed by itself, so that no list shows it a
     /// second time under a package's name.
@@ -89,18 +92,27 @@ impl AppItem {
         matches!(self.id, ItemId::App(_)) && self.revision.is_none()
     }
 
-    /// The Void packages this row stands for.
+    /// The Void packages this row stands for. An app of the catalog that is not
+    /// installed stands for its own package alone, the first: the others may be
+    /// there without it.
     pub fn stands_for(&self) -> impl Iterator<Item = &str> {
         let itself = match &self.id {
             ItemId::Package(name) => Some(name),
             ItemId::App(_) | ItemId::Website(_) => None,
         };
-        itself.into_iter().chain(&self.packages).map(String::as_str)
+        let count = if self.is_installed() { usize::MAX } else { 1 };
+        let of_it = self.packages.iter().take(count);
+        itself.into_iter().chain(of_it).map(String::as_str)
     }
 
     /// Whether CrowbarOS ships a recipe for it that downloads its maker's release.
     pub fn is_a_shipped_download(&self) -> bool {
         self.mine == Mine::No && !self.has_no_recipe() && matches!(self.from, From::Maker(_) | From::Place(_))
+    }
+
+    /// Whether it is an app of the catalog that is made of Void's packages.
+    pub fn is_made_of_packages(&self) -> bool {
+        matches!(self.id, ItemId::App(_)) && self.from == From::Void
     }
 
     /// Whether it is a website in a window of its own.

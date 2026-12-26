@@ -32,7 +32,7 @@ pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<
     Ok(found)
 }
 
-pub(super) fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> {
+fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> {
     let (installed, now) = (record.kind(), recipe.source.kind());
     if installed == now {
         return Ok(());
@@ -47,6 +47,13 @@ pub(super) fn check_kind(recipe: &Entry, record: &Record) -> Result<(), String> 
         named(installed),
         named(now)
     ))
+}
+
+pub(super) fn refuse_another_kind(cx: &Context, found: &Found) -> Result<(), ActionError> {
+    match now(cx, &found.name)? {
+        Some(record) => check_kind(&found.entry, &record).map_err(ActionError::conflict),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn void_app(cx: &Context, name: &str) -> Option<Entry> {

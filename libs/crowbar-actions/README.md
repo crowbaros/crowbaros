@@ -258,7 +258,8 @@ conventions:
        those still needed to Base's root helper behind one Fulcrum ask
        before modifying anything in home, and runs nothing on a
        `no`. With `revision`, a recipe that changed since the caller read it is
-       refused. For a Void app it has root install the packages, turn on the services
+       refused. So is one for another kind of app than is installed under
+       its name, until that is removed. For a Void app it has root install the packages, turn on the services
        and run the setup commands behind one ask, or what is left of that. `next`
        in the answer is the step left to the person.
      - `vendor-apps next` (`mutates: true`, `needs_root: false`) — says whether
@@ -1932,8 +1933,8 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Software parity.** Software (`apps/software`) lists and inspects vendor
   apps in its own process through `crowbar_vendor_apps`, with the answers' types
   from `crowbar_actions::vendor_apps`. It installs, updates and removes them as
-  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved and of
-  an app installed or removed elsewhere.
+  jobs. `vendor_apps::catalog::CatalogWatcher` tells it of a recipe saved, and of
+  an app installed, set up or removed elsewhere.
 
 - **Web apps.** `apps::check_address` says which address may be written to a
   launcher entry, by the parser that reads what a person types, and `apps::site`

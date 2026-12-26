@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{Context, label, refuse_systems_root};
+use super::{Context, installed, label, refuse_systems_root};
 use crate::desktop_entry;
 use crate::format::appimage::Icon;
 use crate::journal::{self, Journal};
@@ -57,13 +57,8 @@ fn put_in_place(
 ) -> Result<VendorAppInstallResult, ActionError> {
     let name = &found.name;
     journal::refuse_while_kept(&cx.home, name, "installed").map_err(ActionError::conflict)?;
+    installed::refuse_another_kind(cx, found)?;
     let replacing = cx.home.record(name).map_err(ActionError::io)?;
-    if replacing.as_ref().is_some_and(|old| old.web.is_none()) {
-        return Err(ActionError::conflict(format!(
-            "{} is installed as a download. Remove it before its website is made an app.",
-            label(cx, name)
-        )));
-    }
     out.step(StepName::Install);
     let entry = desktop_entry::of_web_app(name, &found.entry, web, icon.is_some());
     let icon = icon.map(|bytes| Icon {

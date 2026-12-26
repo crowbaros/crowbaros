@@ -15,6 +15,8 @@ mod logo;
 mod parts;
 mod remove;
 mod results;
+mod stand;
+mod step;
 mod system;
 mod tabs;
 #[cfg(test)]
@@ -28,14 +30,16 @@ use crowbar_ui::crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::{UiPalette, WindowControlFocus, titlebar, watch_component_theme, window_controls};
 use crowbaros_software::calls::{Machine, Said, Watching};
 use crowbaros_software::model::act::{Act, Fold, FormAct, Listed, Route, Tab as DiscoverTab};
+use crowbaros_software::model::elsewhere::is_over;
 use crowbaros_software::model::installed::apps as installed_apps;
-use crowbaros_software::model::item::{AppItem, ItemId, State};
+use crowbaros_software::model::item::{AppItem, ItemId};
 use crowbaros_software::model::job::{How, JobView};
 use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
 use crowbaros_software::model::page::{Details, busy, in_the_trash};
 use crowbaros_software::model::request;
 use crowbaros_software::model::search::PACKAGES_AT_ONCE;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
+use crowbaros_software::model::step::Question;
 use crowbaros_software::model::website::{ADD_A_WEBSITE, app_of, is_added, under_way};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseDownEvent, Pixels, Point, Role,
@@ -43,11 +47,13 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use layout::Layout;
+use stand::Stand;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use step::{Answer, Ask, HowFar};
 use updates::{Updates, UpdatesEvent};
 use view::{MAIN, Opened, Pen, TITLE, View};
 use website::{SiteForm, Submitted};
@@ -78,6 +84,7 @@ pub(crate) struct Software {
     back: Vec<Left>,
     opened: Opened,
     notice: Option<Notice>,
+    said_of: Option<HowFar>,
     begins: Option<Begins>,
     turn: u64,
     pressed: (u64, u64),
@@ -123,6 +130,7 @@ struct HandOver {
 
 enum After {
     Cancel,
+    Main,
     Removal(ItemId),
     Install(ItemId),
     Discard,
@@ -209,6 +217,9 @@ impl Software {
                 if w.is_window_active() && this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
                 }
+                if w.is_window_active() {
+                    this.look_again(w, cx);
+                }
             }),
         ];
         cx.on_release(|this, cx| {
@@ -223,6 +234,7 @@ impl Software {
             back: Vec::new(),
             opened: Opened {
                 details: Loaded::Loading,
+                is_read: false,
                 query: String::new(),
                 shown: PACKAGES_AT_ONCE,
                 is_trash_ticked: false,
@@ -231,6 +243,7 @@ impl Software {
                 are_pages_open: false,
             },
             notice: None,
+            said_of: None,
             begins: None,
             turn: 0,
             pressed: (0, 0),
@@ -319,10 +332,22 @@ impl Software {
             let ready = ready.clone();
             self.updates.update(cx, |updates, cx| updates.found(ready, cx));
         }
-        let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
+        let was = self.stand();
         let were_there: HashSet<String> = self.shelf.apps().filter_map(|app| app.opens.clone()).collect();
+        let was_at_work = self.is_at_work();
         let mut again = self.shelf.take(reading);
-        if !again.is_empty()
+        self.route = self.stand_in(self.route.clone());
+        let now = self.stand();
+        if self.route != was.route {
+            self.turn += 1;
+            self.opened.details = Loaded::Loading;
+        }
+        let is_to_be_asked = |id: &ItemId| self.shelf.is_to_be_asked(id);
+        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf).filter(is_to_be_asked) {
+            self.ask(&id, Ask::WhetherItIsDone, w, cx);
+        }
+        if was_at_work
+            && !again.is_empty()
             && let Loaded::Ready(details) = &mut self.opened.details
         {
             details.forget_what_was_left();
@@ -336,22 +361,24 @@ impl Software {
         {
             logo::forget(picture, cx);
         }
-        let has_changed = was_shown != self.item_shown();
-        if was_shown.is_none() && has_changed && matches!(self.route, Route::Remove(_)) && self.is_at_rest(w, cx) {
+        let has_come = was.item.is_none() && now.item.is_some();
+        if has_come && matches!(self.route, Route::Remove(_)) && self.is_at_rest(w, cx) {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
         }
-        let is_back_online = self.shelf.online && !was_online;
+        let is_back_online = self.shelf.online && !was.is_online;
         if is_back_online && matches!(self.shelf.void, Loaded::Failed(_)) {
             again.push(Part::Void);
         }
         let job = self.shelf.job.as_ref();
         let failed = job.filter(|job| job.ended.as_ref().is_some_and(|ended| ended.how != How::Done));
         let begun = self.hands_over.as_ref().and_then(|hand_over| hand_over.job.as_ref());
-        if failed.is_some_and(|job| begun == Some(&job.job)) {
+        let goes_to_main = matches!(&self.hands_over, Some(HandOver { to: After::Main, .. }));
+        if !goes_to_main && failed.is_some_and(|job| begun == Some(&job.job)) {
             self.hands_over = None;
         }
         if self.can_cancel_what_was_asked() && self.resting_place(cx).is_focused(w) {
-            self.hands_over = None;
+            self.hands_over
+                .take_if(|hand_over| matches!(hand_over.to, After::Cancel));
             w.focus(&self.pen.focus(MAIN, cx), cx);
         }
         if is_catalog {
@@ -366,12 +393,15 @@ impl Software {
                 updates.look_when_old(cx);
             }
         });
-        if was_shown.is_some() && self.is_gone(&self.route) {
+        if let Some(why) = now.why_the_question_is_left(&was, &self.shelf) {
+            self.go_back(w, cx);
+            self.say(Notice::Problem(why), cx);
+        } else if was.item.is_some() && self.is_gone(&self.route) {
             let notice = self.notice.take();
             self.go_back(w, cx);
             self.notice = notice;
-        } else if !again.is_empty() || has_changed || is_back_online {
-            self.read_details(cx);
+        } else if now.is_out_of_date_since(&was) {
+            self.read_details(w, cx);
         }
         for part in again {
             self.read(part, w, cx);
@@ -411,15 +441,26 @@ impl Software {
         matches!(route, Route::Item(id) | Route::Remove(id) if self.shelf.is_gone(id))
     }
 
-    fn item_shown(&self) -> Option<(State, Option<String>)> {
-        let (Route::Item(id) | Route::Remove(id)) = &self.route else {
-            return None;
-        };
-        self.shelf.item(id).map(|item| (item.state, item.revision))
+    fn stand_in(&self, route: Route) -> Route {
+        match route {
+            Route::Item(id) => Route::Item(self.shelf.stand_in(&id)),
+            Route::Remove(id) => Route::Remove(self.shelf.stand_in(&id)),
+            route => route,
+        }
     }
 
-    fn read_details(&mut self, cx: &mut Context<Self>) {
+    fn is_at_work(&self) -> bool {
+        let of_it = |job: &JobView| matches!(&self.route, Route::Item(id) | Route::Remove(id) if *id == job.item);
+        self.shelf.under_way().is_some_and(of_it)
+    }
+
+    fn stand(&self) -> Stand {
+        Stand::of(&self.route, &self.opened, &self.shelf)
+    }
+
+    fn read_details(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.visit += 1;
+        self.opened.is_read = false;
         self.looks = None;
         let (Route::Item(id) | Route::Remove(id)) = &self.route else {
             return;
@@ -430,7 +471,7 @@ impl Software {
             .item(&id)
             .is_some_and(|item| item.can_be_installed() && !item.is_web());
         let looks_up = is_new && matches!(self.route, Route::Item(_));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             for release in std::iter::once(false).chain(looks_up.then_some(true)) {
                 let (id, machine) = (id.clone(), machine.clone());
                 let details = cx
@@ -441,8 +482,10 @@ impl Software {
                     if this.visit != visit {
                         return false;
                     }
-                    if !release || details.is_ok() {
-                        this.opened.details = details.into();
+                    match details {
+                        Ok(details) => this.know(details),
+                        Err(why) if !release => this.opened.details = Loaded::Failed(why),
+                        Err(_) => {}
                     }
                     cx.notify();
                     true
@@ -451,13 +494,130 @@ impl Software {
                     return;
                 }
             }
-            let _ = this.update(cx, |this, cx| {
-                if this.visit == visit && this.waits_for_it_to_close() {
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.visit != visit {
+                    return;
+                }
+                this.opened.is_read = true;
+                cx.notify();
+                if this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
+                }
+                let Route::Item(id) = this.route.clone() else {
+                    return;
+                };
+                if !this.ask(&id, Ask::WhetherItIsDone, w, cx) {
+                    this.hand_over_to_the_main_action(w, cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn know(&mut self, details: Details) {
+        if let Some(app) = details.of_an_app() {
+            self.shelf.learn(app);
+        }
+        self.opened.details = Loaded::Ready(details);
+    }
+
+    fn look_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf) {
+            self.ask(&id, Ask::Again, w, cx);
+        }
+        let Route::Item(id) = &self.route else {
+            return;
+        };
+        let app = self.opened.details.ready().and_then(Details::of_an_app);
+        let has_a_setup = app.is_some_and(|app| app.installed && app.setup.is_some());
+        if !self.ask(&id.clone(), Ask::Again, w, cx) && has_a_setup {
+            self.read_details(w, cx);
+        }
+    }
+
+    fn begin_the_step(&mut self, id: ItemId, w: &mut Window, cx: &mut Context<Self>) {
+        self.go(Route::Item(id.clone()), w, cx);
+        let Some(question) = self.shelf.begin(&id) else {
+            return;
+        };
+        self.notice = None;
+        self.hands_over = Some(HandOver {
+            from: None,
+            to: After::Main,
+            job: None,
+        });
+        self.put(question, Ask::ToBegin, w, cx);
+    }
+
+    fn ask(&mut self, id: &ItemId, asked: Ask, w: &Window, cx: &mut Context<Self>) -> bool {
+        if let Some(question) = self.shelf.ask(id) {
+            self.put(question, asked, w, cx);
+            cx.notify();
+        }
+        self.shelf.waits_for_an_answer(id)
+    }
+
+    fn put(&self, question: Question, asked: Ask, w: &Window, cx: &mut Context<Self>) {
+        let (visit, machine) = (self.visit, self.machine.clone());
+        let item = self.shelf.item(&question.app);
+        let has_setup_left = item.and_then(|item| self.shelf.has_setup_left(&item));
+        cx.spawn_in(w, async move |this, cx| {
+            let ask = cx
+                .background_executor()
+                .spawn(async move { Answer::of(&*machine, question, asked, has_setup_left) });
+            let answer = ask.await;
+            let _ = this.update_in(cx, |this, w, cx| this.hear(answer, visit, w, cx));
+        })
+        .detach();
+    }
+
+    fn hear(&mut self, answer: Answer, visit: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(heard) = self.shelf.hear(&answer.question, answer.is_done()) else {
+            return;
+        };
+        let app = answer.question.app.clone();
+        let is_on_its_page = self.route == Route::Item(app.clone());
+        if is_on_its_page && self.visit != visit && answer.details.is_some() {
+            self.read_details(w, cx);
+        } else if let Some(details) = answer.details.clone() {
+            if is_on_its_page {
+                self.visit += 1;
+                self.opened.is_read = true;
+                self.know(details);
+            } else if let Some(told) = details.of_an_app() {
+                self.shelf.learn(told);
+            }
+        }
+        if let Some(notice) = answer.said(heard.before).filter(|_| is_on_its_page) {
+            self.say(notice, cx);
+            self.said_of = Some(HowFar::of(&app, &self.opened, &self.shelf));
+        }
+        if let Some(job) = self.shelf.job.as_ref().filter(|job| is_over(job, &self.shelf)) {
+            self.mark_seen(job.job.clone(), w, cx);
+        }
+        if !heard.again || !self.ask(&app, Ask::Again, w, cx) {
+            self.hand_over_to_the_main_action(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn hand_over_to_the_main_action(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Route::Item(id) = &self.route else {
+            return;
+        };
+        let told = self.opened.details.ready().and_then(Details::of_an_app);
+        let is_there = self.shelf.item(id).is_some_and(|item| item.is_installed());
+        if told.is_some_and(|app| app.installed != is_there) {
+            return;
+        }
+        let is_over = self.begins.is_none() && self.shelf.under_way().is_none();
+        let goes_to_main = |hand_over: &mut HandOver| is_over && matches!(hand_over.to, After::Main);
+        if self.hands_over.take_if(goes_to_main).is_some()
+            && step::has_a_main_action(id, &self.opened, &self.shelf)
+            && self.is_at_rest(w, cx)
+        {
+            w.focus(&self.pen.focus(MAIN, cx), cx);
+        }
     }
 
     fn look_what_is_in_use(&mut self, cx: &mut Context<Self>) {
@@ -562,6 +722,7 @@ impl Software {
     }
 
     fn turn_to(&mut self, route: Route, w: &mut Window, cx: &mut Context<Self>) {
+        let route = self.stand_in(route);
         self.close_pages(w, cx);
         if route == self.route {
             if route == Route::Updates {
@@ -599,7 +760,7 @@ impl Software {
         if !matches!(left.route, Route::Remove(_)) {
             self.back.push(left);
         }
-        if matches!(self.route, Route::Remove(_)) && self.item_shown().is_some() {
+        if matches!(self.route, Route::Remove(_)) && self.stand().item.is_some() {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
         } else if self.route == Route::Website {
             w.focus(&self.resting_place(cx), cx);
@@ -615,6 +776,7 @@ impl Software {
         if self.route == Route::Updates {
             self.updates.update(cx, Updates::leave_the_result);
         }
+        let route = self.stand_in(route);
         if self.route == Route::Website {
             self.site.update(cx, |site, _| site.leave());
         }
@@ -641,7 +803,7 @@ impl Software {
         if self.route == Route::Website {
             self.site.update(cx, |site, cx| site.arrive(w, cx));
         }
-        self.read_details(cx);
+        self.read_details(w, cx);
         cx.notify();
     }
 
@@ -793,7 +955,7 @@ impl Software {
 
     fn can_cancel_what_was_asked(&self) -> bool {
         let Some(HandOver {
-            to: After::Cancel,
+            to: After::Cancel | After::Main,
             job: Some(asked),
             ..
         }) = &self.hands_over
@@ -808,10 +970,11 @@ impl Software {
         let (seen, can_cancel) = (&self.seen, self.can_cancel_what_was_asked());
         let is_due = |hand_over: &mut HandOver| match hand_over.to {
             After::Cancel => can_cancel,
+            After::Main => false,
             _ => hand_over.from == *seen,
         };
         let id = match self.hands_over.take_if(is_due)?.to {
-            After::Cancel => return Some(MAIN.into()),
+            After::Cancel | After::Main => return Some(MAIN.into()),
             After::Discard => return Some(item_page::BACK.into()),
             After::Removal(next) => {
                 return self.rows().contains(&next).then(|| format!("page-{}", next.key()));
@@ -827,7 +990,12 @@ impl Software {
         } else {
             "page"
         };
-        Some(format!("{stop}-{}", id.key()))
+        let its_package = |app: AppItem| app.packages.into_iter().next().map(ItemId::Package);
+        let row = match &self.route {
+            Route::System(_) => self.shelf.item(&id).and_then(its_package).unwrap_or(id),
+            _ => id,
+        };
+        Some(format!("{stop}-{}", row.key()))
     }
 
     fn resting_place(&self, cx: &mut Context<Self>) -> FocusHandle {
@@ -868,7 +1036,7 @@ impl Software {
 
     fn after_a_removal(&self, id: &ItemId) -> Option<ItemId> {
         let rows = self.rows();
-        let at = rows.iter().position(|row| row == id)?;
+        let at = rows.iter().position(|row| self.shelf.stand_in(row) == *id)?;
         rows.get(at + 1).or_else(|| rows.get(at.checked_sub(1)?)).cloned()
     }
 
@@ -900,10 +1068,16 @@ impl Software {
                     _ => {}
                 }
             }
-            if let Act::Install(id) = &act
-                && !matches!(self.route, Route::Item(_))
-            {
-                hands_over = Some(After::Install(id.clone()));
+            if let Act::Install(id) = &act {
+                if self.shelf.item(id).is_some_and(|item| item.is_installed()) {
+                    self.go(Route::Item(id.clone()), w, cx);
+                }
+                let is_on_its_page = matches!(self.route, Route::Item(_));
+                hands_over = Some(if is_on_its_page {
+                    After::Main
+                } else {
+                    After::Install(id.clone())
+                });
             }
             if let Act::AddWebsite { address, name, .. } = &act {
                 self.shelf.asked = Some(JobView::of_a_website(address, name));
@@ -936,6 +1110,7 @@ impl Software {
             Act::Go(route) => self.go(route, w, cx),
             Act::Back => self.go_back(w, cx),
             Act::Open(entry) => self.ask_of_the_machine(w, cx, move |machine| machine.open(&entry), refusal),
+            Act::BeginStep(id) => self.begin_the_step(id, w, cx),
             Act::Discard(app) => {
                 self.hands_over = Some(HandOver {
                     from: w.focused(cx),
@@ -1021,6 +1196,7 @@ impl Software {
 
     fn say(&mut self, notice: Notice, cx: &mut Context<Self>) {
         self.notice = Some(notice);
+        self.said_of = None;
         cx.notify();
         if self.are_strips_in_the_page {
             self.scroll_shown(cx).set_offset(Point::default());
@@ -1117,6 +1293,10 @@ impl Render for Software {
         }
         if layout == Layout::Sidebar {
             self.opened.are_pages_open = false;
+        }
+        let is_over = |said_of: &mut HowFar| said_of.is_over(&self.opened, &self.shelf);
+        if self.said_of.take_if(is_over).is_some() {
+            self.notice = None;
         }
         let is_revealing = parts::reveals(&mut self.seen, w, cx);
         let back = self.back_words();
