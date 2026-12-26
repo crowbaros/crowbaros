@@ -611,7 +611,23 @@ pub(super) fn process_state(pid: u32) -> Option<char> {
 /// process, so its lifecycle never falsely triggers an unfiltered
 /// `process_exited` wait.
 pub(crate) fn is_mcp_bridge_process(pid: u32, command: Option<&str>) -> bool {
+    is_harness_helper(pid, command, &[])
+}
+
+fn matches_helper(raw: &[u8], helper: &[&str]) -> bool {
+    let Some((program, prefix)) = helper.split_first() else {
+        return false;
+    };
+    let mut argv = raw.split(|&b| b == 0);
+    argv.next().and_then(|path| path.rsplit(|&b| b == b'/').next()) == Some(program.as_bytes())
+        && prefix.iter().all(|arg| argv.next() == Some(arg.as_bytes()))
+}
+
+pub(crate) fn is_harness_helper(pid: u32, command: Option<&str>, terminal_helper: &[&str]) -> bool {
     if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        if matches_helper(&raw, terminal_helper) {
+            return true;
+        }
         let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
         let first = args.next();
         let second = args.next();
@@ -828,6 +844,20 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
+    proptest::proptest! {
+        #[test]
+        fn a_terminal_helper_matches_only_its_own_argv_prefix(
+            dir in "(/[a-z-]+){0,4}", extra in "[a-z-]{0,8}", tail in "[a-z-]{0,8}"
+        ) {
+            let helper = ["terminal", "daemon", "--runtime-dir"];
+            let args = format!("{dir}/{extra}terminal\0daemon\0--runtime-dir\0{tail}\0");
+            proptest::prop_assert_eq!(matches_helper(args.as_bytes(), &helper), extra.is_empty());
+            proptest::prop_assert!(!matches_helper(args.as_bytes(), &[]));
+            let args = format!("{dir}/terminal\0daemon{extra}\0--runtime-dir\0{tail}\0");
+            proptest::prop_assert_eq!(matches_helper(args.as_bytes(), &helper), extra.is_empty());
+        }
+    }
 
     #[test]
     fn a_signal_reaches_only_a_single_positive_process_id() {

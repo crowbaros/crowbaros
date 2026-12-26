@@ -34,7 +34,7 @@ pub use process::{
     kill_process_group, live_of_harness, pid_in_process_group_including_zombie, process_command, process_group,
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
 };
-pub(crate) use process::{boot_ticks, is_mcp_bridge_process, parent_pid, pid_is_dead};
+pub(crate) use process::{boot_ticks, is_harness_helper, is_mcp_bridge_process, parent_pid, pid_is_dead};
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]
 pub(crate) use spawn::spawn_harness;

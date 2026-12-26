@@ -128,7 +128,14 @@ impl Processes {
         self.scan.is_some() || self.next.is_some_and(|next| next <= Instant::now())
     }
 
-    pub(super) fn start(&mut self, groups: &CgroupManager, thread: String, harness: u32, others: Vec<u32>) {
+    pub(super) fn start(
+        &mut self,
+        groups: &CgroupManager,
+        thread: String,
+        harness: u32,
+        others: Vec<u32>,
+        terminal_helper: &'static [&'static str],
+    ) {
         let Some(prompt) = self.prompt else { return };
         let Ok(wake) = WakePipe::new() else {
             self.next = Some(Instant::now() + RECHECK);
@@ -142,7 +149,7 @@ impl Processes {
             .name("thread-processes".into())
             .spawn(move || {
                 let pids = groups.thread_child_pids(&thread, Some(harness), &others);
-                let _ = sender.send(children(pids));
+                let _ = sender.send(children(pids, terminal_helper));
                 notify.wake();
             });
         if worker.is_ok() {
@@ -291,14 +298,14 @@ impl Running {
     }
 }
 
-fn children(pids: Vec<u32>) -> Vec<Child> {
+fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
     let mut sockets = HashMap::new();
     let mut children = Vec::new();
     for pid in pids {
         let Ok(fd) = PidFd::open(pid) else { continue };
         let Some(started) = sys::start_time(pid) else { continue };
         let name = sys::process_command(pid);
-        if sys::is_mcp_bridge_process(pid, name.as_deref()) {
+        if sys::is_harness_helper(pid, name.as_deref(), terminal_helper) {
             continue;
         }
         children.push(Child {
@@ -388,7 +395,7 @@ mod tests {
                 checking: processes.running.keys().cloned().collect(),
             };
             let mut changes = Vec::new();
-            let found = if member { children(vec![pid]) } else { Vec::new() };
+            let found = if member { children(vec![pid], &[]) } else { Vec::new() };
             processes.observe(scan, found, &mut changes);
             drop(other.stdin.take());
             assert!(other.wait().unwrap().success());

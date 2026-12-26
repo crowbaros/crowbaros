@@ -1088,6 +1088,10 @@ pub trait Harness {
 
     fn cancel_suggestion(&mut self) {}
 
+    fn terminal_helper(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
     /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,

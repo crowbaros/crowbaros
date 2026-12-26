@@ -86,6 +86,10 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
+    fn terminal_helper(&self) -> &'static [&'static str] {
+        &["opencode-pty", "daemon", "--runtime-dir"]
+    }
+
     fn command_process(&self, name: Option<&str>, update: &Value) -> Option<u32> {
         let metadata = &update["rawOutput"]["metadata"];
         if name != Some("shell")

@@ -1685,7 +1685,8 @@ impl Service {
         for (key, thread, pid) in checks {
             let others = self.active_harness_pids(Some(&key));
             if let Some(slot) = self.harnesses.slots.get_mut(&key) {
-                slot.processes.start(&self.cgroups, thread, pid, others);
+                slot.processes
+                    .start(&self.cgroups, thread, pid, others, slot.harness.terminal_helper());
             }
         }
         changes
