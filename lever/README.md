@@ -1257,10 +1257,9 @@ ACP today:
   as the sender of a message watches for an answer. Claude Code says that it
   ends a moved command after 30 minutes, so the turn doesn't wait for good.
 
-  Work that Claude Code left in the background itself, such as a development
-  server, can run for good, and Lever has no Stop for it. It only keeps the
-  harness from idling, and from restarting for a changed setting until the
-  person's next message.
+  A command Claude Code starts in the background can run indefinitely.
+  It keeps the harness open and has its own [Stop](#stop-command). If a
+  development server outlives the command, it gets a Stop of its own.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after

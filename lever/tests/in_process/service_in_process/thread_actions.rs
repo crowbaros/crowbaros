@@ -416,6 +416,25 @@ fn a_live_message_and_the_reopened_thread_agree_about_the_sender() {
 }
 
 #[test]
+fn a_send_from_another_thread_cannot_start_a_turn_after_the_person_stops_the_destination() {
+    let mut pair = Pair::new("full-access");
+    pair.finish();
+    let stop = json!({"op":"stop","thread":pair.target});
+    let reply = pair
+        .service
+        .handle_request(5, true, false, &stop, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    pair.harness.take_calls();
+    for delivery in ["auto", "queue", "restart", "steer"] {
+        let reply = pair.response(&pair.send(delivery));
+        assert_eq!(reply["ok"], false, "{delivery}: {reply}");
+        pair.assert_no_delivery();
+    }
+}
+
+#[test]
 fn auto_and_queue_start_idle_turns_and_steer_needs_a_running_turn() {
     for delivery in ["auto", "queue", "restart"] {
         let mut pair = Pair::new("full-access");

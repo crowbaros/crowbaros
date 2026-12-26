@@ -485,7 +485,7 @@ impl Processes {
             owners.contains_key(&id) && !child.process.fd.has_exited()
         });
         let families = Families::from_children(&children);
-        let mut listed = terminals::listed(&families, &owners, &self.terminals);
+        let mut listed = terminals::listed(&families, &mut owners, &self.terminals);
         let previous = std::mem::replace(&mut self.terminal_members, listed.clone());
         reported.extend(&pending);
         self.link_servers(&families, &reported, &mut owners, &mut listed, changes);
@@ -1115,6 +1115,8 @@ mod tests {
 
         let mut processes = Processes::default();
         processes.begin(1);
+        processes.command(1, Some("first"));
+        processes.command(1, Some("second"));
         let program = r#"import os, socket, sys
 os.setsid()
 with socket.socket() as listener:
@@ -1141,8 +1143,7 @@ with socket.socket() as listener:
         let server = processes.changes();
         assert_eq!(server.len(), 1);
         assert_eq!(server[0].start.as_ref().unwrap().1, format!("Server on port {port}"));
-        processes.command(1, None);
-        processes.terminal(std::process::id(), 1, None, "native", &line);
+        processes.terminal(std::process::id(), 1, Some("first"), "native", &line);
         checking(&mut processes).send(scan()).ok().unwrap();
         let joined = processes.changes();
         assert!(!processes.stop("native"));
@@ -1164,6 +1165,7 @@ with socket.socket() as listener:
         );
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].state, ActState::Background);
+        assert_eq!(again[0].start.as_ref().unwrap().0.helper.as_deref(), Some("first"));
     }
 
     #[test]
