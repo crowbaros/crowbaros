@@ -87,7 +87,7 @@ pub(in super::super) struct LaterWaits {
     pub(super) watcher_tried: HashMap<String, Instant>,
     /// When Lever may next try to start a wait's turn it could not start.
     pub(super) start_retry: HashMap<String, Instant>,
-    /// Waits with an event whose turn is to start once their thread is free.
+    /// Waits with a match pending until their thread and the wait are ready.
     pub(super) pending: HashSet<String>,
     /// Threads the person stopped, until their next message: no wait is set
     /// on one, even by a subagent the Stop left working.

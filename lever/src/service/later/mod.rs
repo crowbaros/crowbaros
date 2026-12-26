@@ -502,8 +502,8 @@ impl Service {
         }
     }
 
-    /// A wait's event came: a held wait lets it go; one whose thread works
-    /// keeps it for when the thread is free.
+    /// A held wait drops its match. Other waits keep it until the thread
+    /// is free and the gap between turns has elapsed.
     fn later_wait_has_event(&mut self, id: &str, event: Value, log: &mut Log) -> Vec<Broadcast> {
         let record = match self.store.wait(id) {
             Ok(Some(record)) => record,
@@ -1048,6 +1048,9 @@ impl Service {
         for record in lifted {
             if let Some(live) = self.later.live.get_mut(&record.id) {
                 live.seen_seq = live.seen_seq.max(seq);
+                if record.fired.is_empty() {
+                    live.event_ready_at = Instant::now();
+                }
             }
             broadcasts.push(wait_event(&record, "waiting", None));
         }
