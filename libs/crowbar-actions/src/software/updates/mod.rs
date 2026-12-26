@@ -606,6 +606,7 @@ fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) ->
         if let Some(release) = updated_to {
             if result.outcome == UpdateOutcome::NothingToDo {
                 result.outcome = UpdateOutcome::Updated;
+                result.finished_at = now();
             }
             result.updated.insert(
                 0,

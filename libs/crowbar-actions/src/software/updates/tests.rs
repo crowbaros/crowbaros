@@ -1862,12 +1862,24 @@ fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed()
             message: None,
             root_acts_ran: 1,
         };
+        let long_ago = 1_000;
+        rig.jobs
+            .amend(JobKind::Update, &job.id, |job: &mut Job<UpdateResult>| {
+                job.result.as_mut().unwrap().finished_at = long_ago;
+            })
+            .unwrap();
+        let before = now();
         updated_since(&rig.jobs, Some(&job.id), &updated).unwrap();
         assert_eq!(ReadyUpdates::read(&rig.jobs).count(), 0);
         let report = UpdateReport::read(&rig.jobs).unwrap();
         let result = report.result().unwrap();
         assert!(result.alone.is_empty());
         assert_eq!(result.outcome, UpdateOutcome::Updated);
+        if others {
+            assert_eq!(result.finished_at, long_ago);
+        } else {
+            assert!((before..=now()).contains(&result.finished_at));
+        }
         let first = &result.updated[0];
         assert_eq!(
             (first.shown(), first.from.as_deref()),
