@@ -93,7 +93,7 @@ enum CliAction {
     Open(PathBuf),
 }
 
-fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
+fn parse_cli(args: &[OsString], home: &Path, reveal: bool) -> Result<CliAction, String> {
     match args {
         [flag] if flag == PICK => serde_json::from_reader(std::io::stdin().lock())
             .map(CliAction::Pick)
@@ -101,7 +101,8 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
         [flag, tail @ ..]
             if flag == "--open" && tail.len() <= 1 && tail.first().is_none_or(|p| !p.as_bytes().starts_with(b"-")) =>
         {
-            match parse_cli(tail, home)? {
+            match parse_cli(tail, home, reveal)? {
+                CliAction::Launch(path) if reveal => Ok(CliAction::Launch(path)),
                 CliAction::Launch(path) => Ok(CliAction::Open(path)),
                 _ => Err("Expected a path or file URI.".into()),
             }
@@ -222,7 +223,8 @@ fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (initial_dir, open_archive, mut picker) = match parse_cli(&args, &home) {
+    let reveal = std::env::var_os(crowbar_protocol::launcher::FILES_REVEAL_ENV).is_some();
+    let (initial_dir, open_archive, mut picker) = match parse_cli(&args, &home, reveal) {
         Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
         Ok(CliAction::Launch(path)) => (path, false, None),
         Ok(CliAction::Open(path)) => (path, true, None),
@@ -385,26 +387,35 @@ mod tests {
     }
 
     #[test]
+    fn showing_an_archive_selects_it_without_extracting_it() {
+        let home = Path::new("/home/alex");
+        let args = ["--open".into(), "file:///tmp/two%20words.zip".into()];
+        let archive = Path::new("/tmp/two words.zip");
+        assert!(matches!(parse_cli(&args, home, true).unwrap(), CliAction::Launch(path) if path == archive));
+        assert!(matches!(parse_cli(&args, home, false).unwrap(), CliAction::Open(path) if path == archive));
+    }
+
+    #[test]
     fn cli_parses_version_and_paths() {
         let home = Path::new("/home/crowbar");
         assert!(matches!(
-            parse_cli(&[], home).unwrap(),
+            parse_cli(&[], home, false).unwrap(),
             CliAction::Launch(p) if p == home
         ));
         assert!(matches!(
-            parse_cli(&["--version".into()], home).unwrap(),
+            parse_cli(&["--version".into()], home, false).unwrap(),
             CliAction::ExitOk
         ));
         assert!(matches!(
-            parse_cli(&["file:///tmp/demo".into()], home).unwrap(),
+            parse_cli(&["file:///tmp/demo".into()], home, false).unwrap(),
             CliAction::Launch(p) if p == Path::new("/tmp/demo")
         ));
-        assert!(parse_cli(&["--bogus".into()], home).is_err());
+        assert!(parse_cli(&["--bogus".into()], home, false).is_err());
 
         use std::os::unix::ffi::OsStringExt;
         let odd = OsString::from_vec(b"/tmp/caf\xe9 ".to_vec());
         assert!(matches!(
-            parse_cli(&[odd], home).unwrap(),
+            parse_cli(&[odd], home, false).unwrap(),
             CliAction::Launch(p) if p.as_os_str().as_bytes() == b"/tmp/caf\xe9 "
         ));
     }
@@ -510,7 +521,7 @@ mod tests {
     fn parse_cli_decodes_non_utf8_file_uris_byte_for_byte() {
         use std::os::unix::ffi::OsStringExt;
         let raw = OsString::from_vec(b"file://laptop/tmp/dir-\xff-%20".to_vec());
-        let action = parse_cli(&[raw], Path::new("/home/alex")).unwrap();
+        let action = parse_cli(&[raw], Path::new("/home/alex"), false).unwrap();
         match action {
             CliAction::Launch(path) => {
                 assert_eq!(path.as_os_str().as_bytes(), b"/tmp/dir-\xff- ");

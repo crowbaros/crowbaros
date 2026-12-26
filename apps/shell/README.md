@@ -1305,11 +1305,26 @@ exercise the choices and verify which prompts reach the harness.
   link** and **Copy link**. **Copied** shows beside the link for a moment.
   If the browser cannot be opened, a notice above the message box says so
   and offers **Copy link**.
-  Any other address, such as `file:`, `mailto:` or a relative path, never
-  goes to the browser. Neither does a web address the launcher refuses, such
+  A Markdown link to a local file shows its path beside the title. Click it
+  or press Enter to open the file in your default app. A folder opens in
+  Files. Files selects a program, an executable script or a `.desktop` file
+  so you can inspect it safely. Right-click or press Shift+F10 or Menu for
+  **Open**, **Show in Files** and **Copy path**. If the file is missing,
+  the notice offers **Copy path** too.
+  The drawer reads local `file:` addresses and absolute paths. It resolves
+  a relative path in the working folder of the thread that contains the
+  answer, including an archived thread or the parent beside a Side.
+  `[Plan](<notes/First draft.md:42>)` and `[Plan](notes/First%20draft.md)`
+  open the same file. The line number stays out of the copied path.
+  For a name without an extension, write `[Readme](./README:42)` or
+  `[Readme](file:README:42)`. A bare `README:42` looks like an address
+  scheme, so clicking that link copies its address.
+  Plain paths, code and excerpts from other apps stay literal.
+  Clicking a relative link without a known working folder, a remote
+  `file:` address or another scheme such as `mailto:` copies its address
+  and shows **Copied**. So does a web address the launcher refuses, such
   as one with a user name or password, a host outside ASCII (its `xn--` form
-  opens) or a malformed escape like `50%`. Clicking one copies it and shows
-  **Copied**. Links inside code and excerpts from other apps stay literal.
+  opens) or a malformed escape like `50%`.
   Links in an archived thread's messages work the same way, and the notice
   shows in that panel. Characters that reverse the direction of text are left
   out of a line with a link, so the host always reads as it is.

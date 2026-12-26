@@ -20,6 +20,7 @@ use gpui::{prelude::*, *};
 use super::{
     AgentSurface, ControlFrame,
     lightbox::LightboxState,
+    links::Link,
     previews::Previews,
     reading::{Highlight, Reading},
     thread_list::SearchHit,
@@ -41,39 +42,6 @@ use crate::{
 /// The scope of an archived thread's messages. They can be copied but not
 /// quoted, since the thread takes no message until it is restored.
 pub(crate) const ARCHIVED_SCOPE: &str = "archived-";
-
-#[derive(Clone, Debug)]
-pub(crate) enum Link {
-    Copy {
-        url: String,
-        name: String,
-    },
-    Web {
-        url: String,
-        name: String,
-    },
-    Thread {
-        id: String,
-        point: Option<crowbar_protocol::lever::ForkPoint>,
-        name: String,
-    },
-}
-
-impl Link {
-    pub(super) fn same_destination(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Copy { url, .. }, Self::Copy { url: other, .. })
-            | (Self::Web { url, .. }, Self::Web { url: other, .. }) => url == other,
-            (
-                Self::Thread { id, point, .. },
-                Self::Thread {
-                    id: other, point: at, ..
-                },
-            ) => id == other && point == at,
-            _ => false,
-        }
-    }
-}
 
 pub(crate) struct PressedLink {
     pub(super) link: Link,
@@ -238,7 +206,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) pending_link: Option<PressedLink>,
     pub(super) archived: Option<String>,
     pub(super) opening_link: Option<Task<()>>,
-    pub(super) unopened_link: Option<String>,
+    pub(super) unopened_link: Option<super::links::Unopened>,
     pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
     /// The card for a quote being added or a staged quote being edited.
@@ -741,6 +709,7 @@ impl SelectionFrame {
 pub(crate) struct SelectionRenderCtx<'a> {
     pub(crate) surface: WeakEntity<AgentSurface>,
     state: &'a AgentState,
+    pub(super) folder: Option<&'a str>,
     link_targets: OnceCell<HashMap<&'a str, &'a ThreadSummary>>,
     controls: &'a Rc<RefCell<ControlFrame>>,
     scroll: &'a ScrollHandle,
@@ -779,6 +748,7 @@ impl<'a> SelectionRenderCtx<'a> {
         Self {
             surface,
             state,
+            folder: None,
             link_targets: OnceCell::new(),
             scroll,
             controls,
@@ -790,6 +760,19 @@ impl<'a> SelectionRenderCtx<'a> {
             match_scope: RefCell::default(),
             matched: Cell::default(),
         }
+        .in_thread(state.thread(), state.cwd())
+    }
+
+    pub(super) fn in_thread(mut self, thread: Option<&str>, cwd: Option<&'a str>) -> Self {
+        self.folder = cwd.filter(|cwd| !cwd.is_empty()).or_else(|| {
+            let thread = thread?;
+            self.state
+                .threads()
+                .iter()
+                .find(|row| row.thread == thread)
+                .map(|row| row.cwd.as_str())
+        });
+        self
     }
 
     pub(super) fn with_search(mut self, hit: Option<&'a SearchHit>, reading: &'a Reading) -> Self {
@@ -1020,7 +1003,7 @@ impl SelectableText {
                 continue;
             };
             let id = link_id(&self.scope, self.segment_ix, index);
-            let (key, tracked, role, name, address) = match link {
+            let (key, tracked, role, name, menu_link) = match link {
                 Link::Thread { id: thread, name, .. } => (
                     format!("thread-link-{}-{}-{index}-{thread}", self.scope, self.segment_ix),
                     format!("thread-link:{thread}"),
@@ -1028,10 +1011,11 @@ impl SelectableText {
                     name,
                     None,
                 ),
-                Link::Web { url, name } => (format!("{id}-{url}"), id.clone(), Role::Link, name, Some(url)),
-                Link::Copy { url, name } => (format!("{id}-{url}"), id.clone(), Role::Button, name, Some(url)),
+                Link::File { path, name } => (format!("{id}-file-{path}"), id.clone(), Role::Link, name, Some(link)),
+                Link::Web { url, name } => (format!("{id}-{url}"), id.clone(), Role::Link, name, Some(link)),
+                Link::Copy { url, name } => (format!("{id}-{url}"), id.clone(), Role::Button, name, Some(link)),
             };
-            if address.is_some()
+            if menu_link.is_some()
                 && let Some(view) = self.surface.upgrade()
                 && view.read(cx).is_copied(&id)
                 && let Some(line) = rects.iter().find(|line| line.intersects(&self.scroll.bounds()))
@@ -1083,7 +1067,7 @@ impl SelectableText {
                         press(w, cx);
                     }
                 })
-                .when_some(address.cloned(), |d, url| {
+                .when_some(menu_link.cloned(), |d, link| {
                     d.aria_keyshortcuts("Shift+F10")
                         .on_key_down(move |event: &KeyDownEvent, w, cx| {
                             let key = &event.keystroke;
@@ -1091,7 +1075,7 @@ impl SelectableText {
                                 cx.stop_propagation();
                                 let at = point(area.left(), area.bottom());
                                 let _ = menu.update(cx, |this, cx| {
-                                    this.open_link_menu(id.clone(), url.clone(), at, w, cx);
+                                    this.open_link_menu(id.clone(), link.clone(), at, w, cx);
                                 });
                             }
                         })
@@ -1250,10 +1234,10 @@ impl Element for SelectableText {
                 shown.borrow().link_at(event.position, window)
             });
             if event.button == MouseButton::Right
-                && let Some((id, Link::Web { url, .. } | Link::Copy { url, .. })) = clicked_link
+                && let Some((id, link @ (Link::Web { .. } | Link::Copy { .. } | Link::File { .. }))) = clicked_link
             {
                 let _ = surface.update(cx, |this, cx| {
-                    this.open_link_menu(id, url, event.position, window, cx);
+                    this.open_link_menu(id, link, event.position, window, cx);
                 });
                 cx.stop_propagation();
                 return;
@@ -1569,7 +1553,7 @@ pub(crate) fn reconstruct_inline_markdown(
                     marks: [false; 3],
                     is_atom: false,
                 });
-            } else if label == url.as_str() {
+            } else if label == url.as_str() && crowbar_protocol::launcher::web_url_host(url).is_some() {
                 pieces.push(InlinePiece {
                     text: url.clone(),
                     marks,
@@ -1590,8 +1574,13 @@ pub(crate) fn reconstruct_inline_markdown(
                 } else {
                     label.to_string()
                 };
+                let destination = if markdown::destination_needs_brackets(url) {
+                    Cow::Owned(format!("<{url}>"))
+                } else {
+                    Cow::Borrowed(url.as_str())
+                };
                 pieces.push(InlinePiece {
-                    text: format!("[{inner}]({url})"),
+                    text: format!("[{inner}]({destination})"),
                     marks,
                     is_atom: true,
                 });
@@ -2323,6 +2312,13 @@ mod tests {
         assert_eq!(roundtrip("**run `foo` now**"), "**run `foo` now**");
         assert_eq!(roundtrip("**`a` `b`**"), "**`a` `b`**");
         assert_eq!(roundtrip("*hello **world** there*"), "*hello **world** there*");
+
+        assert_eq!(
+            roundtrip("[Plan](<docs/First draft.md:12>)"),
+            "[Plan](<docs/First draft.md:12>)"
+        );
+        assert_eq!(roundtrip("[notes.md](notes.md)"), "[notes.md](notes.md)");
+        assert_eq!(roundtrip("[Plan](<docs/plan).md>)"), "[Plan](<docs/plan).md>)");
 
         let overlap_text = "bold-italic just-italic";
         let overlap_spans = vec![

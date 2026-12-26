@@ -22,6 +22,7 @@ mod discussion;
 mod follow_ups;
 mod forks;
 mod generated_image;
+mod links;
 mod live_rows;
 mod nested;
 mod notes;
@@ -37,7 +38,6 @@ mod thread_width;
 mod videos;
 mod viewed_images;
 mod visible_turns;
-mod web_links;
 mod work_folders;
 
 #[test]

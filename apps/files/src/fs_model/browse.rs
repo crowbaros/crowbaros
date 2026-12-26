@@ -82,6 +82,17 @@ pub(crate) fn read_directory_cancellable(
     sort_order: SortOrder,
     cancel: &AtomicBool,
 ) -> Result<Vec<Entry>, String> {
+    read_directory_showing(dir, show_hidden, sort_field, sort_order, cancel, None)
+}
+
+pub(crate) fn read_directory_showing(
+    dir: &Path,
+    show_hidden: bool,
+    sort_field: SortField,
+    sort_order: SortOrder,
+    cancel: &AtomicBool,
+    reveal: Option<&Path>,
+) -> Result<Vec<Entry>, String> {
     let rd = fs::read_dir(dir).map_err(|e| format!("Cannot open {}: {e}", dir.display()))?;
     let mut entries = Vec::new();
     for item in rd.flatten() {
@@ -90,7 +101,7 @@ pub(crate) fn read_directory_cancellable(
         }
         let p = item.path();
         if let Some(entry) = build_entry(p, show_hidden)
-            && (show_hidden || !entry.hidden)
+            && (show_hidden || !entry.hidden || reveal == Some(&entry.path))
         {
             entries.push(entry);
         }

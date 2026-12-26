@@ -25,7 +25,7 @@ import guest
 from scenarios import project_search, visual_work
 from scenarios import agent_recordings, agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import archive_windows, assignment_recovery, delegate_copies, task_messages
-from scenarios import drafts, forks, group_stop, launcher_agent, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, file_links, forks, group_stop, launcher_agent, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -174,6 +174,14 @@ def run_project_search(session, built):
     run_drawer(session, built, project_search)
 
 
+def run_file_links(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent',
+                                    'crowbar-launcher', 'crowbaros-files', 'crowbaros-editor'),
+                   'The drawer, launcher, Files and Editor match the build')
+    file_links.run(session)
+
+
 def run_thread_links(session, built):
     run_drawer(session, built, thread_links)
 
@@ -316,7 +324,7 @@ ONLY = {'appearance': run_appearance, 'archive-windows': run_archive_windows,
         'date-time': run_date_time, 'default-apps': run_default_apps, 'delegate-copies': run_delegate_copies,
         'drawer': run_drawer,
         'assignment-recovery': run_assignment_recovery, 'task-messages': run_task_messages,
-        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks, 'group-stop': run_group_stop,
+        'drafts': run_drafts, 'editor': run_editor, 'file-links': run_file_links, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-archive': run_project_archive, 'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'project-launch': run_project_launch, 'project-moves': run_project_moves,

@@ -75,11 +75,13 @@ impl InitialOpenJob {
     }
 
     fn read(&self, start_dir: PathBuf, select_file: Option<PathBuf>) -> InitialOpenResult {
-        let entries = fs_model::read_directory(
+        let entries = fs_model::read_directory_showing(
             &start_dir,
             self.listing.show_hidden,
             self.listing.sort_field,
             self.listing.sort_order,
+            &AtomicBool::new(false),
+            select_file.as_deref(),
         );
         self.result(start_dir, select_file, entries)
     }

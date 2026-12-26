@@ -162,6 +162,12 @@ existing file, Studio refuses the name and leaves that file alone.
   directory pane. Copies and moves use a free name when the destination name
   is occupied.
 
+- [**Show in Files**](../../base/launcher/README.md#open-a-file-link)
+  on a file link in the Agent's answer opens its
+  containing folder and selects the item. An archive stays intact.
+  If the item is hidden, the other hidden files stay out of the listing
+  until you choose to show them.
+
 - **Copy full path** puts the absolute path of each selected item on the
   clipboard as plain text, for a terminal, an editor or a message. Use the
   context menu or Ctrl+Alt+C. With several items selected, each path starts

@@ -7,6 +7,8 @@
 //! arrives, so a mark that has not been closed yet, as a fence still being
 //! written, reads as what it will be.
 
+pub(crate) mod file;
+
 use crowbar_protocol::lever::LinkTarget;
 use std::ops::Range;
 
@@ -227,13 +229,20 @@ fn label_end(source: &str) -> Option<usize> {
 
 fn destination_end(source: &str) -> Option<usize> {
     let start = source.len() - source.trim_start().len();
+    if let Some(inside) = source[start..].strip_prefix('<')
+        && let Some((path, after)) = inside.split_once('>')
+        && !path.contains(['<', '\n'])
+        && after.trim_start().starts_with(')')
+    {
+        return Some(source.len() - after.trim_start().len());
+    }
     let mut open = 0usize;
     for (at, c) in source.char_indices().skip_while(|(at, _)| *at < start) {
         match c {
             '(' => open += 1,
             ')' if open == 0 => return Some(at),
             ')' => open -= 1,
-            c if c.is_whitespace() => {
+            c if c.is_whitespace() && c != ' ' => {
                 let rest = source[at..].trim_start();
                 return (open == 0 && rest.starts_with(')')).then(|| source.len() - rest.len());
             }
@@ -241,6 +250,11 @@ fn destination_end(source: &str) -> Option<usize> {
         }
     }
     None
+}
+
+pub(crate) fn destination_needs_brackets(target: &str) -> bool {
+    target.contains(char::is_whitespace)
+        || (target.contains(['(', ')']) && destination_end(&format!("{target})")) != Some(target.len()))
 }
 
 fn without_angle_brackets(destination: &str) -> &str {
@@ -358,7 +372,8 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.is_empty()
                         && !destination.contains('\n')
-                        && !target.trim().contains(' '))
+                        && (!target.trim().contains(' ')
+                            || (!thread && file::accepts_spaces(target, target != destination.trim()))))
                     .then_some((label, target, thread, mid + 2 + end + 1))
                 });
                 match link {
@@ -992,7 +1007,37 @@ mod tests {
     }
 
     #[test]
+    fn local_link_destinations_keep_spaces_and_parentheses_and_only_consume_their_own_text() {
+        for (source, path) in [
+            ("docs/Reading list.md:42", "docs/Reading list.md:42"),
+            ("<file:///work/First draft (2).md>", "file:///work/First draft (2).md"),
+            ("<a name with ) in it>", "a name with ) in it"),
+            ("file:First draft", "file:First draft"),
+            ("./notes (old)/résumé.txt", "./notes (old)/résumé.txt"),
+            (" /tmp/Paper%20one.pdf ", "/tmp/Paper%20one.pdf"),
+        ] {
+            let read = line(&format!("See [Guide]({source}), then [Web](https://example.org)."));
+            assert_eq!(read.text, "See Guide, then Web.", "{source}");
+            let links = read.spans.iter().filter_map(|span| span.look.link.as_deref());
+            assert_eq!(links.collect::<Vec<_>>(), [path, "https://example.org"], "{source}");
+        }
+        for source in [
+            "[File](a b)",
+            "[File](docs/two\nlines.md)",
+            "[File](<docs/two lines.md)",
+        ] {
+            let read = line(source);
+            assert_eq!(read.text, source);
+            assert!(read.spans.is_empty());
+        }
+    }
+
+    #[test]
     fn links_keep_their_words_and_where_they_go() {
+        assert_eq!(
+            line("[Guide](\thttps://example.org/a\t)"),
+            line("[Guide](https://example.org/a)")
+        );
         let read = line("see [the guide](https://example.org/a) or https://example.org/b.");
         assert_eq!(read.text, "see the guide or https://example.org/b.");
         let links: Vec<(&str, &str)> = read

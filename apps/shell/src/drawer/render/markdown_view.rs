@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use std::borrow::Cow;
 
-use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
+use super::super::links::Link;
+use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_label, message_name};
 use crowbar_protocol::launcher::web_url_host;
@@ -344,9 +345,17 @@ fn in_reading_order(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn address_link(label: &str, url: &str) -> Link {
+pub(super) fn address_link(label: &str, url: &str, folder: Option<&str>) -> Link {
     let label = in_reading_order(label);
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(path) = markdown::file::resolve(url, folder) {
+        let name = if label.is_empty() || label == path {
+            format!("Open {path}")
+        } else {
+            format!("Open {label}, {path}")
+        };
+        return Link::File { path, name };
+    }
     let shown = in_reading_order(url);
     let titled = !label.is_empty() && label != shown;
     let host = web_url_host(url);
@@ -582,20 +591,26 @@ fn styled_segment(
                 .spans
                 .get(index + 1)
                 .is_some_and(|next| next.range.start == span.range.end && next.look.link == span.look.link);
-            if !continues && (display[start..] != **url || address_hides_host(url)) {
-                let suffix = format!(" ({})", in_reading_order(&link_place(url)));
-                display.push_str(&suffix);
-                runs.push(TextRun {
-                    len: suffix.len(),
-                    font: plain(weight),
-                    color: rgb(p.muted).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                });
-            }
             if !continues {
-                links.push((start..display.len(), address_link(&display[start..label_end], url)));
+                let label = &display[start..label_end];
+                let link = address_link(label, url, sel.folder);
+                let place = match &link {
+                    Link::File { path, .. } => (label != path).then(|| path.clone()),
+                    _ => (label != url.as_str() || address_hides_host(url)).then(|| link_place(url)),
+                };
+                if let Some(place) = place {
+                    let suffix = format!(" ({})", in_reading_order(&place));
+                    display.push_str(&suffix);
+                    runs.push(TextRun {
+                        len: suffix.len(),
+                        font: plain(weight),
+                        color: rgb(p.muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                }
+                links.push((start..display.len(), link));
                 link_start = None;
             }
             display_spans.push(DisplaySpan {

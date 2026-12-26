@@ -208,6 +208,27 @@ desktop environment. The default browser opens it outside the Agent's
 thread profile. The launcher discards standard output and error for this
 handoff to keep the URL out of the apps' log and the refusal.
 
+## Open a file link
+
+The shell sends `open_file` with an absolute `path`. The launcher checks
+the path as the person and follows symbolic links. For a regular document
+it passes the resolved path as a single argument to `gio open --`. A folder
+opens in Files. Files also selects an executable, a script with a shebang,
+a program binary or a desktop entry. The launcher checks the name of the
+link and its target and reads a bounded prefix of a regular file so a
+renamed launcher still goes to Files.
+
+The optional `show_in_files` flag defaults to false. When true, Files
+selects even an ordinary document. The launcher starts the installed
+Files desktop entry with `CROWBAR_FILES_REVEAL=1`. While that variable
+is set, Files treats `--open` as a request to select the file, so an
+archive stays intact.
+
+A missing path or a dangling link gets the refusal `missing`. The
+launcher replies `unavailable` if it cannot safely open the target or
+start the app. The shell offers the requested path for copying in either
+case.
+
 ## Open a folder
 
 Both sockets accept `open_folder` with a `folder` containing `app` (`files` or `terminal`), `path`
