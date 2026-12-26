@@ -161,9 +161,10 @@ and in its row, and stands in the sidebar, or in the bar of a narrow window. An
 update of everything stands there too. **Cancel** is there while the job can still
 be called off. One runs at a time: until it ends, the other buttons that would
 start one are disabled. A failure is said on the app's page, or above any other
-page until it is dismissed. So is what another app lacks once a removal took a
-package with it, and an app that still runs once it was updated or removed. The
-page of an app with an update says when it is running now.
+page until it is dismissed, which works while another job runs too. So is what
+another app lacks once a removal took a package with it, and an app that still
+runs once it was updated or removed. The page of an app with an update says when
+it is running now.
 
 A failure says in plain words what happened and what to do: that the disk is full,
 a download failed, another package would break, Void's list cannot be read,
@@ -278,9 +279,10 @@ The result puts first what needs the person:
 
 - **Restart now** or **Later**, when a new kernel, graphics driver or C library
   needs a restart. It is offered here alone, and not again after a restart or
-  once the person leaves the result. When nobody answered it and the next update
-  is called off, the offer stands above the list. When that update fails, stops
-  partway or can make no snapshot, the offer is below what the page says of it.
+  once the person leaves the result, even while an app from it is tried again.
+  When nobody answered it and the next update is called off, the offer stands
+  above the list. When that update fails, stops partway or can make no snapshot,
+  the offer is below what the page says of it.
 - Each app, or the system's packages, that was not updated or could not be
   checked, with **Try again**. An app tried again leaves the list once it is
   updated, and the rest of the result stays.

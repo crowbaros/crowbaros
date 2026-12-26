@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Job, JobKind, JobState, Jobs, LOCK};
+use super::{Job, JobKind, JobState, Jobs, LOCK, seen};
 use crate::error::ActionError;
 use crate::watch::DirFileWatcher;
 use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher, WatchHandle};
@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 use std::time::Duration;
 
 /// Follows the current job of one kind. The lock is watched beside the file:
-/// it closes with the job's process, so one that dies is heard of too.
+/// it closes with the job's process, so one that dies is heard of too. So is
+/// what the person puts away, in whichever window.
 pub struct JobWatcher<R> {
     jobs: Jobs,
     kind: JobKind,
@@ -37,7 +38,12 @@ impl<R: DeserializeOwned + PartialEq + Clone + Send + 'static> JobWatcher<R> {
     /// Begins to follow the job of `kind` in `jobs`.
     pub fn new(jobs: Jobs, kind: JobKind) -> Result<Self, ActionError> {
         crowbar_fs::ensure_dir(jobs.folder(), 0o700)
-            .and_then(|()| DirFileWatcher::new(jobs.folder().to_owned(), vec![kind.file().into(), LOCK.into()]))
+            .and_then(|()| {
+                DirFileWatcher::new(
+                    jobs.folder().to_owned(),
+                    vec![kind.file().into(), LOCK.into(), seen::FILE.into()],
+                )
+            })
             .map_err(|e| ActionError::io(format!("Cannot follow what is being installed: {e}")))
             .and_then(|watcher| {
                 let last = jobs.read(kind)?;

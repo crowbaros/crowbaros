@@ -126,6 +126,17 @@ impl Machine {
         fs::write(self.dir.path().join(name), "").unwrap();
     }
 
+    fn begin(&self, kind: JobKind, id: &str) -> Writer<Value> {
+        let writer = self.jobs.hold().unwrap().begin::<Value>(kind, new_job()).unwrap();
+        writer.change(|job| id.clone_into(&mut job.id));
+        fs::write(self.jobs.path(LOCK), id).unwrap();
+        writer
+    }
+
+    fn is_seen(&self, kind: JobKind) -> bool {
+        self.jobs.read::<Value>(kind).unwrap().unwrap().0.seen
+    }
+
     fn wait_for(&self, wanted: JobState) {
         wait_until(&format!("{wanted:?}"), || state(&self.jobs) == wanted);
     }
@@ -667,8 +678,111 @@ fn a_result_is_seen_once_and_its_log_is_kept_to_a_mebibyte() {
     assert!(log.len() < 1024 * 1024);
 }
 
+#[test]
+fn every_window_hears_what_was_put_away_while_the_other_kind_of_job_runs() {
+    for (over, runs) in BOTH_WAYS {
+        let machine = Machine::new();
+        machine
+            .begin(over, "1766700000-1")
+            .change(|job| job.result = Some(json!("done")));
+        let _running = machine.begin(runs, "1766700000-2");
+        let mut window = JobWatcher::<Value>::new(machine.jobs.clone(), over).unwrap();
+        assert!(!window.current().unwrap().0.seen);
+        machine.jobs.seen("1766700000-1").unwrap();
+        let until = Instant::now() + PATIENCE;
+        while !window.current().unwrap().0.seen {
+            assert!(Instant::now() < until, "no word that {over:?} was put away");
+            window.wait(PATIENCE).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_note_of_what_was_seen_is_replaced_and_a_folder_there_is_named() {
+    let machine = Machine::new();
+    machine
+        .begin(JobKind::App, "1766700000-1")
+        .change(|job| job.result = Some(json!("done")));
+    let file = machine.jobs.path("seen.json");
+    fs::write(&file, "{\"app\": ").unwrap();
+    assert!(!machine.is_seen(JobKind::App));
+    machine.jobs.seen("1766700000-1").unwrap();
+    assert!(machine.is_seen(JobKind::App));
+
+    fs::rename(&file, machine.dir.path().join("aside")).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(!machine.is_seen(JobKind::App));
+    let refused = machine.jobs.seen("1766700000-1").unwrap_err();
+    assert!(refused.message.contains("seen.json is in the way"), "{refused}");
+}
+
+const BOTH_WAYS: [(JobKind, JobKind); 2] = [(JobKind::Update, JobKind::App), (JobKind::App, JobKind::Update)];
+
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Begin(JobKind),
+    Write,
+    End,
+    PutAway(JobKind),
+    Amend(JobKind),
+}
+
+fn turns() -> impl proptest::strategy::Strategy<Value = Vec<Turn>> {
+    use Turn::{Amend, Begin, End, PutAway, Write};
+    let each = BOTH_WAYS
+        .into_iter()
+        .flat_map(|(kind, _)| [Begin(kind), PutAway(kind), Amend(kind)]);
+    proptest::collection::vec(
+        proptest::sample::select(each.chain([Write, End]).collect::<Vec<_>>()),
+        1..24,
+    )
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn what_was_put_away_stays_away_whatever_is_written_and_nothing_else_does(turns in turns()) {
+        let machine = Machine::new();
+        let mut last: Vec<(JobKind, String, bool)> = Vec::new();
+        let mut running: Option<(JobKind, Writer<Value>)> = None;
+        for (at, turn) in turns.into_iter().enumerate() {
+            match turn {
+                Turn::Begin(kind) if running.is_none() => {
+                    let id = format!("1766700000-{}", at + 1);
+                    running = Some((kind, machine.begin(kind, &id)));
+                    last.retain(|(of, ..)| *of != kind);
+                    last.push((kind, id, false));
+                }
+                Turn::Write => {
+                    if let Some((_, writer)) = &running {
+                        writer.begin_step(StepName::Look);
+                    }
+                }
+                Turn::End => {
+                    if let Some((_, writer)) = running.take() {
+                        writer.change(|job| job.result = Some(json!("done")));
+                    }
+                }
+                Turn::PutAway(kind) => {
+                    if let Some((_, id, is_away)) = last.iter_mut().find(|(of, ..)| *of == kind) {
+                        machine.jobs.seen(id).unwrap();
+                        *is_away = running.as_ref().is_none_or(|(of, _)| *of != kind);
+                    }
+                }
+                Turn::Amend(kind) if running.is_none() => {
+                    if let Some((_, id, _)) = last.iter().find(|(of, ..)| *of == kind) {
+                        machine.jobs.amend(kind, id, |job: &mut Job<Value>| job.title.push('.')).unwrap();
+                    }
+                }
+                Turn::Begin(_) | Turn::Amend(_) => {}
+            }
+            for (kind, id, is_away) in &last {
+                let (job, _) = machine.jobs.read::<Value>(*kind).unwrap().unwrap();
+                proptest::prop_assert_eq!((&job.id, job.seen), (id, *is_away), "{:?} after {:?}", kind, turn);
+            }
+        }
+    }
 
     #[test]
     fn progress_never_falls_and_never_passes_its_total(steps in proptest::collection::vec((0..2_000_u64, 1..1_000_u64), 1..12)) {
