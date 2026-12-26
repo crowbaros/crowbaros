@@ -882,6 +882,17 @@ impl AgentState {
                 }
                 false
             }
+            AgentEvent::NoteGone { thread, turn, note } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let Some(turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                let before = turn.notes.len();
+                turn.notes.retain(|kept| kept.id != note);
+                turn.notes.len() != before
+            }
             AgentEvent::Request { thread, turn, request } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;

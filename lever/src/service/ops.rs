@@ -2681,6 +2681,7 @@ impl Service {
             if deleting || self.turns.comparing_turn(thread_id, turn.turn) {
                 turn.changes = None;
             }
+            turn.notes.extend(self.notes_of_copies(thread_id, turn.turn));
             for act in &mut turn.acts {
                 if matches!(
                     act.state,
@@ -4314,7 +4315,7 @@ impl Service {
         let by_person = matches!(requester, DelegateRequester::Person);
         let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
-            Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places, log),
+            Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
             Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };

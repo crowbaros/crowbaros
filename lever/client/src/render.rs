@@ -8,8 +8,8 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
     RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
-    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskCopy, TaskDiscussion, TaskOverlap,
-    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion, TaskOverlap, TaskParent,
+    TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
     canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
@@ -277,7 +277,10 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str("\n    ");
         line.push_str(warning);
     }
-    let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
+    let changes = task.changes.iter();
+    let changes = changes
+        .flat_map(|changes| [changes.changed(), changes.doubted()])
+        .flatten();
     for file in copy
         .into_iter()
         .flat_map(copy_lines)

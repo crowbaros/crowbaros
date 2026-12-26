@@ -97,7 +97,7 @@ fn tasks(name: &str) -> Vec<Value> {
             file(
                 "done",
                 json!({"copy":made_for("b80c44e1", None),"excerpt":"A file beside the queue keeps the count.",
-                    "changes":{"reported":["worker/count.py"],"reported_count":3}}),
+                    "changes":{"unattributed":["worker/count.py"],"unattributed_count":1,"alone":true}}),
             ),
             settings(
                 "done",
@@ -243,12 +243,13 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
             let done = json!({"copy":made_for("7f3a91d2", None),"excerpt":"A restart resets the retry count."});
             vec![task("save", "Save the count with the job", "done", done)]
         }
-        "delegate-copy-ask" => Vec::new(),
+        "delegate-copy-ask" | "delegate-copies-preparing" => Vec::new(),
         _ => return None,
     };
     let given: Vec<TaskSummary> = given.into_iter().map(of).collect::<Option<_>>()?;
     let asks = name == "delegate-copy-ask";
-    let mut work = if asks {
+    let prepares = name == "delegate-copies-preparing";
+    let mut work = if asks || prepares {
         turn(
             1,
             "Try two ways to keep the retry count over a restart.",
@@ -269,6 +270,14 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
     if asks {
         work.requests.push(request());
         row_of_parent.waiting = true;
+    }
+    if prepares {
+        work.notes.push(crate::agent::types::Note {
+            id: "preparing".into(),
+            text: "Preparing 2 copies of Tide for the delegates.".into(),
+            told: None,
+            progress: true,
+        });
     }
     let mode = if asks { "ask-first" } else { "full-access" };
     row_of_parent.project = Some("tide".into());

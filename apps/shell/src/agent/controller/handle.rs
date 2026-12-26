@@ -942,6 +942,7 @@ impl AgentController {
                 | AgentEvent::Thought { .. }
                 | AgentEvent::Compaction { .. }
                 | AgentEvent::Note { .. }
+                | AgentEvent::NoteGone { .. }
                 | AgentEvent::Request { .. }
                 | AgentEvent::ShareRequest { .. }
                 | AgentEvent::Subagent { .. }

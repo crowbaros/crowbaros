@@ -4,9 +4,9 @@ use crate::observation::Observation;
 use crate::project::ProjectError;
 use crate::service::decode::MainCaller;
 use crate::service::journal::UNSAVED_RETRY;
-use crate::service::wire::{PeerReply, error_reply, mcp_result};
-use crate::store::DelegateGroup;
-use crowbar_protocol::lever::{ErrorCode, ProjectCopy};
+use crate::service::wire::{Broadcast, PeerReply, error_reply, mcp_result, note_wire};
+use crate::store::{DelegateGroup, NoteRecord};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, ProjectCopy};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -50,6 +50,7 @@ pub(in crate::service) struct Preparing {
     shared: Vec<String>,
     slots: BTreeMap<usize, Slot>,
     check: Option<Box<AssignmentCheck>>,
+    note: Option<NoteRecord>,
 }
 
 pub(in crate::service) struct StartCopy {
@@ -87,7 +88,43 @@ impl Preparing {
             shared,
             slots,
             check: Some(Box::new(check)),
+            note: None,
         }
+    }
+
+    pub(in crate::service) fn tell(&mut self, text: String) -> Broadcast {
+        let note = NoteRecord {
+            id: format!("note-{}", crate::sys::random_hex(6)),
+            text,
+            told: None,
+            progress: true,
+        };
+        let told = note_wire(&note);
+        self.note = Some(note);
+        let RequestKey { thread, turn, .. } = self.request.clone();
+        Broadcast {
+            thread_id: thread.clone(),
+            message: WireEvent::Note {
+                thread,
+                turn,
+                note: told,
+            }
+            .into(),
+        }
+    }
+
+    fn over(self) -> (Option<Broadcast>, impl Iterator<Item = Slot>) {
+        let RequestKey { thread, turn, .. } = self.request;
+        let gone = self.note.map(|note| Broadcast {
+            thread_id: thread.clone(),
+            message: WireEvent::NoteGone {
+                thread,
+                turn,
+                note: note.id,
+            }
+            .into(),
+        });
+        (gone, self.slots.into_values())
     }
 
     fn settled(&self) -> bool {
@@ -201,7 +238,7 @@ impl Service {
             .extract_if(.., |entry| !entry.peer_gone && entry.request == *request);
         let ended: Vec<_> = ended.collect();
         for entry in ended {
-            self.drop_copies(entry.slots.into_values());
+            self.let_go(entry);
         }
     }
 
@@ -217,6 +254,18 @@ impl Service {
         let ended = self.instances.start_copies.extract_if(.., |copy| over(&copy.task));
         let ended: Vec<_> = ended.collect();
         self.drop_copies(ended.into_iter().map(|copy| copy.slot));
+    }
+
+    pub(in crate::service) fn notes_of_copies(&self, thread: &str, turn: u64) -> impl Iterator<Item = NoteRecord> {
+        self.listened_to()
+            .filter(move |entry| entry.request.thread == thread && entry.request.turn == turn)
+            .filter_map(|entry| entry.note.clone())
+    }
+
+    fn let_go(&mut self, entry: Preparing) {
+        let (gone, slots) = entry.over();
+        self.defer_broadcasts(gone);
+        self.drop_copies(slots);
     }
 
     fn drop_copies(&mut self, slots: impl IntoIterator<Item = Slot>) {
@@ -242,7 +291,7 @@ impl Service {
                 });
             }
             self.reply_later_all(entry.answer(STOPPED));
-            self.drop_copies(entry.slots.into_values());
+            self.let_go(entry);
         }
     }
 
@@ -299,7 +348,7 @@ impl Service {
         for (at, refusal) in unchecked.into_iter().rev() {
             let entry = self.instances.preparing.remove(at);
             self.reply_later_all(entry.answer(refusal.refusal_message().unwrap_or(STOPPED)));
-            self.drop_copies(entry.slots.into_values());
+            self.let_go(entry);
         }
         for copy in std::mem::take(&mut self.instances.unused_copies) {
             self.remove_unstarted_copy(&copy, log);

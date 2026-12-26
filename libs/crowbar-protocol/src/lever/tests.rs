@@ -1710,30 +1710,53 @@ fn a_target_shows_what_a_delegate_gets_and_what_it_can_ask_for() {
 }
 
 #[test]
-fn changed_files_are_told_as_reported_or_as_nobodys_and_counted_whole() {
-    let changes = |reported: &[&str], reported_count, unattributed: &[&str], unattributed_count| TaskChanges {
-        reported: reported.iter().map(ToString::to_string).collect(),
-        reported_count,
-        unattributed: unattributed.iter().map(ToString::to_string).collect(),
-        unattributed_count,
+fn changed_files_are_told_as_the_tasks_or_as_nobodys_and_counted_whole() {
+    let told = |reported: &[&str], reported_count, unattributed: &[&str], unattributed_count, alone| {
+        let changes = TaskChanges {
+            reported: reported.iter().map(ToString::to_string).collect(),
+            reported_count,
+            unattributed: unattributed.iter().map(ToString::to_string).collect(),
+            unattributed_count,
+            alone,
+        };
+        (changes.changed(), changes.doubted())
     };
-    assert_eq!(changes(&[], 0, &[], 0).lines(), Vec::<String>::new());
-    assert_eq!(changes(&["a.rs"], 1, &[], 0).lines(), ["Changed a.rs."]);
-    assert_eq!(
-        changes(&["a.rs", "b.rs"], 2, &[], 0).lines(),
-        ["Changed a.rs and 1 other file."]
-    );
-    assert_eq!(
-        changes(&["a.rs", "b.rs"], 20, &["Cargo.lock"], 1).lines(),
-        [
-            "Changed a.rs and 19 other files.",
-            "Cargo.lock changed while this thread worked. Lever can’t tell who changed it."
-        ]
-    );
-    assert_eq!(
-        changes(&[], 0, &["a\nb.rs", "c.rs"], 2).lines(),
-        ["a b.rs and 1 other file changed while this thread worked. Lever can’t tell who changed them."]
-    );
+    let said = |changed: &str, doubted: &str| {
+        let said = |line: &str| (!line.is_empty()).then(|| line.to_owned());
+        (said(changed), said(doubted))
+    };
+    for alone in [false, true] {
+        assert_eq!(told(&[], 0, &[], 0, alone), said("", ""));
+        assert_eq!(told(&["a.rs"], 1, &[], 0, alone), said("Changed a.rs.", ""));
+        assert_eq!(
+            told(&["a.rs", "b.rs"], 2, &[], 0, alone),
+            said("Changed a.rs and 1 other file.", "")
+        );
+    }
+    let lock = "Cargo.lock changed while this thread worked. Lever can’t tell who changed it.";
+    let two = "a b.rs and 1 other file changed while this thread worked. Lever can’t tell who changed them.";
+    for (reported, count, unattributed, others, shared, alone) in [
+        (
+            &["a.rs", "b.rs"][..],
+            20,
+            &["Cargo.lock"][..],
+            1,
+            said("Changed a.rs and 19 other files.", lock),
+            "Changed a.rs and 20 other files.",
+        ),
+        (
+            &[],
+            0,
+            &["a\nb.rs", "c.rs"],
+            2,
+            said("", two),
+            "Changed a b.rs and 1 other file.",
+        ),
+        (&[], 0, &["Cargo.lock"], 1, said("", lock), "Changed Cargo.lock."),
+    ] {
+        assert_eq!(told(reported, count, unattributed, others, false), shared);
+        assert_eq!(told(reported, count, unattributed, others, true), said(alone, ""));
+    }
 }
 
 #[test]

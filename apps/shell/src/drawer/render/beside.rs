@@ -185,7 +185,7 @@ impl AgentSurface {
                             }
                             agent::TimelineItem::Told(note) => {
                                 let scope = format!("parent-told-{}-{index}", turn.turn);
-                                record = record.child(super::turn::told_row(&scope, note, p, &sel));
+                                record = record.child(super::turn::note_row(&scope, note, p, &sel));
                             }
                             agent::TimelineItem::Steer(steer) => {
                                 let scope = format!("parent-steer-{}-{index}", turn.turn);

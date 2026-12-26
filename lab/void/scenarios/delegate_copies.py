@@ -82,6 +82,15 @@ def in_own_copies(view, parent, states):
     return None
 
 
+def told_as_its_own(task):
+    changes = task.get('changes') or {}
+    return changes.get('unattributed') == ['chapter.txt'] and changes.get('alone') is True
+
+
+def progress(view):
+    return [n['text'] for turn in view['state']['turns'] for n in turn.get('notes', []) if n.get('progress')]
+
+
 def one_refused(view, parent, turn):
     tasks = tasks_of(view, turn)
     if not side.visible(view, parent) or [t['state'] for t in tasks] != ['done', 'refused']:
@@ -170,6 +179,9 @@ def exercise(stub, parent, guide):
     session.key('alt', '2')
     repair, plan = session.wait('Alt+2 starts both tasks in copies of their own',
                                 lambda: in_own_copies(session.agent_view(), parent, ['done', 'working']), timeout=60)
+    session.check('no turn says that a copy is being made once both have begun', not progress(session.agent_view()))
+    session.wait('the file its command changed is told as the work of the finished task',
+                 lambda: told_as_its_own(tasks_of(session.agent_view())[0]))
     repaired = files(stub, repair['copy']['copy_path'])
     beside = files(stub, plan['copy']['copy_path'])
     session.check('the check passes in the first copy', repair['excerpt'] == PASSED)
@@ -223,14 +235,15 @@ def exercise(stub, parent, guide):
                    text='Follow plan stopped')
     session.key('alt', '1')
     session.wait('the turn says that a copy is being made',
-                 lambda: (v := session.agent_view()) and PREPARING in json.dumps(v['state']['turns'][-1])
+                 lambda: (v := session.agent_view()) and progress(v) == [PREPARING]
                  and 'stop' in side.controls(v))
     drawer.frame(session, 'copies-06-preparing', previous=before, min_canvas=0.20)
     session.check('the copy is still being made',
                   len(names_in(stub, copies)) == len(kept) + 1 and not tasks_of(session.agent_view(), turn))
     stub.click_control('stop', click=session.click)
     session.wait('Stop ends the turn with no task and leaves the draft',
-                 lambda: stopped_before_it_began(session.agent_view(), parent, turn, side.NOTES))
+                 lambda: (v := session.agent_view()) and stopped_before_it_began(v, parent, turn, side.NOTES)
+                 and not progress(v))
     session.wait('the unfinished copy is gone', lambda: names_in(stub, copies) == kept)
     session.check('the parent hears that the work was stopped before it began', STOPPED in side.read(stub, 'said-' + parent))
     session.check('no brief was sent and the project is unchanged',

@@ -1313,6 +1313,7 @@ pub struct NoteRecord {
     pub id: String,
     pub text: String,
     pub told: Option<NotePlace>,
+    pub progress: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

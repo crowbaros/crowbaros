@@ -1689,6 +1689,7 @@ impl Store {
             id,
             text: safe_plain.into_owned(),
             told: None,
+            progress: false,
         })
     }
 

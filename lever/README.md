@@ -4385,6 +4385,13 @@ drawer and `crowbar-agent tasks` say it in a sentence each:
 - Changed `worker/jobs.rs` and 2 other files.
 - `Cargo.lock` changed while this thread worked. Lever can’t tell who changed it.
 
+`alone` is `true` when the child has its own copy and no other thread was in it
+by the time of the comparison. Then `unattributed` most likely names what the
+child's commands changed, so the person reads one sentence for both lists:
+Changed `worker/jobs.rs` and 3 other files. The parent's results still list
+such files as `unattributed`, since the person or another program could have
+changed them.
+
 A task without `changes` can still have changed files. Lever compares folders
 only inside a project, and skips ignored, generated and sensitive files. For a
 child in a copy, its own or its parent's, it compares that copy alone. The
@@ -8299,6 +8306,15 @@ which the examples below leave out:
   the answer had come, and `order` shares the thread-wide sequence, as in
   `"told":{"at":120,"order":9}`. Its `text` reads
   `Lever told the Agent: “Checking tests” finished. 1 other task is still running.`
+
+  A note with `"progress":true` tells of work under way, as while Lever
+  [makes a copy for a delegate](#where-a-delegate-works). Lever doesn't save it.
+  A `resumed` or `turns` reply has it until that work is over, and then an event
+  takes it away:
+
+  ```json
+  {"event":"note-gone","thread":"t-01a2b3c4d5e6","turn":1,"note":"note-01a2b3c4d5e6"}
+  ```
 
 - **`request`** — a request that waits for the person, and each change to
   it. `kind` is the kind of the act it asks about (including `"question"` for

@@ -677,3 +677,38 @@ fn what_a_delegate_in_a_copy_changes_is_compared_in_that_copy_alone() {
     assert!(store.change_target("a", 1).unwrap().is_none());
     copies.tree.close();
 }
+
+#[test]
+fn what_changed_in_a_copy_is_the_childs_work_only_while_no_other_thread_was_there() {
+    let copies = Copies::new("copies-alone");
+    let store = &copies.tree.store;
+    let copy = copies.made("copy-1", "top");
+    copies.give("top", &folder(), "a", Some(taken(&copy, "", 1)));
+    copies.give("top", &folder(), "b", None);
+    let done = "UPDATE turns SET state='done',ended_at=20 WHERE thread_id IN ('a','b')";
+    store.conn.execute(done, []).unwrap();
+    let compared = "INSERT INTO turn_changes(turn_id,project,incomplete,files,base,compared_at)
+        SELECT id,'p',0,'[{\"path\":\"one.md\",\"kind\":\"added\",\"detail\":\"text\"}]',?2,21 FROM turns WHERE thread_id=?1";
+    store.conn.execute(compared, ["a", &copy.working.path]).unwrap();
+    store.conn.execute(compared, ["b", "/work"]).unwrap();
+    let alone = |child: &str| {
+        let changes = store.task_for_child(child).unwrap().unwrap().1.changes.unwrap();
+        assert_eq!(changes.unattributed, ["one.md"], "{child}");
+        assert_eq!(store.task_files(child, 1).unwrap().unattributed, ["one.md"], "{child}");
+        changes.alone
+    };
+    assert_eq!((alone("a"), alone("b")), (true, false));
+    let here = &copy.working.path;
+    for (cwd, created, expected) in [
+        (here.clone(), 1, false),
+        (format!("{here}/docs"), 21, false),
+        (here.clone(), 22, true),
+        (format!("{here}-two"), 1, true),
+        ("/work".into(), 1, true),
+    ] {
+        let there = "UPDATE threads SET cwd=?1,created_at=?2 WHERE id='b'";
+        store.conn.execute(there, params![cwd, created]).unwrap();
+        assert_eq!(alone("a"), expected, "{cwd} {created}");
+    }
+    copies.tree.close();
+}

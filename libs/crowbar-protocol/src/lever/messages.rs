@@ -1352,6 +1352,12 @@ pub enum Event {
         #[serde(flatten)]
         note: NoteWire,
     },
+    /// A note of work under way is over.
+    NoteGone {
+        thread: String,
+        turn: u64,
+        note: String,
+    },
     Request {
         thread: String,
         turn: u64,

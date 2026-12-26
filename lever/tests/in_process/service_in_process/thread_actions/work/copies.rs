@@ -1119,8 +1119,31 @@ fn a_harness_whose_settings_lie_where_lever_cannot_see_gets_no_copy() {
     }
 }
 
+impl Pair {
+    fn notes_told(&mut self, begun: Vec<crowbar_lever::service::Broadcast>, times: usize) -> Vec<Value> {
+        let mut events = begun;
+        for _ in 0..times {
+            events.extend(self.service.on_wake(&mut self.log).broadcasts);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let messages = events.into_iter().map(|event| event.message);
+        messages
+            .filter(|message| message["event"].as_str().is_some_and(|event| event.starts_with("note")))
+            .collect()
+    }
+
+    fn notes_shown(&mut self) -> Vec<Value> {
+        let shown = by_person(self, &json!({"op":"resume","thread":self.caller}));
+        let turns = shown["turns"].as_array().unwrap().clone();
+        turns
+            .iter()
+            .flat_map(|turn| turn["notes"].as_array().unwrap().clone())
+            .collect()
+    }
+}
+
 #[test]
-fn the_parents_turn_says_which_copies_are_being_made() {
+fn the_parents_turn_says_which_copies_are_being_made_until_that_is_over() {
     let (shared, own) = (with("fake", &json!({})), copying(&json!({})));
     for (members, said) in [
         (vec![shared.clone()], None),
@@ -1133,7 +1156,12 @@ fn the_parents_turn_says_which_copies_are_being_made() {
             Some("Preparing 2 copies of Book for the delegates."),
         ),
     ] {
-        for ended in [false, true] {
+        for (ended, over) in [
+            (false, "made"),
+            (true, "made"),
+            (false, "stop"),
+            (false, "the caller goes"),
+        ] {
             let mut pair = project(FULL);
             repository(&pair.project);
             let thread = pair.caller.clone();
@@ -1148,24 +1176,46 @@ fn the_parents_turn_says_which_copies_are_being_made() {
             } else {
                 pair.begins(request("work", &members));
             }
-            let mut notes = Vec::new();
-            for _ in 0..60 {
-                let woken = pair.service.on_wake(&mut pair.log).broadcasts.into_iter();
-                notes.extend(
-                    woken
-                        .map(|event| event.message)
-                        .filter(|message| message["event"] == "note"),
-                );
-                std::thread::sleep(Duration::from_millis(2));
+            let told = pair.notes_told(Vec::new(), 60);
+            let Some(said) = said else {
+                assert!(told.is_empty(), "{told:?}");
+                continue;
+            };
+            let [note] = told.as_slice() else { panic!("{told:?}") };
+            let id = note["note"].as_str().unwrap();
+            assert_eq!(
+                *note,
+                json!({"event":"note","thread":thread,"turn":1,"note":id,"text":said,"progress":true})
+            );
+            assert_eq!(pair.notes_shown(), [json!({"note":id,"text":said,"progress":true})]);
+            let mut begun = Vec::new();
+            match over {
+                "made" => pair.service.hold_copies_for_test(false),
+                "stop" => {
+                    let stop = json!({"op":"stop","thread":thread});
+                    let stopped = pair.service.handle_request(PERSON, true, false, &stop, &mut pair.log);
+                    begun = stopped.broadcasts;
+                }
+                _ => pair.service.on_peer_gone(TOOL),
             }
-            let told: Vec<_> = notes
-                .iter()
-                .map(|note| (note["turn"].as_u64(), note["text"].as_str().unwrap()))
-                .collect();
-            let expected: Vec<_> = said.iter().map(|said| (Some(1), *said)).collect();
-            assert_eq!(told, expected, "{notes:?}");
-            let saved = format!("notes WHERE after_turn={}", i64::from(ended));
-            assert_eq!(pair.count(&saved), i64::from(said.is_some()));
+            let mut told = pair.notes_told(begun, 1);
+            let deadline = Instant::now() + LIMIT;
+            while told.is_empty() {
+                assert!(Instant::now() < deadline, "{over}");
+                told = pair.notes_told(Vec::new(), 1);
+            }
+            told.extend(pair.notes_told(Vec::new(), 10));
+            assert_eq!(
+                told,
+                [json!({"event":"note-gone","thread":thread,"turn":1,"note":id})],
+                "{over}"
+            );
+            assert!(pair.notes_shown().is_empty(), "{over}");
+            assert_eq!(
+                (pair.count("notes"), pair.count("tasks") > 0),
+                (0, over == "made"),
+                "{over}"
+            );
         }
     }
 }

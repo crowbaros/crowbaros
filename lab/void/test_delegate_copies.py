@@ -106,6 +106,15 @@ class DelegateCopies(unittest.TestCase):
             self.assertIsNone(matches(*tasks))
         self.assertIsNone(matches(first, second, parent='other'))
 
+    def test_a_changed_file_is_the_tasks_own_and_a_copy_is_being_made_only_when_the_view_says_so(self):
+        changes = dict(unattributed=['chapter.txt'], unattributed_count=1)
+        self.assertTrue(delegate_copies.told_as_its_own(dict(changes=dict(changes, alone=True))))
+        for task in ({}, dict(changes=None), dict(changes=changes), dict(changes=dict(changes, unattributed=[], alone=True))):
+            self.assertFalse(delegate_copies.told_as_its_own(task))
+        making = dict(text=delegate_copies.PREPARING, progress=True)
+        said = delegate_copies.progress(view([dict(notes=[dict(text='Cache warm')]), dict(notes=[making]), dict()]))
+        self.assertEqual(said, [delegate_copies.PREPARING])
+
     def test_a_copy_that_cannot_be_made_refuses_its_own_task_with_a_reason(self):
         beside = dict(id='three', state='done', excerpt=delegate_copies.FAILED, child=dict(thread='child'))
         given = dict(id='four', state='refused', error=delegate_copies.REFUSED + 'Guide. Nothing was sent.')

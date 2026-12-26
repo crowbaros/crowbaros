@@ -3607,6 +3607,7 @@ impl Store {
                                 at: at as u64,
                                 order: order as u64,
                             }),
+                        progress: false,
                     },
                 ))
             })

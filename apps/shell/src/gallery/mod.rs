@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 170] = [
+pub(crate) const SCENES: [&str; 171] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -199,6 +199,7 @@ pub(crate) const SCENES: [&str; 170] = [
     "delegate-order",
     "delegate-order-held",
     "delegate-grandchild",
+    "delegate-copies-preparing",
     "delegate-copies",
     "delegate-copies-done",
     "delegate-copy-refused",
@@ -1057,6 +1058,10 @@ mod tests {
                         _ => (vec![true, false, false], false, 1),
                     };
                     assert_eq!((made, ended, refused), expected, "{name}");
+                }
+                "delegate-copies-preparing" => {
+                    let turn = &state.turns()[0];
+                    assert!(turn.tasks.is_empty() && turn.notes[0].progress);
                 }
                 "delegate-copy-child" | "delegate-copy-stale" | "delegate-copy-recheck" => {
                     let snapshot = controller.render_snapshot();

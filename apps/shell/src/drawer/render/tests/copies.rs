@@ -219,6 +219,58 @@ fn a_finished_task_says_that_its_changes_are_only_in_its_copy(cx: &mut TestAppCo
     }
 }
 
+#[gpui::test]
+fn what_changed_in_a_copy_of_its_own_is_told_as_the_work_of_the_task(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    for (alone, says) in [
+        (
+            false,
+            "chapter.txt changed while this thread worked. Lever can’t tell who changed it.",
+        ),
+        (true, "Changed chapter.txt."),
+    ] {
+        let changes = json!({"unattributed":["chapter.txt"],"unattributed_count":1,"alone":alone});
+        drawer.hear(&parent(&task("done", &json!({"copy":made(COPY),"changes":changes}))));
+        let label = row(&mut drawer);
+        assert!(label.contains(&format!("{says} · {ONLY_THERE}")), "{label}");
+        assert_eq!(label.contains("can’t tell"), !alone, "{label}");
+    }
+}
+
+#[gpui::test]
+fn a_copy_being_made_is_told_as_progress_until_it_is_over(cx: &mut TestAppContext) {
+    const SAYS: &str = "Preparing a copy of Tide for the delegate.";
+    let note = |id: &str, text: &str| json!({"note":id,"text":text});
+    let preparing = joined(note("copies", SAYS), &json!({"progress":true}));
+    for ended in [false, true] {
+        let mut drawer = Drawer::open(cx, 360.);
+        let state = if ended { "done" } else { "working" };
+        let resumed = |notes: Value| {
+            json!({"reply":"resumed","thread":"parent","mode":"full-access","turns":[
+                {"turn":1,"message":"Fix the limit","state":state,"answer":"Given out","notes":notes}]})
+        };
+        let other = note("other", "The harness began a new session.");
+        drawer.hear(&resumed(json!([other])));
+        assert!(drawer.win.debug_bounds("note-progress").is_none());
+        let told = json!({"event":"note","thread":"parent","turn":1});
+        for event in [joined(told, &preparing), resumed(json!([other, preparing]))] {
+            drawer.hear(&event);
+            let tree = crowbar_ui::capture_window_tree(drawer.win).unwrap();
+            let mut said = tree.nodes.iter().filter(|(_, node)| node.label() == Some(SAYS));
+            assert_eq!(said.next().map(|(_, node)| node.role()), Some(Role::Status));
+            let line = drawer.win.debug_bounds("note-progress").unwrap();
+            assert!(line.right() <= px(360.), "{line:?}");
+        }
+        for gone in ["another", "copies"] {
+            let shown = drawer.win.debug_bounds("note-progress").is_some();
+            assert!(shown, "{gone}");
+            drawer.hear(&json!({"event":"note-gone","thread":"parent","turn":1,"note":gone}));
+        }
+        assert!(drawer.win.debug_bounds("note-progress").is_none());
+        assert!(!drawer.shows(SAYS), "{:?}", drawer.labels());
+    }
+}
+
 fn open_child(drawer: &mut Drawer<'_>, row: &Value, turns: &Value) {
     drawer.hear(&projects());
     drawer.hear(&threads(json!({"project":"tide","cwd":PROJECT}), row.clone()));

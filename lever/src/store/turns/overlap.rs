@@ -200,6 +200,7 @@ struct TouchedFiles {
     reported: BTreeSet<String>,
     unattributed: BTreeSet<String>,
     comparison: &'static str,
+    compared_at: Option<i64>,
 }
 
 impl TouchedFiles {
@@ -449,6 +450,7 @@ impl Store {
             reported,
             unattributed: self.unattributed(&turns, &compared)?,
             comparison,
+            compared_at: compared.iter().map(|compared| compared.at).max(),
         })
     }
 
@@ -568,16 +570,32 @@ impl Store {
             };
             let (reported, reported_count) = named(files.reported);
             let (unattributed, unattributed_count) = named(files.unattributed);
+            let copy = task.copy.as_ref().and_then(|copy| copy.made.as_ref());
+            let alone = match copy.filter(|_| unattributed_count > 0) {
+                Some(copy) => self.alone_in(&copy.copy_path, &child.thread, files.compared_at)?,
+                None => false,
+            };
             task.changes = (reported_count + unattributed_count > 0).then(|| {
                 Box::new(TaskChanges {
                     reported,
                     reported_count,
                     unattributed,
                     unattributed_count,
+                    alone,
                 })
             });
         }
         Ok(())
+    }
+
+    fn alone_in(&self, copy: &str, child: &str, until: Option<i64>) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT NOT EXISTS(SELECT 1 FROM threads WHERE id<>?1 AND created_at<=coalesce(?3,created_at)
+                     AND (cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')))",
+            )
+            .and_then(|mut q| q.query_row(params![child, copy, until], |row| row.get(0)))
+            .map_err(failed)
     }
 
     fn writers_at_once(&self, thread: &str, own: &[Writer]) -> Result<Vec<Writer>, String> {

@@ -9,7 +9,6 @@ use super::place::{NO_PROJECT, files_named, with_way_out};
 use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
-use crate::log::Log;
 use crate::observation::Observation;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
@@ -201,7 +200,6 @@ impl Service {
         check: AssignmentCheck,
         orders: CopyOrders,
         places: usize,
-        log: &mut Log,
     ) -> RequestOutcome {
         let digest = match check.request.digest() {
             Ok(digest) => digest,
@@ -229,23 +227,20 @@ impl Service {
             };
             slots.insert(member, slot);
         }
-        let (thread, turn) = (check.request.thread.clone(), check.request.turn);
         let writers = check.request.assignments.iter().zip(&check.proposed);
         let shared = writers
             .filter(|(_, member)| member.shares_the_folder())
             .flat_map(|(choice, _)| files_named(&check.folders.cwd, choice))
             .map(|(_, full)| full)
             .collect();
-        self.prepare(Preparing::new(peer, check, digest, (places, shared), slots));
+        let mut entry = Preparing::new(peer, check, digest, (places, shared), slots);
         let told = project
             .filter(|_| being_made > 0)
             .and_then(|project| self.recorded().action_project(&project).ok())
-            .map(|project| preparing(being_made, &project.name));
-        let ended = self.turns.working_turn_number(&thread) != Some(turn);
+            .map(|project| entry.tell(preparing(being_made, &project.name)));
+        self.prepare(entry);
         RequestOutcome {
-            broadcasts: told.map_or_else(Vec::new, |told| {
-                self.record().note(&thread, turn, "{}", &told, ended, log)
-            }),
+            broadcasts: told.into_iter().collect(),
             ..RequestOutcome::default()
         }
     }

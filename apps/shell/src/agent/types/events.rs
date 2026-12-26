@@ -326,6 +326,11 @@ pub(crate) enum AgentEvent {
         turn: u64,
         note: Note,
     },
+    NoteGone {
+        thread: String,
+        turn: u64,
+        note: String,
+    },
     Request {
         thread: String,
         turn: u64,
@@ -864,6 +869,7 @@ impl AgentEvent {
             | Self::Thought { thread, .. }
             | Self::Compaction { thread, .. }
             | Self::Note { thread, .. }
+            | Self::NoteGone { thread, .. }
             | Self::Request { thread, .. }
             | Self::ShareRequest { thread, .. }
             | Self::Task { thread, .. }

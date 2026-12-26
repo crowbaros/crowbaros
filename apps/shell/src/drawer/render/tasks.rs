@@ -377,16 +377,10 @@ struct FileNote {
 
 impl FileNote {
     fn all(task: &TaskSummary) -> Vec<Self> {
-        let changes = task.changes.as_deref();
-        let reported = changes.is_some_and(|changes| !changes.reported.is_empty());
-        changes
-            .into_iter()
-            .flat_map(crowbar_protocol::lever::TaskChanges::lines)
-            .enumerate()
-            .map(|(at, text)| Self {
-                text,
-                sure: reported && at == 0,
-            })
+        task.changes
+            .iter()
+            .flat_map(|changes| [(changes.changed(), true), (changes.doubted(), false)])
+            .filter_map(|(text, sure)| Some(Self { text: text?, sure }))
             .chain(task.overlaps.iter().map(|overlap| Self {
                 text: overlap.warning(),
                 sure: overlap.evidence == OverlapEvidence::Expected,

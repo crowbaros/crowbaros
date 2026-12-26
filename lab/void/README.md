@@ -712,12 +712,12 @@ Model. Open `drawer-copies-*.png` in order.
 | Input | Frame | What to look for |
 | --- | --- | --- |
 | Ask the parent to give a repair and a plan | 01 | The card names the project folder for both. **Allow in separate copies** stands between **Allow once** and **Decline**, with Alt+2. |
-| Alt+2 | 02 | Both rows say **Own copy**. The finished one also says that its changes are not in the project. |
+| Alt+2 | 02 | Both rows say **Own copy**. The finished one names the file that its command changed, without a warning, and says that its changes are not in the project. |
 | Click the finished row | 03 | The header names the access and the copy. |
 | Point at **Own copy** in the header | 04 | The tooltip names the project, the copy's folder and branch, what it was made from and what it lacks. |
 | Escape. Let the plan end, then ask for a check of the project folder and for a copy to compare with a commit that isn't there. Alt+1 | 05 | The first row says **Project folder**. The second is refused with its reason and names no place. |
-| Type a draft, then ask for a copy of the project with 120,000 more files. Alt+1 | 06 | The turn says that Lever prepares a copy. **Stop** is there and the draft stays in the message box. |
-| Click **Stop** | 07 | The turn has stopped with no task. The draft is still there. |
+| Type a draft, then ask for a copy of the project with 120,000 more files. Alt+1 | 06 | The turn says in muted text above **Working** that Lever prepares a copy. **Stop** is there and the draft stays in the message box. |
+| Click **Stop** | 07 | The turn has stopped with no task and no longer names a copy. The draft is still there. |
 
 `results.json` has the checks on the files. The repair passes its check in the
 first copy and changes nothing else there. The other copy has exactly the

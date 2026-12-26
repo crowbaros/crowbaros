@@ -480,18 +480,32 @@ pub struct TaskChanges {
     pub unattributed: Vec<String>,
     #[serde(default)]
     pub unattributed_count: u32,
+    /// Whether no other thread was in the child's own copy when Lever compared
+    /// it. The person then reads `unattributed` as the child's work.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 impl TaskChanges {
-    /// One sentence for each kind of change, for the person to read.
-    pub fn lines(&self) -> Vec<String> {
-        let files = |files: &[String], count: u32| files.first().map(|file| and_others(on_one_line(file), count));
-        let reported = files(&self.reported, self.reported_count).map(|files| format!("Changed {files}."));
-        let unattributed = files(&self.unattributed, self.unattributed_count).map(|files| {
-            let it = if self.unattributed_count > 1 { "them" } else { "it" };
-            format!("{files} changed while this thread worked. Lever can’t tell who changed {it}.")
-        });
-        reported.into_iter().chain(unattributed).collect()
+    /// What the task changed, in a sentence for the person.
+    pub fn changed(&self) -> Option<String> {
+        let (files, count) = if self.alone {
+            let count = self.reported_count.saturating_add(self.unattributed_count);
+            (self.reported.first().or(self.unattributed.first()), count)
+        } else {
+            (self.reported.first(), self.reported_count)
+        };
+        files.map(|file| format!("Changed {}.", and_others(on_one_line(file), count)))
+    }
+
+    /// What changed that Lever can't account for, in a sentence for the person.
+    pub fn doubted(&self) -> Option<String> {
+        let file = self.unattributed.first().filter(|_| !self.alone)?;
+        let files = and_others(on_one_line(file), self.unattributed_count);
+        let it = if self.unattributed_count > 1 { "them" } else { "it" };
+        Some(format!(
+            "{files} changed while this thread worked. Lever can’t tell who changed {it}."
+        ))
     }
 }
 
@@ -1162,6 +1176,10 @@ pub struct NoteWire {
     /// for the person alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<NotePlace>,
+    /// Whether it tells of work under way. Lever doesn't save such a note, and
+    /// a `note-gone` event takes it away.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub progress: bool,
 }
 
 /// Where a note falls in a turn that was under way.

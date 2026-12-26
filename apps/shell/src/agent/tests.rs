@@ -322,6 +322,7 @@ fn parses_every_lever_surface_message() {
                 id: "note-a".into(),
                 text: "New session".into(),
                 told: None,
+                progress: false,
             }
         })
     );
@@ -464,6 +465,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
                 id: "note-1".into(),
                 text: "Warm cache".into(),
                 told: None,
+                progress: false,
             },
         },
         true,
@@ -9015,6 +9017,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
             at: at_p2 as u64,
             order: 9,
         }),
+        progress: false,
     }];
     let told = turn.timeline();
     assert_eq!(told.len(), 9);
