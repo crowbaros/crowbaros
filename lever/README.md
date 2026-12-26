@@ -8235,8 +8235,9 @@ in a resumed thread. The person's messages omit it.
   {"event":"prompt-suggestion","thread":"t-01a2b3c4d5e6","turn":1,"text":"Run the tests"}
   ```
 
-- **`steered`** — the harness took a message into the turn under way. It shows after what of the answer has come, in place of the
-  message that waited under the same `queued` ID, with optional
+- **`steered`** — the harness took a message into the turn under way. It
+  shows after what of the answer has come, in place of the message that
+  waited under the same `queued` ID, with optional
   `created_at` in Unix seconds and optional `order` sharing the thread-wide
   timeline sequence:
 

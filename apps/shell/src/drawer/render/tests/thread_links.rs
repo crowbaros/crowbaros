@@ -3,6 +3,7 @@ use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
 };
+use crowbar_protocol::lever::ForkMessage;
 use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
@@ -134,7 +135,10 @@ fn the_senders_link_opens_its_thread_and_keeps_the_draft(cx: &mut TestAppContext
             let agent = &v.model.read(cx).agent;
             assert_eq!(agent.state().thread(), Some("t-abc"));
             assert!(!agent.state().sending());
-            assert!(agent.render_snapshot().draft_threads.contains("parent"));
+            let snapshot = agent.render_snapshot();
+            assert!(snapshot.draft_threads.contains("parent"));
+            let place = snapshot.place.unwrap();
+            assert_eq!((place.turn, place.message), (4, Some(ForkMessage::Message)));
         });
     }
 }
@@ -697,8 +701,6 @@ fn copying_and_quoting_a_renamed_thread_keeps_the_original_markdown(cx: &mut Tes
 
 #[gpui::test]
 fn bare_deep_message_links_open_other_and_current_threads_at_the_target_message(cx: &mut TestAppContext) {
-    use crowbar_protocol::lever::ForkMessage;
-
     let (view, win) = drawer(cx, "See crowbar-thread://t-abc#turn-2 for context.");
     let text = shown(&view, win);
     assert!(

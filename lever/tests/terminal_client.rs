@@ -475,6 +475,36 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
 }
 
 #[test]
+fn the_terminal_names_the_sender_as_a_message_is_queued_and_steered() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Check","answer":"Ready"}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    let sender = json!({"thread":"t-2","turn":4,"title":"Index"});
+    for event in [
+        json!({"event":"message","thread":"t-1","turn":2,"text":"Check the dates","sender":sender}),
+        json!({"event":"text","thread":"t-1","turn":2,"text":"Starting."}),
+        json!({"event":"queued","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July","state":"queued","sender":sender}),
+        json!({"event":"steered","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July","at":9,"sender":sender}),
+        json!({"event":"text","thread":"t-1","turn":2,"text":"Finished."}),
+        json!({"event":"done","thread":"t-1","turn":2}),
+    ] {
+        write_framed(&mut stream, &event);
+    }
+    client.wait_for_out("Finished.");
+    client.wait_for_err("Also check July");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let output = client.out.lock().unwrap();
+    assert!(output.contains("[From Index · turn 4] > Check the dates"), "{output}");
+    assert!(output.contains("[From Index · turn 4]\n> Also check July"), "{output}");
+    let status = client.err.lock().unwrap();
+    assert!(
+        status.contains("[From Index · turn 4]\n[waiting] Also check July"),
+        "{status}"
+    );
+}
+
+#[test]
 fn the_terminal_names_the_sender_of_launches_turns_steers_and_queued_messages_on_resume() {
     let lab = Lab::empty();
     let sender = json!({"thread":"t-2","turn":4,"title":"Index"});
