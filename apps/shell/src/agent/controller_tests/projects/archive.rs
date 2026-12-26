@@ -12,7 +12,9 @@ fn with_projects() -> AgentController {
 }
 
 fn review(ctrl: &mut AgentController) -> ProjectArchivePreview {
+    let covering = !ctrl.project_form_open();
     let effects = act(ctrl, ThreadAction::PreviewProjectArchive("one".into()));
+    assert_eq!(drawer_thread(&effects), covering.then_some(None));
     let ProjectPanel::ReviewArchive {
         request, preview: None, ..
     } = &ctrl.project().panel
@@ -25,7 +27,7 @@ fn review(ctrl: &mut AgentController) -> ProjectArchivePreview {
     ));
     assert!(!has_command(&effects, |cmd| !matches!(
         cmd,
-        AgentCommand::PreviewProjectArchive { .. }
+        AgentCommand::PreviewProjectArchive { .. } | AgentCommand::DrawerThread(None)
     )));
     ProjectArchivePreview {
         project: "one".into(),
@@ -62,7 +64,7 @@ fn cancel_refusal_and_disconnect_invalidate_the_review_even_if_a_late_preview_ar
     let mut ctrl = with_projects();
     let late = review(&mut ctrl);
     no_command(&act(&mut ctrl, confirm()));
-    no_command(&act(&mut ctrl, ThreadAction::CancelMakeProject));
+    only_view_change(&act(&mut ctrl, ThreadAction::CancelMakeProject), Some("t-1"));
     let next = review(&mut ctrl);
     assert_ne!(late.request, next.request);
     no_command(&ctrl.handle_event(AgentEvent::ProjectArchivePreview(Box::new(late))));
@@ -209,9 +211,10 @@ fn inspect_an_archived_thread_without_opening_a_session_or_restoring_a_project_m
             &read,
             |cmd| matches!(cmd, AgentCommand::Transcript { thread } if thread == "past")
         ));
+        assert_eq!(drawer_thread(&read), Some(None));
         assert!(!has_command(&read, |cmd| !matches!(
             cmd,
-            AgentCommand::Transcript { .. }
+            AgentCommand::Transcript { .. } | AgentCommand::DrawerThread(None)
         )));
         let viewed = ctrl.handle_event(AgentEvent::Transcript {
             thread: "past".into(),

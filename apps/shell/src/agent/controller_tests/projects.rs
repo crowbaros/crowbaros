@@ -9,6 +9,14 @@ use super::*;
 use crate::agent::controller::ProjectPanel;
 use crowbar_protocol::lever::ProjectSummary;
 
+fn only_view_change(effects: &[AgentEffect], thread: Option<&str>) {
+    assert_eq!(drawer_thread(effects), Some(thread));
+    assert!(!has_command(
+        effects,
+        |cmd| !matches!(cmd, AgentCommand::DrawerThread(id) if id.as_deref() == thread)
+    ));
+}
+
 fn saved(id: &str, primary: &str) -> ProjectSummary {
     ProjectSummary {
         archive: None,
@@ -177,7 +185,7 @@ fn choose_only_a_current_candidate_or_no_project_and_wait_for_the_thread_list() 
         ctrl.handle_intent(AgentIntent::DraftChanged("Next".into()));
         let ask = act(&mut ctrl, ThreadAction::AskChooseProject);
         assert!(ask.contains(&AgentEffect::ProjectFormOpened));
-        assert!(!has_command(&ask, |_| true));
+        only_view_change(&ask, None);
         let invalid = act(&mut ctrl, ThreadAction::ChooseProject(Some("other".into())));
         assert!(!has_command(&invalid, |_| true));
         let chosen = act(&mut ctrl, ThreadAction::ChooseProject(choice.clone()));
