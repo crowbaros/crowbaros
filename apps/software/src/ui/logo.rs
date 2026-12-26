@@ -3,7 +3,8 @@
 use crowbar_ui::{Icon, UiPalette, render_image_from_rgba};
 use crowbaros_software::calls::icons;
 use crowbaros_software::model::item::{IconRef, Picture, Symbol};
-use gpui::{App, Asset, Div, ImageCacheError, RenderImage, Window, div, hash, img, prelude::*, px, rgb};
+use gpui::{App, Asset, Div, Global, ImageCacheError, RenderImage, Window, div, hash, img, prelude::*, px, rgb};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const LARGEST: f32 = 256.;
@@ -22,6 +23,11 @@ impl Asset for Logo {
         drawn(source)
     }
 }
+
+#[derive(Default)]
+struct LastDrawn(HashMap<u64, Arc<RenderImage>>);
+
+impl Global for LastDrawn {}
 
 async fn drawn((picture, edge): (Picture, u32)) -> Result<Arc<RenderImage>, ImageCacheError> {
     icons::draw(&picture, edge)
@@ -48,15 +54,20 @@ pub(super) fn sign(icon: Icon, ink: u32, p: UiPalette) -> Div {
 }
 
 fn drawn_last(picture: &Picture, pixels: u32, w: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let source = (picture.clone(), pixels);
-    let read = w.use_asset::<Logo>(&source, cx);
-    let last = w.use_keyed_state(("logo", hash(&source)), cx, |_, _| None);
-    last.update(cx, |last, _| {
-        if let Some(read) = read {
-            *last = read.ok();
+    let read = w.use_asset::<Logo>(&(picture.clone(), pixels), cx);
+    let key = hash(picture);
+    let last = &mut cx.default_global::<LastDrawn>().0;
+    match read {
+        Some(Ok(image)) => {
+            last.insert(key, image.clone());
+            Some(image)
         }
-        last.clone()
-    })
+        Some(Err(_)) => {
+            last.remove(&key);
+            None
+        }
+        None => last.get(&key).cloned(),
+    }
 }
 
 pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: &mut App) -> Div {

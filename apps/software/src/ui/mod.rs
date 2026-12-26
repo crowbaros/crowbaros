@@ -384,7 +384,7 @@ impl Software {
             .shelf
             .apps()
             .filter(may_have_another)
-            .filter_map(|app| app.icon.picture.as_ref())
+            .flat_map(|app| app.icon.picture.iter().chain(&app.icon.or_else))
         {
             logo::forget(picture, cx);
         }

@@ -765,43 +765,61 @@ fn an_app_whose_icon_is_another_one_since_a_job_or_since_it_was_removed_is_shown
     use crate::ui::logo::first_pixel;
     use crowbaros_software::model::item::Picture;
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("icon.svg");
-    let paint = |color: &str| {
-        let shape = format!(r#"<rect width="8" height="8" fill="{color}"/>"#);
-        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{shape}</svg>"#);
-        std::fs::write(&path, svg).unwrap();
-    };
-    let picture = Picture::File {
-        path: path.clone(),
+    let file = |name: &str| Picture::File {
+        path: folder.path().join(name),
         plate: false,
     };
-    let mut own = sample::own_website();
-    own.icon.picture = Some(picture.clone());
+    let paint = |name: &str, color: &str| {
+        let shape = format!(r#"<rect width="8" height="8" fill="{color}"/>"#);
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{shape}</svg>"#);
+        std::fs::write(folder.path().join(name), svg).unwrap();
+    };
+    let [first, stand_in] = ["first.svg", "stand-in.svg"];
     let mut page = shown(Opening::At(Route::Installed), cx);
-    let mut colors = Vec::new();
-    for color in ["red", "blue"] {
-        paint(color);
-        page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&own)));
-        page.tree().assert_visible(Role::Link, &own.label());
-        let edge = page.win.update(|w, _| (36. * w.scale_factor()).ceil() as u32);
-        let mut look = |page: &mut Shown<'_>| {
-            colors.push(page.win.update(|_, cx| first_pixel(&picture, edge, cx)).unwrap());
-        };
-        look(&mut page);
-        page.job(Some(sample::installing()));
-        paint("lime");
-        page.job(Some(adding(Some(How::Done))));
-        look(&mut page);
-        page.job(None);
-        page.reads(Part::Catalog, catalog_with(&[]));
-    }
     let [red, lime, blue] = [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]];
-    assert_eq!(colors, [red, lime, blue, lime]);
+    for (name, picture, or_else) in [
+        (first, file(first), None),
+        (stand_in, file("cannot-be-drawn.svg"), Some(file(stand_in))),
+    ] {
+        let mut own = sample::own_website();
+        own.icon.picture = Some(picture);
+        own.icon.or_else = or_else;
+        let mut colors = Vec::new();
+        for color in ["red", "blue"] {
+            paint(name, color);
+            page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&own)));
+            page.tree().assert_visible(Role::Link, &own.label());
+            let edge = page.win.update(|w, _| (36. * w.scale_factor()).ceil() as u32);
+            let mut look = |page: &mut Shown<'_>| {
+                colors.push(page.win.update(|_, cx| first_pixel(&file(name), edge, cx)).unwrap());
+            };
+            look(&mut page);
+            page.job(Some(sample::installing()));
+            paint(name, "lime");
+            page.job(Some(adding(Some(How::Done))));
+            look(&mut page);
+            page.job(None);
+            page.reads(Part::Catalog, catalog_with(&[]));
+        }
+        assert_eq!(colors, [red, lime, blue, lime], "{name}");
+    }
+}
+
+fn widths_in_each_frame(page: &mut Shown<'_>) -> Vec<Option<f32>> {
+    let mut widths = Vec::new();
+    loop {
+        let drawn = page.win.debug_bounds(crate::ui::logo::DRAWN);
+        widths.push(drawn.map(|drawn| f32::from(drawn.size.width).round()));
+        if !page.win.executor().tick() {
+            break;
+        }
+    }
+    widths.dedup();
+    widths
 }
 
 #[gpui::test(iterations = 8)]
 fn an_app_keeps_a_picture_in_every_frame_while_the_one_it_has_from_now_on_loads(cx: &mut TestAppContext) {
-    use crate::ui::logo::DRAWN;
     use crowbaros_software::model::item::{Picture, State};
     let folder = tempfile::tempdir().unwrap();
     let file = |name: &str, plate| {
@@ -833,16 +851,7 @@ fn an_app_keeps_a_picture_in_every_frame_while_the_one_it_has_from_now_on_loads(
     page.win.run_until_parked();
     let mut widths_after = |part: Part, reading: Reading| {
         page.machine.set(part, reading);
-        let mut widths = Vec::new();
-        loop {
-            let drawn = page.win.debug_bounds(DRAWN);
-            widths.push(drawn.map(|drawn| f32::from(drawn.size.width).round()));
-            if !page.win.executor().tick() {
-                break;
-            }
-        }
-        widths.dedup();
-        widths
+        widths_in_each_frame(&mut page)
     };
     let mut widths = |app: &AppItem| widths_after(Part::Catalog, catalog_with(std::slice::from_ref(app)));
     let (on_a_plate, whole) = (Some(52.), Some(72.));
@@ -863,4 +872,39 @@ fn an_app_keeps_a_picture_in_every_frame_while_the_one_it_has_from_now_on_loads(
         let (app, updating) = (Some(job), None);
         assert_eq!(widths_after(Part::Job, Reading::Job { app, updating }), [whole]);
     }
+}
+
+#[gpui::test(iterations = 8)]
+fn an_app_keeps_its_picture_when_its_page_is_opened_and_left_whether_or_not_a_job_ended_there(cx: &mut TestAppContext) {
+    use crowbaros_software::model::item::Picture;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("own.svg");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+    std::fs::write(&path, svg).unwrap();
+    let [whole, on_a_plate] = [false, true].map(|plate| Picture::File {
+        path: path.clone(),
+        plate,
+    });
+    let mut own = sample::own_website();
+    own.icon.picture = Some(whole);
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    let goes = |page: &mut Shown<'_>, route: Route| {
+        page.app.update_in(page.win, |app, w, cx| app.go(route, w, cx));
+        widths_in_each_frame(page)
+    };
+    let mut widths = Vec::new();
+    for or_else in [None, Some(on_a_plate)] {
+        own.icon.or_else = or_else;
+        page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&own)));
+        for ends_a_job in [false, true, true] {
+            widths.push(goes(&mut page, Route::Item(own.id.clone())));
+            if ends_a_job {
+                page.job(Some(sample::installing()));
+                page.job(Some(adding(Some(How::Done))));
+                page.job(None);
+            }
+            widths.push(goes(&mut page, Route::Installed));
+        }
+    }
+    assert_eq!(widths, [[Some(72.)], [Some(36.)]].repeat(6));
 }
