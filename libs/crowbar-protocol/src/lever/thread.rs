@@ -800,7 +800,11 @@ pub struct MessageSender {
 
 impl MessageSender {
     pub fn title_line(raw: &str) -> String {
-        let line = on_one_line(raw).split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = raw
+            .replace(super::UpdateProject::unsafe_character, " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         if line.is_empty() {
             return "Untitled thread".to_owned();
         }

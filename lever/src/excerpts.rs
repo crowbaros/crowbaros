@@ -70,7 +70,7 @@ pub(crate) fn origin_label(sender: Option<&MessageSender>, default: &str) -> Str
     match sender {
         Some(sender) => format!(
             "From thread {} ({} · turn {})",
-            neutralize_quoted_text(&serde_json::json!(sender.title).to_string()),
+            neutralize_quoted_text(&serde_json::json!(MessageSender::title_line(&sender.title)).to_string()),
             sender.thread,
             sender.turn
         ),

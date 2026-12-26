@@ -1389,10 +1389,19 @@ proptest::proptest! {
     fn sender_titles_stay_on_one_bounded_line_across_round_trips(raw in "(?s).{0,512}") {
         let title = MessageSender::title_line(&raw);
         proptest::prop_assert!((1..=200).contains(&title.chars().count()));
-        proptest::prop_assert!(!title.contains(char::is_control));
+        proptest::prop_assert!(!title.contains(UpdateProject::unsafe_character));
         proptest::prop_assert_eq!(title.split_whitespace().collect::<Vec<_>>().join(" "), title.as_str());
         proptest::prop_assert_eq!(MessageSender::title_line(&title), title);
     }
+}
+
+#[test]
+fn sender_titles_cannot_hide_their_name_or_reverse_the_hint_that_follows() {
+    assert_eq!(MessageSender::title_line("\u{202e}"), "Untitled thread");
+    assert_eq!(
+        MessageSender::title_line("Alice\u{2067}and\u{2069}محمد 👩‍💻"),
+        "Alice and محمد 👩‍💻"
+    );
 }
 
 #[test]

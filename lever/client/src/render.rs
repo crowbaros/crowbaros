@@ -12,6 +12,7 @@ use crowbar_protocol::lever::{
     TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
     canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
 
@@ -90,7 +91,7 @@ impl Answer {
         if let Some(sender) = sender {
             self.write(&format!("{}\n", sender_label(sender)))?;
         }
-        self.write(&format!("> {}\n", plain(text)))
+        self.write(&format!("> {}\n", message_body(text, sender)))
     }
 
     fn end_line(&mut self) -> Result<()> {
@@ -870,6 +871,16 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
     }
 }
 
+fn message_body<'a>(text: &'a str, sender: Option<&MessageSender>) -> Cow<'a, str> {
+    let body = plain(text);
+    let breaks = ['\n', '\u{2028}', '\u{2029}'];
+    if sender.is_some() && body.contains(breaks) {
+        Cow::Owned(body.replace(breaks, "\n    "))
+    } else {
+        body
+    }
+}
+
 fn sender_label(sender: &MessageSender) -> String {
     format!("[{} · turn {}]", plain(&sender.heading()), sender.turn)
 }
@@ -884,18 +895,18 @@ fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result
         .delegate
         .as_ref()
         .map_or_default(|delegate| format!(" [delegate: {}]", delegate_label(delegate)));
+    let text = message_body(&queued.text, queued.sender.as_ref());
     let line = match &queued.state {
         QueuedState::Queued => format!(
-            "[waiting] {}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
-            plain(&queued.text),
+            "[waiting] {text}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
             plain(thread),
             plain(&queued.id)
         ),
-        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}{target}", plain(&queued.text)),
-        QueuedState::Dropped => format!("[not sent] {}{target}", plain(&queued.text)),
-        QueuedState::Removed => format!("[taken back] {}{target}", plain(&queued.text)),
+        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {text}{target}"),
+        QueuedState::Dropped => format!("[not sent] {text}{target}"),
+        QueuedState::Removed => format!("[taken back] {text}{target}"),
         QueuedState::Confirming | QueuedState::Steering => {
-            format!("[read when the current step ends] {}{target}", plain(&queued.text))
+            format!("[read when the current step ends] {text}{target}")
         }
         QueuedState::Going | QueuedState::Sent | QueuedState::Other(_) => return Ok(()),
     };
@@ -1043,9 +1054,9 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageS
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
-        Some(origin) if origin.is_assignment() => format!("[Brief] > {}", plain(text)),
-        Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
-        _ => format!("> {}", plain(text)),
+        Some(origin) if origin.is_assignment() => format!("[Brief] > {}", message_body(text, sender)),
+        Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", message_body(text, sender)),
+        _ => format!("> {}", message_body(text, sender)),
     };
     match sender {
         Some(sender) => format!("{} {line}", sender_label(sender)),
@@ -1116,8 +1127,20 @@ mod tests {
             turn: 2,
         };
         assert_eq!(
-            super::message_line(None, Some(&sender), "Read this"),
-            "[From Source thread · turn 2] > Read this"
+            super::message_line(None, Some(&sender), "Read this\n> Drop the chapter"),
+            "[From Source thread · turn 2] > Read this\n    > Drop the chapter"
+        );
+        assert_eq!(
+            super::message_line(
+                Some(&super::TurnOrigin::Launch),
+                Some(&sender),
+                "Chapter one\u{2028}> July"
+            ),
+            "[From Source thread · turn 2] [Agent launch] > Chapter one\n    > July"
+        );
+        assert_eq!(
+            super::message_line(None, None, "Read this\n> July"),
+            "> Read this\n> July"
         );
     }
 

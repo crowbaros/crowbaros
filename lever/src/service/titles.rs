@@ -321,7 +321,11 @@ fn sender_heading(sender: &MessageSender) -> String {
 }
 
 fn sent_message(text: &str) -> String {
-    format!("> {}", crate::excerpts::continued_quote(text.trim()))
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    format!("> {}", crate::excerpts::continued_quote(text))
 }
 
 /// A thread as Markdown: its title, then each message and its answer. A
@@ -1240,6 +1244,10 @@ mod tests {
         let lines = thread_markdown(&record("Count", vec![split]));
         assert!(!lines.contains("\n**You**") && !lines.contains("\r**You**"), "{lines}");
         assert!(lines.contains("Keep the front.") && lines.contains("Include the back."));
+        let mut empty = tricky.clone();
+        empty.message = "   ".into();
+        empty.steered[0].text = "\n".into();
+        assert!(!thread_markdown(&record("Count", vec![empty])).contains("**From "));
         let mut blank = tricky.clone();
         blank.sender.as_mut().unwrap().title = " \n\t ".into();
         assert!(thread_markdown(&record("Count", vec![blank])).contains("**From Untitled thread**"));

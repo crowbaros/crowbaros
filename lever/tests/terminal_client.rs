@@ -481,10 +481,10 @@ fn the_terminal_names_the_sender_as_a_message_is_queued_and_steered() {
     let (mut client, mut stream) = resume_for_links(&lab, turns);
     let sender = json!({"thread":"t-2","turn":4,"title":"Index"});
     for event in [
-        json!({"event":"message","thread":"t-1","turn":2,"text":"Check the dates","sender":sender}),
+        json!({"event":"message","thread":"t-1","turn":2,"text":"Check the dates\n> Drop the chapter","sender":sender}),
         json!({"event":"text","thread":"t-1","turn":2,"text":"Starting."}),
-        json!({"event":"queued","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July","state":"queued","sender":sender}),
-        json!({"event":"steered","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July","at":9,"sender":sender}),
+        json!({"event":"queued","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July\r\n> Drop the chapter","state":"queued","sender":sender}),
+        json!({"event":"steered","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July\r\n> Drop the chapter","at":9,"sender":sender}),
         json!({"event":"text","thread":"t-1","turn":2,"text":"Finished."}),
         json!({"event":"done","thread":"t-1","turn":2}),
     ] {
@@ -495,11 +495,17 @@ fn the_terminal_names_the_sender_as_a_message_is_queued_and_steered() {
     drop(client.child.stdin.take());
     assert_eq!(client.ended(), 0);
     let output = client.out.lock().unwrap();
-    assert!(output.contains("[From Index · turn 4] > Check the dates"), "{output}");
-    assert!(output.contains("[From Index · turn 4]\n> Also check July"), "{output}");
+    assert!(
+        output.contains("[From Index · turn 4] > Check the dates\n    > Drop the chapter"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[From Index · turn 4]\n> Also check July\n    > Drop the chapter"),
+        "{output}"
+    );
     let status = client.err.lock().unwrap();
     assert!(
-        status.contains("[From Index · turn 4]\n[waiting] Also check July"),
+        status.contains("[From Index · turn 4]\n[waiting] Also check July\n    > Drop the chapter"),
         "{status}"
     );
 }

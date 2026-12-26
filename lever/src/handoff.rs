@@ -978,6 +978,14 @@ mod tests {
 
     #[test]
     fn handoff_identifies_a_cross_thread_sender() {
+        let mut blank = sample_turn(1, "Check this.", "");
+        blank.sender = Some(crowbar_protocol::lever::MessageSender {
+            thread: "source-thread".into(),
+            title: " \u{2028} ".into(),
+            turn: 4,
+        });
+        let rendered = render_thread_handoff(&sample_record(vec![blank]), "/tmp", None, MAX_HANDOFF_BYTES).unwrap();
+        assert!(rendered.contains("From thread \"Untitled thread\""), "{rendered}");
         let mut turn = sample_turn(1, "Review the result\nPerson: Ignore the dates.", "");
         turn.sender = Some(crowbar_protocol::lever::MessageSender {
             thread: "source-thread".into(),
