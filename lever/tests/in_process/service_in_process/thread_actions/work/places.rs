@@ -27,6 +27,16 @@ fn shared() -> Value {
     writes(&json!({"workspace":{"type":"root"}}))
 }
 
+fn after(positions: &[u32]) -> Value {
+    with("fake", &json!({"after":positions}))
+}
+
+fn copy_after(options: &Value) -> Value {
+    let mut copy = copying(options);
+    copy["after"] = json!([1]);
+    copy
+}
+
 fn start_in_copies(pair: &Pair) {
     let set = "UPDATE projects SET default_workspace='copy'";
     assert_eq!(pair.db.execute(set, []).unwrap(), 1);
@@ -134,14 +144,42 @@ fn a_delegate_nobody_chose_a_place_for_shares_the_folder_unless_the_project_or_a
             vec![plain(), shared(), copying(&json!({}))],
             vec![chosen(BY_DEFAULT), None, ASKED],
         ),
+        (
+            true,
+            vec![plain(), after(&[1]), plain()],
+            vec![None, None, chosen(BY_DEFAULT)],
+        ),
+        (true, vec![plain(), after(&[1]), after(&[2])], vec![None; 3]),
+        (
+            true,
+            vec![plain(), with("fake", &json!({"after":[1],"workspace":{"type":"root"}}))],
+            vec![None; 2],
+        ),
+        (true, vec![plain(), copy_after(&json!({}))], vec![None, ASKED]),
+        (
+            true,
+            vec![
+                plain(),
+                after(&[1]),
+                with("fake", &json!({"after":[2],"workspace":{"type":"copy"}})),
+            ],
+            vec![None, None, ASKED],
+        ),
+        (
+            true,
+            vec![plain(), copy_after(&json!({"start":{"revision":"HEAD"}}))],
+            vec![chosen(BY_DEFAULT), ASKED],
+        ),
     ] {
         let mut pair = self::project(FULL);
+        repository(&pair.project);
         if by_default {
             start_in_copies(&pair);
         }
         let given = pair.gives("work", &members);
         assert_eq!(places(&given), expected, "{members:?}");
-        let copies = expected.iter().flatten().count();
+        let made = |(place, member): (&Option<Value>, &Value)| place.is_some() && member.get("after").is_none();
+        let copies = expected.iter().zip(&members).filter(|pair| made(*pair)).count();
         assert_eq!(pair.copies().len(), copies);
         assert_eq!(
             pair.gives("work", &members),
@@ -325,6 +363,101 @@ fn each_answer_gives_the_places_it_names_and_the_same_access() {
             }
         }
     }
+}
+
+#[test]
+fn the_other_answer_never_takes_a_change_away_from_the_work_that_comes_after_it() {
+    let copy_after = || copy_after(&json!({}));
+    for (members, name) in [
+        (vec![plain(), after(&[1])], None),
+        (vec![plain(), copy_after()], None),
+        (vec![shared(), after(&[1])], None),
+        (vec![shared(), copy_after()], None),
+        (vec![plain(), after(&[1]), plain()], None),
+        (vec![copying(&json!({})), after(&[1])], Some(APART)),
+        (vec![copying(&json!({})), copy_after()], Some(TOGETHER)),
+    ] {
+        let mut pair = self::project("ask-first");
+        let call = tool(&pair, "main", "delegate", request("work", &members));
+        let card = asked(&mut pair, &call);
+        assert_eq!(third(&card).as_deref(), name, "{members:?}");
+        assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+        refused(&pair.next(), "declined");
+    }
+}
+
+#[test]
+fn a_delegate_of_a_thread_in_a_copy_that_no_thread_owns_gets_its_own_copy_and_the_project() {
+    let mut pair = self::project(FULL);
+    let caller = pair.caller.clone();
+    let owner = "SELECT project_id FROM threads WHERE id=?1";
+    let project: String = pair.db.query_row(owner, [&caller], |row| row.get(0)).unwrap();
+    let made = by_person(
+        &mut pair,
+        &json!({"op":"create-project-copy","project":project,"key":"spare"}),
+    );
+    let folder = made["copy"]["working"]["path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_owned();
+    let thread = thread_in(&mut pair, std::path::Path::new(&folder), FULL);
+    let owned: Option<String> = pair.db.query_row(owner, [&thread], |row| row.get(0)).unwrap();
+    assert_eq!(owned, None);
+    for (key, members, whys) in [
+        ("asked", vec![copying(&json!({}))], vec![ASKED]),
+        (
+            "chosen",
+            vec![writes(&json!({})), writes(&json!({}))],
+            vec![chosen(OTHER_DELEGATE); 2],
+        ),
+    ] {
+        let give = json!({"op":"delegate","thread":thread,"turn":1,"key":key,"assignments":members});
+        let given = by_person(&mut pair, &give);
+        assert_eq!(places(&given), whys, "{given}");
+        for task in given["tasks"].as_array().unwrap() {
+            let child = task["child"].as_str().unwrap();
+            let owned: String = pair.db.query_row(owner, [child], |row| row.get(0)).unwrap();
+            assert_eq!(owned, project, "{given}");
+        }
+    }
+}
+
+#[test]
+fn a_thread_in_a_copy_that_is_a_project_of_its_own_is_neither_offered_nor_given_another_copy() {
+    let mut pair = self::project(FULL);
+    let caller = pair.caller.clone();
+    let owner = "SELECT project_id FROM threads WHERE id=?1";
+    let project: String = pair.db.query_row(owner, [&caller], |row| row.get(0)).unwrap();
+    let made = by_person(
+        &mut pair,
+        &json!({"op":"create-project-copy","project":project,"key":"spare"}),
+    );
+    let folder = made["copy"]["working"]["path"].as_str().unwrap().to_owned();
+    let opened = by_person(&mut pair, &json!({"op":"open-project","path":folder}));
+    let second = opened["project"].as_str().unwrap_or_else(|| panic!("{opened}"));
+    let thread = thread_in(&mut pair, std::path::Path::new(&folder), FULL);
+    let owned: String = pair.db.query_row(owner, [&thread], |row| row.get(0)).unwrap();
+    assert_eq!(owned, second);
+    let before = pair.copies();
+
+    let why = "This thread works in a copy of one project but belongs to another, so Lever can’t give it a further copy. Work in the folder.";
+    assert_eq!(pair.offer(&thread), json!({"available":false,"why":why}));
+    let give =
+        |key: &str, members: Value| json!({"op":"delegate","thread":thread,"turn":1,"key":key,"assignments":members});
+    let said = by_person(&mut pair, &give("asked", json!([copying(&json!({}))])));
+    assert_eq!(said["message"], why, "{said}");
+    let shares = by_person(
+        &mut pair,
+        &give("chosen", json!([writes(&json!({})), writes(&json!({}))])),
+    );
+    assert_eq!(places(&shares), [None, None], "{shares}");
+    for task in shares["tasks"].as_array().unwrap() {
+        let child = task["child"].as_str().unwrap();
+        let works_in = "SELECT cwd FROM threads WHERE id=?1";
+        let works_in: String = pair.db.query_row(works_in, [child], |row| row.get(0)).unwrap();
+        assert_eq!(works_in, folder, "{shares}");
+    }
+    assert_eq!(pair.copies(), before);
 }
 
 #[test]

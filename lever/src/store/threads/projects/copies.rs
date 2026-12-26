@@ -212,9 +212,12 @@ impl Store {
         if self.copy_setup(copy)? != Some(CopySetup::Task(parent.to_owned())) {
             return Err(invalid("This copy was not made for this delegate."));
         }
+        let given_in = self.copy_for_thread(parent)?;
+        let from_a_copy = given_in.is_some_and(|(given_in, _)| given_in.project == copy.project);
         self.conn.execute(
-            "UPDATE threads SET project_state='chosen' WHERE id=?1 AND project_id=?2",
-            params![receipt.thread_id, copy.project],
+            "UPDATE threads SET project_id=?2,project_state='chosen'
+             WHERE id=?1 AND (project_id=?2 OR ?3 AND project_id IS NULL)",
+            params![receipt.thread_id, copy.project, from_a_copy],
         )?;
         self.claim_copy(receipt, folder)
     }
@@ -765,6 +768,14 @@ impl Store {
         self.direct_copy(thread)
     }
 
+    pub(crate) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND project_id!=?2)",
+            [thread, &copy.project],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
         let Some((id, project, cwd, identity)) = self
             .conn
@@ -842,7 +853,7 @@ impl Store {
              AND request_key NOT IN (SELECT value FROM json_each(?5))
              AND (?6 OR json_extract(setup,'$.task') IS NULL)
              AND (?7 OR NOT EXISTS(SELECT 1 FROM threads c JOIN tasks t ON t.child_thread=c.id
-                 WHERE c.copy_id=project_copies.id AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)))
+                 WHERE c.copy_id=project_copies.id AND NOT c.archived AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)))
              ORDER BY sequence DESC LIMIT ?4",
         )?;
         let mut rows = statement.query(params![

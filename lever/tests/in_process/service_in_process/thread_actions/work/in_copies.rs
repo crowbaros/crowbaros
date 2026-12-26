@@ -11,7 +11,7 @@ const BESIDE_ITS_OWN: &str = "The person and threads you give work to may change
      Read a file again before you edit it, and keep changes you did not make.";
 const HERE: &str = "Name the files you changed and say that they are in this copy.";
 const BRING_OVER: &str = "Bring over only what the request covers.";
-const COMMANDS: [&str; 3] = ["read-tree lever-start", "add -A", "diff --cached lever-start"];
+const SHOWS: &str = "run (export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached lever-start; })";
 
 #[test]
 fn a_delegate_in_a_copy_is_told_so_and_not_of_a_shared_folder() {
@@ -39,9 +39,7 @@ fn a_delegate_in_a_copy_is_told_so_and_not_of_a_shared_folder() {
         ] {
             assert!(brief.contains(&part), "{part}: {brief}");
         }
-        for command in COMMANDS {
-            assert_eq!(brief.contains(&format!("git {command}")), git, "{brief}");
-        }
+        assert_eq!(brief.contains(SHOWS), git, "{brief}");
         if let Some(commit) = commit {
             assert!(brief.contains(&format!("since commit {}.", &commit[..12])), "{brief}");
             let branch = working.text("SELECT copy->>'$.copy_branch' FROM tasks WHERE child_thread=?1", &child);
@@ -117,9 +115,7 @@ fn a_parent_is_told_what_to_do_with_work_in_a_copy_and_nothing_of_it_otherwise()
         let report = working.prompt_in(&parent, 2).unwrap();
         let (told, results) = report.split_once("\n[").unwrap();
         assert!(told.contains(BRING_OVER), "{report}");
-        for command in COMMANDS {
-            assert!(told.contains(&format!("git -C COPY {command}")), "{report}");
-        }
+        assert!(told.contains(SHOWS), "{report}");
         assert!(!told.contains("It holds all of"), "{report}");
         assert!(results.contains(&working.copy_of(&child).1), "{report}");
     }

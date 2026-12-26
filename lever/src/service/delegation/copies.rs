@@ -5,7 +5,7 @@ use super::super::proposed::Place;
 use super::super::thread_access::acts_freely;
 use super::super::wire::{ReplyFrame, RequestOutcome};
 use super::super::workspace::copy_request;
-use super::place::{NO_PROJECT, files_named, with_way_out};
+use super::place::{ANOTHER_PROJECT, NO_PROJECT, files_named, with_way_out};
 use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
@@ -77,6 +77,9 @@ impl Service {
             _ => denied(DelegateStatus::ProjectUnavailable.label()),
         };
         let copied = match record.copy_for_thread(thread).map_err(unavailable)? {
+            Some((copy, _)) if record.in_another_project(thread, &copy).map_err(unavailable)? => {
+                return Err(denied(ANOTHER_PROJECT));
+            }
             Some((copy, _)) => Copied {
                 project: copy.project.clone(),
                 source: copy.source.clone(),

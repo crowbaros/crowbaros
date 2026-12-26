@@ -1218,9 +1218,13 @@ class Desktop(BuildFixture):
         told = ' '.join(delegation.split())
         self.assertIn('Only a delegate that can change files gets one.', told)
         self.assertIn('To make sure of the folder, pass `"workspace":{"type":"root"}`.', told)
-        self.assertIn('Pass it for a change and for the `after` that checks it', told)
-        for line in ('read-tree lever-start', 'add -A', 'diff --cached lever-start'):
-            self.assertIn(f'git -C COPY_PATH {line}\n', delegation)
+        self.assertIn('A change and the `after` that checks it share this folder', told)
+        shows = (
+            '(export GIT_INDEX_FILE=.git/lever-changes && '
+            'git read-tree lever-start $(git rev-parse -q --verify HEAD) && '
+            '{ git add -A --ignore-errors; git diff --cached lever-start; })'
+        )
+        self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))
         for told in (delegation, council):
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)

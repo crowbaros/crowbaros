@@ -124,7 +124,6 @@ fn prepare(
     let Reply::ProjectCopy { copy } = reply else {
         refused(&reply);
         eprintln!("Nothing was sent. The project's folder is as it was.");
-        eprintln!("To leave part of a large folder out of a copy, use --exclude PATH.");
         return Ok(None);
     };
     show_copy(&copy);
@@ -191,6 +190,13 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
     let ready = place.is_some();
     if ready {
         launch.workspace = place;
+    } else {
+        let options = if launch.workspace.is_some() {
+            ""
+        } else {
+            "--copy current "
+        };
+        eprintln!("To leave part of a large folder out of a copy, use {options}--exclude PATH.");
     }
     Ok(ready)
 }

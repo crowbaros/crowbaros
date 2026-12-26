@@ -10,10 +10,12 @@ use std::path::Path;
 
 pub(super) const ONLY_READS: &str = "This assignment asks for its own copy, and a delegate here could only read.";
 pub(super) const NO_PROJECT: &str = "This folder is in no project, so Lever can’t keep a copy of it. Work in the folder, or ask the person to add it as a project.";
+pub(super) const ANOTHER_PROJECT: &str = "This thread works in a copy of one project but belongs to another, so Lever can’t give it a further copy. Work in the folder.";
 const BY_DEFAULT: &str = "This project starts work in copies.";
 
 pub(super) struct Member<'a> {
     after: &'a [u32],
+    gets_these_files: bool,
     shares: Vec<(&'a str, String)>,
     may_copy: Option<String>,
 }
@@ -25,10 +27,12 @@ impl<'a> Member<'a> {
         cwd: &'a str,
         copied: impl FnOnce() -> Result<Option<String>, E>,
     ) -> Result<Self, E> {
-        let shares = proposed.shares_the_folder();
+        let place = proposed.writes_in();
+        let shares = place == Some(&Place::Folder);
         let nobody_chose = shares && choice.workspace.is_none() && choice.continue_child.is_none();
         Ok(Self {
             after: &choice.after,
+            gets_these_files: shares || place.is_some_and(copies_current_work),
             shares: files_named(cwd, choice).filter(|_| shares).collect(),
             may_copy: if nobody_chose { copied()? } else { None }.filter(|root| root == cwd),
         })
@@ -110,16 +114,23 @@ pub(super) fn with_way_out(reason: String, lever_chose: bool) -> String {
     }
 }
 
-fn follows(members: &[Member<'_>], later: usize, earlier: usize) -> bool {
-    members[later]
-        .after
+pub(super) fn follows(after: &[&[u32]], later: usize, earlier: usize) -> bool {
+    after[later]
         .iter()
         .filter_map(|position| (*position as usize).checked_sub(1))
         .filter(|before| *before < later)
-        .any(|before| before == earlier || follows(members, before, earlier))
+        .any(|before| before == earlier || follows(after, before, earlier))
 }
 
 pub(super) fn set_apart(members: &[Member<'_>], around: &Around) -> Vec<Option<Place>> {
+    let after: Vec<_> = members.iter().map(|member| member.after).collect();
+    let stays = |at: usize| {
+        let mut others = members.iter().enumerate();
+        others.any(|(other, member)| {
+            member.gets_these_files && follows(&after, other, at) || member.is_open() && follows(&after, at, other)
+        })
+    };
+    let in_order = |at: usize, other: usize| follows(&after, at, other) || follows(&after, other, at);
     let shared = |at: usize| {
         let meets = |theirs: &str| {
             let mut own = members[at].shares.iter();
@@ -128,7 +139,7 @@ pub(super) fn set_apart(members: &[Member<'_>], around: &Around) -> Vec<Option<P
         };
         let here = members.iter().enumerate();
         let here = here
-            .filter(|(other, _)| *other != at && !follows(members, at, *other) && !follows(members, *other, at))
+            .filter(|(other, _)| *other != at && !in_order(at, *other))
             .flat_map(|(_, other)| other.shares.iter().map(|(_, full)| full));
         let delegate = here.chain(&around.beginning).find_map(|file| meets(file));
         delegate.map(|file| (file, "another delegate here")).or_else(|| {
@@ -143,6 +154,9 @@ pub(super) fn set_apart(members: &[Member<'_>], around: &Around) -> Vec<Option<P
     };
     let apart = |(at, member): (usize, &Member<'_>)| {
         let of = member.may_copy.clone()?;
+        if stays(at) {
+            return None;
+        }
         let why = if around.by_default {
             BY_DEFAULT.to_owned()
         } else {
@@ -159,6 +173,13 @@ pub(super) fn set_apart(members: &[Member<'_>], around: &Around) -> Vec<Option<P
     members.iter().enumerate().map(apart).collect()
 }
 
+fn copies_current_work(place: &Place) -> bool {
+    match place {
+        Place::Copy { options, .. } => launch_start(options).is_ok_and(|start| start == CopyStart::Current),
+        _ => false,
+    }
+}
+
 pub(super) fn elsewhere(places: &[Place], copy_of: impl Fn(usize) -> Option<String>) -> Option<Vec<Place>> {
     if places.contains(&Place::Folder) {
         let apart = |(at, place): (usize, &Place)| match place {
@@ -171,11 +192,7 @@ pub(super) fn elsewhere(places: &[Place], copy_of: impl Fn(usize) -> Option<Stri
         };
         return places.iter().enumerate().map(apart).collect();
     }
-    let current = |place: &Place| match place {
-        Place::Copy { options, .. } => launch_start(options).is_ok_and(|start| start == CopyStart::Current),
-        _ => false,
-    };
-    (!places.is_empty() && places.iter().all(current)).then(|| vec![Place::Folder; places.len()])
+    (!places.is_empty() && places.iter().all(copies_current_work)).then(|| vec![Place::Folder; places.len()])
 }
 
 #[cfg(test)]
@@ -252,14 +269,16 @@ mod tests {
         Nothing,
         Root,
         Copy,
+        CopyOfACommit,
         GoesOnHere,
         GoesOnInItsCopy,
     }
 
-    const ASKED: [Asked; 5] = [
+    const ASKED: [Asked; 6] = [
         Asked::Nothing,
         Asked::Root,
         Asked::Copy,
+        Asked::CopyOfACommit,
         Asked::GoesOnHere,
         Asked::GoesOnInItsCopy,
     ];
@@ -303,6 +322,10 @@ mod tests {
             workspace: match asked {
                 Asked::Root => Some(LaunchWorkspace::Root { folder: None }),
                 Asked::Copy => Some(LaunchWorkspace::Copy(Box::default())),
+                Asked::CopyOfACommit => Some(LaunchWorkspace::Copy(Box::new(LaunchCopy {
+                    start: Some(CopyStart::Revision("HEAD".into())),
+                    ..LaunchCopy::default()
+                }))),
                 _ => None,
             },
         }
@@ -369,14 +392,14 @@ mod tests {
     fn only_a_fresh_writer_nobody_chose_for_is_set_apart_and_only_for_the_project_or_a_likely_overlap() {
         let files = [None, Some("src"), Some("src/one.rs"), Some("notes")];
         let mut set = 0;
-        for case in 0..5 * 5 * 4 * 4 * 4 * 3 * 3 * 2 * 5 {
+        for case in 0..6 * 6 * 4 * 4 * 4 * 3 * 3 * 2 * 5 {
             let mut rest = case;
             let mut next = |of: usize| {
                 let at = rest % of;
                 rest /= of;
                 at
             };
-            let asked = [ASKED[next(5)], ASKED[next(5)]];
+            let asked = [ASKED[next(6)], ASKED[next(6)]];
             let named = [files[next(4)], files[next(4)]];
             let can_write = next(4);
             let writes = [can_write & 1 == 1, can_write & 2 == 2];
@@ -427,9 +450,18 @@ mod tests {
                 let (mine, theirs) = (named[index(at)], named[index(other)]);
                 let open =
                     before[at].shares_the_folder() && asked[index(at)] == Asked::Nothing && possible == Possible::Yes;
-                let sibling = before[other].shares_the_folder() && order == Order::AtOnce && meets(mine, theirs);
+                let beside = before[other].shares_the_folder();
+                let sibling = beside && order == Order::AtOnce && meets(mine, theirs);
                 let around_it = matches!(others, 1 | 4) && meets(mine, Some("src"));
-                if !(open && (by_default || sibling || around_it)) {
+                let checked_in_a_copy =
+                    asked[index(other)] == Asked::Copy && matches!(before[other].place(), Some(Place::Copy { .. }));
+                let stays = order != Order::AtOnce
+                    && if at == 0 {
+                        beside || checked_in_a_copy
+                    } else {
+                        beside && asked[index(other)] == Asked::Nothing
+                    };
+                if !(open && !stays && (by_default || sibling || around_it)) {
                     assert_eq!(proposed[at], before[at], "{case}");
                     continue;
                 }

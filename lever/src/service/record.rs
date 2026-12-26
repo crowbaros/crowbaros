@@ -298,6 +298,10 @@ impl<'a> Recorded<'a> {
         self.store.copy_for_thread(thread)
     }
 
+    pub(super) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.in_another_project(thread, copy)
+    }
+
     pub(super) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_in_path(cwd)
     }

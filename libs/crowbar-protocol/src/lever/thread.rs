@@ -586,15 +586,25 @@ impl TaskSummary {
     }
 
     /// Says that the changes of an ended task are only in the child's own copy.
-    /// None when a file elsewhere changed too or may have.
+    /// None when a file elsewhere changed too or may have, also when not every
+    /// file is named.
     pub fn only_in_its_copy(&self) -> Option<&'static str> {
-        let own = self.changes.iter();
-        let own = own.flat_map(|changes| changes.reported.iter().chain(&changes.unattributed));
+        let own = self.changes.iter().flat_map(|changes| {
+            [
+                (&changes.reported, changes.reported_count),
+                (&changes.unattributed, changes.unattributed_count),
+            ]
+        });
         let shared = self.overlaps.iter();
         let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
-        let mut changed = own.chain(shared.flat_map(|overlap| &overlap.files)).peekable();
+        let known: Vec<_> = own
+            .chain(shared.map(|overlap| (&overlap.files, overlap.count)))
+            .collect();
+        let all_named = known.iter().all(|(files, count)| *count as usize <= files.len());
+        let mut changed = known.iter().flat_map(|(files, _)| *files).peekable();
         let in_its_copy = !self.state.is_active()
             && self.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+            && all_named
             && changed.peek().is_some()
             && changed.all(|file| !file.starts_with('/'));
         in_its_copy.then_some("Its changes are in its own copy, not in the project.")

@@ -3960,15 +3960,21 @@ that applied.
   folder.
 - One of its `files` is also expected to be changed by another delegate that
   would share the folder, or was changed by or given to another thread at work
-  there. The parent's own work and that of threads above it don't count, nor do
-  two tasks of which one waits for the other. `why` names the other thread only
-  if this one may know of it.
+  there. The parent's own work and that of threads above it don't count. `why`
+  names the other thread only if this one may know of it.
+
+A change and the task after it that checks it stay together. If neither has a
+`workspace`, both share the folder in both cases. A change without one also
+stays in the folder if its check is given the folder or asks for a copy of
+current work. That copy is made after the change and has it.
 
 Lever chooses one only when the parent works at the root of the folder that
-would be copied and no refusal below is certain already. Otherwise the delegate
-shares the folder. So do several delegates whose `files` nobody named. Lever
-doesn't read briefs to find out. It decides once, before a card shows, and a
-thread that begins to edit later changes nothing.
+would be copied and no refusal below is certain already. Nor does it when the
+parent works in a copy of one project but belongs to another, which happens when
+that copy was added as a project. Asking for a further copy is then refused.
+Otherwise the delegate shares the folder. So do several delegates whose `files`
+nobody named. Lever doesn't read briefs to find out. It decides once, before a
+card shows, and a thread that begins to edit later changes nothing.
 
 **Making the copies.** Lever makes every copy before it saves a task, so the
 request takes as long as they do. The places of the delegates are taken
@@ -3998,15 +4004,23 @@ can still reach the project. An edit there that its harness reports is named by
 its full path. Lever doesn't see what a command of the child changes there.
 
 **Seeing the changes.** A delegate's Git copy has its first files as
-`refs/lever-start`, untracked ones included. These commands show what the child
-added, edited or deleted, also what it committed. They set the copy's index and
-touch no file:
+`refs/lever-start`, untracked ones included. Run in the copy, this shows every
+file that differs between then and now, also what the child staged or committed.
+It uses an index of its own, so the copy's index and files stay as they are:
 
 ```sh
-git -C COPY read-tree lever-start
-git -C COPY add -A
-git -C COPY diff --cached lever-start
+(export GIT_INDEX_FILE=.git/lever-changes &&
+  git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
+  { git add -A --ignore-errors; git diff --cached lever-start; })
 ```
+
+An error above the diff names what Git could not read, such as a nested
+repository without a commit. The diff leaves out new files that Git ignores and
+nobody committed. Of a nested repository or a submodule it shows at most which
+commit it is at, never what changed inside. Git reads the settings in the copy's
+`.git`, which can name programs to run and which the child can change. So
+trust the command as far as you trust the child, like any other command in its
+copy.
 
 `git diff lever-start` alone shows files that Git never tracked as deleted. With
 `compare_with`, `git diff lever-base lever-start` shows the work as it was
@@ -4113,8 +4127,8 @@ give both in one request.
 **In a copy.** Where the task works is decided with the request. [Its
 copy](#where-a-delegate-works) is made when it is due, from the parent's files
 at that time. A change that an earlier task made in its own copy isn't among
-them, so give a change and its check both the folder. The child is told which
-earlier tasks worked in a copy and where. If the files keep changing while a
+them. Without a `workspace` a change and its check share the folder. The child
+is told which earlier tasks worked in a copy and where. If the files keep changing while a
 thread that can write works in the folder, Lever tries again after 2 and 8
 seconds and then every minute. With nobody at work there, the third such try
 ends the task. So does any other reason why the copy can't be made, or a parent
@@ -4996,7 +5010,8 @@ whole request. Lever shows it when any of these is true:
 A request for less access than the person saw when choosing the target starts
 without a card for that. The receipt, the drawer and the terminal say so.
 
-The card lists each assignment with its folder or copy, its access and what that
+The card lists each assignment with its folder or copy and that copy's start,
+branch, exclusions and commit to compare with, its access and what that
 allows, the ones it starts after, brief, context, conditions, expected files and the child it continues.
 A request whose card would exceed 16 KiB is refused. The answer covers only what the card showed.
 If the access or the work changed before the person answered, Lever refuses
@@ -5008,7 +5023,8 @@ A late answer cannot launch a task.
 Beside **Allow once** and **Decline** the card can offer to change [where the work
 is done](#where-a-delegate-works), for every fresh delegate that can write.
 **Allow in separate copies** gives those that share the folder a copy of current
-work, if each of them can have one. **Allow in the project folder** is there when
+work, if each of them can have one and no work that can write comes after
+one of them. **Allow in the project folder** is there when
 all of them have a copy of current work. It reads **Allow in the shared copy** if
 this thread works in a copy itself. The receipt says where each one works. A
 place alone never brings up a card.
@@ -6756,7 +6772,8 @@ while a launch by another caller, or setup, has not finished there, and
 while the copy waits for a delegate's task. A copy
 that your own refused launch left is free. A thread can start only in a copy
 with neither. The copies of attached [delegates](#where-a-delegate-works) are
-left out unless you ask for one by `id`, since their tasks name them. Keep unavailable copies visible. Send the
+left out unless the delegate is archived or you ask for one by `id`, since their
+tasks name them. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
 `project` to inspect one copy. `project` takes an ID or a unique name. A project with no copies returns an
 empty list.

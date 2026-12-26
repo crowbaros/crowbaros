@@ -207,10 +207,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   access, such as **Ask first**, or its limit, such as **Read-only commands**.
   A child that can write also shows where it works: `project folder`,
   `parent’s copy` or `own copy`. An own copy has its path and branch below, and the
-  reason if Lever chose it.
+  reason if Lever chose it. Once the thread that the parent’s copy was made for is
+  archived or deleted, no place is shown for others that work there.
   Under it `tasks` names the [files that changed](../README.md#files-that-changed)
-  while the child worked. If all of them are in its own copy, it says
-  `Its changes are in its own copy, not in the project.` once the task has ended.
+  while the child worked. If it names all of them and they are in its own copy,
+  it says `Its changes are in its own copy, not in the project.` once the task has ended.
   While you follow the parent, the terminal shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. The changed files come with the
   line that says the task ended. These lines name an own copy and leave the other
@@ -374,7 +375,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Standard error says `Preparing a copy of /work/Book. Ctrl-C cancels.` while
   Lever copies. Ctrl-C then leaves no task and no copy, and the same `--key`
   works again. The reply's first line ends in `own copy`. Below are its path and
-  branch, why Lever chose it if it did, and what was left out.
+  branch, why Lever chose it if it did, and what was left out. If Lever chooses
+  the copy, the client can’t tell before the reply. After two seconds it says
+  `Lever is still preparing the task. Ctrl-C cancels.`
 
   If the copy can't be made, nothing is sent and the client says
   [why](../README.md#what-refuses-a-copy). Use `--exclude PATH` to leave out

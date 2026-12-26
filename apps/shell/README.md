@@ -1489,8 +1489,8 @@ exercise the choices and verify which prompts reach the harness.
 - When an Agent [gives work to other threads](../../lever/README.md#delegate)
   and has to ask first, the request is titled **Give this work to another
   thread?** or **Give this work to 2 threads?**. For each thread it shows the
-  harness, Model, effort, [folder or copy](../../lever/README.md#where-a-delegate-works),
-  access and why that is less, then the whole brief. **Allow in separate copies**,
+  harness, Model, effort, [folder or copy](../../lever/README.md#where-a-delegate-works)
+  with the copy's branch, exclusions and commit to compare with, access and why that is less, then the whole brief. **Allow in separate copies**,
   **Allow in the project folder** or **Allow in the shared copy** can stand between
   **Allow once** and **Decline**, to change where the threads work. The text scrolls inside the
   request, which takes up to half the room above the message box. A note says that a Model can receive the
@@ -1520,6 +1520,8 @@ exercise the choices and verify which prompts reach the harness.
   Before **Can edit** the row says where the thread works: **Project folder**,
   **Parent’s copy** or **Own copy**. Its tooltip has the path, the branch and why
   Lever chose a copy. For a thread that only reads, the tooltip says what it reads.
+  Once the thread that the parent’s copy was made for is archived or deleted, no
+  place is shown for others that work there.
   In a narrow drawer the access shows as its icon alone, and beside **Waiting for
   you** it can give way entirely. The row’s spoken name
   gives it in a sentence, such as **Has its parent’s access: Ask first.** It
@@ -1541,8 +1543,8 @@ exercise the choices and verify which prompts reach the harness.
   files.** names what its harness reported. A warning names a file that
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
-  task ends, as Lever learns more. If the thread has its own copy and every known
-  change is in it, the row adds **Its changes are in its own copy, not in the
+  task ends, as Lever learns more. If the thread has its own copy, Lever names every
+  known change and all are in it, the row adds **Its changes are in its own copy, not in the
   project.** A copy that can’t be made leaves a refused row with the reason.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,

@@ -2,9 +2,13 @@ use super::super::proposed::made_from;
 use super::Service;
 use crate::format::escape_prompt_json;
 use crate::project::ProjectError;
+use crate::project::copies::SHOW_CHANGES;
 use crate::store::{TaskResult, left_out};
 use crowbar_protocol::lever::{CopyExclusion, CopyExclusions, ProjectCopy};
 use std::path::Path;
+
+const NOT_SHOWN: &str = "An error names what Git could not read. The diff leaves out new files that Git ignores and nobody committed, \
+     and what changed inside another repository in the copy.";
 
 struct OwnCopy<'a> {
     copy: &'a ProjectCopy,
@@ -71,12 +75,10 @@ impl OwnCopy<'_> {
         }
         if let Some(git) = &copy.git {
             if self.writes {
-                lines.push(
-                    "To see exactly what you changed, run git read-tree lever-start, then git add -A, then git diff --cached lever-start. \
-                     That sets the copy’s index and touches no file. Don’t use git diff lever-start alone: \
-                     it shows files the parent never added to Git as deleted."
-                        .into(),
-                );
+                lines.push(format!(
+                    "To see what you changed, run {SHOW_CHANGES} here. {NOT_SHOWN} \
+                     Don’t use git diff lever-start alone: it shows files the parent never added to Git as deleted."
+                ));
             }
             if let Some(compared) = &git.compared {
                 let commit = &compared.source_revision;
@@ -139,9 +141,8 @@ fn guidance_on_copies(root_above: Option<&str>) -> String {
     format!(
         " A task with copy worked in its own copy of the project. What it changed is in that copy and not in this folder, \
           apart from files named by a full path. A check it ran proves only the copy.{names} \
-          When copy_branch is there, run git -C COPY read-tree lever-start, git -C COPY add -A and \
-          git -C COPY diff --cached lever-start with its copy_path as COPY to see exactly what it changed. \
-          Otherwise compare the two folders. Never delete a file here only because a copy lacks it. \
+          When copy_branch is there, run {SHOW_CHANGES} in its copy_path to see what it changed. {NOT_SHOWN} \
+          Without copy_branch compare the two folders. Never delete a file here only because a copy lacks it. \
           Bring over only what the request covers. Read each file here first and keep what changed here since. \
           Then run the checks again in this folder. Tell the person what you brought over and what is still only in a copy."
     )
@@ -195,7 +196,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{OwnCopy, guidance_on_copies};
+    use super::{OwnCopy, SHOW_CHANGES, guidance_on_copies};
     use crowbar_protocol::lever::{
         ComparedCommit, CopyExclusion, CopyExclusions, CopyFolder, CopyGit, CopyStart, ProjectCopy,
     };
@@ -259,10 +260,7 @@ mod tests {
                 "{text}"
             );
             assert!(text.contains("Leave \"/work/book\" as it is"), "{text}");
-            for part in [
-                "run git read-tree lever-start, then git add -A, then git diff --cached lever-start",
-                "Stay on its branch, \"lever/c-one\".",
-            ] {
+            for part in [SHOW_CHANGES, "Stay on its branch, \"lever/c-one\"."] {
                 assert_eq!(text.contains(part), git, "{text}");
             }
             assert!(!text.contains("lever-base") && !text.contains("doesn’t have"), "{text}");

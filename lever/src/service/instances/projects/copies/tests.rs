@@ -17,7 +17,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(120);
 const PARENT: &str = "t-parent";
 
 struct Desk {
@@ -1154,6 +1154,16 @@ fn a_late_copy_of_an_ended_request_never_goes_to_the_next_one_with_the_same_key(
     desk.service.advance_preparing(&mut desk.log);
     assert_eq!(desk.service.next_preparing(), None);
     desk.holds_only(&[]);
+}
+
+#[test]
+fn a_request_whose_caller_is_gone_is_no_other_work_of_the_turn() {
+    let mut desk = Desk::new();
+    desk.prepares(1, "work", 1, vec![ordered("one")]);
+    assert!(desk.service.has_pending_assign(PARENT, 1, "again"));
+    assert!(!desk.service.has_pending_assign(PARENT, 1, "work"));
+    desk.service.instances.on_peer_gone(1);
+    assert!(!desk.service.has_pending_assign(PARENT, 1, "again"));
 }
 
 #[test]

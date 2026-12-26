@@ -2825,6 +2825,11 @@ fn only_an_ended_task_whose_every_known_change_is_in_its_copy_says_so() {
         row.as_object_mut().unwrap().extend(fields);
         row
     };
+    let counted = |mut row: Value, count: &str| {
+        let named = row.pointer_mut(count).unwrap();
+        *named = json!(named.as_u64().unwrap() + 1);
+        row
+    };
     let both = |evidence| {
         let mut both = reported(&["worker.py"]);
         both["overlaps"] = overlap(evidence, "/work/a.py")["overlaps"].take();
@@ -2834,7 +2839,7 @@ fn only_an_ended_task_whose_every_known_change_is_in_its_copy_says_so() {
         (json!({}), false),
         (reported(&["worker.py"]), true),
         (reported(&["/work/worker.py"]), false),
-        (unsure, true),
+        (unsure.clone(), true),
         (reported(&["/tmp/notes.md", "worker.py"]), false),
         (overlap("reported", "worker.py"), true),
         (overlap("unattributed", "worker.py"), true),
@@ -2842,6 +2847,9 @@ fn only_an_ended_task_whose_every_known_change_is_in_its_copy_says_so() {
         (overlap("reported", "/work/worker.py"), false),
         (both("unattributed"), false),
         (both("expected"), true),
+        (counted(reported(&["worker.py"]), "/changes/reported_count"), false),
+        (counted(unsure, "/changes/unattributed_count"), false),
+        (counted(overlap("reported", "worker.py"), "/overlaps/0/count"), false),
     ] {
         for copy in &copies {
             for state in ["working", "done", "failed", "stopped", "interrupted"] {

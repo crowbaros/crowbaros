@@ -28,11 +28,19 @@ impl Place {
                     "made from"
                 };
                 let start = launch_start(options).unwrap_or_default();
-                let made = format!("Works in its own copy of {of}, {when} {}", made_from(&start));
-                match why {
-                    Some(why) => format!("{made}\n{why}"),
-                    None => made,
+                let mut lines = vec![format!("Works in its own copy of {of}, {when} {}", made_from(&start))];
+                lines.extend(options.branch.as_ref().map(|name| format!("Branch: {name}")));
+                if !options.exclude.is_empty() {
+                    lines.push(format!("Left out: {}", options.exclude.join(", ")));
                 }
+                lines.extend(
+                    options
+                        .compare_with
+                        .as_ref()
+                        .map(|id| format!("Compared with: commit {id}")),
+                );
+                lines.extend(why.clone());
+                lines.join("\n")
             }
             Self::Own(copy) => format!("Continues in its own copy {}", copy.working.path),
         }

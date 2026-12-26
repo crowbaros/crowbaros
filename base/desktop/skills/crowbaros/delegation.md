@@ -126,9 +126,10 @@ that may meet. Only a delegate that can change files gets one. The target's
 Without `workspace` a delegate works in this folder, unless the project starts
 work in copies or named `files` are likely to meet other work. Lever then
 chooses a copy. To make sure of the folder, pass
-`"workspace":{"type":"root"}`. Pass it for a change and for the `after` that
-checks it, which doesn't see what is only in a copy. The receipt says where each
-delegate works.
+`"workspace":{"type":"root"}`. A change and the `after` that checks it share
+this folder unless you ask for a copy, since a check doesn't see what is only
+in a copy. You can ask for a copy for the check alone. The change then stays in
+this folder and is in that copy. The receipt says where each delegate works.
 
 A copy has the project's files as they are now, uncommitted and untracked
 ones included. It has no ignored files, build output, history or remote, so
@@ -222,16 +223,18 @@ combine such edits, read the file again and keep everyone's changes. Give a
 correction to the same child with `continue_child`.
 
 The changes of a task with `copy` are only in that copy, and a check that
-passed there proves only the copy. In a Git copy see exactly what it
-changed:
+passed there proves only the copy. To see what it changed in a Git copy, run
+this in its `copy_path`:
 
 ```sh
-git -C COPY_PATH read-tree lever-start
-git -C COPY_PATH add -A
-git -C COPY_PATH diff --cached lever-start
+(export GIT_INDEX_FILE=.git/lever-changes &&
+  git read-tree lever-start $(git rev-parse -q --verify HEAD) &&
+  { git add -A --ignore-errors; git diff --cached lever-start; })
 ```
 
-`git diff lever-start` alone shows files that Git never tracked as deleted.
+An error names what Git could not read. The diff leaves out new files that Git
+ignores and nobody committed, and what changed inside another repository in
+the copy. `git diff lever-start` alone shows files that Git never tracked as deleted.
 Without Git compare the two folders. Bring over only what the request
 covers. Read each file here first and keep what changed since. Never delete
 a file here only because a copy lacks it. Then run the checks again here.
