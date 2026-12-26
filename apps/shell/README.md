@@ -2237,6 +2237,11 @@ exercise the choices and verify which prompts reach the harness.
   of the note has its own line. The state or countdown and the condition
   stay together below it. **Details** and the thread's details show the
   full note with the condition.
+  Claude Code jobs share one entry. It says that Stop or restart ends
+  all Claude Code jobs in this thread. **Details** lists the jobs with
+  their next local times when known and when repeating jobs expire.
+  Stopping that group leaves saved waits alone. If other work is using
+  the process, wait for it to finish or stop the whole thread.
   While any wait is active and reduced motion is off,
   the icon and summary label animate with the left-to-right shimmer; held waits
   render steady. **Details** (`waits`) expands real-time details in place:
@@ -2247,8 +2252,8 @@ exercise the choices and verify which prompts reach the harness.
   details to leave room for the decision. Open **Details** to return to
   the log at the same line and fold the request without answering it.
   When one wait is active, **Stop** sits inline beside **Details** and ends
-  that durable Lever wait (`end-wait:<id>`), stops the explicitly named
-  delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
+  that saved wait or group of Claude Code jobs (`end-wait:<id>`), stops the
+  explicitly named delegated child (`stop-wait-child:<thread>`), or interrupts the active turn
   (`stop-wait-turn`) for an in-turn harness command that cannot be cancelled
   individually. When several waits are active together, the collapsed row omits
   an ambiguous bulk **Stop** and expanding **Details** offers a scoped **Stop**

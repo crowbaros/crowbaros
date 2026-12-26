@@ -13,9 +13,10 @@ its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 idle minutes, or 8 while the drawer shows that thread. The clock
-starts once the thread's commands and listening servers have ended. A short-lived
-harness process answers thread-less `models`, `efforts`, `commands`, and
-idle-thread `delete` queries and stops after at most 30 seconds idle.
+starts once the thread's commands, listening servers and pending Claude Code
+jobs have ended. A short-lived harness process answers thread-less
+`models`, `efforts`, `commands`, and idle-thread `delete` queries and
+stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -76,9 +77,10 @@ CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored r
 The real Claude Code has checks of the same kind for its
 [delegates](tests/suite/codex/real_claude.rs) and its
 [switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
-[delegates](tests/suite/codex/real_opencode.rs). Pull requests do not run
-them, so run them by hand when you change how Lever starts, checks or sets
-either harness:
+[delegates](tests/suite/codex/real_opencode.rs). Both check
+[reminders and scheduled jobs](../docs/development/lever-scheduled-jobs-2026-12-26.md).
+Pull requests do not run them, so run them by hand when you change
+how Lever starts, checks or sets either harness:
 
 ```sh
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
@@ -570,9 +572,10 @@ Harness instances are never passed on Lever's command line.
 
 A thread gets its own harness on demand. Its idle clock runs while it has
 no working turn, working subagent, command in the background, listening
-server, waiting request or pending Model or mode change. Lever stops it
-after `--idle-timeout-ms` (default `120000`, 2 minutes), or four times that
-long while the drawer shows that thread. Changing the view leaves the clock
+server, pending Claude Code job, waiting request or pending Model or mode
+change. Lever stops it after `--idle-timeout-ms` (default `120000`,
+2 minutes), or four times that long while the drawer shows that thread.
+Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
@@ -1972,6 +1975,7 @@ ACP today:
   connection release it. None of these stops the other thread. The
   machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
+  Use `set_wait` for reminders and anything that must outlast a restart.
   The `set_wait` tool takes a `note` saying what to do when the wait comes.
   Every `time` wait needs one. For an event it is optional. The note
   can hold up to 1,024 UTF-8 bytes of visible text. It should make sense
@@ -2031,9 +2035,11 @@ ACP today:
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits with their full notes.
-  `end_wait(wait)` ends one of them. Both are allowed by default in Ask
-  first. With `set_wait` the Agent sets itself to work later, so in Ask
+  `list_waits` lists the thread's waits with their notes. It also shows
+  [Claude Code jobs](#claude-code-jobs) as one group. `end_wait(wait)` ends
+  one saved wait. For a native job the Agent can use Claude Code's own
+  cancellation tools. Lever allows `list_waits` and `end_wait` by default
+  in Ask first. With `set_wait` the Agent sets itself to work later, so in Ask
   first the person approves the call (`crowbar_set_wait`). The request
   shows the trigger and the full note, if any. Lever declines a request
   it cannot show in full without revealing private or shared text.
@@ -8282,7 +8288,7 @@ Reply:
 {"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","note":"Check the backup log.\nReport failed uploads here.","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
 ```
 
-Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
+Each saved wait has Lever's `wait` ID, its `thread`, what it waits `on`
 (`window_opened`, `window_closed`, `process_exited`, `service_started`,
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, its full `note` if it has one, whether it waits again after
@@ -8294,16 +8300,55 @@ may be inside the minute between turns. Times are in seconds since 1970.
 
 Errors: `invalid-request`, `storage-error`.
 
+#### Claude Code jobs
+
+A pending `/loop`, `CronCreate` or `ScheduleWakeup` job keeps Claude Code
+running in that thread. Claude Code sets the times and starts the turns.
+The drawer and `crowbar-agent waits` list these jobs together, with their
+next local times when known and the end dates Claude Code gives repeating
+jobs. A scheduled turn says **Claude Code started a scheduled turn** in
+the live conversation and its history.
+
+The group has `"on":"session"`. Its `note` describes the scope of Stop
+and lists the jobs. Each prompt is shown on one line, up to 240 characters.
+Lever shows `[private]` for sensitive or shared text. The same note goes
+to `list_waits` and to peers watching waits. The group's `next` is the
+earliest known time. Its ID changes when a job joins or leaves the group
+or a wakeup replaces another.
+
+A **Stop** for that ID ends all Claude Code jobs in this thread. Claude
+Code offers Lever no way to cancel one job directly without another Model
+turn, so Lever ends that process. If other work is using it, wait for it
+to finish or stop the whole thread. Ending the group leaves saved waits
+alone. Stopping the thread holds those waits until the person's next message.
+
+Restarting Lever or losing the process ends the group. Claude Code can
+restore a `CronCreate` job when it resumes a session. Lever marks the
+session in `ignored_sessions` before creation and releases it when the
+last such job ends. If a marked session ends first, Lever keeps its
+history and gives a fresh session the usual handoff of up to 64 KiB.
+Lever stores no schedule in the marker. The old transcript stays available
+for deletion with the thread. Resuming it outside Lever can restore jobs.
+
+Lever declines `CronCreate` with `durable: true` because project jobs can run
+in other threads. Existing project jobs stay outside the group. In OpenCode
+sessions that Lever starts, rules deny creating, changing, pausing, resuming
+and deleting automations. They leave listing and the person's independent
+automations alone. Use `set_wait` for reminders and work that needs to
+survive a restart. See the [real program checks](../docs/development/lever-scheduled-jobs-2026-12-26.md).
+
 #### `end-wait`
 
-Ends a wait. Either socket may end one.
+Ends a saved wait or a Claude Code group. Either socket may end one.
 
 ```json
 {"op":"end-wait","wait":"w-01a2b3c4d5e6"}
 ```
 
 Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
-Errors: `no-wait`, `invalid-request`, `storage-error`.
+An old group ID gives `no-wait`. A group that shares its process with
+other work gives `working`. Other errors include `invalid-request` and
+`storage-error`.
 
 #### `notified`
 

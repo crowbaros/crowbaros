@@ -3359,9 +3359,11 @@ it. Where no check does, a reviewer holds it.
     needs none.
     - Held by: review ([`AGENTS.md`](../AGENTS.md)).
 16. **One waiting control above the composer, scoped Stop, and visibility-gated
-    drawer animation.** Durable Lever waits and in-turn waiting commands share
-    one inline `Waiting` control above the drawer composer; `Stop` cancels the
-    narrowest individually cancellable target (`EndWait` for a Lever wait,
+    drawer animation.** Durable Lever waits, Claude Code jobs and in-turn
+    waiting commands share one inline `Waiting` control above the drawer
+    composer. `Stop` cancels the narrowest individually cancellable target
+    (`EndWait` for a Lever wait or all
+    [Claude Code jobs](../lever/README.md#claude-code-jobs) in one process,
     child `Stop` only when a wait explicitly identifies that child, or active
     turn `Stop` for an in-turn harness command). Live status animations tick
     only while a live row is rendered in an open, connected drawer and stay
