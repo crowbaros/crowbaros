@@ -100,7 +100,7 @@ impl Service {
         let mut reminders = std::collections::HashSet::new();
         for thread in &scope.threads {
             let requests = record.pending_requests(&thread.id);
-            let working = thread.working || self.has_work_to_stop(&thread.id);
+            let working = thread.working || self.has_work_besides_session_jobs(&thread.id);
             preview.threads += usize::from(thread.member);
             preview.attached += usize::from(!thread.member);
             preview.working += usize::from(working);

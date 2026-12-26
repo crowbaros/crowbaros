@@ -6,7 +6,7 @@ use super::*;
 use crate::agent::controller::child::RecheckState;
 use crate::drawer::{
     WorkspaceTarget,
-    waits::{note_label, wait_title, wait_when},
+    waits::{job_label, note_label, wait_title, wait_when},
 };
 use crate::quote_card::preview_snippet;
 use crowbar_actions::time_format::TimeFormat;
@@ -284,9 +284,8 @@ pub(super) fn wait_line(
     }
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", true, Some(next)) | ("session", _, Some(next)) => {
-            parts.push(format!("Next: {}", wait_when(next, today, format)));
-        }
+        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today, format))),
+        ("session", _, Some(_)) => {}
         ("session", _, None) => parts.push("Scheduled by Claude Code".to_string()),
         (_, true, _) => parts.push("Each time".to_string()),
         _ => parts.push("Once".to_string()),
@@ -317,11 +316,14 @@ pub(super) fn wait_detail_line(
     now: i64,
     format: TimeFormat,
 ) -> (String, WaitTone) {
-    let (line, tone) = wait_line(wait, today, format);
+    let (mut line, tone) = wait_line(wait, today, format);
     if tone == WaitTone::Quiet
         && let Some(countdown) = wait_countdown(wait, now)
     {
-        return (format!("{line} · {countdown}"), tone);
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(&countdown);
     }
     (line, tone)
 }
@@ -1904,11 +1906,18 @@ impl AgentSurface {
                         reminder = Some((preview_snippet(note, 48), format!("{status} · {title}")));
                     }
                     if session {
-                        let scope = w.note.as_deref().and_then(|s| s.lines().next()).unwrap_or_default();
-                        match state {
-                            Some(state) => format!("{title} · {state}\n{scope}"),
-                            None => format!("{title}\n{scope}"),
+                        let mut summary = title;
+                        if let Some(state) = state {
+                            let _ = write!(summary, " · {state}");
                         }
+                        match w.turns {
+                            0 => {}
+                            1 => summary.push_str(" · 1 turn"),
+                            n => {
+                                let _ = write!(summary, " · {n} turns");
+                            }
+                        }
+                        format!("{summary}\n{}", agent::types::WaitWire::JOB_NOTICE)
                     } else {
                         let summary = wait_summary(w.note.as_deref(), &title);
                         match state {
@@ -2126,6 +2135,18 @@ impl AgentSurface {
                 .flex()
                 .flex_col()
                 .gap(px(8.));
+            if let [WaitingItem::Lever(wait)] = items.as_slice()
+                && !wait.jobs.is_empty()
+            {
+                return Some(
+                    container.child(
+                        rows.text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(18.))
+                            .text_color(rgb(p.text))
+                            .child(job_label(wait, today, format)),
+                    ),
+                );
+            }
             let mut turn_stop_emitted = false;
             for (ix, item) in items.iter().enumerate() {
                 match item {

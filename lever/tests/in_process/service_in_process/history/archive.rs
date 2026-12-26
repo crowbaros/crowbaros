@@ -137,7 +137,12 @@ fn project_archive_rechecks_session_jobs_even_during_the_same_turn() {
     assert_eq!(after["session_jobs"], 1);
     assert_eq!(after["schedules"], 0);
     assert_eq!(after["waits"], 0);
-    assert_eq!(h.confirm_archive(&after)["reply"], "project-archived");
+    h.finish_target();
+    let idle = h.preview(&project);
+    assert_eq!(idle["session_jobs"], 1);
+    assert_eq!(idle["working"], 0);
+    assert_ne!(idle["revision"], after["revision"]);
+    assert_eq!(h.confirm_archive(&idle)["reply"], "project-archived");
     assert_eq!(h.person(json!({"op":"waits","thread":thread}))["waits"], json!([]));
     h.svc.shutdown(&mut h.log).unwrap();
 }

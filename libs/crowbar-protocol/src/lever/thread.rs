@@ -1998,15 +1998,26 @@ pub struct WaitWire {
 }
 
 impl WaitWire {
+    /// What Stop affects when a group of session jobs is visible.
+    pub const JOB_NOTICE: &str = "Stop or restart ends all Claude Code jobs in this thread.";
+
     /// The saved note or the group's jobs with times in the person's clock format.
     pub fn display_note(&self, when: impl Fn(i64) -> String) -> Option<String> {
-        use std::fmt::Write;
         if self.jobs.is_empty() {
             return self.note.clone();
         }
-        let mut note = String::from("Stop or restart ends all Claude Code jobs in this thread.");
+        Some(format!("{}\n{}", Self::JOB_NOTICE, self.display_jobs(when)))
+    }
+
+    /// The jobs for a surface that already shows the scope of Stop.
+    pub fn display_jobs(&self, when: impl Fn(i64) -> String) -> String {
+        use std::fmt::Write;
+        let mut note = String::new();
         for job in &self.jobs {
-            let _ = write!(note, "\n{}", job.label);
+            if !note.is_empty() {
+                note.push('\n');
+            }
+            note.push_str(&job.label);
             if let Some(next) = job.next {
                 let _ = write!(note, " · Next {}", when(next));
             }
@@ -2014,7 +2025,7 @@ impl WaitWire {
                 let _ = write!(note, " · Ends {}", when(ends));
             }
         }
-        Some(note)
+        note
     }
 }
 

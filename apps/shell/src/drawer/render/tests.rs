@@ -10032,6 +10032,13 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
             .contains("in 2m 15s")
     );
 
+    let mut session = timed.clone();
+    session.on = "session".into();
+    assert_eq!(
+        wait_detail_line(&session, today, 1_000, TimeFormat::TwelveHour).0,
+        "in 2m 15s"
+    );
+
     let mut held = timed.clone();
     held.held = Some("stop".into());
     assert_eq!(wait_countdown(&held, 1_000), None);
@@ -11248,13 +11255,24 @@ fn a_scheduled_stop_names_its_scope_even_on_a_narrow_drawer(cx: &mut gpui::TestA
             .iter()
             .any(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(stop))
     );
-    model.update(win, |m, _| {
+    click_drawer_control(&view, win, "waits");
+    let expanded = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels = expanded
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label())
+        .collect::<Vec<_>>();
+    assert_eq!(labels.iter().filter(|s| s.contains(scope)).count(), 1);
+    assert!(labels.iter().any(|s| s.contains("Read the notes.")
+        && s.contains("Read the draft.")
+        && s.contains("7:42 PM")
+        && !s.contains(scope)));
+    model.update(win, |m, cx| {
         let saved = json!({"wait":"w-saved","thread":"parent","on":"time","what":"Later","next":now+3600,"set":now});
         m.agent
             .handle_event(parse_agent_event(&json!({"reply":"waits","waits":[saved,jobs]})).unwrap());
+        cx.notify();
     });
-    win.run_until_parked();
-    click_drawer_control(&view, win, "waits");
     for (format, times, absent) in [
         (TimeFormat::TwelveHour, ["7:42 PM", "1:08 PM"], "19:42"),
         (TimeFormat::TwentyFourHour, ["19:42", "13:08"], " PM"),
