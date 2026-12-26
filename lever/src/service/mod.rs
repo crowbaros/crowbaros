@@ -1079,9 +1079,10 @@ impl Service {
                 .is_some_and(|h| h.probing_models() || h.has_pending_events())
     }
 
-    /// How long the harness in this slot still has to begin a turn on what its
-    /// background work or subagents reported, when any ran in it.
     fn slot_report_wait(&self, key: &HarnessKey) -> Option<Duration> {
+        if self.harnesses.is_free_models_stale(key) {
+            return None;
+        }
         let reports = self.harnesses.harness(key)?.had_background_work()
             || key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid));
         let idle = self.harnesses.idle_for(key).unwrap_or_default();

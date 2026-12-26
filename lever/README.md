@@ -1108,6 +1108,8 @@ ACP today:
   person's next message. Claude Code clears that list a moment before it sends
   `init`, so the change also waits until the harness has been idle for
   `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
+  `set-free-models` does not wait for that, because Lever refuses the whole
+  instance's requests until its harnesses restart.
 
   A message sent meanwhile takes the turn over. Claude Code can take that
   message into the run and send one `result` marked `task-notification` for

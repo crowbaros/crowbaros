@@ -791,8 +791,6 @@ pub(crate) fn wait_within(limit: Duration, what: &str, mut met: impl FnMut() -> 
     }
 }
 
-/// Gives the first harness of the settings file in `dir` another environment,
-/// and waits until Lever has read it.
 pub(crate) fn change_harness_settings(dir: &Path, lever: &RunningLever) {
     let mut watcher = handshake(&lever.person);
     assert_eq!(ask_lever(&mut watcher, json!({"op":"watch"}))["reply"], "activity");

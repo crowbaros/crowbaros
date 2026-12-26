@@ -224,6 +224,10 @@ impl HarnessSlots {
         self.slots.get(key).is_some_and(|s| s.env_stale)
     }
 
+    pub(super) fn is_free_models_stale(&self, key: &HarnessKey) -> bool {
+        self.slots.get(key).is_some_and(|s| s.free_models_stale)
+    }
+
     /// Whether a running harness of the instance started before free hosted
     /// Models were switched.
     fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
@@ -377,7 +381,6 @@ impl HarnessSlots {
         }
     }
 
-    /// How long the harness in a slot has sat idle, when it does.
     pub(super) fn idle_for(&self, key: &HarnessKey) -> Option<Duration> {
         Some(self.slots.get(key)?.idle_since?.elapsed())
     }
@@ -2077,6 +2080,10 @@ impl Service {
             if !matches_inst {
                 continue;
             }
+            if let Some(slot) = self.harnesses.slots.get_mut(&key) {
+                slot.env_stale = true;
+                slot.free_models_stale = true;
+            }
             if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
@@ -2084,9 +2091,6 @@ impl Service {
                     let broadcasts = self.recover_recorded_thread(&thread_id, log);
                     self.defer_broadcasts(broadcasts);
                 }
-            } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
-                slot.env_stale = true;
-                slot.free_models_stale = true;
             }
         }
     }

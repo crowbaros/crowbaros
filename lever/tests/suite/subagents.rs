@@ -4,6 +4,7 @@ use crate::common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -508,6 +509,51 @@ fn a_settings_change_waits_for_what_the_harness_says_after_a_subagent_reports() 
     wait_until("the harness with the old settings to stop", || {
         ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
     });
+}
+
+#[test]
+fn switching_free_hosted_models_restarts_a_harness_at_once_after_a_subagent_reported() {
+    let dir = TempDir::new();
+    let go_on = dir.0.join("go-on");
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Look","steps":[
+                {"kind":"subagent_start","id":"ses_reports","title":"Look","prompt":"Look"},
+                {"kind":"subagent_end","subagent":"ses_reports","status":"completed"},
+                {"kind":"text","text":"Looked."},
+                {"kind":"await_file","path":go_on}
+            ]},
+            {"match":"Next","steps":[{"kind":"text","text":"Went on."}]}
+        ]}),
+    );
+    let stub = Stub::opencode(&script).lever_args(&["--wake-quiet-ms", "600000"]);
+    let lever = stub.start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let switch = |peer: &mut UnixStream, enabled: bool| {
+        let reply = ask_lever(peer, json!({"op":"set-free-models","enabled":enabled}));
+        assert_eq!(reply["reply"], "free-models", "{reply}");
+    };
+
+    let (thread, turn) = send(&mut peer, None, "Look");
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Looked.");
+    switch(&mut peer, true);
+    let queued = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"Next"}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    std::fs::write(&go_on, "").unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn + 1)), "Went on.");
+
+    let (_, again) = send(&mut peer, Some(&thread), "Look");
+    turn_events(&mut peer, &thread, again);
+    switch(&mut peer, false);
+    let status = ask_lever(&mut peer, json!({"op":"status"}));
+    assert_eq!(status["harness_started"], false, "{status}");
+    let (other, first) = send(&mut peer, None, "Next");
+    assert_eq!(text_of(&turn_events(&mut peer, &other, first)), "Went on.");
+    let models = ask_lever(&mut peer, json!({"op":"models"}));
+    assert_eq!(models["reply"], "models", "{models}");
+    let (_, last) = send(&mut peer, Some(&thread), "Next");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, last)), "Went on.");
 }
 
 #[test]
