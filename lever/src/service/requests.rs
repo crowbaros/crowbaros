@@ -267,7 +267,8 @@ impl Service {
         } else {
             answers
         };
-        let wait = crate::mcp::wait_tool_title(title);
+        let wait =
+            matches!(kind, None | Some("" | "other" | crate::mcp::TOOL_SET_WAIT)) && crate::mcp::wait_tool_title(title);
         if !allowed
             && ((image && answers.is_empty())
                 || (wait && !self.can_show_wait_request(thread_id, detail))

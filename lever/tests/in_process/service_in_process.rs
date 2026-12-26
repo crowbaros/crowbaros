@@ -15159,6 +15159,40 @@ fn permission_answers(handle: &FakeHarnessHandle) -> Vec<(u64, Option<String>)> 
 }
 
 #[test]
+fn mentioning_the_wait_tool_does_not_refuse_an_unrelated_request() {
+    for (kind, title) in [
+        ("command", "Find uses of crowbar_set_wait"),
+        ("search", "Grep crowbar_set_wait"),
+        ("read", "crowbar/set_wait"),
+        ("edit", "set_wait"),
+        ("question", "Tell me about crowbar_set_wait"),
+    ] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let send = json!({"op":"send","text":"check the tool","mode":"ask-first"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let thread = sent["thread"].as_str().unwrap();
+        drive_init_and_session(&mut svc, &handle, &mut log, thread, "main", "ask-first");
+        handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: thread.into(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 1,
+            harness_call_id: "lookup".into(),
+            kind: Some(kind.into()),
+            title: title.into(),
+            detail: Some("rg crowbar_set_wait lever/src".into()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        let effects = svc.on_harness_readable(&mut log);
+        assert!(asks_the_person(&effects), "{kind} {title}");
+        assert!(permission_answers(&handle).is_empty());
+    }
+}
+
+#[test]
 fn lever_answers_a_request_only_when_the_saved_confirmed_and_chosen_modes_agree() {
     const FULL: &str = "full-access";
     for saved in ["ask-first", FULL] {
