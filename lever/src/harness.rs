@@ -1433,6 +1433,9 @@ pub trait Harness {
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool;
+    fn decline_tool_permission(&mut self, handle: u64, _reason: &str) {
+        self.answer_permission(handle, None);
+    }
     /// Whether `mode` covers this waiting permission request, so that Lever
     /// may answer it with its one-time allow choice. Lever checks that the
     /// thread is in `mode`.

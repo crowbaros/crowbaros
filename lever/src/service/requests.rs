@@ -36,7 +36,7 @@ pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value:
     })
 }
 
-fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
+pub(super) fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
     match value {
         Value::String(text) => can_record_scope(text) && allowed(text),
         Value::Array(items) => items.iter().all(|item| public_fields(item, allowed)),
@@ -49,13 +49,13 @@ fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
 
 impl Service {
     fn can_show_wait_request(&mut self, thread: &str, detail: Option<&str>) -> bool {
-        let Some(detail) = detail.filter(|text| text.len() <= 16 * 1024) else {
+        let Some(detail) = detail.filter(|text| text.len() <= crate::mcp::MAX_WAIT_DETAIL_BYTES) else {
             return false;
         };
         let Ok(arguments) = serde_json::from_str::<Value>(detail) else {
             return false;
         };
-        arguments.is_object() && self.check_wait_note(thread, &arguments).is_ok()
+        self.check_wait_request(thread, &arguments).is_ok()
     }
 
     pub(super) fn handle_answer(
@@ -267,9 +267,10 @@ impl Service {
         } else {
             answers
         };
+        let wait = crate::mcp::wait_tool_title(title);
         if !allowed
             && ((image && answers.is_empty())
-                || (crate::mcp::wait_tool_title(title) && !self.can_show_wait_request(thread_id, detail))
+                || (wait && !self.can_show_wait_request(thread_id, detail))
                 || (action
                     && (harness_subagent_id.is_some()
                         || answers.is_empty()
@@ -280,17 +281,21 @@ impl Service {
                     &serde_json::json!([title, detail, path, questions, answers]),
                 ))
         {
+            let reason = if wait {
+                "Lever declined a wait it could not show in full. Include the trigger and use a short, visible note without private or shared text."
+            } else {
+                "Lever declined a request it could not show in full. Ask again in the harness to approve it there."
+            };
             if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.answer_permission(handle, None);
+                if wait {
+                    harness.decline_tool_permission(handle, reason);
+                } else {
+                    harness.answer_permission(handle, None);
+                }
             }
-            effects.broadcasts.extend(self.record().note(
-                thread_id,
-                turn,
-                "{}",
-                "Lever declined a request it could not show in full. Ask again in the harness to approve it there.",
-                false,
-                log,
-            ));
+            effects
+                .broadcasts
+                .extend(self.record().note(thread_id, turn, "{}", reason, false, log));
             return effects;
         }
         let (recorded_turn, subagent_id, act) = if let Some(child_sid) = harness_subagent_id {

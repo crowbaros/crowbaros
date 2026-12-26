@@ -1092,6 +1092,24 @@ impl Harness for ClaudeHarness {
         }
     }
 
+    fn decline_tool_permission(&mut self, handle: u64, reason: &str) {
+        let Some(PendingPermission::Tool {
+            request_id,
+            tool_use_id,
+            ..
+        }) = self.permissions.get(&handle)
+        else {
+            self.answer_permission(handle, None);
+            return;
+        };
+        let response = deny_control_response(request_id, reason, false, tool_use_id.as_deref());
+        if let Some(id) = tool_use_id {
+            self.caller.answer_permission(id, handle, false);
+        }
+        self.permissions.remove(&handle);
+        self.send_json(&response);
+    }
+
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {
         let valid = match self.permissions.get(&handle) {
             Some(PendingPermission::Tool { session_updates, .. }) => match answer {

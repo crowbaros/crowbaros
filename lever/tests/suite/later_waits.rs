@@ -335,6 +335,62 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
 }
 
 #[test]
+fn in_ask_first_the_harness_gets_the_reason_a_clock_note_was_refused() {
+    let dir = TempDir::new();
+    let cases = [
+        (json!({"on":"time","in_minutes":30}), "Add 'note' saying what to do"),
+        (
+            json!({"on":"time","in_minutes":30,"note":null}),
+            "Add 'note' saying what to do",
+        ),
+        (
+            json!({"on":"time","in_minutes":30,"note":["text"]}),
+            "Write 'note' as text",
+        ),
+        (json!({"on":"time","in_minutes":30,"note":"  "}), "visible text"),
+        (json!({"on":"time","in_minutes":30,"note":"/help"}), "slash command"),
+        (
+            json!({"on":"time","in_minutes":30,"note":"日".repeat(367)}),
+            "1024 UTF-8 bytes",
+        ),
+    ];
+    let steps: Vec<_> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (input, _))| set_wait_step(&format!("c{i}"), input.clone(), "RESULT"))
+        .collect();
+    let script = write_script(&dir.0, &json!({"modes":true,"turns":[{"match":"set","steps":steps}]}));
+    let mut lever = start_lever(&dir.0, &script, None);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send_in(&mut peer, None, "set", "ask-first");
+    for (input, why) in cases {
+        let request = read_until(&mut peer, |frame| {
+            matches!(frame["event"].as_str(), Some("request" | "done" | "stopped"))
+        });
+        assert_eq!(request["title"], "crowbar_set_wait", "{request}");
+        assert_eq!(
+            serde_json::from_str::<Value>(request["detail"].as_str().unwrap()).unwrap(),
+            input
+        );
+        write_frame(
+            &mut peer,
+            &json!({ "op": "answer", "thread": tid, "request": request["request"], "answer": "once" }),
+        )
+        .unwrap();
+        let result = read_until(&mut peer, |frame| {
+            matches!(frame["event"].as_str(), Some("text" | "done" | "stopped"))
+        });
+        assert!(
+            result["text"].as_str().is_some_and(|text| text.contains(why)),
+            "{result}"
+        );
+    }
+    assert_eq!(turn_events(&mut peer, &tid, turn).last().unwrap()["event"], "done");
+    assert!(list_waits(&lever.person).is_empty());
+    lever.kill_and_wait();
+}
+
+#[test]
 fn waits_are_kept_through_a_restart_of_lever_and_still_come() {
     let dir = TempDir::new();
     let pid_file = dir.0.join("sleep.pid");

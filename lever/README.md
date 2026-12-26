@@ -1944,7 +1944,9 @@ ACP today:
   `list_waits` lists the thread's waits with their full notes.
   `end_wait(wait)` ends one of them. Both are allowed by default in Ask
   first. With `set_wait` the Agent sets itself to work later, so in Ask
-  first the person approves the call (`crowbar_set_wait`).
+  first the person approves the call (`crowbar_set_wait`). The request
+  shows the trigger and the full note, if any. Lever declines a request
+  it cannot show in full without revealing private or shared text.
   Lever keeps each wait and its note with the thread in the
   [database it opens](#which-databases-lever-opens), through a restart
   of Lever or the machine. A wait ends when its

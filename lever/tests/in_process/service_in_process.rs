@@ -4071,6 +4071,84 @@ fn a_share_cannot_become_a_wait_note(svc: &mut Service, log: &mut Log, auth: &st
 }
 
 #[test]
+fn wait_approval_and_creation_keep_excerpts_from_the_first_and_later_messages_private() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let clipboard = |thread: &str, text: &str| {
+        fulcrum.set_clipboard(json!({"reply":"clipboard","empty":false,"mime":"text/plain",
+            "text":text,"bytes":text.len(),"truncated":false}));
+        fulcrum.grant(thread, "once");
+    };
+    clipboard("pending:first", "Client contact: Jane Smith 555 123 4567 today");
+    let send = json!({"op":"send","text":"Read this",
+        "shares":[{"kind":"clipboard","scope":"once","share_thread":"pending:first"}]});
+    let sent = svc.handle_request(1, false, false, &send, &mut log).reply.unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "main", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, tid);
+    clipboard(tid, "Dates: Project Atlas closes Friday at noon");
+    let steer = json!({"op":"send","thread":tid,"text":"And this","shares":[{"kind":"clipboard","scope":"once"}]});
+    assert_eq!(
+        svc.handle_request(1, false, false, &steer, &mut log).reply.unwrap()["state"],
+        "steering"
+    );
+    let steer = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    svc.on_harness_readable(&mut log);
+    let excerpts = ["Jane Smith 555 123 4567", "Project Atlas closes Friday"];
+    for (index, excerpt) in excerpts.into_iter().enumerate() {
+        let input = json!({"on":"time","in_minutes":30,"note":format!("Call {excerpt} tomorrow.")});
+        handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: tid.into(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: index as u64 + 1,
+            harness_call_id: format!("request-{index}"),
+            kind: Some("other".into()),
+            title: "crowbar_set_wait".into(),
+            detail: Some(input.to_string()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        for event in svc.on_harness_readable(&mut log).broadcasts {
+            assert_ne!(event.message["event"], "request");
+            assert!(!event.message.to_string().contains(excerpt));
+        }
+        a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &session, excerpt);
+    }
+    assert_eq!(permission_answers(&handle), [(1, None), (2, None)]);
+    let note = "Ask Jane about the report.";
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"set_wait",
+        "arguments":{"on":"time","in_minutes":30,"note":note}});
+    assert_eq!(
+        svc.handle_request(2, false, true, &call, &mut log).reply.unwrap()["ok"],
+        true
+    );
+    let waits = svc
+        .handle_request(1, false, false, &json!({"op":"waits"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(waits["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(waits["waits"][0]["note"], note);
+    drop(svc);
+    for path in [db, dir.0.join("lever.log")] {
+        let bytes = std::fs::read(path).unwrap();
+        for excerpt in excerpts {
+            assert!(!bytes.windows(excerpt.len()).any(|bytes| bytes == excerpt.as_bytes()));
+        }
+    }
+}
+
+#[test]
 fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlite() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);

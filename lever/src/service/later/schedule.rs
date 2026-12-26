@@ -350,7 +350,7 @@ fn checked_note(value: &Value) -> Result<&str, String> {
     if note.len() > MAX_WAIT_NOTE_BYTES {
         return Err(format!("Shorten 'note' to at most {MAX_WAIT_NOTE_BYTES} UTF-8 bytes."));
     }
-    if !crate::mcp::safe_launch_message(note) || crowbar_protocol::lever::note_hides_text(note) {
+    if note.trim().is_empty() || !crate::mcp::visible_wait_note(note) {
         return Err("Write 'note' in visible text saying what to do when the wait comes.".into());
     }
     if crate::excerpts::is_harness_slash_command(note) {

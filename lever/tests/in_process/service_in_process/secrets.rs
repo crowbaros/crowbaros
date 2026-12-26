@@ -179,6 +179,10 @@ fn a_wait_cannot_keep_private_fields_files_or_shares_in_its_note() {
             assert!(!reply.to_string().contains("iVBORw0KGgo"));
             assert!(out.broadcasts.is_empty());
         }
+        s.call["arguments"] = json!({"on":"window_opened","title":SAMPLE});
+        let out = s.service.handle_request(2, false, true, &s.call, &mut s.log);
+        assert_eq!(out.reply.unwrap()["ok"], false);
+        assert!(out.broadcasts.is_empty());
         assert_eq!(s.send(json!({"op":"waits"}))["waits"], json!([]));
         s.check_storage();
     }

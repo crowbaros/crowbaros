@@ -308,11 +308,13 @@ pub(crate) fn unsafe_launch_character(ch: char) -> bool {
     crowbar_protocol::lever::UpdateProject::unsafe_character(ch)
 }
 
+fn has_unsafe_characters(text: &str) -> bool {
+    text.chars()
+        .any(|ch| !matches!(ch, '\n' | '\t') && unsafe_launch_character(ch))
+}
+
 pub(crate) fn safe_launch_message(text: &str) -> bool {
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|ch| !matches!(ch, '\n' | '\t') && unsafe_launch_character(ch))
+    !text.trim().is_empty() && !has_unsafe_characters(text)
 }
 
 pub(crate) fn launch_request_detail(input: &Value) -> String {
@@ -477,6 +479,17 @@ pub(crate) const LIMITED_TASK_TOOLS: &[&str] = &[
 ];
 pub(crate) const MAX_TASK_MESSAGE_BYTES: usize = 1024;
 pub(crate) const MAX_WAIT_NOTE_BYTES: usize = 1024;
+pub(crate) const MAX_WAIT_DETAIL_BYTES: usize = 16 * 1024;
+const WAIT_TRIGGERS: [&str; 8] = [
+    "window_opened",
+    "window_closed",
+    "process_exited",
+    "service_started",
+    "service_failed",
+    "notification_arrived",
+    "file_changed",
+    "time",
+];
 pub(crate) const MAX_DISCUSSION_WAIT_MS: u64 = 30_000;
 pub(crate) const SEND_APPROVAL_TITLE: &str = "Send a message to another thread";
 pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
@@ -594,9 +607,23 @@ pub(crate) fn wait_tool_title(title: &str) -> bool {
     tool_title(title, TOOL_SET_WAIT)
 }
 
+pub(crate) fn visible_wait_note(text: &str) -> bool {
+    !has_unsafe_characters(text) && !crowbar_protocol::lever::note_hides_text(text)
+}
+
+pub(crate) fn has_wait_trigger(input: &Value) -> bool {
+    input
+        .get("on")
+        .and_then(Value::as_str)
+        .is_some_and(|on| WAIT_TRIGGERS.contains(&on))
+}
+
 pub(crate) fn wait_request_detail(input: &Value) -> Option<String> {
+    if !has_wait_trigger(input) {
+        return None;
+    }
     let detail = serde_json::to_string_pretty(input).ok()?;
-    (detail.len() <= 16 * 1024).then_some(detail)
+    (detail.len() <= MAX_WAIT_DETAIL_BYTES).then_some(detail)
 }
 
 pub(crate) fn thread_action_name(title: &str) -> Option<&'static str> {
@@ -909,7 +936,7 @@ fn set_wait_definition() -> Value {
             "properties": {
                 "on": {
                     "type": "string",
-                    "enum": ["window_opened", "window_closed", "process_exited", "service_started", "service_failed", "notification_arrived", "file_changed", "time"],
+                    "enum": WAIT_TRIGGERS,
                     "description": "What to wait for."
                 },
                 "note": {
@@ -1967,6 +1994,25 @@ mod tests {
                 .unwrap()
                 .contains("without the conversation")
         );
+    }
+
+    #[test]
+    fn wait_request_detail_rejects_empty_arguments_and_unknown_triggers() {
+        for input in [
+            json!({}),
+            json!({"in_minutes":30}),
+            json!({"on":""}),
+            json!({"on":false}),
+            json!({"on":"unknown"}),
+            json!(null),
+        ] {
+            assert_eq!(wait_request_detail(&input), None);
+        }
+        for trigger in WAIT_TRIGGERS {
+            let input = json!({"on":trigger});
+            let detail = wait_request_detail(&input).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), input);
+        }
     }
 
     #[test]

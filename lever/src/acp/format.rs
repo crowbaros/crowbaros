@@ -198,6 +198,7 @@ pub(super) fn lever_request_detail(call: &LeverCall<'_>, home: &Path) -> Option<
         return mcp::thread_action_request(tool, arguments);
     }
     match tool {
+        mcp::TOOL_SET_WAIT => mcp::wait_request_detail(arguments),
         mcp::TOOL_LAUNCH_THREAD => Some(mcp::launch_request_detail(arguments)),
         mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT => Some(mcp::project_request_detail(tool, arguments)),
         mcp::TOOL_MAKE_PROJECT => {
@@ -689,6 +690,7 @@ mod share_tests {
         for tool in names.chain(["theme_edit", mcp::TOOL_GENERATE_IMAGE]) {
             if mcp::thread_action_name(tool).is_some()
                 || [
+                    mcp::TOOL_SET_WAIT,
                     mcp::TOOL_LAUNCH_THREAD,
                     mcp::TOOL_UPDATE_PROJECT,
                     mcp::TOOL_RUN_PROJECT_SCRIPT,
@@ -722,7 +724,7 @@ mod share_tests {
         }
         let private = "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>";
         let detail = shown(
-            "set_wait",
+            "theme_edit",
             &serde_json::json!({"note":private, "on":"time", "in_minutes":30}),
         )
         .unwrap();
@@ -731,6 +733,32 @@ mod share_tests {
             shown(mcp::TOOL_MAKE_PROJECT, &serde_json::json!({"name":"atlas"})).as_deref(),
             Some("~/Projects/atlas")
         );
+    }
+
+    #[test]
+    fn a_set_wait_detail_keeps_the_original_note_for_permission_validation() {
+        let arguments = serde_json::json!({
+            "note": "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>",
+            "on": "time",
+            "in_minutes": 30
+        });
+        let shown = |arguments: &Value| {
+            lever_request_detail(
+                &LeverCall {
+                    tool: mcp::TOOL_SET_WAIT,
+                    arguments,
+                    guarded: false,
+                },
+                Path::new("/home/person"),
+            )
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&shown(&arguments).unwrap()).unwrap(),
+            arguments
+        );
+        for text in ["é".repeat(40_000), "a\n".repeat(20_000)] {
+            assert!(shown(&serde_json::json!({"on":"time","in_minutes":30,"note":text})).is_none());
+        }
     }
 
     #[test]

@@ -59,6 +59,7 @@ pub(super) struct ShareLedger {
     /// so even after queued audits are consumed, raw clipboard/selection text
     /// from the same turn cannot leak into SQLite under an arbitrary title.
     turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
+    attached_text: HashMap<String, Vec<String>>,
     /// Last capture dimensions per `(thread_id, canonical_window_id)` for
     /// mapping capture pixel coordinates to window-local logical coordinates.
     last_window_captures: HashMap<(String, String), CaptureCoords>,
@@ -368,21 +369,9 @@ impl ShareLedger {
         let normalized_image = extra_payload.map(normalize_base64_str).filter(|s| !s.is_empty());
         let image_digest = normalized_image.as_deref().map(|s| sha256_bytes(s.as_bytes()));
         let image_prefix = normalized_image.as_deref().map(bounded_share_fingerprint);
-        if let Some(fp) = fingerprint.as_ref() {
-            let static_kind = static_share_kind(kind);
+        for fp in [fingerprint.as_ref(), image_prefix.as_ref()].into_iter().flatten() {
             let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-            if fps.len() >= 16 {
-                fps.remove(0);
-            }
-            fps.push((static_kind, fp.clone()));
-        }
-        if let Some(fp) = image_prefix.as_ref() {
-            let static_kind = static_share_kind(kind);
-            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-            if fps.len() >= 16 {
-                fps.remove(0);
-            }
-            fps.push((static_kind, fp.clone()));
+            keep_fingerprint(fps, (static_share_kind(kind), fp.clone()));
         }
         let queue = self
             .share_audits
@@ -592,52 +581,41 @@ impl ShareLedger {
                 if let Some((_, body)) = block.split_once('\n')
                     && let Some((text, _)) = body.split_once(&end)
                 {
-                    self.record_turn_share_fingerprint(thread, kind, text);
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        let fps = self.attached_text.entry(thread.to_string()).or_default();
+                        keep_fingerprint(fps, bounded_share_fingerprint(text));
+                    }
                 }
             }
         }
     }
 
     pub(super) fn note_contains_share(&self, thread: &str, note: &str) -> bool {
-        if self.matches_turn_share_fingerprint(thread, note).is_some() {
-            return true;
-        }
-        let Some(fingerprints) = self.turn_share_fingerprints.get(thread) else {
+        if note.trim().is_empty() {
             return false;
-        };
-        fingerprints.iter().any(|(_, text)| {
-            let payload = if text.starts_with("<shared-") {
-                text.splitn(3, '\n').nth(2).unwrap_or_default()
-            } else {
-                text.as_str()
-            };
-            payload
-                .lines()
-                .map(str::trim)
-                .any(|line| line.len() >= 12 && note.contains(line))
-                || note
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .any(|word| word.len() >= 12 && payload.contains(word))
+        }
+        let excerpts = std::cell::LazyCell::new(|| wait_excerpts(note).collect::<HashSet<_>>());
+        let shown = self
+            .turn_share_fingerprints
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .map(|(_, text)| share_payload(text));
+        let attached = self.attached_text.get(thread).into_iter().flatten().map(String::as_str);
+        shown.chain(attached).any(|payload| {
+            fingerprint_match_rank(note.trim(), payload.trim(), false).is_some()
+                || !excerpts.is_empty() && wait_excerpts(payload).any(|excerpt| excerpts.contains(excerpt))
         })
     }
 
     pub(super) fn image_attached(&mut self, thread_id: &str, kind: &str, data_base64: &str) {
         self.pictures.shown(thread_id, data_base64);
-        self.record_turn_share_fingerprint(thread_id, kind, data_base64);
-    }
-
-    fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
+        let trimmed = data_base64.trim();
+        if !trimmed.is_empty() {
+            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
+            keep_fingerprint(fps, (static_share_kind(kind), bounded_share_fingerprint(trimmed)));
         }
-        let fp = bounded_share_fingerprint(trimmed);
-        let static_kind = static_share_kind(kind);
-        let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-        if fps.len() >= 16 {
-            fps.remove(0);
-        }
-        fps.push((static_kind, fp));
     }
 
     /// Pops the sole pending image Share audit on `thread_id`. Returns `None`
@@ -690,6 +668,7 @@ impl ShareLedger {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
+        self.attached_text.remove(thread_id);
     }
 
     pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
@@ -699,6 +678,7 @@ impl ShareLedger {
         self.pictures.forget_thread(thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
+        self.attached_text.remove(thread_id);
     }
 
     pub(super) fn act_output_blocked(
@@ -948,6 +928,33 @@ impl ShareLedger {
     }
 }
 
+fn keep_fingerprint<T>(fingerprints: &mut Vec<T>, fingerprint: T) {
+    if fingerprints.len() >= 16 {
+        fingerprints.remove(0);
+    }
+    fingerprints.push(fingerprint);
+}
+
+fn share_payload(text: &str) -> &str {
+    let Some(body) = text
+        .strip_prefix("<shared-")
+        .and_then(|rest| rest.splitn(3, '\n').nth(2))
+    else {
+        return text;
+    };
+    match body.rsplit_once('\n') {
+        Some((payload, end)) if end.starts_with("</shared-") && end.ends_with('>') => payload,
+        _ => body,
+    }
+}
+
+fn wait_excerpts(text: &str) -> impl Iterator<Item = &str> {
+    text.char_indices().map_while(|(start, _)| {
+        let end = start + 12;
+        (end <= text.len()).then(|| &text[start..text.ceil_char_boundary(end)])
+    })
+}
+
 fn bounded_share_fingerprint(trimmed: &str) -> String {
     const MAX_FINGERPRINT_BYTES: usize = 4096;
     if trimmed.len() <= MAX_FINGERPRINT_BYTES {
@@ -1175,5 +1182,114 @@ mod tests {
             ledger.act_shows_capture(&key(call));
             assert!(!ledger.may_have_captured(&key(call), 1), "{call}");
         }
+    }
+
+    #[test]
+    fn an_attached_share_rejects_a_bounded_multi_word_excerpt() {
+        let mut ledger = ShareLedger::default();
+        ledger.text_attached(
+            "thread",
+            &crate::fulcrum::format_shared_clipboard_text("Client contact: Jane Smith 555 123 4567 today", false),
+        );
+        ledger.text_attached(
+            "thread",
+            &crate::fulcrum::format_shared_selection_text("Later note: Project Atlas closes Friday", false),
+        );
+        assert!(ledger.note_contains_share("thread", "Call Jane Smith 555 123 4567 tomorrow."));
+        assert!(ledger.note_contains_share("thread", "Tell the team Project Atlas closes Friday."));
+        assert!(!ledger.note_contains_share("thread", "Call Jane tomorrow."));
+        assert!(!ledger.note_contains_share("other", "Tell the team Project Atlas closes Friday."));
+        ledger.turn_ended("thread", 1);
+        assert!(!ledger.note_contains_share("thread", "Call Jane Smith 555 123 4567 tomorrow."));
+    }
+
+    #[test]
+    fn attached_text_keeps_exact_matches_and_utf8_excerpts_within_the_turn() {
+        let mut ledger = ShareLedger::default();
+        let text = "Contact: 甲乙\t  丙丁 today";
+        for payload in ["short", text, "a b c d e f g h i j"] {
+            ledger.text_attached("thread", &crate::fulcrum::format_shared_selection_text(payload, false));
+        }
+        assert!(ledger.note_contains_share("thread", "short"));
+        assert!(ledger.note_contains_share("thread", "Ask 甲乙\t  丙丁 first."));
+        assert!(ledger.note_contains_share("thread", "Check b c d e f g h i."));
+        assert!(!ledger.note_contains_share("thread", "Write a short story."));
+        ledger.clear_share_audits_for_thread("thread");
+        assert!(!ledger.note_contains_share("thread", "short"));
+    }
+
+    #[test]
+    fn a_wait_cannot_copy_a_short_clipboard_read_but_can_use_ordinary_words() {
+        let mut ledger = ShareLedger::default();
+        let text = crate::fulcrum::format_shared_clipboard_text("short", false);
+        ledger.shown("thread", SHARE_KIND_CLIPBOARD, audit("clipboard"), Some(&text), None);
+        assert!(ledger.note_contains_share("thread", "short"));
+        assert!(!ledger.note_contains_share("thread", "Write a short story."));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_verbatim_excerpt_is_checked_at_utf8_boundaries(
+            excerpt in "[a-zA-Z0-9 éあ日🙂\\n\\t]{1,40}",
+            attached in proptest::bool::ANY,
+        ) {
+            let mut ledger = ShareLedger::default();
+            let text = crate::fulcrum::format_shared_clipboard_text(&format!("!{excerpt}!"), false);
+            if attached {
+                ledger.text_attached("thread", &text);
+            } else {
+                ledger.shown("thread", SHARE_KIND_CLIPBOARD, audit("clipboard"), Some(&text), None);
+            }
+            let note = format!("Review >{excerpt}<");
+            proptest::prop_assert_eq!(ledger.note_contains_share("thread", &note), excerpt.len() >= 12);
+        }
+    }
+
+    #[test]
+    fn wait_notes_check_only_the_bounded_part_of_recent_attachments() {
+        let mut ledger = ShareLedger::default();
+        let attach = |ledger: &mut ShareLedger, text: &str| {
+            ledger.text_attached("thread", &crate::fulcrum::format_shared_clipboard_text(text, false));
+        };
+        attach(
+            &mut ledger,
+            &format!("First excerpt {}outside the fingerprint", "日".repeat(1400)),
+        );
+        assert!(ledger.note_contains_share("thread", "Review First excerpt."));
+        assert!(!ledger.note_contains_share("thread", "Review outside the fingerprint."));
+        for _ in 0..16 {
+            attach(&mut ledger, "Recent excerpt");
+        }
+        assert!(!ledger.note_contains_share("thread", "Review First excerpt."));
+        assert!(ledger.note_contains_share("thread", "Review Recent excerpt."));
+    }
+
+    #[test]
+    fn an_attached_share_does_not_hide_an_unrelated_command_detail() {
+        let mut ledger = ShareLedger::default();
+        ledger.text_attached(
+            "thread",
+            &crate::fulcrum::format_shared_clipboard_text("cargo test --workspace", false),
+        );
+        let (detail, replaced) = ledger.sanitize_act_detail(
+            ShareActTarget {
+                thread_id: "thread",
+                scope_id: "",
+                turn: 1,
+                harness_call_id: "command",
+                is_new: true,
+            },
+            ShareActFields {
+                kind: Some("command"),
+                title: Some("shell"),
+                state: Some(&ActState::Done),
+                detail: Some("$ cargo test --workspace\nerror: test foo failed"),
+            },
+        );
+        assert_eq!(
+            detail.as_deref(),
+            Some("$ cargo test --workspace\nerror: test foo failed")
+        );
+        assert!(!replaced);
     }
 }
