@@ -101,10 +101,8 @@ impl ReadyUpdates {
     }
 
     fn take_in(&mut self, found: &UpdatesFound, now: u64) {
-        let is_real = |at: &u64| *at <= now;
-        let settled = Some(self.settled_at).filter(is_real);
-        let checked = Some(self.checked_at).filter(is_real);
-        if settled.is_some_and(|at| found.checked_at <= at) || checked.is_some_and(|at| found.checked_at < at) {
+        let began_before = |at: u64| found.checked_at < at && at <= now;
+        if began_before(self.settled_at) || began_before(self.checked_at) {
             return;
         }
         self.checked_at = found.checked_at;

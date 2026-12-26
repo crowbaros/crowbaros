@@ -684,6 +684,7 @@ fn a_result_left_while_an_app_is_tried_again_stays_left_when_that_is_done(cx: &m
 
 #[gpui::test]
 fn an_app_updated_alone_leaves_the_updates_found_since_in_the_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     for is_open in [true, false] {
         let mut page = Screen::open(cx);
         let jobs = Jobs::at(page.folder.path().to_path_buf());

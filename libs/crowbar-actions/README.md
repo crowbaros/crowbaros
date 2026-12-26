@@ -1419,16 +1419,17 @@ of them, in `apps` with why as its `message`
 takes: until the person installs one again, or gives it a recipe that can be
 used. Each has the reason as its `message`. They count as no update.
 
-Two parties take out what no longer waits. An update of everything, and Software or
-a `vendor-apps` command when it updates or removes one app, take out what they
+Two parties take out what no longer waits. An update of everything, and Software
+or a `vendor-apps` command when it updates or removes one app, take out what they
 changed as they end, and `settled_at` then drops a look that was under way. A
-command writes nothing where no list is kept. For every other program, `InstalledWatcher` hears when an update may have been made, and
+command writes nothing where no list is kept. For every other program,
+`InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from`, and each app installed again or removed
 since the look or whose own recipe was saved since. An app in `held` stays when
 its recipe is saved, since only the next look tells whether an update takes it.
-For an app that Software updates, either may come first, so the app's old
-version is kept with it in `failed`.
+For an app that Software updates, either may come first, so the app's old version
+is kept with it in `failed`.
 
 An app that is updated by itself also leaves `failed` or `alone` in the last result and
 is named in `updated` there, so an outcome of `nothing_to_do` becomes `updated`, and
