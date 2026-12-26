@@ -1994,6 +1994,21 @@ mod tests {
     }
 
     #[test]
+    fn the_tools_distinguish_saved_waits_from_claude_code_jobs() {
+        let tools = tool_definitions_with_extra(&thread_action_definitions());
+        for (name, phrase) in [
+            (TOOL_SET_WAIT, "Stop holds saved waits"),
+            (TOOL_LIST_WAITS, "saved waits and any group of Claude Code jobs"),
+            (TOOL_END_WAIT, "Cancel one saved wait"),
+            (TOOL_STOP_THREAD, "hold saved waits and end any Claude Code jobs"),
+        ] {
+            let tool = tools.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains(phrase), "{name}: {description}");
+        }
+    }
+
+    #[test]
     fn wait_request_detail_rejects_empty_arguments_and_unknown_triggers() {
         for input in [
             json!({}),
