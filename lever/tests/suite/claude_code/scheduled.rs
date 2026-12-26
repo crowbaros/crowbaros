@@ -1,20 +1,20 @@
 use super::*;
 
-fn cron(id: &str, next: i64) -> Value {
+pub(super) fn cron(id: &str, next: i64) -> Value {
     json!({"step":"tool_call","id":format!("create-{id}"),"tool":"CronCreate","ask":false,
         "input":{"cron":"*/5 * * * *","prompt":"Read the draft.","recurring":true},
         "tool_use_result":{"id":id,"durable":false,"humanSchedule":"Every 5 minutes",
             "recurring":true,"nextFireAt":next*1000,"maxAgeMs":2592000000_u64}})
 }
 
-fn wakeup(next: i64) -> Value {
+pub(super) fn wakeup(next: i64) -> Value {
     json!({"step":"tool_call","id":"wake","tool":"ScheduleWakeup","ask":false,
         "input":{"delaySeconds":300,"reason":"Check the notes.","prompt":"Read the notes."},
         "tool_use_result":{"scheduledFor":next*1000,"clampedDelaySeconds":300,"wasClamped":false,
             "endsTurnWhenAlone":false,"outsideLoop":true}})
 }
 
-fn later() -> i64 {
+pub(super) fn later() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

@@ -828,6 +828,9 @@ impl ClaudeHarness {
                 let input = &req["input"];
                 let response = if req["callback_id"] == caller::SCHEDULE_STOP {
                     json!({})
+                } else if self.schedule.retiring {
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+                        "permissionDecisionReason":"This session ends after the project move. Use set_wait for work that should continue."}})
                 } else if input["hook_event_name"] == "PreToolUse"
                     && input["tool_name"] == "CronCreate"
                     && input["tool_input"]["durable"] == true

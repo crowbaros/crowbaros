@@ -127,6 +127,7 @@ fn a_repeat_uses_native_times_after_firing_and_expires_without_guessing_the_next
     assert_eq!(fired.next, None);
     let refreshed =
         json!([{"id":"a","schedule":"* * * * *","recurring":true,"prompt":"Draft","next_fire_at":now+32001}]);
+    assert!(h.next_timeout().is_none());
     heard(&mut h, hook("older", "Stop", "", refreshed.clone()));
     assert_eq!(h.session_wait().unwrap(), fired);
     heard(&mut h, hook("scheduled", "Stop", "", refreshed));
@@ -199,6 +200,39 @@ fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
 }
 
 #[test]
+fn a_turn_can_cross_the_age_limit_before_the_next_run_is_known() {
+    for pending in [true, false] {
+        let mut h = idle_claude();
+        send(&mut h, 1);
+        let now = Timestamp::now().as_millisecond();
+        let mut data = job("a", now);
+        data["recurring"] = json!(true);
+        data["maxAgeMs"] = json!(45_000);
+        heard(&mut h, creating("c", "Draft"));
+        heard(&mut h, result("c", data));
+        let first = h.session_wait().unwrap();
+        delivering(&mut h, "scheduled", "Draft");
+        assert!(h.next_timeout().is_none());
+        h.schedule.expire(now + 46_000);
+        assert_eq!(h.session_wait().unwrap().wait, first.wait);
+        let next = now + 90_000;
+        let jobs = if pending {
+            json!([{"id":"a","schedule":"* * * * *","recurring":true,"prompt":"Draft","next_fire_at":next}])
+        } else {
+            json!([])
+        };
+        h.schedule
+            .hook("t", &hook("scheduled", "Stop", "", jobs)["request"], now + 47_000);
+        h.schedule.expire(now + 48_000);
+        assert_eq!(
+            h.session_wait().as_ref().and_then(|w| w.next),
+            pending.then_some(next / 1000)
+        );
+        assert_eq!(h.scheduled_session().is_some(), pending);
+    }
+}
+
+#[test]
 fn the_last_turn_can_include_a_notice_that_the_job_ended() {
     let mut h = idle_claude();
     send(&mut h, 1);
@@ -226,6 +260,7 @@ fn the_last_turn_can_include_a_notice_that_the_job_ended() {
     assert!(report("early", json!([]), now + 50_000).is_some());
     assert!(report("missing", Value::Null, at).is_some());
     assert!(report("invalid", json!([{}, {}]), at).is_some());
+    assert!(report("incomplete", json!([{"id":"other"}]), at).is_some());
     assert!(report("listed", json!([data]), at).is_some());
     assert!(report("last", json!([]), at).is_none());
     assert!(h.scheduled_session().is_none());
@@ -342,6 +377,10 @@ fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
         h.stop_requested = true;
         heard(&mut h, event("main"));
         assert!(h.schedule.hooks.is_empty(), "{name} after Stop");
+        h.stop_requested = false;
+        h.retiring_after_move();
+        heard(&mut h, event("main"));
+        assert!(h.schedule.hooks.is_empty(), "{name} after a project move");
     }
 }
 

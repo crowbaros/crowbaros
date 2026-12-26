@@ -3737,6 +3737,9 @@ impl Service {
     ) {
         let retired_turn = self.turns.working_turn_number(thread_id).or(latest_turn);
         if from_active_turn && self.turns.has_live_session_work(thread_id) {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.retiring_after_move();
+            }
             self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
         } else {
             self.turns.take_session_reset(thread_id);

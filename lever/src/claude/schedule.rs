@@ -42,7 +42,7 @@ struct Job {
 
 impl Job {
     fn last_run_due(&self, now: i64) -> bool {
-        self.repeat.as_ref().is_some_and(|repeat| now >= repeat.expires) && self.next.is_some_and(|next| now >= next)
+        self.repeat.as_ref().is_some_and(|repeat| now >= repeat.expires) && self.next.is_none_or(|next| now >= next)
     }
 
     fn expires_before_delivery(&self) -> Option<i64> {
@@ -69,6 +69,7 @@ enum Source {
 pub(super) struct Schedule {
     calls: Vec<(String, Call)>,
     pub(super) hooks: Vec<String>,
+    pub(super) retiring: bool,
     jobs: BTreeMap<JobId, Job>,
     pub(super) wait: Option<Arc<WaitWire>>,
     delivery: Option<(String, Source)>,
@@ -214,6 +215,9 @@ impl Schedule {
     }
 
     pub(super) fn call(&mut self, id: &str, name: &str, input: &Value, display: String) {
+        if self.retiring {
+            return;
+        }
         let prompt = || {
             input["prompt"]
                 .as_str()
@@ -378,14 +382,24 @@ impl Schedule {
     fn refresh(&mut self, thread: &str, jobs: &Value, field: &str, now: i64) {
         let Some(list) = jobs.as_array() else { return };
         let mut ids = HashSet::new();
-        if list
-            .iter()
-            .any(|item| item["id"].as_str().is_none_or(|id| id.is_empty() || !ids.insert(id)))
-        {
+        if list.iter().any(|item| {
+            item["id"]
+                .as_str()
+                .is_none_or(|id| id.trim().is_empty() || !ids.insert(id))
+        }) {
             return;
         }
         let before = self.jobs.len();
-        if field == "next_fire_at" {
+        if field == "next_fire_at"
+            && list.iter().all(|job| {
+                job["prompt"].as_str().is_some_and(|prompt| !prompt.trim().is_empty())
+                    && job["schedule"]
+                        .as_str()
+                        .is_some_and(|schedule| !schedule.trim().is_empty())
+                    && job["recurring"].is_boolean()
+                    && milliseconds(&job["next_fire_at"]).is_some()
+            })
+        {
             self.jobs.retain(|id, job| match id {
                 JobId::Cron(name) => ids.contains(name.as_str()) || !job.last_run_due(now),
                 JobId::Wakeup => true,
@@ -416,12 +430,18 @@ impl Schedule {
     }
 
     pub(super) fn timeout(&self) -> Option<Duration> {
+        if self.prompt_id.is_some() {
+            return None;
+        }
         let end = self.jobs.values().filter_map(Job::expires_before_delivery).min()?;
         let left = end.saturating_sub(Timestamp::now().as_millisecond()).clamp(0, 60_000);
         Some(Duration::from_millis(left as u64))
     }
 
     pub(super) fn expire(&mut self, now: i64) {
+        if self.prompt_id.is_some() {
+            return;
+        }
         let before = self.jobs.len();
         self.jobs
             .retain(|_, job| job.expires_before_delivery().is_none_or(|end| end > now));

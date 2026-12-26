@@ -1373,6 +1373,8 @@ pub trait Harness {
         None
     }
 
+    fn retiring_after_move(&mut self) {}
+
     /// Release any scheduler hooks after the session has been recorded.
     fn schedule_recorded(&mut self, _visible: &dyn Fn(&str) -> bool) {}
 

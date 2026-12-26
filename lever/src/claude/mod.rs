@@ -740,6 +740,10 @@ impl Harness for ClaudeHarness {
         }
     }
 
+    fn retiring_after_move(&mut self) {
+        self.schedule.retiring = true;
+    }
+
     fn schedule_recorded(&mut self, visible: &dyn Fn(&str) -> bool) {
         self.schedule.protect(visible);
         for request_id in std::mem::take(&mut self.schedule.hooks) {
