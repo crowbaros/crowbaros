@@ -277,11 +277,20 @@ impl Isolated {
             if stop() {
                 return Ok(());
             }
-            if settled {
-                return hold.let_go().map_err(unavailable);
+            if let Some(status) = self.child.try_wait().map_err(unavailable)? {
+                self.end();
+                return match status.code() {
+                    Some(code) if code != 0 => Ok(()),
+                    _ => Err(unavailable("bubblewrap ended before it was done.")),
+                };
             }
-            if self.child.try_wait().map_err(unavailable)?.is_some() {
-                return Ok(());
+            if settled {
+                return hold.let_go().map_err(|error| {
+                    ActionError::io(format!(
+                        "The command in the system copy could not be followed: {error}. \
+                         It may have run and changed the copy."
+                    ))
+                });
             }
             if Instant::now() > deadline {
                 return Err(unavailable("bubblewrap did not finish setting it up."));

@@ -210,11 +210,7 @@ fn root_of_a_copy_has_the_listed_capabilities_and_the_filter_and_gains_nothing()
     }
 }
 
-#[test]
-fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
-    if !alone("isolated::a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had") {
-        return;
-    }
+fn with_a_slow_first_process() -> (Fixture, String) {
     let mut fixture = Fixture::with_programs();
     let stand_in = fixture.dir.path().join("bwrap");
     let script = "#!/bin/bash\nulimit -Sn \"$(ulimit -Hn)\"\nmost=$(ulimit -n)\n\
@@ -226,9 +222,19 @@ fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
     let id = fixture.create();
     STAND_IN.set(stand_in).unwrap();
     fixture.copies.bwrap = || Command::new(STAND_IN.get().unwrap());
+    (fixture, id)
+}
+
+#[test]
+fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
+    if !alone("isolated::a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had") {
+        return;
+    }
+    let (fixture, id) = with_a_slow_first_process();
+    let before = hold::filters(&fs::read_to_string("/proc/self/status").unwrap()).unwrap();
     for _ in 0..3 {
         let status = run(&fixture, &command(&id, &["cat", "/proc/1/status"])).unwrap().stdout;
-        assert!(hold::settled(&status, 0), "{status}");
+        assert!(hold::settled(&status, before), "{status}");
     }
     let files = run(
         &fixture,
@@ -237,6 +243,28 @@ fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
     .unwrap()
     .stdout;
     assert_eq!(files.lines().count(), 4, "{files}");
+}
+
+#[test]
+fn a_command_held_when_bubblewrap_is_killed_ends_at_once_and_never_ran() {
+    if !alone("isolated::a_command_held_when_bubblewrap_is_killed_ends_at_once_and_never_ran") {
+        return;
+    }
+    let (fixture, id) = with_a_slow_first_process();
+    let path = fixture.root_of(&id);
+    let root = File::open(&path).unwrap();
+    let argv = ["sh", "-c", "echo ran > /etc/motd"].map(str::to_owned);
+    let mut isolated = isolation::Isolated::prepare(fixture.copies.bwrap, (&root, &path), "/", &argv).unwrap();
+    let outer = Pid::from_child(&isolated.child);
+    let killed = isolated
+        .release(&|| {
+            let _ = kill_process(outer, Signal::KILL);
+            false
+        })
+        .unwrap_err();
+    assert_eq!(killed.kind, ErrorKind::Unavailable, "{killed}");
+    assert_eq!(isolating(&path), Vec::new());
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
 }
 
 #[test]

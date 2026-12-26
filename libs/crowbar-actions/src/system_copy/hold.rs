@@ -95,7 +95,7 @@ fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|(found, value)| (found == name).then(|| value.trim()))
 }
 
-fn filters(status: &str) -> Option<u64> {
+pub(super) fn filters(status: &str) -> Option<u64> {
     field(status, "Seccomp_filters")?.parse().ok()
 }
 
