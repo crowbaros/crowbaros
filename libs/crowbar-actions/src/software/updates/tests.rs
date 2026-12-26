@@ -1890,18 +1890,23 @@ fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed()
 
 #[test]
 fn an_app_updated_alone_puts_no_result_before_the_updates_that_were_found_since() {
-    let held = NotUpdated {
-        kind: FailedKind::Held,
-        name: "held".into(),
+    let failed = |kind, name: &str| NotUpdated {
+        kind,
+        name: name.into(),
         label: None,
         version: None,
         message: "Install it again.".into(),
     };
+    let held = failed(FailedKind::Held, "held");
+    let itself = failed(FailedKind::App, "vault");
     let nothing = (UpdateOutcome::NothingToDo, 0, true);
     let updated = |keeps_its_time| (UpdateOutcome::Updated, 1, keeps_its_time);
     for (found_at, others, failed, expected) in [
         (2_000, &["mesa"][..], vec![], nothing),
+        (2_000, &["mesa"], vec![itself.clone()], nothing),
+        (2_000, &["mesa"], vec![itself.clone(), held.clone()], updated(true)),
         (2_000, &["mesa"], vec![held], updated(true)),
+        (2_000, &[], vec![itself], updated(false)),
         (2_000, &[], vec![], updated(false)),
         (500, &["mesa"], vec![], updated(false)),
     ] {
@@ -1915,6 +1920,9 @@ fn an_app_updated_alone_puts_no_result_before_the_updates_that_were_found_since(
             .amend(JobKind::Update, &job.id, |job: &mut Job<UpdateResult>| {
                 let result = job.result.as_mut().unwrap();
                 result.finished_at = ended_at;
+                if failed.iter().any(|failed| failed.name == "vault") {
+                    result.alone.clear();
+                }
                 result.failed = failed;
             })
             .unwrap();
