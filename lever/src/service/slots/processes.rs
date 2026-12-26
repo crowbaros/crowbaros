@@ -952,7 +952,7 @@ mod tests {
         processes.command(1, None);
         let mut jobs =
             ["shell", "builder", "worker", "other"].map(|_| Command::new("cat").stdin(Stdio::piped()).spawn().unwrap());
-        let [root, builder, worker, other] = jobs.each_ref().map(|j| j.id());
+        let [root, builder, worker, other] = jobs.each_ref().map(std::process::Child::id);
         for (name, pid) in [("shell", root), ("other", other)] {
             processes.reported(name.into(), pid, Owner { turn: 1, helper: None });
         }
