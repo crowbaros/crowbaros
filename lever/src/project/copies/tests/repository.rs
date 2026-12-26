@@ -8,14 +8,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 const SETTINGS: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
-const CHANGED: [&[&str]; 3] = [
-    &["read-tree", "lever-start"],
-    &["add", "-A"],
-    &["diff", "--cached", "--name-status", "--no-renames", "-z", "lever-start"],
-];
 
 fn run(root: &Path, global: Option<&Path>, args: &[&OsStr]) -> std::process::Output {
-    Command::new("git")
+    in_repository("git", root, global).args(args).output().unwrap()
+}
+
+fn in_repository(program: &str, root: &Path, global: Option<&Path>) -> Command {
+    let mut command = Command::new(program);
+    command
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -26,10 +26,8 @@ fn run(root: &Path, global: Option<&Path>, args: &[&OsStr]) -> std::process::Out
             ("GIT_COMMITTER_NAME", "Test"),
             ("GIT_COMMITTER_EMAIL", "test@example.org"),
         ])
-        .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
+        .current_dir(root);
+    command
 }
 
 fn git_as(root: &Path, global: Option<&Path>, args: &[&str]) -> Vec<u8> {
@@ -87,13 +85,25 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 pub(super) fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf, char> {
-    let [read, add, diff] = CHANGED.map(|args| git_as(copy, global, args));
-    assert!(read.is_empty() && add.is_empty());
+    let (changed, said) = shown_in(copy, global);
+    assert_eq!(said, "");
+    changed
+}
+
+fn shown_in(copy: &Path, global: Option<&Path>) -> (BTreeMap<PathBuf, char>, String) {
+    let shows = SHOW_CHANGES.replace("--cached", "--cached --name-status --no-renames -z");
+    let index = fs::read(copy.join(".git/index")).unwrap();
+    let out = in_repository("sh", copy, global).args(["-c", &shows]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert_eq!(fs::read(copy.join(".git/index")).unwrap(), index);
+    let diff = out.stdout;
     let fields: Vec<_> = diff.split(|byte| *byte == 0).filter(|f| !f.is_empty()).collect();
-    fields
+    let changed = fields
         .chunks(2)
         .map(|pair| (PathBuf::from(OsStr::from_bytes(pair[1])), pair[0][0] as char))
-        .collect()
+        .collect();
+    (changed, said)
 }
 
 pub(super) fn delegate(source: &Path) -> CopySource {
@@ -227,6 +237,22 @@ enum Step {
     Delete,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    InTheFolder,
+    Staged,
+    Committed,
+}
+
+impl Arbitrary for Kept {
+    type Parameters = ();
+    type Strategy = proptest::sample::Select<Self>;
+
+    fn arbitrary_with((): ()) -> Self::Strategy {
+        proptest::sample::select(vec![Self::InTheFolder, Self::Staged, Self::Committed])
+    }
+}
+
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![3 => Just(Step::Keep), 1 => Just(Step::Edit), 1 => Just(Step::Delete)]
 }
@@ -272,6 +298,8 @@ proptest! {
         refreshed: bool,
         clean: bool,
         commits: bool,
+        kept: [Kept; NAMES.len()],
+        nested in proptest::option::of(any::<bool>()),
     ) {
         let fixture = Fixture::repository();
         let source = &fixture.source;
@@ -382,25 +410,54 @@ proptest! {
         prop_assert_eq!(listed, expected.keys().cloned().collect::<BTreeSet<_>>());
         prop_assert_eq!(changed_in(path, Some(&global)), BTreeMap::new());
 
-        let mut changes = BTreeMap::new();
-        for (name, state) in paths.iter().zip(&states) {
-            let had = expected.contains_key(name);
-            let hidden = [".log", ".tmp", ".globby"].iter().any(|end| name.as_os_str().as_bytes().ends_with(end.as_bytes()));
+        for ((name, state), kept) in paths.iter().zip(&states).zip(kept) {
             take(path, name, state.child, "by the child\n");
-            let change = match (had, state.child) {
+            if state.child != Step::Edit || kept == Kept::InTheFolder {
+                continue;
+            }
+            git_on(path, &["add", "-f", "--"], name);
+            if kept == Kept::Committed {
+                git_on(path, &["commit", "-q", "-m", "one", "--"], name);
+            }
+            take(path, name, Step::Edit, "after that\n");
+        }
+        if let Some(committed) = nested {
+            let inside = path.join("another");
+            put(&inside, "file", "in a repository of its own");
+            git(&inside, &["init", "-q"]);
+            if committed {
+                git(&inside, &["add", "-A"]);
+                git(&inside, &["commit", "-q", "-m", "its own"]);
+            }
+        }
+        if commits && nested != Some(false) {
+            git_as(path, Some(&global), &["add", "-A"]);
+            git_as(path, Some(&global), &["commit", "-q", "--allow-empty", "-m", "by the child"]);
+        }
+        let mut changes = BTreeMap::new();
+        if nested == Some(true) {
+            changes.insert("another".into(), 'A');
+        }
+        for (name, state) in paths.iter().zip(&states) {
+            let hidden = [".log", ".tmp", ".globby"].iter().any(|end| name.as_os_str().as_bytes().ends_with(end.as_bytes()));
+            let in_head = || {
+                let mut name_in = OsString::from("HEAD:");
+                name_in.push(name);
+                run(path, None, &[OsStr::new("cat-file"), OsStr::new("-e"), &name_in]).status.success()
+            };
+            let change = match (expected.contains_key(name), state.child) {
                 (true, Step::Edit) => 'M',
                 (true, Step::Delete) => 'D',
-                (false, Step::Edit) if !hidden => 'A',
+                (false, Step::Edit) if !hidden || in_head() => 'A',
                 _ => continue,
             };
             changes.insert(name.clone(), change);
         }
-        if commits {
-            git_as(path, Some(&global), &["add", "-A"]);
-            git_as(path, Some(&global), &["commit", "-q", "--allow-empty", "-m", "by the child"]);
-        }
         let working = files(path);
-        prop_assert_eq!(changed_in(path, Some(&global)), changes);
+        let (shown, said) = shown_in(path, Some(&global));
+        prop_assert_eq!(shown, changes);
+        prop_assert_eq!(said.contains("error: 'another/'"), nested == Some(false), "{}", said);
+        prop_assert!(nested.is_some() || said.is_empty(), "{}", said);
         prop_assert_eq!(files(path), working);
         git(path, &["fsck", "--no-dangling"]);
     }
@@ -1563,6 +1620,8 @@ fn a_repository_without_a_commit_still_shows_only_what_a_delegate_changed() {
     assert_eq!(git(at(&copy), &["rev-list", "--count", "lever-start"]), "1");
     assert_eq!(changed_in(at(&copy), None), BTreeMap::new());
     put(at(&copy), "page", "by the child");
+    assert_eq!(changed_in(at(&copy), None), BTreeMap::from([("page".into(), 'M')]));
+    git(at(&copy), &["commit", "-q", "-a", "-m", "by the child"]);
     assert_eq!(changed_in(at(&copy), None), BTreeMap::from([("page".into(), 'M')]));
 }
 

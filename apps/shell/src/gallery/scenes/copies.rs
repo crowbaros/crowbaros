@@ -13,7 +13,7 @@ const REVISION: &str = "aed1c7d06b0bf184d3b283e0547c4f906fe7a552";
 const NO_ROOM: &str = "A copy could not be made. There is not enough free space for this copy. Free some space and try again, or choose another place to work. Nothing was sent.";
 const CARD: &str = "\
 1. OpenCode · anthropic/claude-sonnet-5-5 · high
-/home/crowbar/checkouts/tide
+Works in /home/crowbar/checkouts/tide, shared with this thread
 Access: Ask first
 Asks before commands and edits unless already allowed.
 
@@ -22,7 +22,10 @@ Save the retry count with the job in worker/store.py so a restart can’t reset 
 Expected to change: worker/store.py
 
 2. OpenCode · anthropic/claude-sonnet-5-5 · high
-/home/crowbar/checkouts/tide
+Works in its own copy of /home/crowbar/checkouts/tide, made from its current files, with uncommitted and untracked work
+Branch: retry-count-file
+Left out: recordings, fixtures/large
+Compared with: commit 5b02e9f4c1d7a3860b9e2f4d6c8a1b3e5d7f9012
 Access: Ask first
 Asks before commands and edits unless already allowed.
 

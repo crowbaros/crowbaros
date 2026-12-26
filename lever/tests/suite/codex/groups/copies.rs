@@ -6,13 +6,10 @@ use crate::common::{ask_lever, link_fixture, wait_until, write_script};
 use crate::projects::copies::{git, repo};
 use std::collections::BTreeMap;
 use std::fs;
+use std::process::Command;
 
 const EDITS: &str = "printf \"$PWD\" > text; echo new > added; rm remove; pwd";
-const CHANGED: [&[&str]; 3] = [
-    &["read-tree", "lever-start"],
-    &["add", "-A"],
-    &["diff", "--cached", "--name-status", "--no-renames", "lever-start"],
-];
+const SHOWS: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached --name-status --no-renames lever-start; })";
 
 fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -50,8 +47,14 @@ fn in_copies(key: &str, assignments: &[Value]) -> Value {
 }
 
 fn changed(copy: &Path) -> Vec<String> {
-    let [read, add, diff] = CHANGED.map(|args| git(copy, args));
-    assert!(read.is_empty() && add.is_empty(), "{read}{add}");
+    let shown = Command::new("sh")
+        .args(["-c", SHOWS])
+        .current_dir(copy)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.status.success() && said.is_empty(), "{said}");
+    let diff = String::from_utf8(shown.stdout).unwrap();
     diff.lines().map(|line| line.replace('\t', " ")).collect()
 }
 

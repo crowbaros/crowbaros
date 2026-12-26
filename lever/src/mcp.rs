@@ -414,7 +414,7 @@ fn delegate_workspace_schema() -> Value {
     );
     json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Where this delegate works. root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay there until you bring them over, and without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. With after, the copy is made when the task starts and lacks what earlier tasks changed in copies of their own, so use root for both a change and the task that checks it.",
+        "description":"Where this delegate works. root is this folder. copy is its own copy of the project as it is now, with uncommitted and untracked work, so its edits and builds reach nobody else. Only a delegate that can change files gets one. Use it for reviewers that build or test, for competing versions and for edits that may meet. Its changes stay there until you bring them over, and without build output the first build takes longer. Left out, it is this folder unless the project starts work in copies or its files are also expected to be changed by another thread. A change and the task after it that checks it then share this folder. With after, a copy is made when the task starts and lacks what earlier tasks changed in copies of their own.",
         "properties":{
             "type":{"type":"string","enum":["root","copy"]},
             "start":start,

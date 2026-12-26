@@ -152,19 +152,32 @@ fn a_task_gets_its_copy_once_it_is_due_and_starts_in_it_once() {
 fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_request_said() {
     let shares = |name: &str, after: &[u32]| step("fake", name, after);
     let by_default = json!("This project starts work in copies.");
+    let in_the_folder = {
+        let mut first = shares("Write it", &[]);
+        first["workspace"] = json!({"type":"root"});
+        first
+    };
     for (mode, starts_in_copies, first, later, answer, copy) in [
+        (
+            FULL,
+            true,
+            in_the_folder,
+            shares("Check it", &[1]),
+            "once",
+            Some(json!({"why":by_default})),
+        ),
         (
             FULL,
             true,
             shares("Write it", &[]),
             shares("Check it", &[1]),
             "once",
-            Some(json!({"why":by_default})),
+            None,
         ),
         (
             "ask-first",
             false,
-            shares("Write it", &[]),
+            in_a_copy("Write it", &[]),
             shares("Check it", &[1]),
             "elsewhere",
             Some(json!({})),
@@ -180,7 +193,7 @@ fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_reque
         (
             "ask-first",
             true,
-            shares("Write it", &[]),
+            in_a_copy("Write it", &[]),
             shares("Check it", &[1]),
             "elsewhere",
             None,
@@ -191,10 +204,11 @@ fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_reque
             let set = "UPDATE projects SET default_workspace='copy'";
             working.pair.db.execute(set, []).unwrap();
         }
+        let before = usize::from(copy.is_some() && first["workspace"]["type"] == "copy");
         let mut plan = Plan::allowed(working, "group", &[first, later], answer);
         let project = plan.working.pair.project.display().to_string();
         assert_eq!(plan.row(1).get("copy"), copy.as_ref());
-        assert_eq!(plan.copies(), usize::from(copy.is_some()));
+        assert_eq!(plan.copies(), before);
         plan.open(0);
         fs::write(plan.working.pair.project.join("text"), "written meanwhile").unwrap();
         plan.ends(0, "Twelve calls.", TurnOutcome::Done);
@@ -218,7 +232,7 @@ fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_reque
             fs::read_to_string(format!("{folder}/text")).unwrap(),
             "written meanwhile"
         );
-        assert_eq!(plan.copies(), if copy.is_some() { 2 } else { 0 });
+        assert_eq!(plan.copies(), before + usize::from(copy.is_some()));
         assert_eq!(plan.shown.len(), usize::from(mode != FULL));
     }
 }

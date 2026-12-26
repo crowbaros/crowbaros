@@ -282,7 +282,12 @@ fn a_restart_removes_the_copies_no_task_was_given_and_keeps_the_others() {
             assert_eq!((pair.count("tasks"), pair.copies().len()), (2, 2));
             assert_eq!(pair.count("project_copies"), 2);
         } else {
-            pair.nothing_left();
+            let deadline = Instant::now() + LIMIT;
+            while pair.count("project_copies") > 0 || !pair.copies().is_empty() {
+                assert!(Instant::now() < deadline, "{step:?}: unfinished copies are left");
+                pair.wakes(1);
+                pair.service.clear_unfinished_copies(&mut pair.log);
+            }
             assert_eq!((pair.count("tasks"), pair.count("threads")), (0, 2), "{step:?}");
         }
         assert!(
@@ -640,7 +645,10 @@ fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
 fn the_card_says_where_each_delegate_works_and_an_answer_covers_only_that() {
     let mut pair = project("ask-first");
     let project = pair.project.to_str().unwrap().to_owned();
-    repository(&pair.project);
+    let commit = repository(&pair.project);
+    for name in ["film", "notes"] {
+        fs::write(pair.project.join(name), "large").unwrap();
+    }
     let alone = tool(&pair, "main", "delegate", request("alone", &[with("fake", &json!({}))]));
     let card = asked(&mut pair, &alone);
     let detail = card["detail"].as_str().unwrap();
@@ -649,14 +657,15 @@ fn the_card_says_where_each_delegate_works_and_an_answer_covers_only_that() {
     pair.next();
 
     let clean = copying(&json!({"start":{"revision":"HEAD"}}));
-    let members = [with("fake", &json!({})), copying(&json!({})), clean];
+    let chosen = json!({"branch":"draft","exclude":["film","notes"],"compare_with":commit});
+    let members = [with("fake", &json!({})), copying(&chosen), clean];
     let call = tool(&pair, "main", "delegate", request("three", &members));
     let card = asked(&mut pair, &call);
     let detail = card["detail"].as_str().unwrap();
     for line in [
         format!("\nWorks in {project}, shared with this thread\nAccess: "),
         format!(
-            "\nWorks in its own copy of {project}, made from its current files, with uncommitted and untracked work\nAccess: "
+            "\nWorks in its own copy of {project}, made from its current files, with uncommitted and untracked work\nBranch: draft\nLeft out: film, notes\nCompared with: commit {commit}\nAccess: "
         ),
         format!("\nWorks in its own copy of {project}, made from its last commit\nAccess: "),
     ] {

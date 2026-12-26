@@ -158,9 +158,7 @@ impl Service {
     }
 
     pub(in crate::service) fn prepares_another(&self, thread: &str, turn: u64, key: &str) -> bool {
-        self.instances
-            .preparing
-            .iter()
+        self.listened_to()
             .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
     }
 

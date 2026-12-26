@@ -2654,6 +2654,29 @@ fn a_terminal_launch_shows_the_copy_it_made_before_it_sends_and_never_falls_back
         assert_eq!(refused.status, 1, "{refused:?}");
         assert!(refused.err.contains("Nothing was sent"), "{refused:?}");
     }
+    let film = fs::File::create(book.join("film")).unwrap();
+    film.set_len(2 << 30).unwrap();
+    let too_large = |options: &[&str]| {
+        let line: Vec<_> = ["launch", "Book"]
+            .iter()
+            .chain(options)
+            .chain(&["Do not send"])
+            .copied()
+            .collect();
+        let refused = lab.run(&line, "");
+        assert_eq!(refused.status, 1, "{refused:?}");
+        let way = refused.err.lines().last().unwrap_or_default().to_owned();
+        way.strip_prefix("To leave part of a large folder out of a copy, use ")
+            .unwrap_or_else(|| panic!("{refused:?}"))
+            .to_owned()
+    };
+    assert_eq!(too_large(&["--copy", "current"]), "--exclude PATH.");
+    let db = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
+    let starts = "UPDATE projects SET default_workspace=?1";
+    db.execute(starts, ["copy"]).unwrap();
+    assert_eq!(too_large(&[]), "--copy current --exclude PATH.");
+    db.execute(starts, ["root"]).unwrap();
+    fs::remove_file(book.join("film")).unwrap();
     assert!(query(json!({"op":"list"}))["threads"].as_array().unwrap().is_empty());
     assert_eq!(
         query(json!({"op":"project-copies","project":project}))["copies"],
@@ -3063,6 +3086,38 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
     let again = Ran::of(run(gives.delegate(&options), ""));
     assert_eq!(again.status, 0, "{again:?}");
     assert_eq!((gives.children(), gives.copies()), (1, 1));
+}
+
+#[test]
+fn a_task_that_gets_no_answer_at_once_says_that_it_is_being_prepared_and_can_be_cancelled() {
+    let lab = Lab::empty();
+    let person = lab.directory.join("runtime/crowbar-lever/person");
+    fs::create_dir_all(person.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&person).unwrap();
+    let args = [
+        "delegate",
+        "t-1",
+        "1",
+        "--harness",
+        "work",
+        "--model",
+        "one",
+        "--effort",
+        "high",
+        "Go",
+    ];
+    let mut waits = Running::start(lab.agent(&args));
+    let (mut lever, _) = listener.accept().unwrap();
+    assert_eq!(read_framed(&mut lever)["version"], 1);
+    write_framed(&mut lever, &json!({"version":1}));
+    assert_eq!(read_framed(&mut lever)["op"], "delegate");
+    assert!(!waits.err.lock().unwrap().contains("preparing"));
+    waits.wait_for_err("Lever is still preparing the task. Ctrl-C cancels.\n");
+    waits.signal(libc::SIGINT);
+    assert_eq!(waits.ended(), 130);
+    let said = waits.err.lock().unwrap().clone();
+    let cancelled = "Cancelled. If the task had already begun, crowbar-agent tasks t-1 shows it.\n";
+    assert!(said.ends_with(cancelled), "{said}");
 }
 
 #[test]

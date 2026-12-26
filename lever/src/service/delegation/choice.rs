@@ -3,7 +3,7 @@ use super::super::wire::RequestOutcome;
 use super::super::workspace::label;
 use super::copies::Copied;
 use super::ordinary::Giving;
-use super::place::{Around, AtWork, Member, elsewhere, set_apart};
+use super::place::{Around, AtWork, Member, elsewhere, follows, set_apart};
 use super::refusal::Refusal;
 use super::{ProjectError, Service, ThreadMeta, storage};
 use crate::project::ThreadAtWork;
@@ -119,8 +119,14 @@ impl Service {
             .unzip();
         let mode = self.access_now(&request.thread, &parent.mode);
         let copied = self.copied_folder(&request.thread, parent, &mode).ok()?;
+        let after: Vec<_> = request.assignments.iter().map(|choice| &*choice.after).collect();
         let places = elsewhere(&places, |index| {
-            let choice = &request.assignments[movable[index]];
+            let at = movable[index];
+            let mut later = shown.iter().enumerate();
+            if later.any(|(other, member)| member.writes_in().is_some() && follows(&after, other, at)) {
+                return None;
+            }
+            let choice = &request.assignments[at];
             let copied = self.can_copy(&request.thread, parent, choice).ok()??;
             Some(copied.root().to_owned())
         })?;

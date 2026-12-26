@@ -19,7 +19,8 @@ use crowbar_protocol::lever::{
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct GenerateImageArgs {
@@ -1141,6 +1142,8 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     Ok(Ended::Done)
 }
 
+const QUIET: Duration = Duration::from_secs(2);
+
 fn in_the_terminals_words(refusal: &str) -> (&str, Vec<&'static str>) {
     let mut ways = Vec::new();
     let lever_chose = refusal.strip_suffix(SHARE_INSTEAD);
@@ -1177,8 +1180,17 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             .map_or_else(String::new, |works| format!(" of {}", plain(works.root())));
         eprintln!("Preparing a copy{of}. Ctrl-C cancels.");
     }
-    let reply = match lever.request(&ClientRequest::Delegate(request)) {
-        Err(error) if copying && error.kind() == ErrorKind::Interrupted => {
+    let (answered, waits) = mpsc::channel::<()>();
+    let tells = std::thread::spawn(move || {
+        if !copying && waits.recv_timeout(QUIET) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("Lever is still preparing the task. Ctrl-C cancels.");
+        }
+    });
+    let reply = lever.request(&ClientRequest::Delegate(request));
+    drop(answered);
+    let _ = tells.join();
+    let reply = match reply {
+        Err(error) if error.kind() == ErrorKind::Interrupted => {
             eprintln!(
                 "Cancelled. If the task had already begun, crowbar-agent tasks {} shows it.",
                 plain(&thread)

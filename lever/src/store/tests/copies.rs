@@ -9,8 +9,8 @@ use crate::store::{
     TaskEvidence,
 };
 use crowbar_protocol::lever::{
-    CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopy, TaskChild, TaskCopy,
-    TaskReport, TaskSummary,
+    CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopies, ProjectCopy,
+    TaskChild, TaskCopy, TaskReport, TaskSummary,
 };
 
 struct Copies {
@@ -290,8 +290,61 @@ fn a_child_gets_only_a_copy_that_is_held_for_its_parent_in_the_project_of_its_pa
     hold(Some(CopySetup::Task("top".into())));
     store.conn.execute("UPDATE threads SET project_id=NULL", []).unwrap();
     refused("the parent left the project");
+    store
+        .conn
+        .execute_batch("INSERT INTO projects(id,name) VALUES ('q','Other'); UPDATE threads SET project_id='q';")
+        .unwrap();
+    refused("the parent is in another project");
     store.conn.execute("UPDATE threads SET project_id='p'", []).unwrap();
     copies.give("top", &folder(), "a", Some(taken(&copy, "", 1)));
+    copies.tree.close();
+}
+
+#[test]
+fn a_child_of_a_thread_in_a_copy_that_no_thread_owns_gets_the_project_of_its_own_copy() {
+    let copies = Copies::new("copies-unowned");
+    let store = &copies.tree.store;
+    let (request, first) = copies.unheld("copy-1");
+    store.save_copy(&request, &first).unwrap();
+    let copy = copies.made("copy-2", "top");
+    let moved = "UPDATE threads SET cwd=?1,project_id=?2,project_state='matched'";
+    store
+        .conn
+        .execute_batch("INSERT INTO projects(id,name) VALUES ('q','Other');")
+        .unwrap();
+    for (project, taken_by_child) in [(Some("q"), false), (None, true)] {
+        store.conn.execute(moved, params![first.working.path, project]).unwrap();
+        let request = copies.tree.request("top", 1, &TaskReport::Each);
+        let plans = [plan("a", None, Some(taken(&copy, "", 1)))];
+        let begun = copies.begin(&request, &working(&first), &plans);
+        assert_eq!(begun.is_ok(), taken_by_child, "{project:?} {begun:?}");
+        let owned = "threads WHERE id='a' AND copy_id='copy-2' AND project_id='p' AND project_state='chosen'";
+        assert_eq!(copies.count(owned), i64::from(taken_by_child), "{project:?}");
+    }
+    copies.at_home("a", &copy, "a");
+    copies.tree.close();
+}
+
+#[test]
+fn a_copy_is_listed_unless_an_attached_child_that_is_not_archived_works_in_it() {
+    let copies = Copies::new("copies-listed");
+    let store = &copies.tree.store;
+    let copy = copies.made("copy-1", "top");
+    copies.give("top", &folder(), "a", Some(taken(&copy, "", 1)));
+    let query = ProjectCopies {
+        project: "p".into(),
+        id: None,
+        before: None,
+    };
+    let listed = || store.project_copies(&query, &[], false).unwrap().copies.len();
+    assert_eq!(listed(), 0);
+    for (archived, shown) in [(1, 1), (0, 0)] {
+        let set = "UPDATE threads SET archived=?1 WHERE id='a'";
+        assert_eq!(store.conn.execute(set, [archived]).unwrap(), 1);
+        assert_eq!(listed(), shown, "archived: {archived}");
+    }
+    store.conn.execute("DELETE FROM threads WHERE id='a'", []).unwrap();
+    assert_eq!(listed(), 1);
     copies.tree.close();
 }
 
