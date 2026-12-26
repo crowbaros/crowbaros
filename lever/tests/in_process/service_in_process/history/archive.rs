@@ -113,6 +113,36 @@ fn finish_thread_and_project_archive_controls_require_the_person_on_both_sockets
 }
 
 #[test]
+fn project_archive_rechecks_session_jobs_even_during_the_same_turn() {
+    let mut h = History::in_folders("Elsewhere", "Manual/Pictures");
+    let project = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_choices IS NULL");
+    let thread = h.target.clone();
+    let group = |id: &str| {
+        serde_json::from_value(json!({
+            "wait":id,"thread":thread,"on":"session","what":"Claude Code job",
+            "jobs":[{"label":"Read the draft.","next":1234}],"next":1234
+        }))
+        .unwrap()
+    };
+    h.handle.set_session_wait(Some(group("w-first")));
+    let before = h.preview(&project);
+    assert_eq!(before["working"], 1);
+    h.handle.set_session_wait(Some(group("w-second")));
+    let stale = h.confirm_archive(&before);
+    assert_eq!(stale["code"], "project-error", "{stale}");
+    assert_eq!(h.listed(&thread)["working"], true);
+    let after = h.preview(&project);
+    assert_ne!(before["revision"], after["revision"]);
+    assert_eq!(after["session_jobs"], 1);
+    assert_eq!(after["schedules"], 0);
+    assert_eq!(after["waits"], 0);
+    assert_eq!(h.confirm_archive(&after)["reply"], "project-archived");
+    assert_eq!(h.person(json!({"op":"waits","thread":thread}))["waits"], json!([]));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_restart() {
     let mut h = History::in_folders("Elsewhere", "Manual/Pictures");
     let folder = h.dir.0.join("Manual");

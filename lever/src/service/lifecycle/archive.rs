@@ -138,7 +138,11 @@ impl Service {
                     include_name(names, &what);
                 }
             }
-            live.push((working, asking, requests));
+            let group = self.session_wait(&thread.id).map(|wait| {
+                preview.session_jobs += wait.jobs.len();
+                wait.wait.clone()
+            });
+            live.push((working, asking, requests, group));
         }
         let bytes = serde_json::to_vec(&(&scope, &scripts, live))
             .map_err(|_| ProjectError::Storage("Could not check the project’s work.".into()))?;

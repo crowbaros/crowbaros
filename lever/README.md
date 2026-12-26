@@ -6122,8 +6122,8 @@ For a project, only the person can request, confirm or restore an archive.
    Lever returns `project-archive-preview` with the name, primary
    folder, revision and counts of member threads, attached threads
    outside the project, work in progress, requests, queued messages,
-   pending reports, running actions, waits, time schedules and
-   windows on the person's workspaces.
+   pending reports, running actions, waits, time schedules, Claude Code
+   jobs (`session_jobs`) and windows on the person's workspaces.
    The review includes up to three short names each for attached
    threads, working threads, requests, waits, schedules and windows.
    The revision covers the work beyond the names shown, and no windows.
@@ -6140,7 +6140,8 @@ For a project, only the person can request, confirm or restore an archive.
    project. If work changed meanwhile, the archive is refused and needs
    a new review. Lever then saves
    which threads it put away, withdraws requests, stops work, drops
-   queued messages and pending reports, holds waits and ends Shares.
+   queued messages and pending reports, holds saved waits and ends
+   Claude Code jobs and Shares.
    Stopping attached work elsewhere leaves its records where they were.
    The `project-archived` reply supplies the project and its `archive` ID.
 3. Send `{"op":"restore-project","project":"p-book","archive":"…"}`

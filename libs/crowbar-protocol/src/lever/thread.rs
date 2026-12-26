@@ -891,6 +891,8 @@ pub struct ProjectArchivePreview {
     pub queued: usize,
     pub waits: usize,
     pub schedules: usize,
+    #[serde(default)]
+    pub session_jobs: usize,
     pub actions: usize,
     pub reports: usize,
     /// Windows of the member threads on the person's workspaces, which are
