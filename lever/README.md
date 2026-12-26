@@ -8392,7 +8392,8 @@ for deletion with the thread. Resuming it outside Lever can restore jobs.
 
 Lever declines `CronCreate` with `durable: true` because project jobs can run
 in other threads. Existing project jobs stay outside the group. Only the
-thread's main Claude Code session can schedule a job.
+thread's main Claude Code session can schedule a job. Let the jobs end
+or stop them before changing harnesses or making the thread a project.
 
 Lever leaves OpenCode's scheduler running so the person's existing jobs
 can still run. It leaves the automation tools out of OpenCode sessions it

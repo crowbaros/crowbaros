@@ -40,11 +40,6 @@ impl Service {
                 "Wait for the project action to finish or stop it before moving this thread.".into(),
             ));
         }
-        if self.session_wait(thread).is_some() {
-            return Err(ProjectError::Invalid(
-                "Stop the Claude Code jobs in this thread or wait for them to finish before moving it.".into(),
-            ));
-        }
         if self.has_work_to_stop(thread)
             || self.waiting_on_person(thread)
             || self.checking_automatic_start(thread)

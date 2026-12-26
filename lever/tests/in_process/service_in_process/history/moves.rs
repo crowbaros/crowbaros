@@ -228,6 +228,41 @@ fn the_destination_can_discover_a_move_until_undo_or_a_move_to_no_project() {
 }
 
 #[test]
+fn making_a_project_keeps_the_scheduled_job_and_the_folder_in_place() {
+    for agent in [true, false] {
+        let mut h = History::start();
+        let thread = if agent {
+            h.caller.clone()
+        } else {
+            h.settle();
+            h.target.clone()
+        };
+        h.handle.set_session_wait(Some(
+            serde_json::from_value(json!({
+                "wait":"w-scheduled","thread":thread,"on":"session","what":"Claude Code job",
+                "jobs":[{"label":"Read the draft.","next":1234}],"next":1234
+            }))
+            .unwrap(),
+        ));
+        let reply = if agent {
+            h.make_project("New")
+        } else {
+            h.person(json!({"op":"make-project","thread":thread,"name":"New","place":h.dir.0}))
+        };
+        assert!(
+            reply.to_string().contains("Claude Code") && reply.to_string().contains("Stop"),
+            "{reply}"
+        );
+        assert!(!h.dir.0.join("New").exists());
+        assert_eq!(
+            h.person(json!({"op":"waits","thread":thread}))["waits"][0]["wait"],
+            "w-scheduled"
+        );
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
 fn moving_an_idle_thread_names_the_scheduled_jobs_that_prevent_the_move() {
     let mut h = History::start();
     let request = h.move_request();

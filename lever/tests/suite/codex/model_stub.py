@@ -176,13 +176,23 @@ def claude(request):
         delta = {"type": "input_json_delta", "partial_json": json.dumps(call["arguments"])}
     else:
         block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": answer}
+    blocks = [(block, delta)]
+    if call and call.get("parallel"):
+        other = call["parallel"]
+        blocks.append(({"type": "tool_use", "id": "parallel", "name": other["name"], "input": {}},
+                       {"type": "input_json_delta", "partial_json": json.dumps(other["arguments"])}))
+    events = []
+    for index, (item, change) in enumerate(blocks):
+        events.extend((
+            {"type": "content_block_start", "index": index, "content_block": item},
+            {"type": "content_block_delta", "index": index, "delta": change},
+            {"type": "content_block_stop", "index": index},
+        ))
     for event in (
         {"type": "message_start", "message": {
             "id": f"msg_{next(MESSAGES)}", "type": "message", "role": "assistant", "model": request["model"], "content": [],
             "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
-        {"type": "content_block_start", "index": 0, "content_block": block},
-        {"type": "content_block_delta", "index": 0, "delta": delta},
-        {"type": "content_block_stop", "index": 0},
+        *events,
         {"type": "message_delta", "delta": {"stop_reason": "tool_use" if call else "end_turn", "stop_sequence": None},
          "usage": {"output_tokens": 1}},
         {"type": "message_stop"},

@@ -58,6 +58,54 @@ fn waits(person: &mut UnixStream, thread: &str) -> Vec<Value> {
 }
 
 #[test]
+fn switching_instances_cannot_discard_a_pending_job_even_when_the_account_is_shared() {
+    let dir = TempDir::new();
+    let cfg = dir.0.join("account");
+    write_stub_account(&cfg, "person@example.org");
+    let script = common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.354","rules":[
+            {"contains":"Start a review","steps":[cron("1234abcd",later())]},
+            {"contains":"Continue","steps":[{"step":"text","text":"Ready."}]}
+        ]}),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([
+            claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg)),
+            claude_instance_json("peer", "Second", &script, None, Some(&cfg))
+        ]),
+    );
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.display().to_string()],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    for instance in ["claude-code", "peer"] {
+        wait_for_instance_state(&mut peer, instance, "signed-in");
+    }
+    let thread = ask(&mut peer, &dir.0, None, "Start a review");
+    let scheduled = waits(&mut peer, &thread);
+    assert_eq!(scheduled.len(), 1);
+    let switch = json!({"op":"send","thread":thread,"instance":"peer","mode":"full-access","text":"Continue"});
+    let reply = call(&mut peer, switch.clone());
+    assert_eq!(reply["code"], "working", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("Claude Code"));
+    assert_eq!(waits(&mut peer, &thread), scheduled);
+    assert_eq!(
+        call(&mut peer, json!({"op":"end-wait","wait":scheduled[0]["wait"]}))["reply"],
+        "ok"
+    );
+    let sent = call(&mut peer, switch);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert_eq!(turn_events(&mut peer, &thread, 2).last().unwrap()["event"], "done");
+    assert!(waits(&mut peer, &thread).is_empty());
+}
+
+#[test]
 fn job_times_follow_the_saved_clock_without_replacing_the_schedule() {
     use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
 

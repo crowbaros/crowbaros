@@ -34,6 +34,33 @@ fn real_claude_subagent_cannot_schedule_a_job() {
     );
 }
 
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_keeps_jobs_requested_in_parallel() {
+    let dir = TempDir::new();
+    let calls = json!([
+        {"name":"ToolSearch","arguments":{"query":"select:CronCreate,ScheduleWakeup","max_results":2}},
+        {"name":"CronCreate","arguments":{"cron":"12 8 * * *","prompt":"Review the book.","recurring":true},
+          "parallel":{"name":"ScheduleWakeup","arguments":{"delaySeconds":900,"reason":"Read again.","prompt":"Read the draft."}}}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let model = ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":model,"mode":"full-access","text":"Make the calls"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let answer = text_of(&turn_events(&mut peer, thread, 1));
+    let waits = call(&mut peer, json!({"op":"waits","thread":thread}));
+    let jobs = &waits["waits"][0]["jobs"];
+    assert_eq!(jobs.as_array().map(Vec::len), Some(2), "{answer} {waits}");
+    for prompt in ["Review the book.", "Read the draft."] {
+        assert!(jobs.to_string().contains(prompt), "{jobs}");
+    }
+}
+
 fn every_five_minutes(now: u64, offset: u64) -> String {
     let start = (now / 60 + offset) % 5;
     let minutes = (start..60)

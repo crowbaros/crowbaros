@@ -339,6 +339,9 @@ fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
         assert_eq!(h.scheduled_session().is_some(), name == "CronCreate");
         h.schedule_recorded(&|_| true);
         assert!(h.schedule.hooks.is_empty());
+        h.stop_requested = true;
+        heard(&mut h, event("main"));
+        assert!(h.schedule.hooks.is_empty(), "{name} after Stop");
     }
 }
 
@@ -388,7 +391,15 @@ fn only_a_matching_wakeup_submission_can_end_the_replacement() {
     }
     h.schedule.expire(now + 3600000);
     assert_eq!(h.session_wait(), current);
+    heard(&mut h, notice("early-again", now - 1000));
+    heard(&mut h, hook("early-again", "UserPromptSubmit", "Current", Value::Null));
+    assert!(h.schedule.heading().is_empty());
     heard(&mut h, notice("right", now));
+    heard(
+        &mut h,
+        hook("different", "UserPromptSubmit", "Some other work", Value::Null),
+    );
+    assert_eq!(h.session_wait(), current);
     heard(&mut h, hook("right", "UserPromptSubmit", "Current", Value::Null));
     assert!(h.session_wait().is_none());
     assert!(!h.scheduling());

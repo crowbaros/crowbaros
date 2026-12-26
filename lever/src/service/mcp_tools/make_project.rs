@@ -107,6 +107,12 @@ impl Service {
                 "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
+        if self.session_wait(thread).is_some() {
+            return Err((
+                ErrorCode::Working,
+                "Stop the Claude Code jobs in this thread or wait for them to finish before moving it.".into(),
+            ));
+        }
         self.check_side_folder(thread)?;
         if recovering_folder {
             check_recovery_change(record, thread)?;

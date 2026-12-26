@@ -489,11 +489,10 @@ impl Schedule {
         let Some((_, source)) = self.delivery.as_mut() else {
             return;
         };
-        let source = std::mem::replace(source, Source::Submitted);
         let Some((id, job)) = self
             .jobs
             .iter_mut()
-            .filter(|(id, job)| match (&source, id) {
+            .filter(|(id, job)| match (&*source, id) {
                 (Source::Wakeup(next), JobId::Wakeup) => job.next == Some(*next),
                 (Source::Cron, JobId::Cron(_)) => job.next.is_none_or(|at| at <= now + 1000),
                 _ => false,
@@ -504,8 +503,12 @@ impl Schedule {
             })
             .min_by_key(|(_, job)| job.next.unwrap_or(i64::MAX))
         else {
+            if matches!(source, Source::Cron) {
+                *source = Source::Submitted;
+            }
             return;
         };
+        *source = Source::Submitted;
         let last = job.repeat.as_ref().is_none_or(|repeat| now >= repeat.expires);
         if last {
             let key = id.clone();
