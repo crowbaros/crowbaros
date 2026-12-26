@@ -2695,7 +2695,6 @@ from what [Lever supports today](../lever/README.md#delegate).
   session offers](../lever/README.md#access-of-a-delegate) in the checked
   folder. Resolve a named target once, including the access the person saw.
   Carry that choice through the queue. A continued child keeps its access.
-  Older records that named no tools retain the adapter's original limits.
   Recheck the offer and verify the live session separately. Discovery starts
   no harness.
 - **Isolate Claude Code commands.** The [Claude

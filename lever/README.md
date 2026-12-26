@@ -3510,11 +3510,6 @@ to continue. Claude Code does not provide a stable account ID for this
 check. If you change sign-ins within the same folder, verify the sign-in
 yourself before continuing.
 
-For some older Claude Code tasks, Lever recorded the instance but
-could not identify the session folder supplied by the keyring. You can
-still read the answer and return saved results. Start a new assignment
-to ask a follow-up when Lever cannot identify the original folder.
-
 If a link pointed to the wrong session folder when Lever started, restore
 the link. If recovery is still blocked, reload the settings or restart Lever
 so it checks the restored folder.
@@ -4784,9 +4779,8 @@ How depends on what the parent is doing.
 | Waits, and the whole `group` reports together | One turn, when every task has ended |
 
 `each` is what every delegate gets unless the parent asks for `group` when it
-gives the task. The council skill asks for `group`. Groups given before
-Lever had the choice report together. The choice is about what wakes a
-waiting parent. A working parent gets a notice for each task either way.
+gives the task. The council skill asks for `group`. The choice is about what
+wakes a waiting parent. A working parent gets a notice for each task either way.
 
 **A notice** names the tasks that ended, their outcome, how many others still run
 and how many [wait to start](#starting-after-other-tasks). It tells the parent to read what it needs with `task_result` and
