@@ -124,7 +124,8 @@ can pass one check without passing the other. The person can also
   included. Lever chooses one when edits are likely to meet, and the person
   can change the choice. The work stays in the copy until the parent or the
   person brings it over. [What was seen](lever-delegate-copies-2026-12-26.md)
-  in a guest and on three real harnesses.
+  in a guest and on three real harnesses, and [two live
+  councils](lever-council-in-copies-2026-12-26.md).
 - **[Discuss an assignment][L17].** A parent can turn on
   [task messages](../../lever/README.md#task-messages) for a group. The
   drawer and terminal show direct messages, group replies and ordinary

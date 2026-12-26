@@ -851,7 +851,7 @@ project](../../lever/README.md#where-a-delegate-works). Lever makes it
 before it saves the task. The original project’s restrictions hold in the
 copy, or Lever [refuses it](../../lever/README.md#what-refuses-a-copy).
 A [guest and the real Codex, Claude Code and OpenCode](lever-delegate-copies-2026-12-26.md)
-have run it.
+have run it, and so have [two live councils](lever-council-in-copies-2026-12-26.md).
 
 Bind a managed project copy to a child. Verify the working folder and apply
 the original project’s restrictions. Reuse the [project copy facility](lever-project-issues.md#5-concurrent-work)
