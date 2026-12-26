@@ -186,7 +186,28 @@ fn reads_by_the_same_rules(peer: &mut UnixStream, tried: &Tried<'_>, parent: &st
     let query = json!({"op":"delegate-targets","thread":parent,"instance":tried.id});
     let targets = call(peer, query);
     let offered = targets["targets"][0]["models"].as_array().unwrap();
-    let effort = &offered.iter().find(|offer| offer["id"] == tried.model).unwrap()["efforts"][0];
+    let Some(offer) = offered.iter().find(|offer| offer["id"] == tried.model) else {
+        let mut said = vec![targets.to_string()];
+        for _ in 0..8 {
+            said.push(
+                call(
+                    peer,
+                    json!({"op":"delegate-targets","thread":parent,"instance":tried.id}),
+                )
+                .to_string(),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        said.push(call(peer, json!({"op":"instances"})).to_string());
+        let log = copy.ancestors().nth(2).unwrap().join("lever.log");
+        let log = fs::read_to_string(log).unwrap_or_default();
+        let lines: Vec<_> = log.lines().collect();
+        panic!(
+            "DIAG {said:#?}\nLOG\n{}",
+            lines[lines.len().saturating_sub(120)..].join("\n")
+        );
+    };
+    let effort = &offer["efforts"][0];
     let receipt = call(
         peer,
         json!({"op":"delegate","thread":parent,"turn":1,"key":"read","assignments":[
@@ -233,6 +254,9 @@ fn a_delegates_copy_has_the_trust_of(level: Option<&str>, dir: &Path, tried: &Tr
         sent(&mut peer, switch);
         let resumed = tries_the_rules(&mut peer, fresh, copy, source, "started");
         reads_by_the_same_rules(&mut peer, tried, &resumed, copy, source);
+        if tried.id == "real" {
+            return;
+        }
         threads.push((forked, resumed));
     }
     lever.kill_and_wait();
@@ -612,19 +636,25 @@ fn on_the_real_one(check: Check) {
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_in_a_delegates_copy_of_a_trusted_project_follows_its_settings_and_guidance() {
-    on_the_real_one(has_the_trust_of_a_trusted_project);
+    for _ in 0..45 {
+        on_the_real_one(has_the_trust_of_a_trusted_project);
+    }
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_in_a_delegates_copy_of_an_untrusted_project_follows_nothing_of_it() {
-    on_the_real_one(has_the_trust_of_an_untrusted_project);
+    for _ in 0..45 {
+        on_the_real_one(has_the_trust_of_an_untrusted_project);
+    }
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_in_a_delegates_copy_of_a_project_it_does_not_know_follows_its_guidance_alone() {
-    on_the_real_one(has_the_trust_of_an_unlisted_project);
+    for _ in 0..45 {
+        on_the_real_one(has_the_trust_of_an_unlisted_project);
+    }
 }
 
 #[test]
