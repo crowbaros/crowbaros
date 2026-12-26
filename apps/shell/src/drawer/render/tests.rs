@@ -211,6 +211,7 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     let wait = |on: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64, came: bool| {
         agent::types::WaitWire {
             calendar: None,
+            jobs: Vec::new(),
             wait: "w-1".into(),
             thread: "t-1".into(),
             on: on.into(),
@@ -10010,6 +10011,7 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
     let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 4).unwrap();
     let timed = crate::agent::types::WaitWire {
         calendar: None,
+        jobs: Vec::new(),
         wait: "w-1".into(),
         thread: "t-1".into(),
         on: "time".into(),
@@ -11183,16 +11185,28 @@ fn check_delivered_clock(late: i64, twelve: &'static str, twenty_four: &'static 
 fn a_scheduled_stop_names_its_scope_even_on_a_narrow_drawer(cx: &mut gpui::TestAppContext) {
     use crate::agent::controller::AgentIntent;
     use crate::agent::wire::parse_agent_event;
+    use chrono::TimeZone;
     use gpui::{px, size};
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
     let model = child_drawer(cx);
+    let (updates, heard) = async_channel::bounded(1);
+    cx.update(|cx| crowbar_ui::time_format::install((), heard, cx));
+    let next = chrono::Local
+        .with_ymd_and_hms(2027, 1, 15, 19, 42, 0)
+        .unwrap()
+        .timestamp();
+    let ends = chrono::Local
+        .with_ymd_and_hms(2027, 1, 25, 13, 8, 0)
+        .unwrap()
+        .timestamp();
     let now = crate::agent::unix_now();
     let scope = "Stop or restart ends all Claude Code jobs in this thread.";
-    let note = format!("{scope}\nRead the notes. · Next 2026-12-26 13:00:00 +00:00\nRead the draft. · Every hour");
     let jobs = json!({"wait":"w-group","thread":"parent","on":"session","what":"2 Claude Code jobs",
-        "note":note,"next":now+300,"repeat":true,"set":now});
+        "note":format!("{scope}\nRead the notes. · Next 7:42 PM\nRead the draft. · Every hour · Ends 1:08 PM"),
+        "jobs":[{"label":"Read the notes.","next":next},{"label":"Read the draft. · Every hour","ends":ends}],
+        "next":next,"repeat":true,"set":now});
     model.update(cx, |m, _| {
         m.agent.handle_intent(AgentIntent::DrawerOpened);
         for event in [
@@ -11241,11 +11255,28 @@ fn a_scheduled_stop_names_its_scope_even_on_a_narrow_drawer(cx: &mut gpui::TestA
     });
     win.run_until_parked();
     click_drawer_control(&view, win, "waits");
-    let open = crowbar_ui::capture_window_tree(win).unwrap();
-    for text in [stop, "Stop wait", &note] {
+    for (format, times, absent) in [
+        (TimeFormat::TwelveHour, ["7:42 PM", "1:08 PM"], "19:42"),
+        (TimeFormat::TwentyFourHour, ["19:42", "13:08"], " PM"),
+    ] {
+        updates.force_send(format).unwrap();
+        win.run_until_parked();
+        let open = crowbar_ui::capture_window_tree(win).unwrap();
+        for text in [stop, "Stop wait"] {
+            assert!(
+                open.nodes.iter().any(|(_, n)| n.label() == Some(text)),
+                "missing {text}"
+            );
+        }
+        let detail = open
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.label())
+            .find(|s| s.contains(scope) && s.contains("Read the notes.") && s.contains("Read the draft."))
+            .unwrap();
         assert!(
-            open.nodes.iter().any(|(_, n)| n.label() == Some(text)),
-            "missing {text}"
+            times.iter().all(|time| detail.contains(time)) && !detail.contains(absent),
+            "{detail}"
         );
     }
     view.read_with(win, |v, _| {

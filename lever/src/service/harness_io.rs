@@ -174,12 +174,10 @@ impl Service {
             if let Some(old) = before
                 && after.as_ref().is_none_or(|new| new.wait != old.wait)
             {
-                effects.broadcasts.push(super::later::session_wait_event(&old, "ended"));
+                effects.broadcasts.push(self.session_wait_event(&old, "ended"));
             }
             if let Some(new) = after {
-                effects
-                    .broadcasts
-                    .push(super::later::session_wait_event(&new, "waiting"));
+                effects.broadcasts.push(self.session_wait_event(&new, "waiting"));
             }
         }
         self.in_harness_batch = true;

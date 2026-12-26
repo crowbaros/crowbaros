@@ -290,6 +290,7 @@ pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
         on: record.kind.clone(),
         what: clock.label(record, calendar.as_ref()),
         calendar: calendar.map(|c| c.rule),
+        jobs: Vec::new(),
         note: wait_note(record),
         repeat: record.repeat,
         held: record.held.clone(),

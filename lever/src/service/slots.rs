@@ -647,7 +647,7 @@ impl HarnessSlots {
 impl Service {
     pub(super) fn end_session_wait(&mut self, thread: &str) {
         if let Some(wait) = self.session_wait(thread) {
-            self.defer_broadcast(super::later::session_wait_event(&wait, "ended"));
+            self.defer_broadcast(self.session_wait_event(&wait, "ended"));
         }
     }
 

@@ -6,8 +6,13 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
 };
 
-pub(super) fn note_label(wait: &agent::types::WaitWire, scope: &str) -> Option<impl IntoElement> {
-    let note = wait.note.as_ref()?;
+pub(super) fn note_label(
+    wait: &agent::types::WaitWire,
+    scope: &str,
+    today: chrono::NaiveDate,
+    format: TimeFormat,
+) -> Option<impl IntoElement> {
+    let note = wait.display_note(|at| wait_when(at, today, format))?;
     Some(
         div()
             .id(SharedString::from(format!("{scope}-wait-note-{}", wait.wait)))
@@ -16,7 +21,7 @@ pub(super) fn note_label(wait: &agent::types::WaitWire, scope: &str) -> Option<i
             .w_full()
             .flex_none()
             .whitespace_normal()
-            .child(note.clone()),
+            .child(note),
     )
 }
 

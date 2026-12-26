@@ -55,11 +55,15 @@ fn matching_event(repeat: bool, mut matches: impl DoubleEndedIterator<Item = Val
     if repeat { matches.next_back() } else { matches.next() }
 }
 
-pub(super) fn session_wait_event(wait: &WaitWire, state: &str) -> Broadcast {
-    schedule::wire_event(wait.clone(), state, (state == "ended").then_some("ended"))
-}
-
 impl Service {
+    pub(super) fn session_wait_event(&self, wait: &WaitWire, state: &str) -> Broadcast {
+        schedule::wire_event(
+            self.later.clock.session_wait(wait),
+            state,
+            (state == "ended").then_some("ended"),
+        )
+    }
+
     pub(crate) fn set_wait_home(&mut self, home: &std::path::Path) {
         self.later.clock.set_home(home);
     }
@@ -994,7 +998,7 @@ impl Service {
             .chain(
                 self.session_waits()
                     .filter(|wait| thread.is_none_or(|id| wait.thread == id))
-                    .map(|wait| (*wait).clone()),
+                    .map(|wait| self.later.clock.session_wait(&wait)),
             )
             .collect()
     }

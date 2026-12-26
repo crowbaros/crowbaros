@@ -328,7 +328,7 @@ fn real_claude_directs_durable_cron_requests_to_the_threads_saved_waits() {
         let dir = TempDir::new();
         let file = dir.0.join(".claude/scheduled_tasks.json");
         let independent = json!({"tasks":[{"id":"abcd1234","cron":"0 8 * * *","prompt":"Read the independent draft.",
-            "createdAt":chrono::Utc::now().timestamp_millis(),"recurring":true,"maxAgeMs":2592000000_u64}]})
+            "createdAt":jiff::Timestamp::now().as_millisecond(),"recurring":true,"maxAgeMs":2592000000_u64}]})
         .to_string();
         if existing {
             fs::create_dir(file.parent().unwrap()).unwrap();

@@ -1944,6 +1944,16 @@ impl WaitCalendar {
     }
 }
 
+/// One Claude Code job in a thread's group. Times are seconds since 1970.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitJob {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<i64>,
+}
+
 /// One wait that outlasts its turn, in a `waits` reply
 /// or a `wait` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1958,6 +1968,9 @@ pub struct WaitWire {
     pub what: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar: Option<WaitCalendar>,
+    /// Jobs stopped together. A surface can render their times again when the clock format changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<WaitJob>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Whether it waits again after its turn starts.
@@ -1980,6 +1993,27 @@ pub struct WaitWire {
     /// Its event came. The turn awaits a free thread and any remaining delay.
     #[serde(default, skip_serializing_if = "is_false")]
     pub came: bool,
+}
+
+impl WaitWire {
+    /// The saved note or the group's jobs with times in the person's clock format.
+    pub fn display_note(&self, when: impl Fn(i64) -> String) -> Option<String> {
+        use std::fmt::Write;
+        if self.jobs.is_empty() {
+            return self.note.clone();
+        }
+        let mut note = String::from("Stop or restart ends all Claude Code jobs in this thread.");
+        for job in &self.jobs {
+            let _ = write!(note, "\n{}", job.label);
+            if let Some(next) = job.next {
+                let _ = write!(note, " · Next {}", when(next));
+            }
+            if let Some(ends) = job.ends {
+                let _ = write!(note, " · Ends {}", when(ends));
+            }
+        }
+        Some(note)
+    }
 }
 
 /// One recorded move of a thread from one harness instance to another.

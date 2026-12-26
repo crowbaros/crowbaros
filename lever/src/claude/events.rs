@@ -101,7 +101,7 @@ impl ClaudeHarness {
                 && input.get("parent_tool_use_id").is_none()
                 && input["session_id"] == *session
             {
-                self.schedule.hook(thread, req, chrono::Utc::now().timestamp_millis());
+                self.schedule.hook(thread, req, jiff::Timestamp::now().as_millisecond());
             }
             return;
         }
@@ -157,7 +157,7 @@ impl ClaudeHarness {
                             thread,
                             id,
                             success.then_some(&value["tool_use_result"]),
-                            chrono::Utc::now().timestamp_millis(),
+                            jiff::Timestamp::now().as_millisecond(),
                         );
                     }
                 }

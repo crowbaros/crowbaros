@@ -8362,7 +8362,10 @@ jobs. A scheduled turn says **Claude Code started a scheduled turn** in
 the live conversation and its history.
 
 The group has `"on":"session"`. Its `note` describes the scope of Stop
-and lists the jobs. Each prompt is shown on one line, up to 240 characters.
+and lists the jobs. The `jobs` list carries each `label` and, when known,
+the job's `next` and `ends` in seconds since 1970. The drawer uses those
+times to follow the person's clock format while the list is open.
+Each prompt is shown on one line, up to 240 characters.
 Lever shows `[private]` for sensitive or shared text. The same note goes
 to `list_waits` and to peers watching waits. The group's `next` is the
 earliest known time. Its ID changes when a job joins or leaves the group

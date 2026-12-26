@@ -2182,7 +2182,7 @@ impl AgentSurface {
                                                 .text_ellipsis()
                                                 .child(line),
                                         )
-                                        .children(note_label(wait, "agent")),
+                                        .children(note_label(wait, "agent", today, format)),
                                 )
                                 .when_some(stop, gpui::ParentElement::child),
                         );

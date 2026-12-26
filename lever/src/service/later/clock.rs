@@ -1,6 +1,6 @@
 use crate::store::WaitRecord;
 use crowbar_ipc::time_zone::{LOCALTIME, UTC, ZONEINFO_DIR, linked_zone, read_zone};
-use crowbar_protocol::lever::{WaitCalendar, WaitDay};
+use crowbar_protocol::lever::{WaitCalendar, WaitDay, WaitWire};
 use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
 use jiff::civil::{Date, DateTime, Time};
 use jiff::{Timestamp, tz::TimeZone};
@@ -240,11 +240,30 @@ impl Clock {
         Some(self.zone.as_ref()?.to_datetime(Timestamp::from_second(at).ok()?))
     }
 
+    pub(super) fn session_wait(&self, wait: &WaitWire) -> WaitWire {
+        let mut clock = self.clone();
+        clock.refresh();
+        let format = clock.format();
+        let mut wire = wait.clone();
+        wire.note = wait.display_note(|at| {
+            if clock.zone.is_some() {
+                clock.stamp_in(at, false, format)
+            } else {
+                "local time unavailable".into()
+            }
+        });
+        wire
+    }
+
     pub(super) fn stamp(&self, at: i64, seconds: bool) -> String {
+        self.stamp_in(at, seconds, self.format())
+    }
+
+    fn stamp_in(&self, at: i64, seconds: bool, format: TimeFormat) -> String {
         let Some(local) = self.local(at) else {
             return "a time outside the calendar".into();
         };
-        let time = self.format().clock(
+        let time = format.clock(
             local.hour() as u32,
             local.minute() as u32,
             seconds.then_some(local.second() as u32),

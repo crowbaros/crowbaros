@@ -58,6 +58,55 @@ fn waits(person: &mut UnixStream, thread: &str) -> Vec<Value> {
 }
 
 #[test]
+fn job_times_follow_the_saved_clock_without_replacing_the_schedule() {
+    use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
+
+    let dir = TempDir::new();
+    let next = later();
+    let mut job = cron("1234abcd", next);
+    job["input"]["cron"] = json!("13 21 * * *");
+    job["tool_use_result"]["humanSchedule"] = json!("Every day at 9:13 PM");
+    let (_lever, mut peer) = start(&dir.0, json!([{"contains":"Schedule","steps":[job]}]));
+    let thread = ask(&mut peer, &dir.0, None, "Schedule a check");
+    let id = waits(&mut peer, &thread)[0]["wait"].clone();
+    let config = crowbar_fs::person_config_dir(&dir.0.join("lever-home"));
+    std::fs::create_dir_all(&config).unwrap();
+    for format in [
+        TimeFormat::TwelveHour,
+        TimeFormat::TwentyFourHour,
+        TimeFormat::TwelveHour,
+    ] {
+        let settings = SavedTimeFormat {
+            schema_version: SavedTimeFormat::SCHEMA,
+            format,
+        };
+        std::fs::write(
+            config.join(SavedTimeFormat::FILE_NAME),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let row = &waits(&mut peer, &thread)[0];
+        assert_eq!(row["wait"], id);
+        assert_eq!(row["next"], next);
+        let note = row["note"].as_str().unwrap();
+        let (start, end) = note.split_once(" · Ends ").unwrap();
+        let (prompt, next) = start.split_once(" · Next ").unwrap();
+        assert!(
+            prompt.contains("Read the draft.") && !prompt.contains("9:13 PM"),
+            "{note}"
+        );
+        for when in [next, end] {
+            assert!(when.contains(" on "), "{note}");
+            assert_eq!(
+                when.contains(" AM ") || when.contains(" PM "),
+                format == TimeFormat::TwelveHour,
+                "{note}"
+            );
+        }
+    }
+}
+
+#[test]
 fn native_waits_belong_to_their_thread_and_end_with_its_harness() {
     let dir = TempDir::new();
     let next = later();
@@ -81,6 +130,9 @@ fn native_waits_belong_to_their_thread_and_end_with_its_harness() {
     assert_eq!(job["thread"], thread);
     assert_eq!(job["next"], next);
     assert_eq!(job["repeat"], true);
+    assert_eq!(job["jobs"][0]["label"], "Read the draft. · Every 5 minutes");
+    assert_eq!(job["jobs"][0]["next"], next);
+    assert!(job["jobs"][0]["ends"].as_i64().unwrap() > next);
     let note = job["note"].as_str().unwrap();
     assert!(
         note.contains("Read the draft.") && note.to_lowercase().contains("restart"),
@@ -436,7 +488,8 @@ fn check_private_label(dir: &Path, peer: &mut UnixStream, watcher: &mut UnixStre
     let row = &result["waits"][0];
     for notice in [&listed[0], &event["wait"], row] {
         let note = notice["note"].as_str().unwrap();
-        assert!(!note.contains(value));
+        assert!(!notice.to_string().contains(value));
+        assert!(notice["jobs"][0]["label"].as_str().unwrap().contains("[private]"));
         assert!(note.contains("[private]"));
         assert!(note.contains("restart") && note.contains("Next"));
         assert_eq!(notice["wait"], listed[0]["wait"]);

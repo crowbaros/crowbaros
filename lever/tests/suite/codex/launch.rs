@@ -2185,7 +2185,7 @@ fn stop_approval_distinguishes_session_jobs_from_held_waits() {
     fs::create_dir(&book).unwrap();
     let wakeup = json!({"step":"tool_call","tool":"ScheduleWakeup","id":"wake","ask":false,
         "input":{"delaySeconds":300,"reason":"Check the notes.","prompt":"Read the notes."},
-        "tool_use_result":{"scheduledFor":chrono::Utc::now().timestamp_millis()+300_000}});
+        "tool_use_result":{"scheduledFor":jiff::Timestamp::now().as_millisecond()+300_000}});
     let script = crate::common::write_script(
         &dir.0,
         &json!({"version":"2.1.354","rules":[{"contains":"Chapter","steps":[wakeup]}]}),

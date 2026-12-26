@@ -1,7 +1,7 @@
 use super::{heard, idle_claude, init, lifecycle, send};
 use crate::claude::ClaudeHarness;
 use crate::harness::{Harness, HarnessEvent};
-use chrono::Utc;
+use jiff::Timestamp;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -71,7 +71,7 @@ proptest! {
         let call=other(creating("call",&prompt),request);
         heard(&mut h,call.clone());
         prop_assert!(h.session_wait().is_none());
-        let mut data=job("abcd1234",Utc::now().timestamp_millis()+500_000);
+        let mut data=job("abcd1234",Timestamp::now().as_millisecond()+500_000);
         data["durable"]=json!(durable);
         let mut message=other(result(if same_id{"call"}else{"other"},data),reply);
         message["message"]["content"][0]["is_error"]=json!(!success);
@@ -89,7 +89,7 @@ proptest! {
 fn a_delivery_matches_the_full_prompt_even_if_the_visible_notes_are_identical() {
     let mut h = idle_claude();
     send(&mut h, 1);
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let prefix = "draft ".repeat(48);
     for (id, suffix, at) in [("a", "one", now - 5500), ("b", "two", now - 1000)] {
         heard(&mut h, creating(id, &format!("{prefix}{suffix}")));
@@ -112,7 +112,7 @@ fn a_delivery_matches_the_full_prompt_even_if_the_visible_notes_are_identical() 
 fn a_repeat_uses_native_times_after_firing_and_expires_without_guessing_the_next_time() {
     let mut h = idle_claude();
     send(&mut h, 1);
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let mut data = job("a", now);
     data["recurring"] = json!(true);
     data["maxAgeMs"] = json!(45_000);
@@ -154,10 +154,10 @@ fn sensitive_and_shared_text_is_absent_from_the_note_and_still_matches_delivery(
     send(&mut h, 1);
     let text = "Read a <shared-clipboard>private clip</shared-clipboard> later with personal token";
     heard(&mut h, creating("test", text));
-    heard(&mut h, result("test", job("native", Utc::now().timestamp_millis())));
+    heard(&mut h, result("test", job("native", Timestamp::now().as_millisecond())));
     h.schedule_recorded(&|s| !s.contains("personal token"));
     let shown = h.session_wait().unwrap();
-    let note = shown.note.as_ref().unwrap();
+    let note = &shown.jobs[0].label;
     assert!(!note.contains("private clip") && !note.contains("personal token"));
     delivering(&mut h, "due", text);
     assert!(h.session_wait().is_none());
@@ -175,7 +175,7 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 fn only_a_matching_wakeup_submission_can_end_the_replacement() {
     let mut h = idle_claude();
     send(&mut h, 1);
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let mut group = None;
     for (i, prompt) in ["Earlier", "Current"].into_iter().enumerate() {
         let id = format!("wake-{i}");
@@ -188,11 +188,11 @@ fn only_a_matching_wakeup_submission_can_end_the_replacement() {
             ),
         );
         heard(&mut h, result(&id, json!({"scheduledFor":now})));
-        assert!(!h.session_wait().unwrap().note.as_deref().unwrap().contains(prompt));
+        assert!(!h.session_wait().unwrap().jobs[0].label.contains(prompt));
         h.schedule_recorded(&|_| true);
         let wait = h.session_wait().unwrap();
         assert_eq!(wait.what, "Claude Code job");
-        assert!(wait.note.as_deref().unwrap().contains(prompt));
+        assert!(wait.jobs[0].label.contains(prompt));
         assert_ne!(group.as_ref(), Some(&wait.wait));
         group = Some(wait.wait.clone());
     }
@@ -228,7 +228,7 @@ fn a_late_result_cannot_schedule_another_prompt_or_overwrite_a_newer_wakeup() {
     let mut h = idle_claude();
     send(&mut h, 1);
     heard(&mut h, creating("pending", "First"));
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     heard(&mut h, json!({"type":"result","session_id":"s","subtype":"success"}));
     send(&mut h, 2);
     heard(&mut h, result("pending", job("first", now + 30_000)));
@@ -249,7 +249,7 @@ fn a_late_result_cannot_schedule_another_prompt_or_overwrite_a_newer_wakeup() {
 fn lists_can_refresh_an_owned_job_but_cannot_claim_a_project_job_or_rewind() {
     let mut h = idle_claude();
     send(&mut h, 1);
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     heard(&mut h, creating("create", "Draft"));
     heard(&mut h, result("create", job("native", now + 1_000)));
     let original = h.session_wait().unwrap();
@@ -305,7 +305,7 @@ fn missing_refused_and_invalid_tools_create_no_wait() {
 fn deleting_a_wakeup_only_ends_the_one_present_for_the_call() {
     let mut h = idle_claude();
     send(&mut h, 1);
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let wake = |h: &mut ClaudeHarness, id: &str| {
         heard(
             h,

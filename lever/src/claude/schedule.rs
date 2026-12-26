@@ -1,10 +1,9 @@
 use super::caller;
-use chrono::{DateTime, Local, Utc};
-use crowbar_protocol::lever::WaitWire;
+use crowbar_protocol::lever::{WaitJob, WaitWire};
+use jiff::Timestamp;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,12 +65,7 @@ pub(super) struct Schedule {
 
 fn milliseconds(value: &Value) -> Option<i64> {
     let time = value.as_f64()?.ceil() as i64;
-    (time > 0 && DateTime::from_timestamp_millis(time).is_some()).then_some(time)
-}
-
-fn local(time: i64) -> String {
-    DateTime::from_timestamp_millis(time)
-        .map_or_default(|date| date.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S %:z").to_string())
+    (time > 0 && Timestamp::from_millisecond(time).is_ok()).then_some(time)
 }
 
 enum Label {
@@ -107,6 +101,16 @@ impl Label {
         }
         *self = Self::Public(short);
         true
+    }
+}
+
+fn cadence(description: &str) -> &str {
+    match description.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
+        ["Every", "minute" | "hour" | "day" | "week" | "month"] => description,
+        ["Every", count, "minutes" | "hours" | "days" | "weeks" | "months"] if count.parse::<u32>().is_ok() => {
+            description
+        }
+        _ => "Repeats",
     }
 }
 
@@ -151,21 +155,23 @@ impl Schedule {
             self.wait = None;
             return;
         };
-        let mut note = String::from("Stop or restart ends all Claude Code jobs in this thread.");
         let mut jobs = self.jobs.values().collect::<Vec<_>>();
         jobs.sort_by_key(|job| job.next.unwrap_or(i64::MAX));
-        for job in &jobs {
-            let _ = write!(note, "\n{}", job.prompt.display.text());
-            if let Some(repeat) = &job.repeat {
-                let _ = write!(note, " · {}", repeat.description.text());
-            }
-            if let Some(next) = job.next {
-                let _ = write!(note, " · Next {}", local(next));
-            }
-            if let Some(repeat) = &job.repeat {
-                let _ = write!(note, " · Ends {}", local(repeat.expires));
-            }
-        }
+        let details = jobs
+            .iter()
+            .map(|job| {
+                let mut label = job.prompt.display.text().to_owned();
+                if let Some(repeat) = &job.repeat {
+                    label.push_str(" · ");
+                    label.push_str(cadence(repeat.description.text()));
+                }
+                WaitJob {
+                    label,
+                    next: job.next.map(|time| time / 1000),
+                    ends: job.repeat.as_ref().map(|r| r.expires / 1000),
+                }
+            })
+            .collect();
         let wait = self
             .id()
             .filter(|_| !changed)
@@ -180,7 +186,8 @@ impl Schedule {
             } else {
                 format!("{} Claude Code jobs", jobs.len())
             },
-            note: Some(note),
+            note: None,
+            jobs: details,
             repeat: jobs.iter().any(|job| job.repeat.is_some()),
             held: None,
             next: jobs[0].next.map(|ms| ms / 1000),
@@ -257,7 +264,7 @@ impl Schedule {
                     };
                     let Some(expires) = now
                         .checked_add(age)
-                        .filter(|end| DateTime::from_timestamp_millis(*end).is_some())
+                        .filter(|end| Timestamp::from_millisecond(*end).is_ok())
                     else {
                         return;
                     };
@@ -365,7 +372,7 @@ impl Schedule {
             .values()
             .filter_map(|job| job.repeat.as_ref().map(|repeat| repeat.expires))
             .min()?;
-        let left = end.saturating_sub(Utc::now().timestamp_millis()).clamp(0, 60_000);
+        let left = end.saturating_sub(Timestamp::now().as_millisecond()).clamp(0, 60_000);
         Some(Duration::from_millis(left as u64))
     }
 

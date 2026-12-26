@@ -231,7 +231,7 @@ fn a_scheduled_job_keeps_its_harness_without_keeping_unseen_windows_open() {
     let mut desk = Desk::start(NOW);
     let wait = serde_json::from_value(json!({
         "wait":"w-scheduled", "thread":desk.thread, "on":"session", "what":"Claude Code job",
-        "next":chrono::Utc::now().timestamp()+3600
+        "next":jiff::Timestamp::now().as_second()+3600
     }))
     .unwrap();
     desk.handle.set_session_wait(Some(wait));
