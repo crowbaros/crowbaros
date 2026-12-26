@@ -85,6 +85,11 @@ impl ReadyUpdates {
         self.packages.len() + self.apps.len()
     }
 
+    /// Whether updates wait that a look found after `at`.
+    pub fn wait_since(&self, at: u64) -> bool {
+        self.count() > 0 && self.checked_at > at
+    }
+
     /// How many of them an update of everything brings.
     pub fn count_of_everything(&self) -> usize {
         let is_brought = |app: &&VendorAppCheckItem| !app.is_updated_alone();
@@ -153,8 +158,7 @@ impl ReadyUpdates {
     }
 
     pub(super) fn waits_no_more(jobs: &Jobs, app: &str) -> Result<(), ActionError> {
-        let ready = Self::read(jobs);
-        if ready.apps.iter().chain(&ready.held).all(|waits| waits.name != app) {
+        if !Self::file(jobs).exists() {
             return Ok(());
         }
         Self::settle(jobs, None, &[app.to_string()], now())

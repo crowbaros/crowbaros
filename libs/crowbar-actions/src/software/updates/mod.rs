@@ -566,8 +566,8 @@ pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -
         "up_to_date" => None,
         _ => return Ok(()),
     };
-    let noted = id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to));
-    ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now()).and(noted)
+    let settled = ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now());
+    settled.and(id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to)))
 }
 
 pub(crate) fn waits_no_more(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
@@ -590,6 +590,7 @@ fn is_the_app(failed: &NotUpdated, app: &str) -> bool {
 }
 
 fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    let ready = ReadyUpdates::read(jobs);
     jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
         let Some(result) = &mut job.result else {
             return;
@@ -605,8 +606,14 @@ fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) ->
         };
         if let Some(release) = updated_to {
             if result.outcome == UpdateOutcome::NothingToDo {
+                let others_wait = ready.wait_since(result.finished_at);
+                if others_wait && result.failed.is_empty() && result.restart.is_empty() {
+                    return;
+                }
                 result.outcome = UpdateOutcome::Updated;
-                result.finished_at = now();
+                if !others_wait {
+                    result.finished_at = now();
+                }
             }
             result.updated.insert(
                 0,

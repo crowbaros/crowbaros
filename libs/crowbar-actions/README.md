@@ -1421,8 +1421,8 @@ used. Each has the reason as its `message`. They count as no update.
 
 Two parties take out what no longer waits. An update of everything, and Software or
 a `vendor-apps` command when it updates or removes one app, take out what they
-changed as they end, and `settled_at` then drops a look that was under way. For every other program,
-`InstalledWatcher` hears when an update may have been made, and
+changed as they end, and `settled_at` then drops a look that was under way. A
+command writes nothing where no list is kept. For every other program, `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from`, and each app installed again or removed
 since the look or whose own recipe was saved since. An app in `held` stays when
@@ -1432,7 +1432,10 @@ version is kept with it in `failed`.
 
 An app that is updated by itself also leaves `failed` or `alone` in the last result and
 is named in `updated` there, so an outcome of `nothing_to_do` becomes `updated`, and
-`finished_at` the time of the app's update. An app that is removed leaves them too.
+`finished_at` the time of the app's update. Where a later look found updates that
+still wait, that result has nothing left to show but them: it stays `nothing_to_do`,
+without the app, and one that names a failure or a restart keeps its time. An app
+that is removed leaves them too.
 Software does that when its job ends, `vendor-apps update` after each app, whatever
 becomes of the next one, and `vendor-apps remove` at its end. If another job keeps a
 command from doing so, it says that the result may still name the app, and the app's
