@@ -22,6 +22,7 @@ pub(super) fn format(id: ActionId, output: &Value) -> Option<String> {
 
 fn from_to(name: &str, from: Option<&str>, to: Option<&str>) -> String {
     match (from, to) {
+        (Some(from), Some(to)) if from == to => format!("  {name}  new files for {to}"),
         (Some(from), Some(to)) => format!("  {name}  {from} -> {to}"),
         (None, Some(to)) => format!("  {name}  {to}, new"),
         (_, None) => format!("  {name}  goes"),
@@ -250,4 +251,19 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
         ));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_to;
+
+    #[test]
+    fn an_update_that_keeps_the_version_names_it_once() {
+        for (from, to, told) in [
+            ("8.1", "8.2", "  App  8.1 -> 8.2"),
+            ("8.1", "8.1", "  App  new files for 8.1"),
+        ] {
+            assert_eq!(from_to("App", Some(from), Some(to)), told);
+        }
+    }
 }

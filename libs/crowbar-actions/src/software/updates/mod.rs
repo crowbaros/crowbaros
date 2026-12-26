@@ -570,7 +570,11 @@ pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -
     ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now()).and(noted)
 }
 
-pub(crate) fn leave_the_last_result(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+pub(crate) fn waits_no_more(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    ReadyUpdates::waits_no_more(jobs, app).and(leave_the_last_result(jobs, app, updated_to))
+}
+
+fn leave_the_last_result(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
     let names_it = |result: &UpdateResult| {
         let failed = result.failed.iter().any(|failed| is_the_app(failed, app));
         failed || result.alone.iter().any(|alone| alone.name == app)
@@ -600,6 +604,9 @@ fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) ->
             return;
         };
         if let Some(release) = updated_to {
+            if result.outcome == UpdateOutcome::NothingToDo {
+                result.outcome = UpdateOutcome::Updated;
+            }
             result.updated.insert(
                 0,
                 Updated {

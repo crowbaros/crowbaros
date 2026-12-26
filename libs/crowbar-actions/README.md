@@ -1419,9 +1419,9 @@ of them, in `apps` with why as its `message`
 takes: until the person installs one again, or gives it a recipe that can be
 used. Each has the reason as its `message`. They count as no update.
 
-Two parties take out what no longer waits. An update of everything, and Software
-when it updates one app, take out what they brought up to date as they end, and
-`settled_at` then drops a look that was under way. For every other program,
+Two parties take out what no longer waits. An update of everything, and Software or
+a `vendor-apps` command when it updates or removes one app, take out what they
+changed as they end, and `settled_at` then drops a look that was under way. For every other program,
 `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from`, and each app installed again or removed
@@ -1431,11 +1431,12 @@ For an app that Software updates, either may come first, so the app's old
 version is kept with it in `failed`.
 
 An app that is updated by itself also leaves `failed` or `alone` in the last
-result and is named in `updated` there. Software does that when its job ends, and
-`vendor-apps update` after each app, whatever becomes of the next one. If another job
-keeps it from doing so, it says that the result may still name the app, and the app's
-next update takes it out. An update of everything under way names what its own look
-found.
+result and is named in `updated` there, so an outcome of `nothing_to_do` becomes
+`updated`. An app that is removed leaves them too. Software does that when its job ends,
+`vendor-apps update` after each app, whatever becomes of the next one, and
+`vendor-apps remove` at its end. If another job keeps a command from doing so, it says
+that the result may still name the app, and the app's next update takes it out. An
+update of everything under way names what its own look found.
 
 ### Jobs
 

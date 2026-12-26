@@ -52,7 +52,14 @@ pub(super) fn result_words(result: &UpdateResult, cx: &gpui::App) -> String {
     let (done, failed) = (result.updated.len(), result.failed.len());
     let at = time(result.finished_at, cx);
     match (done, failed) {
-        (0, 0) if result.outcome == UpdateOutcome::NothingToDo => format!("Everything was up to date at {at}"),
+        (0, 0) if result.outcome == UpdateOutcome::NothingToDo => {
+            let everything = if result.alone.is_empty() {
+                "Everything"
+            } else {
+                "Everything else"
+            };
+            format!("{everything} was up to date at {at}")
+        }
         (0, 0) => format!("The update ended at {at} and brought nothing new"),
         (0, _) => format!("Tried at {at}"),
         (_, 0) => format!("{} at {at}", updates(done)),
@@ -87,6 +94,7 @@ pub(super) fn restart_words(reasons: &[RestartReason]) -> String {
 
 pub(super) fn from_to(from: Option<&str>, to: Option<&str>) -> String {
     match (from, to) {
+        (Some(from), Some(to)) if from == to => format!("New files for {to}"),
         (Some(from), Some(to)) => format!("{from} → {to}"),
         (None, Some(to)) => format!("{to}, new"),
         (_, None) => "No longer needed".into(),

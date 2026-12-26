@@ -1867,12 +1867,32 @@ fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed()
         let report = UpdateReport::read(&rig.jobs).unwrap();
         let result = report.result().unwrap();
         assert!(result.alone.is_empty());
+        assert_eq!(result.outcome, UpdateOutcome::Updated);
         let first = &result.updated[0];
         assert_eq!(
             (first.shown(), first.from.as_deref()),
             (vault.label.as_str(), vault.version.as_deref())
         );
     }
+}
+
+#[test]
+fn an_app_that_is_gone_is_no_longer_among_those_an_update_left_out_nor_among_those_that_wait() {
+    let mut rig = Rig::new();
+    rig.vendors.alone = ["vault", "other"]
+        .map(|name| item(name, VendorAppCheckStatus::Available))
+        .to_vec();
+    rig.vendors.up_to_date = true;
+    rig.pending = Ok(Vec::new());
+    rig.update(false).0.unwrap();
+    assert_eq!(waits(&rig.jobs), ["vault", "other"]);
+    waits_no_more(&rig.jobs, "vault", None).unwrap();
+    assert_eq!(waits(&rig.jobs), ["other"]);
+    let report = UpdateReport::read(&rig.jobs).unwrap();
+    let result = report.result().unwrap();
+    assert_eq!(result.alone, [item("other", VendorAppCheckStatus::Available)]);
+    assert!(result.updated.is_empty());
+    assert_eq!(result.outcome, UpdateOutcome::NothingToDo);
 }
 
 #[test]
