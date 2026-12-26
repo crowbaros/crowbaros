@@ -1317,9 +1317,12 @@ exercise the choices and verify which prompts reach the harness.
   A quote uses the folder of the thread the words came from.
   For spaces, put angle brackets around the path or write `%20`.
   `[Plan](<notes/First draft.md:42>)` and `[Plan](notes/First%20draft.md)`
-  open the same file. A line number such as `:42` and a line and column
-  such as `:42:7` stay out of the copied path. Write `%3A` for a colon
-  that is part of the name.
+  open the same file. Line numbers such as `:42` and `#L42`, columns
+  such as `:42:7` and `#L42C7`, and ranges such as `:42-50` and
+  `#L42-L50` stay out of the copied path. For a literal colon, number
+  sign or question mark, write `%3A`, `%23` or `%3F`. Start a filename
+  containing a colon with `./`, as in `./plan%3A42.md`, so it cannot be
+  mistaken for an address scheme.
   For a name without an extension, write `[Readme](./README:42)` or
   `[Readme](file:README:42)`. A bare `README:42` looks like an address
   scheme, so clicking that link copies its address.

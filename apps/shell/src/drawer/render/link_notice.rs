@@ -20,7 +20,7 @@ impl AgentSurface {
                 let message = match reason {
                     FileRefusal::Missing => format!("Could not find “{path}”. Check the path and try again."),
                     FileRefusal::Unavailable => {
-                        format!("Could not open “{path}”. Check the path and your permissions.")
+                        format!("Could not open “{path}”. Copy the path to try another app.")
                     }
                 };
                 (message, "Copy path", path.clone())

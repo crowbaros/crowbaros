@@ -37,6 +37,13 @@ fn a_file_link_never_hands_a_program_or_a_disguised_launcher_to_the_default_app(
     let hidden = format!("\u{feff}#{}\n[Desktop Entry]\nType=Application\n", "x".repeat(8186));
     for (name, mode, bytes) in [
         ("build", 0o755, "program"),
+        ("run.rs", 0o755, "#![forbid(unsafe_code)]"),
+        (
+            "readme.rs",
+            0o644,
+            "#![allow(unused)]\n[Desktop Entry]\nType=Application\n",
+        ),
+        ("script.rs", 0o644, "#!/usr/bin/env rust-script"),
         ("run.sh", 0o701, "#!/bin/sh"),
         ("notes.txt", 0o610, "executable"),
         ("app.desktop", 0o644, "entry"),
@@ -155,6 +162,20 @@ fn missing_links_are_distinct_from_unsafe_paths_and_failed_launches_and_neither_
     assert_eq!(reply, json!({"ok":false,"error":"unavailable"}));
     assert_eq!(runner.launched.len(), 1);
     assert!(runner.outputs_ran.is_empty());
+}
+
+#[test]
+fn a_rust_inner_attribute_does_not_make_source_code_a_program() {
+    let home = Home::new();
+    let file = home.path().join("probe.rs");
+    fs::write(&file, "#![forbid(unsafe_code)]\nfn main() {}\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let alias = home.path().join("source.txt");
+    symlink(&file, &alias).unwrap();
+    for path in [&file, &alias] {
+        assert_eq!(opened(&home, path, false).args, ["open", "--", file.to_str().unwrap()]);
+        shown(&home, path, true);
+    }
 }
 
 #[test]

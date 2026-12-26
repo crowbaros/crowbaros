@@ -765,24 +765,26 @@ impl<'a> SelectionRenderCtx<'a> {
         .in_thread(state.thread(), state.cwd())
     }
 
+    fn saved_folder(&self, thread: &str) -> Option<&'a str> {
+        self.state
+            .threads()
+            .iter()
+            .find(|row| row.thread == thread)
+            .map(|row| row.cwd.as_str())
+            .filter(|cwd| !cwd.is_empty())
+    }
+
     pub(super) fn quote_folder(&self, thread: &str) -> Option<&str> {
         if self.thread == Some(thread) {
             self.folder
         } else {
-            self.linked_thread(thread).map(|row| row.cwd.as_str())
+            self.saved_folder(thread)
         }
     }
 
     pub(super) fn in_thread(mut self, thread: Option<&'a str>, cwd: Option<&'a str>) -> Self {
         self.thread = thread;
-        self.folder = cwd.filter(|cwd| !cwd.is_empty()).or_else(|| {
-            let thread = thread?;
-            self.state
-                .threads()
-                .iter()
-                .find(|row| row.thread == thread)
-                .map(|row| row.cwd.as_str())
-        });
+        self.folder = cwd.filter(|cwd| !cwd.is_empty()).or_else(|| self.saved_folder(thread?));
         self
     }
 

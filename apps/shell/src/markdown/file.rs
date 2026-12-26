@@ -11,20 +11,53 @@ fn scheme(address: &str) -> Option<(&str, &str)> {
     .then_some((name, rest))
 }
 
-fn without_line(mut address: &str) -> &str {
-    for _ in 0..2 {
-        let Some((path, digits)) = address.rsplit_once(':') else {
-            break;
-        };
-        if path.is_empty() || digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            break;
-        }
-        address = path;
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn position(text: &str) -> bool {
+    let Some(line) = text.strip_prefix('L') else {
+        return false;
+    };
+    match line.split_once('C') {
+        Some((line, column)) => digits(line) && digits(column),
+        None => digits(line),
     }
-    address
+}
+
+fn without_line(address: &str) -> &str {
+    let Some((path, suffix)) = address.rsplit_once(':') else {
+        return address;
+    };
+    if path.is_empty() {
+        return address;
+    }
+    if let Some((start, end)) = suffix.split_once('-')
+        && digits(start)
+        && digits(end)
+    {
+        return path;
+    }
+    if !digits(suffix) {
+        return address;
+    }
+    match path.rsplit_once(':') {
+        Some((file, line)) if !file.is_empty() && digits(line) => file,
+        _ => path,
+    }
 }
 
 fn decode(address: &str) -> Option<String> {
+    let address = match address.split_once('#') {
+        Some((path, anchor)) => {
+            let numbered = match anchor.split_once('-') {
+                Some((start, end)) => position(start) && position(end),
+                None => position(anchor),
+            };
+            numbered.then_some(path)?
+        }
+        None => address,
+    };
     if address.contains(['?', '#', '<', '>', '\\']) || address.trim() != address {
         return None;
     }
@@ -45,7 +78,7 @@ fn decode(address: &str) -> Option<String> {
 }
 
 pub(super) fn local_destination(target: &str) -> bool {
-    decode(target).is_some()
+    scheme(target).is_none_or(|(name, _)| name.eq_ignore_ascii_case("file"))
 }
 
 pub(crate) fn resolve(address: &str, folder: Option<&str>) -> Option<String> {
@@ -88,6 +121,15 @@ mod tests {
             ("./notes/", "/work/Books/notes/"),
             ("../next/report.md:42", "/work/Books/../next/report.md"),
             ("src/main.rs:42:7", "/work/Books/src/main.rs"),
+            ("src/main.rs#L42", "/work/Books/src/main.rs"),
+            ("main.rs#L42C7", "/work/Books/main.rs"),
+            ("main.rs:42-50", "/work/Books/main.rs"),
+            ("src/main.rs#L42-L50", "/work/Books/src/main.rs"),
+            ("file:///work/Books/a.rs#L42C5-L50C8", "/work/Books/a.rs"),
+            ("file:src/main.rs%23L42", "/work/Books/src/main.rs#L42"),
+            ("file:./plan%3A42.md", "/work/Books/plan:42.md"),
+            ("./plan%3A42.md", "/work/Books/plan:42.md"),
+            ("./What%20now%3F.md", "/work/Books/What now?.md"),
             ("main.rs:42:7", "/work/Books/main.rs"),
             ("/work/Books/src/main.rs:42:7", "/work/Books/src/main.rs"),
             ("file:///work/Books/plan%3A42%3A7", "/work/Books/plan:42:7"),
@@ -140,6 +182,16 @@ mod tests {
             "file:mailto:user",
             "file:///x?download=1",
             "guide#part",
+            "guide#L",
+            "guide#L42C",
+            "guide#L2C8-L",
+            "guide#L2#L3",
+            "guide#L42?query",
+            "#L32",
+            "notes/Chapter #3.md",
+            "What now?.md",
+            "plan%3A42.md",
+            "file:plan%3A42.md",
             "#section",
             "bad%",
             "wrong%zz",
@@ -175,7 +227,15 @@ mod tests {
             let encoded = crowbar_fs::percent_encode_path(Path::new(&file));
             let expected = format!("{folder}/{file}");
             for path in [encoded.clone(), format!("./{encoded}"), format!("file:{encoded}")] {
-                for target in [&path, &format!("{path}:{line}"), &format!("{path}:{line}:{column}")] {
+                for target in [
+                    &path,
+                    &format!("{path}:{line}"),
+                    &format!("{path}:{line}:{column}"),
+                    &format!("{path}#L{line}"),
+                    &format!("{path}#L{line}C{column}"),
+                    &format!("{path}#L{line}-L{line}"),
+                    &format!("{path}:{line}-{line}"),
+                ] {
                     prop_assert_eq!(resolve(target, Some(folder)), Some(expected.clone()));
                     prop_assert_eq!(resolve(target, None), None);
                 }

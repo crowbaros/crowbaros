@@ -398,7 +398,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     };
                     (!label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
-                        && !target.is_empty()
+                        && !target.trim().is_empty()
                         && !source[..end].contains('\n')
                         && (!target.trim().contains(' ')
                             || target != destination.trim() && file::local_destination(target)))
@@ -1077,6 +1077,8 @@ mod tests {
     fn local_link_destinations_keep_spaces_and_parentheses_and_only_consume_their_own_text() {
         for (source, path) in [
             ("<docs/Reading list.md:42>", "docs/Reading list.md:42"),
+            ("<notes/Chapter #3.md>", "notes/Chapter #3.md"),
+            ("<What now?.md>", "What now?.md"),
             ("<file:///work/First draft (2).md>", "file:///work/First draft (2).md"),
             ("<a name with ) in it>", "a name with ) in it"),
             ("<file:First draft>", "file:First draft"),
@@ -1095,6 +1097,15 @@ mod tests {
             "[File](docs/two\nlines.md)",
             "[File](<docs/two lines.md)",
         ] {
+            let read = line(source);
+            assert_eq!(read.text, source);
+            assert!(read.spans.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_blank_bracketed_address_stays_literal() {
+        for source in ["[Blank](< >)", "[Blank](<   >)", "[Blank](<\t>)"] {
             let read = line(source);
             assert_eq!(read.text, source);
             assert!(read.spans.is_empty());

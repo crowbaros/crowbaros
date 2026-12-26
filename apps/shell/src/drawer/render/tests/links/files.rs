@@ -153,7 +153,7 @@ fn a_missing_or_unavailable_file_offers_its_resolved_path_even_when_the_launcher
         ),
         (
             "unavailable",
-            "Could not open “/work/Books/First draft”. Check the path and your permissions.",
+            "Could not open “/work/Books/First draft”. Copy the path to try another app.",
             "shift-tab menu down enter",
         ),
     ] {
@@ -353,6 +353,15 @@ fn a_quoted_file_link_uses_the_source_thread_or_offers_to_copy_the_address(cx: &
         json!({"event":"threads","threads":[
             {"thread":"parent","title":"Question","cwd":"/work/Side"},
             {"thread":"t-abc","title":"Books","cwd":"/work/Books"}
+        ]}),
+    );
+    assert!(has(win, Role::Link, "Open Guide, /work/Books/guide.md"));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Question","cwd":"/work/Side"},
+            {"thread":"t-abc","title":"Books","cwd":"/work/Books","archived":true}
         ]}),
     );
     let links = names(win, Role::Link);

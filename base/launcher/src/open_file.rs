@@ -41,7 +41,8 @@ fn program(path: &Path) -> Result<bool, FileRefusal> {
     let truncated = bytes.len() > LIMIT;
     bytes.truncate(LIMIT);
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    Ok(bytes.starts_with(b"#!")
+    let shebang = bytes.starts_with(b"#!") && !bytes.starts_with(b"#![");
+    Ok(shebang
         || bytes.starts_with(b"\x7fELF")
         || (bytes.starts_with(b"MZ") && bytes.contains(&0))
         || crowbar_actions::apps::could_be_desktop_entry(bytes, truncated))
