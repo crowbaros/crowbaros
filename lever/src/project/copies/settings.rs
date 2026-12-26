@@ -495,10 +495,13 @@ pub(super) fn copy(settings: &Settings, root: &File, dest: &File, progress: &mut
     let comes_along = |guard: &&PathBuf| left_out.iter().any(|file| guard.starts_with(&file.path));
     let guards = settings.guards.iter().filter(comes_along);
     for path in settings.files.iter().chain(guards).collect::<BTreeSet<_>>() {
-        let Found::File(file, meta) = look(root, path)? else {
-            return Err(changed());
+        let is_guard = settings.guards.contains(path);
+        let (file, meta) = match look(root, path)? {
+            Found::File(file, meta) => (file, meta),
+            Found::Other if is_guard => continue,
+            _ => return Err(changed()),
         };
-        if settings.guards.contains(path) && !matches!(look(dest, path)?, Found::Missing) {
+        if is_guard && !matches!(look(dest, path)?, Found::Missing) {
             continue;
         }
         let name = path.file_name().unwrap_or(OsStr::new(""));

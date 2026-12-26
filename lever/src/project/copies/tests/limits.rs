@@ -376,6 +376,7 @@ proptest::proptest! {
         style in 0..6usize,
         runs in proptest::bool::ANY,
         is_current in proptest::bool::ANY,
+        is_link_ignored in proptest::bool::ANY,
         acts_freely in proptest::bool::ANY,
     ) {
         let fixture = Fixture::repository();
@@ -417,6 +418,9 @@ proptest::proptest! {
                     symlink(other, &place).unwrap();
                 } else {
                     fs::hard_link(other, &place).unwrap();
+                }
+                if is_link_ignored {
+                    put(source, ".gitignore", "/own tools/\n");
                 }
             }
             _ => {}

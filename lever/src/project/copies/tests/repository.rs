@@ -20,6 +20,11 @@ fn in_repository(program: &str, root: &Path, global: Option<&Path>) -> Command {
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_LITERAL_PATHSPECS", "1")
+        .envs([
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "maintenance.auto"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+        ])
         .env("GIT_CONFIG_GLOBAL", global.unwrap_or(Path::new("/dev/null")))
         .envs([("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "test@example.org")])
         .envs([
