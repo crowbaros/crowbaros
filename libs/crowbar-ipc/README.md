@@ -116,7 +116,9 @@ both, [the layers](../../docs/architecture.md)).
   `AppliedChanges`, `AppliedRecords`, `UpdateAnswer`). For an update of everything
   it holds what a caller may ask for (`UpdateRequest`), its answer to
   `your_turn` (`UpdateTurn`) and the label its snapshot
-  has (`update_snapshot_label`, `is_update_snapshot_label`), and
+  has (`update_snapshot_label`, `is_update_snapshot_label`),
+  `RESTORE_WAITS`, why software stays as it is until the restart that goes back
+  to a snapshot, and
   `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
   storage, which Studio Settings leaves out of the volumes it lists. A caller's
   end of the socket is here once as well: `Exchange` makes the handshake at

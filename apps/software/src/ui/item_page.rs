@@ -7,6 +7,7 @@ use super::parts::{
     actions, fold, group_title, message, muted, numbers, page, panel, printed, prose, rule, stack, text,
 };
 use super::view::{MAIN, PACKAGE_ICON, View};
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
 use crowbaros_software::model::agent::found;
@@ -79,7 +80,11 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let found = found(item).map(|found| agent::found(view, found, w, cx));
     page()
         .child(top(view, &title, at_the_end, w, cx))
-        .children(waits.map(|why| pen.quiet("page-waits", Role::Status, why)))
+        .children(
+            waits
+                .filter(|why| why != RESTORE_WAITS)
+                .map(|why| pen.quiet("page-waits", Role::Status, why)),
+        )
         .children(panels)
         .children(found)
         .children(about)

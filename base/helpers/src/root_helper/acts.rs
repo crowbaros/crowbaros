@@ -1,13 +1,14 @@
-use super::Backend;
 use super::installed::Installed;
 use super::quote::quote_word;
 use super::system_files::SystemFilesAct;
+use super::{Backend, Failure};
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
     ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, AskAct, BatchWords, CORES_DIR,
-    CORES_IN_HOME, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode,
-    SERVICE_DIR, SERVICE_SOURCE_DIR, SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label,
-    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
+    CORES_IN_HOME, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, OutputStream, RESTORE_WAITS, RootAct,
+    RootAction, RootErrorCode, SERVICE_DIR, SERVICE_SOURCE_DIR, SnapshotChange, UPDATE_LABEL_REFUSED, core_program,
+    is_update_snapshot_label, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name,
+    service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
@@ -223,6 +224,31 @@ impl ResolvedAct {
     /// under it. A Stop lets a service act finish.
     pub(super) fn leads_own_group(&self) -> bool {
         matches!(self, Self::Command { .. } | Self::Service { .. })
+    }
+
+    const fn changes_software(&self) -> bool {
+        match self {
+            Self::Software(_) | Self::SystemFiles(_) => true,
+            Self::Service { verb, .. } => matches!(verb, ServiceAct::Enable),
+            Self::Power(_) | Self::Snapshots(_) | Self::Command { .. } | Self::Core(_) | Self::TimeZone(_) => false,
+        }
+    }
+
+    fn refuse_while_undone_by_a_restore(&self, backend: &dyn Backend) -> Result<(), Failure> {
+        if self.changes_software() {
+            refuse_while_a_restore_waits(backend)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn run(
+        &self,
+        caller_gone: &dyn Fn() -> bool,
+        backend: &dyn Backend,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<Value, Failure> {
+        self.refuse_while_undone_by_a_restore(backend)?;
+        backend.run_resolved_act(self, caller_gone, on_output)
     }
 
     pub(super) fn audit_label(&self) -> &'static str {
@@ -652,6 +678,13 @@ fn parse_core_name(args: &Value) -> Result<(String, String), (RootErrorCode, Str
     Ok((name.to_string(), program.to_string()))
 }
 
+pub(super) fn refuse_while_a_restore_waits(backend: &dyn Backend) -> Result<(), Failure> {
+    if backend.restore_waits() {
+        return Err((RootErrorCode::Conflict, RESTORE_WAITS.into()));
+    }
+    Ok(())
+}
+
 pub(super) struct Resolver<'a> {
     backend: &'a dyn Backend,
     needs_index: OnceCell<bool>,
@@ -674,11 +707,13 @@ impl<'a> Resolver<'a> {
             && let Some(action @ (RootAction::SystemFilesInstall | RootAction::SystemFilesRemove)) =
                 RootAction::named(thing, act)
         {
+            refuse_while_a_restore_waits(self.backend)?;
             let act = self.backend.system_files().resolve(action, args)?;
             return Ok(ResolvedAct::SystemFiles(Box::new(act)));
         }
         let needs_index = || *self.needs_index.get_or_init(|| self.backend.needs_xbps_index());
         let act = ResolvedAct::resolve(act, &needs_index)?;
+        act.refuse_while_undone_by_a_restore(self.backend)?;
         if matches!(act, ResolvedAct::Software(SoftwareAct::Install { .. })) {
             self.installs_software.set(true);
         }

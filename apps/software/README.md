@@ -48,6 +48,17 @@ or goes while the question is open, the question is left, with the reason, and n
 is removed. When the installed packages change while it is about an app from Void's
 packages, what goes and what stays is read again, and **Remove** waits for that.
 
+While the system waits to go back to a snapshot, every page but Updates says "Your system goes back
+to a snapshot at the next restart. Restart first." with **See updates**, which leads to
+the restart. Until then **Install**, **Finish setup**, **Update** and **Remove** wait
+where they would change the system: for every Void package and app from Void's packages,
+for an app that needs a Void package that is missing, and for one with files that only
+root can change or with a recipe that runs commands as root. **Try again** beside an app
+in an update's result waits by the same rule. A web app, and an app that is in the home
+alone, can still be added and removed, since the restart leaves the home as it is.
+Software looks whether a restore waits when it opens, each time its window is in front
+again, once a job has ended and when the person goes back to a snapshot on **Updates**.
+
 An install can leave a step to the person, such as signing in to Tailscale. The app's
 page has it as its primary action, and any other page leads there once the install is
 done. It opens the page the step goes on at in the person's browser. Software asks the

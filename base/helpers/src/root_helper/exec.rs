@@ -682,7 +682,7 @@ pub(super) fn run_approved_plan(
                 format!("error:{}", code.as_str()),
             ),
         },
-        ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, caller_closed, emit_output) {
+        ResolvedPlan::Single(act) => match act.run(caller_closed, backend, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
             Err((code, message)) => (
                 RootReply::Error { code, message },
@@ -707,7 +707,7 @@ pub(super) fn run_approved_plan(
                         format!("cancelled:batch_stopped_before_{}", idx + 1),
                     );
                 }
-                match backend.run_resolved_act(act, caller_closed, emit_output) {
+                match act.run(caller_closed, backend, emit_output) {
                     Ok(value) => results.push(value),
                     Err((code, message)) => {
                         return (

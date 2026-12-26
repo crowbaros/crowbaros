@@ -5,7 +5,7 @@
 //! one the root helper makes, and it alone picks the snapshots, kernels and
 //! packages that go.
 
-use super::acts::{ResolvedAct, Resolver};
+use super::acts::{ResolvedAct, Resolver, refuse_while_a_restore_waits};
 use super::clean_up::Leftovers;
 use super::{Backend, Failure, result_value};
 use crate::snapshots;
@@ -80,6 +80,7 @@ impl UpdatePlan {
         let request: UpdateRequest = serde_json::from_value(args.clone())
             .map_err(|e| invalid(format!("Invalid arguments for 'software update-everything': {e}")))?;
         request.check().map_err(invalid)?;
+        refuse_while_a_restore_waits(backend)?;
         let resolver = Resolver::for_one_request(backend);
         Ok(Self {
             snapshot: request.snapshot.then(|| UpdateSnapshot::resolve(backend)).transpose()?,
@@ -205,6 +206,10 @@ impl UpdatePlan {
             && let Some(clean_up) = &self.clean_up
         {
             let turn = take_turn(backend.restart_reasons(), clean_up.goes.names_of_packages());
+            let turn = turn.and_then(|keep| match refuse_while_a_restore_waits(backend) {
+                Ok(()) => Ok(keep),
+                Err((_, why)) => Err(why),
+            });
             answer.clean_up = Some(match turn {
                 Ok(_) if caller_closed() => CleanedUp::none("The caller went.".into()),
                 Ok(keep) => clean_up.run(&keep, backend, emit),
@@ -262,15 +267,14 @@ fn run_part(
     backend: &dyn Backend,
     emit: &mut dyn FnMut(RootReply),
 ) -> Option<String> {
-    backend
-        .run_resolved_act(act, caller_closed, &mut |stream, text| {
-            emit(RootReply::Output {
-                stream,
-                text: text.to_string(),
-            });
-        })
-        .err()
-        .map(|(_, message)| message)
+    act.run(caller_closed, backend, &mut |stream, text| {
+        emit(RootReply::Output {
+            stream,
+            text: text.to_string(),
+        });
+    })
+    .err()
+    .map(|(_, message)| message)
 }
 
 fn step(step: UpdateStep, state: UpdateStepState) -> RootReply {

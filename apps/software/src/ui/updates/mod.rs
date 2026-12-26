@@ -31,6 +31,7 @@ use crowbaros_software::model::failure::{printed as printed_log, said as in_word
 use crowbaros_software::model::item::{AppItem, ItemId};
 use crowbaros_software::model::job::OPEN_IT_AGAIN;
 use crowbaros_software::model::page::LOOK_OVER;
+use crowbaros_software::model::shelf::Shelf;
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Role, ScrollHandle, Stateful, Task, Window, div, point,
     prelude::*, px, rgb,
@@ -388,7 +389,11 @@ impl Updates {
         .detach();
     }
 
-    fn read_snapshots(&mut self, cx: &mut Context<Self>) {
+    pub(crate) const fn goes_back(&self) -> bool {
+        self.goes_back_to.is_some()
+    }
+
+    pub(crate) fn read_snapshots(&mut self, cx: &mut Context<Self>) {
         let read = self.calls.snapshots;
         self.snapshot_reader = Some(cx.spawn(async move |this, cx| {
             let Ok(there) = cx.background_executor().spawn(async move { read() }).await else {
@@ -717,7 +722,7 @@ impl Updates {
             .children(right)
     }
 
-    fn body(&mut self, layout: Layout, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn body(&mut self, layout: Layout, shelf: &Shelf, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let shown = match self.view() {
             View::BeforeTheYes(words) => self.before_the_yes(words, w, cx),
@@ -727,7 +732,7 @@ impl Updates {
             }
             View::Result(result) => {
                 let result = result.clone();
-                self.result(&result, w, cx)
+                self.result(&result, shelf, w, cx)
             }
             View::NoSnapshot(why) => {
                 let is_said_above = self.goes_back_to.is_some() && why.reason == NoSnapshotReason::RestorePending;
@@ -941,13 +946,15 @@ impl Updates {
         .into_any_element()
     }
 
-    fn result(&mut self, result: &UpdateResult, w: &mut Window, cx: &mut Context<Self>) -> Shown {
+    fn result(&mut self, result: &UpdateResult, shelf: &Shelf, w: &mut Window, cx: &mut Context<Self>) -> Shown {
         let p = self.palette;
         let mut rows = lines(p);
         for failed in &result.failed {
             let (title, label, why) = not_updated_words(failed);
             let enabled = match failed.kind {
-                FailedKind::App => self.can_begin(),
+                FailedKind::App => {
+                    self.can_begin() && !shelf.is_undone_by_the_restart(&ItemId::App(failed.name.clone()))
+                }
                 FailedKind::Held => true,
                 _ => self.can_update_the_system(),
             };
@@ -1481,12 +1488,18 @@ impl Updates {
 impl EventEmitter<UpdatesEvent> for Updates {}
 
 impl Updates {
-    pub(crate) fn page(&mut self, above: Vec<AnyElement>, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn page(
+        &mut self,
+        above: Vec<AnyElement>,
+        shelf: &Shelf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.drawn = self.ended_and_unseen().map(str::to_string);
         let p = self.palette;
         let layout = Layout::fit(p, w);
         let is_revealing = parts::reveals(&mut self.seen, w, cx);
-        let body = self.body(layout, w, cx);
+        let body = self.body(layout, shelf, w, cx);
         parts::scrolled("updates", &self.scroll, above, body, is_revealing, layout, p)
     }
 }

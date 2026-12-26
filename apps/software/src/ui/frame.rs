@@ -4,11 +4,12 @@ use super::Notice;
 use super::layout::Layout;
 use super::parts::{across, numbers, strip};
 use super::view::View;
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
 use crowbaros_software::model::elsewhere::elsewhere;
-use crowbaros_software::model::page::{Sign, Working, working};
+use crowbaros_software::model::page::{SEE_UPDATES, Sign, Working, working};
 use crowbaros_software::model::shelf::OFFLINE;
 use gpui::{AnyElement, App, Div, Entity, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_component::input::InputState;
@@ -224,6 +225,19 @@ pub(super) fn strips(
             (Icon::WifiOff, p.warning),
             OFFLINE,
             None,
+            view.layout,
+            p,
+        );
+        strips.push(strip);
+    }
+    if view.shelf.goes_back && *route != Route::Updates {
+        let act = Act::Go(Route::Updates);
+        let strip = strip(
+            "goes-back",
+            Role::Status,
+            (Icon::Undo, p.warning),
+            RESTORE_WAITS,
+            [view.pen.link("goes-back-updates", SEE_UPDATES, SEE_UPDATES, act, w, cx)],
             view.layout,
             p,
         );

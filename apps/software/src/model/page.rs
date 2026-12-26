@@ -10,6 +10,7 @@ use super::shelf::{Loaded, Shelf};
 use super::step::Step;
 use super::system::SystemRow;
 use crowbar_actions::apps::end_of_host;
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_actions::vendor_apps::HeldBy;
 
 /// The page of an app or a package, in the order it is shown.
@@ -105,6 +106,8 @@ pub(super) const WAITS: &str = "It waits for the network.";
 const IN_THE_BROWSER: &str = "It goes on in your browser. Come back here once you are done.";
 const NOT_READ: &str = "Where it comes from isn't looked up yet.";
 const NOT_FOUND: &str = "Where it comes from couldn't be looked up. Open this page again to try once more.";
+/// Leads to Updates.
+pub const SEE_UPDATES: &str = "See updates";
 /// Leads to the page that says where an app comes from.
 pub const LOOK_OVER: &str = "Look over";
 
@@ -192,6 +195,12 @@ pub(super) fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
     busy(shelf).or_else(|| (needs_network && !shelf.online).then(|| WAITS.into()))
 }
 
+fn install_waits(id: &ItemId, needs_network: bool, shelf: &Shelf) -> Option<String> {
+    busy(shelf)
+        .or_else(|| shelf.is_undone_by_the_restart(id).then(|| RESTORE_WAITS.into()))
+        .or_else(|| blocked(shelf, needs_network))
+}
+
 fn running<'a>(id: &ItemId, shelf: &'a Shelf) -> Option<&'a JobView> {
     shelf.under_way().filter(|job| job.item == *id)
 }
@@ -215,7 +224,7 @@ fn install(id: &ItemId, name: &str, look: Look, shelf: &Shelf) -> Button {
         id: id.clone(),
         release: None,
     };
-    button("Install", name, act, look, blocked(shelf, true))
+    button("Install", name, act, look, install_waits(id, true, shelf))
 }
 
 pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
@@ -258,7 +267,8 @@ pub fn package_end(name: &str, shelf: &Shelf) -> RowEnd {
 pub fn remove_button(item: &AppItem, shelf: &Shelf) -> Option<Button> {
     let can_go = item.can_be_removed() && item.needed_by.is_empty();
     let ask = Act::Go(Route::Remove(item.id.clone()));
-    can_go.then(|| button("Remove…", &item.label(), ask, Look::Quiet, busy(shelf)))
+    let waits = || (shelf.goes_back && item.from == From::Void).then(|| RESTORE_WAITS.into());
+    can_go.then(|| button("Remove…", &item.label(), ask, Look::Quiet, busy(shelf).or_else(waits)))
 }
 
 /// Asks to remove an installed package, or the app of the catalog that is made
@@ -300,7 +310,7 @@ pub(super) fn leads(item: &AppItem, left: &Left, shelf: &Shelf) -> Option<Button
                 release: None,
             },
             Look::Primary,
-            blocked(shelf, *needs_network),
+            install_waits(&item.id, *needs_network, shelf),
         )),
         Left::Next { next, step, .. } => {
             let waits = (*step == Step::Beginning).then(|| format!("Asking {label} where this goes on…"));
@@ -371,7 +381,7 @@ fn buttons(item: &AppItem, read: Option<&Details>, left: &Left, shelf: &Shelf) -
             &item.label(),
             update,
             look(&buttons),
-            blocked(shelf, true),
+            install_waits(&item.id, true, shelf),
         ));
     }
     if let Some(entry) = &item.opens {
@@ -659,7 +669,7 @@ fn waiting_update(item: &AppItem) -> Option<Panel> {
         facts: Vec::new(),
         button: Some(Button {
             name: "See updates".into(),
-            ..button("See updates", "", Act::Go(Route::Updates), Look::Plain, None)
+            ..button(SEE_UPDATES, "", Act::Go(Route::Updates), Look::Plain, None)
         }),
         printed: None,
     })

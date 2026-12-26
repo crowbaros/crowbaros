@@ -7,6 +7,7 @@ mod fulcrum_batch;
 mod fulcrum_contract;
 mod password;
 mod requests;
+mod restore;
 mod results;
 mod services;
 mod system_files;
@@ -15,7 +16,7 @@ mod update;
 mod words;
 mod yolo;
 
-use super::acts::{ResolvedAct, ServiceAct};
+use super::acts::{ResolvedAct, ServiceAct, SnapshotAct};
 use super::clean_up::Leftovers;
 use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
@@ -37,7 +38,7 @@ use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -87,6 +88,8 @@ pub(super) struct FakeBackend {
     pub(super) yolo_on: bool,
     /// The cores in the stand-in's cores directory, with their sizes.
     pub(super) cores: Vec<(&'static str, u64)>,
+    pub(super) restore_waits: AtomicBool,
+    pub(super) restore_comes_at_the_ask: bool,
     pub(super) update_snapshots: Result<Vec<String>, (RootErrorCode, String)>,
     pub(super) snapshot_fails: Option<(RootErrorCode, String)>,
     pub(super) made_for_updates: Mutex<Vec<(String, Vec<String>)>>,
@@ -137,6 +140,8 @@ impl FakeBackend {
             password_pauses: AtomicUsize::new(0),
             yolo_on: false,
             cores: vec![("core.crowbar-lever.812.1765300000", 3 << 20)],
+            restore_waits: AtomicBool::new(false),
+            restore_comes_at_the_ask: false,
             update_snapshots: Ok(Vec::new()),
             snapshot_fails: None,
             made_for_updates: Mutex::new(Vec::new()),
@@ -238,6 +243,8 @@ impl Backend for FakeBackend {
     fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, act: &AskAct, caller: &CallerIdentity) -> AskOutcome {
         self.asked_as.lock().unwrap().push(caller.clone());
         self.asked_acts.lock().unwrap().push(act.clone());
+        self.restore_waits
+            .fetch_or(self.restore_comes_at_the_ask, Ordering::Relaxed);
         if self.answers_once_gone {
             wait_until(caller_closed);
         }
@@ -272,6 +279,9 @@ impl Backend for FakeBackend {
             on_output(OutputStream::Stderr, "ERROR: simulated failure\n");
             return Err((RootErrorCode::IoError, "simulated failure".into()));
         }
+        if matches!(act, ResolvedAct::Snapshots(SnapshotAct::Restore { .. })) {
+            self.restore_waits.store(true, Ordering::Relaxed);
+        }
         Ok(json!({ "ok": true, "step": idx }))
     }
 
@@ -281,6 +291,10 @@ impl Backend for FakeBackend {
 
     fn system_files(&self) -> &SystemFiles {
         &self.system_files
+    }
+
+    fn restore_waits(&self) -> bool {
+        self.restore_waits.load(Ordering::Relaxed)
     }
 
     fn update_snapshots(&self) -> Result<Vec<String>, (RootErrorCode, String)> {

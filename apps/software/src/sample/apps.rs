@@ -223,6 +223,8 @@ const HOSTS: [(&str, &str); 8] = [
     ("zoom", "app.zoom.us"),
 ];
 
+const NEEDED_BY_SPOTIFY: [&str; 2] = ["libayatana-appindicator", "libayatana-indicator"];
+
 const IN_VOID: [(&str, &str); 1] = [("signal", "Signal-Desktop")];
 
 const INSTALLED: [(&str, Option<(&str, u64)>); 5] = [
@@ -290,6 +292,12 @@ impl Known {
             } else {
                 Vec::new()
             },
+            needs: if self.name == "spotify" {
+                NEEDED_BY_SPOTIFY.map(String::from).into()
+            } else {
+                Vec::new()
+            },
+            has_root_change_files: false,
             thread: None,
         }
     }
@@ -316,6 +324,8 @@ pub fn own_recipe() -> AppItem {
         revision: Some("1".repeat(64)),
         next: None,
         packages: Vec::new(),
+        needs: Vec::new(),
+        has_root_change_files: false,
         thread: None,
     }
 }

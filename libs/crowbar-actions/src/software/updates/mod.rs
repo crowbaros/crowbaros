@@ -260,6 +260,11 @@ impl UpdateResult {
     pub fn changed(&self) -> Option<usize> {
         (self.outcome != UpdateOutcome::Failed).then_some(self.updated.len())
     }
+
+    fn waits_for_a_restore(&self) -> bool {
+        let why = self.no_snapshot.as_ref();
+        why.is_some_and(|why| why.reason == NoSnapshotReason::RestorePending)
+    }
 }
 
 impl Job<UpdateResult> {
@@ -329,6 +334,9 @@ impl UpdateReport {
             UpdateOutcome::Updated | UpdateOutcome::NothingToDo => Ok(self),
             UpdateOutcome::Refused => Err(ActionError::permission_denied(said)),
             UpdateOutcome::Failed => Err(ActionError::unavailable(said)),
+            UpdateOutcome::NoSnapshot if result.waits_for_a_restore() => {
+                Err(ActionError::unavailable(format!("Nothing was updated. {said}")))
+            }
             UpdateOutcome::NoSnapshot => Err(ActionError::unavailable(format!(
                 "No snapshot could be made, so nothing was updated. {said} Try again, or go on without one with --without-snapshot."
             ))),

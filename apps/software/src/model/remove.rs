@@ -7,6 +7,7 @@ use super::job::why_it_stays;
 use super::page::{Details, busy};
 use super::shelf::{Loaded, Shelf};
 use super::system::READING;
+use crowbar_actions::snapshots::RESTORE_WAITS;
 use crowbar_actions::software::updates::listed;
 use crowbar_actions::text::size;
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppKeeps, VendorAppProcess};
@@ -154,8 +155,31 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         says,
         offer,
         notes,
-        blocked: blocked.or_else(|| busy(shelf)).or(still_runs).or(is_measuring),
+        blocked: blocked
+            .or_else(|| busy(shelf))
+            .or_else(|| waits_for_the_restart(item, details, shelf).map(str::to_owned))
+            .or(still_runs)
+            .or(is_measuring),
     }
+}
+
+fn waits_for_the_restart(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<&'static str> {
+    if !shelf.goes_back || item.is_web() {
+        return None;
+    }
+    let changes_the_system = match details {
+        _ if item.from == From::Void => true,
+        Loaded::Loading => return Some(READING),
+        Loaded::Ready(Details::App(app)) => {
+            let has_files_of_root = app
+                .system
+                .as_ref()
+                .is_some_and(|system| system.in_place.is_some() || system.changing);
+            has_files_of_root || !(app.removes_packages.is_empty() && app.root_remove.is_empty())
+        }
+        Loaded::Ready(Details::Web(_) | Details::Package(_)) | Loaded::Failed(_) => false,
+    };
+    changes_the_system.then_some(RESTORE_WAITS)
 }
 
 /// Why the question about `was` has to be left now that the shelf has `now` in

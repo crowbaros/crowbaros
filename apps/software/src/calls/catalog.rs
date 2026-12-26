@@ -118,6 +118,16 @@ fn item(known: &CatalogApp, taken_from: Option<&TakenFrom>) -> AppItem {
             Source::Void(app) => app.packages.clone(),
             Source::Download(_) | Source::Web(_) => Vec::new(),
         },
+        needs: match &found.entry.source {
+            Source::Download(recipe) => recipe.root.as_ref().map_or_else(Vec::new, |root| root.packages.clone()),
+            Source::Void(_) | Source::Web(_) => Vec::new(),
+        },
+        has_root_change_files: match &found.entry.source {
+            Source::Download(recipe) => {
+                recipe.system.is_some() || recipe.root.as_ref().is_some_and(|root| !root.install.is_empty())
+            }
+            Source::Void(_) | Source::Web(_) => false,
+        },
         thread: app.thread.clone().filter(|_| found.mine),
     }
 }
@@ -154,6 +164,8 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         revision: None,
         next: None,
         packages: app.packages.clone(),
+        needs: Vec::new(),
+        has_root_change_files: false,
         thread: None,
     }
 }
@@ -312,6 +324,24 @@ fast-web = "fast-web.AppImage"
             app.found.entry = Entry::parse("fast-web", &toml).unwrap();
             assert_eq!(item(&app, None).thread.is_some(), mine);
         }
+    }
+
+    #[test]
+    fn a_download_names_what_it_adds_to_the_system() {
+        let plain = item(&known("fast-web", false, false), None);
+        assert_eq!((plain.needs, plain.has_root_change_files), (Vec::new(), false));
+        let mut app = known("fast-web", false, false);
+        let toml = format!("{RECIPE}\n[root]\npackages = [\"libnotify\"]\n");
+        app.found.entry = Entry::parse("fast-web", &toml).unwrap();
+        let with_a_package = item(&app, None);
+        assert_eq!(with_a_package.needs, ["libnotify"]);
+        assert!(!with_a_package.has_root_change_files);
+        let toml = format!("{RECIPE}\n[root]\ninstall = [{{ argv = [\"/usr/bin/true\"] }}]\n");
+        app.found.entry = Entry::parse("fast-web", &toml).unwrap();
+        assert!(item(&app, None).has_root_change_files);
+        let toml = include_str!("../../../../libs/crowbar-actions/tests/fixtures/system-files/1password.toml");
+        app.found.entry = Entry::parse("1password", toml).unwrap();
+        assert!(item(&app, None).has_root_change_files);
     }
 
     fn website(name: &str, mine: bool, present: bool) -> CatalogApp {

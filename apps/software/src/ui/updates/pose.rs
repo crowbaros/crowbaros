@@ -17,4 +17,10 @@ impl Updates {
         self.snapshots = snapshots.iter().map(ToString::to_string).collect();
         cx.notify();
     }
+
+    #[cfg(feature = "gallery")]
+    pub(crate) fn pose_a_restore(&mut self, label: &str, cx: &mut Context<Self>) {
+        self.goes_back_to = Some(label.to_owned());
+        cx.notify();
+    }
 }

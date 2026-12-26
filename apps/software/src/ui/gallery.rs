@@ -40,7 +40,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 56] = [
+pub(crate) const SCENES: [&str; 59] = [
     "discover",
     "search",
     "no-match",
@@ -97,6 +97,9 @@ pub(crate) const SCENES: [&str; 56] = [
     "website-adding",
     "website-failed",
     "website-offered",
+    "goes-back",
+    "goes-back-app",
+    "goes-back-remove",
 ];
 
 impl Picture {
@@ -380,6 +383,8 @@ fn route(scene: &str) -> Route {
     let app = |name| ItemId::App(String::from(name));
     match scene {
         "app-page" | "installing" | "install-failed" | "failure-details" => Route::Item(app("spotify")),
+        "goes-back-app" => Route::Item(app("kdenlive")),
+        "goes-back-remove" => Route::Remove(app("signal")),
         "own-recipe" | "found-by-agent" | "shared-site" | "changed-recipe" | "moved-release" => {
             Route::Item(app("localsend"))
         }
@@ -438,6 +443,9 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
             &[]
         };
         updates.update(cx, |page, cx| page.pose(report, ready(scene), snapshots, cx));
+    }
+    if scene.starts_with("goes-back") {
+        updates.update(cx, |page, cx| page.pose_a_restore("before-work", cx));
     }
     updates.update(cx, |page, _| page.wear(palette));
     if let Some(address) = typed(scene) {

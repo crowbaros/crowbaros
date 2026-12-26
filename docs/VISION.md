@@ -91,8 +91,10 @@ Nothing else is installed.
 **Update everything**, for Void's packages and the vendor apps together. It
 takes a snapshot of the system first, asks once, and goes on when the window
 is closed. The last 3 of an update's snapshots are kept, and the person can go
-back to any of them. The person's own snapshots are never touched. Without a
-snapshot nothing changes, unless the person chooses to go on without one. When
+back to any of them. From then until the restart, no package is installed,
+updated or removed, since the restart would undo it. The person's own snapshots
+are never touched. Without a snapshot nothing changes, unless the person
+chooses to go on without one. When
 only vendor apps have updates and none needs a package of Void's, nothing of
 the system changes, so there is no ask and no snapshot, which would not hold
 the person's home anyway. A part that fails is named and the rest is still

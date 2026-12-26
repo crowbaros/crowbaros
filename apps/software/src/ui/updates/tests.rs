@@ -2,7 +2,7 @@ use super::*;
 use crate::ui::Software;
 use crate::ui::tests::window;
 use crowbar_actions::job::{AppResult, Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
-use crowbar_actions::snapshots::Snapshot;
+use crowbar_actions::snapshots::{RESTORE_WAITS, Snapshot};
 use crowbar_actions::software::PendingPackage;
 use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
 use crowbar_actions::software::updates::{CleanedUp, NotUpdated, RestartReason, Updated, UpdatedKind};
@@ -1159,6 +1159,84 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Button, "Update everything");
     assert!(tree.find(Role::Heading, "Restart to go back").is_none());
+}
+
+#[gpui::test]
+fn going_back_to_a_snapshot_has_every_page_say_that_the_restart_comes_first(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    let firefox = "Install Firefox";
+    let tree = assert_window_tree(page.win);
+    assert!(!tree.assert_visible(Role::Button, firefox).disabled);
+    assert!(tree.find(Role::Status, RESTORE_WAITS).is_none());
+
+    page.turn_to(Route::Updates);
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&[LABEL], Some(LABEL))));
+    far_down(&mut page);
+    let back = go_back_button(&mut page);
+    page.click(&back);
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Restart to go back");
+    assert!(tree.find(Role::Status, RESTORE_WAITS).is_none());
+
+    page.turn_to(Route::Discover(None));
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Status, RESTORE_WAITS);
+    assert!(tree.assert_visible(Role::Button, firefox).disabled);
+    assert!(!tree.assert_visible(Role::Button, "Install Brave").disabled);
+    for (route, button) in [
+        (Route::Item(ItemId::App("firefox".into())), firefox),
+        (Route::Remove(ItemId::App("signal".into())), "Remove Signal"),
+    ] {
+        page.turn_to(route);
+        let tree = assert_window_tree(page.win);
+        assert!(tree.assert_visible(Role::Button, button).disabled);
+        let says_it = tree.controls.iter().filter(|control| control.name == RESTORE_WAITS);
+        assert_eq!(says_it.count(), 1, "{button}");
+    }
+    page.click("See updates");
+    assert_window_tree(page.win).assert_visible(Role::Heading, "Restart to go back");
+}
+
+#[gpui::test]
+fn after_going_back_only_an_app_that_is_in_the_home_alone_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    let mut done = result(UpdateOutcome::Updated);
+    done.failed = ["spotify", "slack", "kdenlive"]
+        .map(|name| NotUpdated {
+            kind: FailedKind::App,
+            name: name.into(),
+            label: None,
+            version: None,
+            message: "The vendor hung up.".into(),
+        })
+        .into();
+    page.shows(JobState::Finished, job(Some(done)));
+    let can_be_tried = |page: &mut Screen<'_>| {
+        let tree = assert_window_tree(page.win);
+        ["spotify", "slack", "kdenlive"].map(|name| {
+            let again = format!("Try {name} again");
+            let again = tree.find(Role::Button, &again).unwrap_or_else(|| panic!("{again}"));
+            !again.disabled
+        })
+    };
+    assert_eq!(can_be_tried(&mut page), [true; 3]);
+    let back = go_back_button(&mut page);
+    page.click(&back);
+    assert_eq!(can_be_tried(&mut page), [false, true, false]);
+}
+
+#[gpui::test]
+fn a_restore_asked_for_elsewhere_is_known_once_the_window_is_back(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&["before-work"], Some("before-work"))));
+    page.win.deactivate_window();
+    page.win.run_until_parked();
+    assert!(assert_window_tree(page.win).find(Role::Status, RESTORE_WAITS).is_none());
+    page.win.update(|w, _| w.activate_window());
+    page.win.run_until_parked();
+    assert_window_tree(page.win).assert_visible(Role::Status, RESTORE_WAITS);
 }
 
 fn without_room() -> UpdateResult {

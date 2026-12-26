@@ -787,7 +787,8 @@ fn without_a_snapshot_to_make_nothing_is_asked_and_the_reason_is_said() {
         let error = report.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unavailable);
         assert!(error.message.contains(says), "{error}");
-        assert!(error.message.contains("--without-snapshot"));
+        let can_go_without = reason != NoSnapshotReason::RestorePending;
+        assert_eq!(error.message.contains("--without-snapshot"), can_go_without, "{error}");
         assert!(asked.iter().all(is_a_look_at_snapshots), "{asked:?}");
         assert!(rig.did().is_empty());
         let report = UpdateReport::read(&rig.jobs).unwrap();

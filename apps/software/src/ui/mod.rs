@@ -201,7 +201,10 @@ impl Software {
                     }
                 }
             }),
-            cx.observe(&updates, |_, _, cx| cx.notify()),
+            cx.observe(&updates, |this, updates, cx| {
+                this.shelf.goes_back = updates.read(cx).goes_back();
+                cx.notify();
+            }),
             cx.observe(&site, |_, _, cx| cx.notify()),
             cx.subscribe_in(&site, w, |this, site, _: &Submitted, w, cx| {
                 let add = site.read(cx).add(&this.shelf);
@@ -221,6 +224,7 @@ impl Software {
                     this.look_what_is_in_use(cx);
                 }
                 if w.is_window_active() {
+                    this.updates.update(cx, Updates::read_snapshots);
                     this.look_again(w, cx);
                 }
             }),
@@ -284,6 +288,7 @@ impl Software {
         for part in Part::ALL.into_iter().filter(|part| *part != Part::Catalog) {
             this.read(part, w, cx);
         }
+        this.updates.update(cx, Updates::read_snapshots);
         w.focus(&this.root, cx);
         this.open(opening, w, cx);
         this.back.clear();
@@ -421,6 +426,9 @@ impl Software {
             self.notice = notice;
         } else if ended_unseen || now.is_out_of_date_since(&was) {
             self.read_details(w, cx);
+        }
+        if !again.is_empty() {
+            self.updates.update(cx, Updates::read_snapshots);
         }
         for part in again {
             self.read(part, w, cx);
@@ -1370,7 +1378,8 @@ impl Render for Software {
             (Vec::new(), strips)
         };
         let page = if self.route == Route::Updates {
-            self.updates.update(cx, |updates, cx| updates.page(above, w, cx))
+            self.updates
+                .update(cx, |updates, cx| updates.page(above, &self.shelf, w, cx))
         } else {
             let content = self.page(&view, w, cx);
             parts::scrolled("page", &self.scroll, above, content, is_revealing, layout, p)

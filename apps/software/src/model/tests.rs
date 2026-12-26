@@ -5,6 +5,7 @@ mod form;
 mod jobs;
 mod pages;
 mod removal;
+mod restore;
 mod searches;
 mod setup;
 mod websites;

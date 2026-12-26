@@ -167,6 +167,23 @@ The decisions settled here:
      stall cannot keep the act lock. In a list, a Stop lets the act under way end so, and no later
      act starts. Its output is read for at most 2 seconds after it exits, so a
      child left holding its output open cannot keep the act lock.
+   - **While a restore waits:** once `snapshots restore` has staged a snapshot,
+     what changes on the running system is gone after the restart. So until then
+     `software install`, `software remove`, `software update`,
+     `software update-everything`, `services enable`, `system-files install` and
+     `system-files remove`, and any list with one of them, are refused with
+     `conflict` before any ask: "Your system goes back to a snapshot at the next
+     restart. Restart first." The helper looks again once it has its yes, before
+     each act of a list or part of an update, and before a clean-up, since a
+     restore can be staged meanwhile. A second restore and a new snapshot are
+     refused with the same words. Reads, power acts, other service acts, `time-zone
+     set`, `system-copy apply` and `undo`, `diagnostics core` and explicit commands,
+     those of a recipe too, go on, so the person can always restart. The restart
+     undoes what they change on the system as well, such as a file in `/etc`. The
+     home is no part of a snapshot, so what changes only that needs no root and
+     goes on too.
+     Where the store cannot be read, as on a system that keeps no snapshots,
+     no restore is known to wait and nothing is refused for one.
    - **Room for the person:** threads' acts may hold at most 8 of the 16
      connections at once, waiting on their asks or running, so the person's
      own asks always have room.
