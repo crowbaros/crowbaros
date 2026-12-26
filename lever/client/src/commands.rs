@@ -551,7 +551,7 @@ fn from_now(at: i64, now: i64) -> String {
     match secs {
         0..60 => "in under a minute".to_string(),
         60..3600 => format!("in {} min", secs / 60),
-        3600..86_400 => format!("in {} h {} min", secs / 3600, (secs % 3600) / 60),
+        3600..172_800 => format!("in {} h {} min", secs / 3600, (secs % 3600) / 60),
         _ => format!("in {} days", secs / 86_400),
     }
 }
@@ -2169,6 +2169,19 @@ mod tests {
         let refused = "Assignment 1 (work): Models for this folder have not been checked";
         assert_eq!(unread_models(refused, "work").as_deref(), Some(command));
         assert_eq!(unread_models("Assignment 1 (work): switched off", "work"), None);
+    }
+
+    #[test]
+    fn waits_show_hours_and_minutes_until_two_full_days_remain() {
+        let now = 1_798_304_400;
+        for (minutes, expected) in [
+            (1_440, "in 24 h 0 min"),
+            (43 * 60 + 13, "in 43 h 13 min"),
+            (48 * 60 - 1, "in 47 h 59 min"),
+            (48 * 60, "in 2 days"),
+        ] {
+            assert_eq!(from_now(now + minutes * 60, now), expected);
+        }
     }
 
     #[test]
