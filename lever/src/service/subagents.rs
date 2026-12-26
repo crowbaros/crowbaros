@@ -284,6 +284,7 @@ impl Service {
             ));
             broadcasts.extend(self.stop_subagent_images(thread_id, &record.id));
             if was_working {
+                self.check_thread_processes(thread_id);
                 self.work_beside_a_turn_ended(thread_id);
             }
             was_working

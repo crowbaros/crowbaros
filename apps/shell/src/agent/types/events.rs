@@ -764,6 +764,10 @@ pub(crate) enum AgentCommand {
         thread: String,
         turn: Option<u64>,
     },
+    StopCommand {
+        thread: String,
+        act: String,
+    },
     StopGroup {
         thread: String,
         group: String,

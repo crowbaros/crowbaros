@@ -1884,7 +1884,7 @@ impl AgentSurface {
             let (action, control_id, aria) = if running(act) {
                 let action = ThreadAction::StopRunning(act.id.clone());
                 let id = super::controls::control_id(&action);
-                (action, id, "Stop background work from this turn")
+                (action, id, "Stop command")
             } else {
                 (ThreadAction::StopWaitingTurn, control_id, "Stop waiting command")
             };
@@ -1896,8 +1896,15 @@ impl AgentSurface {
                 enabled: can_stop_turn,
             }
         };
-        let single_stop = if move_stop {
-            Some(self.stop_control(state, true, p, cx))
+        let single_stop = if move_stop && total > 1 {
+            Some(self.stop_button(
+                state,
+                Some("Stop all"),
+                "Stop all work in this thread",
+                AgentIntent::StopTurn,
+                p,
+                cx,
+            ))
         } else {
             (total == 1).then(|| match &items[0] {
                 WaitingItem::Lever(wait) => self.waiting_stop_button(
@@ -2062,7 +2069,7 @@ impl AgentSurface {
                         child_thread,
                         unconfirmed,
                     } => {
-                        let stop = (total > 1 && !move_stop).then(|| match child_thread {
+                        let stop = (total > 1).then(|| match child_thread {
                             Some(child) => self.waiting_stop_button(
                                 WaitStopSpec {
                                     el_id: format!("stop-wait-act-{}", act.id),
@@ -2500,6 +2507,7 @@ impl AgentSurface {
         let tools = folded && self.composer_tools_open();
         let with_children = !is_child && state.attached_work() && controller.pending_question.is_none();
         let move_stop = waiting.is_some()
+            && controller.waits_folded
             && !minimal
             && !tools
             && !is_child
@@ -2508,6 +2516,8 @@ impl AgentSurface {
         let stop_control = (state.can_stop() && !is_child && !move_stop).then(|| {
             let tip = if state.attached_work() {
                 "Stop all work in this thread and its attached threads"
+            } else if state.background_commands().next().is_some() {
+                "Stop thread"
             } else {
                 "Stop"
             };

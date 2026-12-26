@@ -342,8 +342,10 @@ impl PidFd {
         self.fd.as_raw_fd()
     }
 
-    pub(crate) fn terminate(&self) -> io::Result<()> {
-        rustix::process::pidfd_send_signal(&self.fd, rustix::process::Signal::TERM).map_err(Into::into)
+    pub(crate) fn terminate(&self, force: bool) -> io::Result<()> {
+        use rustix::process::Signal;
+        rustix::process::pidfd_send_signal(&self.fd, if force { Signal::KILL } else { Signal::TERM })
+            .map_err(Into::into)
     }
 
     pub fn pid(&self) -> u32 {

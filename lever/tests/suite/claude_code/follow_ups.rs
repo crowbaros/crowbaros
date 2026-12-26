@@ -371,3 +371,24 @@ fn a_new_message_is_read_while_claudes_own_turn_waits_on_a_command() {
     assert!(!work.dir.0.join("ended").exists(), "the command still runs");
     assert_eq!(work.log("background_tasks").len(), 1);
 }
+
+#[test]
+fn stop_beside_a_command_of_the_working_turn_leaves_the_answer_running() {
+    let dir = TempDir::new();
+    let steps = json!([command(&dir.0, json!({})), {"step":"text","text":"Busy."}, {"step":"sleep_ms","ms":30000}]);
+    let mut work = working(dir, steps);
+    let thread = work.thread.clone();
+    steer(&mut work.person, &thread, "How is it going?");
+    read_until(&mut work.person, |frame| {
+        frame["event"] == "text" && frame["text"] == "Busy."
+    });
+    assert_eq!(work.act()["state"], "background");
+    let stop = json!({"op":"stop-command","thread":thread,"act":work.act()["act"]});
+    assert_eq!(call(&mut work.person, stop)["reply"], "ok");
+    common::wait_within(Duration::from_secs(7), "the command to end", || {
+        work.act()["state"] == "failed"
+    });
+    assert_eq!(work.log("interrupt"), [] as [Value; 0]);
+    assert_eq!(work.log("stop_task").len(), 1);
+    assert_eq!(work.record()["turns"][0]["state"], "working");
+}

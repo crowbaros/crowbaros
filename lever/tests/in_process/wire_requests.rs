@@ -50,6 +50,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopCommand { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -324,6 +325,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Stop {
             thread: thread(),
             turn: None,
+        },
+        ClientRequest::StopCommand {
+            thread: thread(),
+            act: "a-1".into(),
         },
         ClientRequest::StopGroup {
             thread: thread(),

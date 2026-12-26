@@ -580,10 +580,11 @@ leaves unread marks alone. The separate harness for queries such as `models`,
 `min(--idle-timeout-ms, 30000)` idle.
 
 A command can outlive the turn that started it. The drawer shows what is
-running beside **Stop** above the message box. The terminal shows
-`crowbar-agent --stop ID` beside the act. The result stays on the original
-turn, under the helper when it ran the command. Resuming the thread also
-shows that result. See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
+running above the message box. **Stop** beside a command stops just that
+command. Open **Details** to choose one when several are running. The
+terminal shows [`crowbar-agent stop-command THREAD ACT`](#stop-command)
+beside each one. The result stays on the original turn, under the helper
+when it ran the command. Resuming the thread also shows that result. See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
 
 - Codex gives a running command a process ID of its own. Lever matches
   the session, turn, item and process on completion. A Stop can name the
@@ -597,9 +598,11 @@ shows that result. See the [command lifetime check](../docs/development/lever-co
 A command can also leave a server behind. A worker checks the thread's
 control group, or its recorded process group and descendants on the
 fallback. It matches listening TCP and Unix sockets to the processes
-that own them. Lever shows the TCP port or says the server uses a local
-socket, keeping the socket path private. It checks again while the
-process lives.
+that own them. Workers sharing a socket appear as one server. Lever shows
+a TCP port or says the server uses a local socket, keeping the socket path
+private. It follows the server as workers and sockets change. A worker
+inherits its parent's turn. A process first seen after another message
+arrives still belongs to the turn that started it.
 
 A command left to Lever as its parent also counts when it runs without
 a socket. The harness itself, OpenCode's private terminal daemon and
@@ -1194,9 +1197,11 @@ ACP today:
   ended the command and the turn. A Stop of the thread, of its current turn or
   of every thread ends all the commands that Lever moved, also once their turn
   has ended or while the next one is being set up. A Stop of an earlier turn
-  ends that turn's. If one has not ended after `--stop-timeout-ms`, Lever stops
-  the harness. When the harness or Lever ends first, the action is `failed` and
-  says so.
+  asks only that turn’s commands to stop. If a command outlasts a Stop
+  of the whole thread by `--stop-timeout-ms`, Lever stops the harness.
+  A [command Stop](#stop-command) or a Stop of an older turn leaves other
+  turns running. When the harness or Lever ends first, the action is
+  `failed` and says so.
 - **What waits for a thread's work.** A thread's turn, its subagents and the
   commands that Lever moved are its work. Beside a subagent or a moved command,
   the person's next message goes ahead, since reading it is why the command
@@ -5775,8 +5780,8 @@ Reply:
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
   of this thread is still working or a command of it runs in the background.
-- `working`: `true` while a turn, a subagent or a command that Lever moved to
-  the background is running on this thread.
+- `working`: `true` while a turn, a subagent, a background command or a
+  listening server is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
   waits for the person, while a delegate that has ended its turn can't answer until
   the person decides about [interrupted work below it](#passing-work-on), or while a
@@ -7789,8 +7794,8 @@ dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
-while any of its turns or subagents still works, or a command that Lever moved
-to the background still runs.
+while any of its turns or subagents still works, a background command runs
+or a server listens.
 
 Errors: `no-thread`, `invalid-request`.
 
@@ -7954,12 +7959,36 @@ for a parent turn. Use [Stop](#stop) on that turn to stop it. A
 `storage-error` means Lever could not read or save the request. It retries
 failed writes while it runs.
 
+#### `stop-command`
+
+Use **Stop** beside a running command or server in the drawer, or
+`crowbar-agent stop-command THREAD ACT` in the terminal. Send its thread
+and the act ID shown by [`resume`](#resume) on the person or surface socket.
+
+```json
+{"op":"stop-command","thread":"t-01a2b3c4d5e6","act":"act-0123456789ab"}
+```
+
+Lever replies `{"reply":"ok"}` when it asks that command to stop. It
+refuses an act that is no longer running in that thread or is already
+stopping. The Agent can finish its answer. Other commands, queued
+messages, tasks and waits carry on.
+
+For a server, Lever stops each process sharing the listening socket. If a
+process stays alive after `--stop-timeout-ms`, Lever checks that the thread
+still owns it and forces it to end using its process descriptor. When
+only the harness can stop a command and it has not answered in time,
+the command stays visible with an explanation. To end all the work,
+[stop the thread](#stop) with `crowbar-agent --stop THREAD`.
+
 #### `stop`
 
-Stops the currently working turn on a thread and tells the harness to cancel
-it. When `turn` is given, only that turn is stopped. The reply says that Lever
-took the request, not that the turn stopped: a turn the harness had not begun
-is `stopped` at once, and one it was working on ends when the harness answers,
+Stops the thread's work and asks the harness to cancel its working turn.
+Naming its current turn, or its latest turn when idle, also stops background
+commands from earlier turns and holds the thread’s waits. Use
+[`stop-command`](#stop-command) to stop just one command or server.
+Lever acknowledges the request before the turn ends. A turn the harness
+had not begun is `stopped` at once, and one it was working on ends when the harness answers,
 as `stopped`, or as `failed` if the harness failed instead. A harness that has
 not ended the turn after `--stop-timeout-ms` is stopped, as
 [the harness](#the-harness) says. Stop withdraws every request of the thread

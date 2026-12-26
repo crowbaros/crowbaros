@@ -350,9 +350,7 @@ impl Service {
                 harness_call_id,
                 pid,
             } => {
-                if key.thread_id() == Some(&thread_id)
-                    && self.turns.command_owner(&thread_id, &harness_call_id).is_some()
-                {
+                if key.thread_id() == Some(&thread_id) {
                     self.watch_command(&thread_id, harness_call_id, pid);
                 }
                 Effects::default()
@@ -1716,8 +1714,16 @@ impl Service {
         else {
             return Effects::default();
         };
-        if kind == Some("command") {
-            self.command_ran(thread_id, turn);
+        if kind == Some("command")
+            && self
+                .turns
+                .command_turn(thread_id, harness_call_id, Some(&sub.id))
+                .is_none()
+        {
+            self.command_ran(thread_id, turn, Some(&sub.id));
+        }
+        if matches!(state, Some(ActState::Done | ActState::Failed | ActState::Background)) {
+            self.check_thread_processes(thread_id);
         }
         let target = super::shares::ShareActTarget {
             thread_id,
@@ -1813,18 +1819,12 @@ impl Service {
 
     pub(super) fn record_process_changes(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        for thread in self.stopped_command_groups() {
-            effects.extend(self.end_thread_processes(&thread, "on Stop", log));
-        }
         for (thread, change) in self.process_changes() {
-            let (turn, subagent, title) = if let Some((turn, title)) = change.start {
-                if self.turns.stop_held(&thread) {
-                    if self.has_running_processes(&thread) {
-                        effects.extend(self.end_thread_processes(&thread, "on Stop", log));
-                    }
+            let (turn, subagent, title) = if let Some((owner, title)) = change.start {
+                if self.ending_process_group(&thread) {
                     continue;
                 }
-                (turn, None, Some(title))
+                (owner.turn, owner.helper, Some(title))
             } else if let Some((turn, sub)) = self.turns.command_owner(&thread, &change.call) {
                 (turn, sub, None)
             } else {
@@ -1853,6 +1853,9 @@ impl Service {
                     .push(thread_updated(&thread, ThreadChange::default()));
                 self.work_beside_a_turn_ended(&thread);
             }
+        }
+        for thread in self.stopped_command_groups() {
+            effects.extend(self.end_thread_processes(&thread, "on Stop", log));
         }
         effects
     }
@@ -1905,8 +1908,8 @@ impl Service {
             broadcasts.extend(self.record().break_thought(thread_id, turn, log));
             turn
         };
-        if kind == Some("command") {
-            self.command_ran(thread_id, turn);
+        if kind == Some("command") && background.is_none() {
+            self.command_ran(thread_id, turn, None);
         }
         let target = super::shares::ShareActTarget {
             thread_id,

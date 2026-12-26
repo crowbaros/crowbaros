@@ -210,7 +210,7 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         receive(&view, win, act("working"));
         receive(&view, win, act("background"));
         receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
-        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
         assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
         let burst = view.read_with(win, |v, cx| {
             let state = v.model.read(cx).agent.state();
@@ -220,7 +220,7 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         let shows = crate::agent::types::act_display_status(&crate::agent::TurnState::Done, &burst);
         assert_eq!(shows.label, "In the background");
         receive(&view, win, act("failed"));
-        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
     }
 }
 
@@ -249,14 +249,28 @@ fn the_drawer_follows_a_late_server_and_a_helpers_command_even_after_their_turn(
         };
         receive(&view, win, job(true, "background"));
         assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
-        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
         receive(&view, win, job(false, "background"));
         assert_eq!(shown(win, Role::Status, "2 running"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop all work in this thread"), 1);
+        click_drawer_control(&view, win, "waits");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 2);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        click_drawer_control(&view, win, "stop-running:helper-test");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::StopCommand {
+                thread: "source".into(),
+                act: "helper-test".into()
+            },]
+        );
         receive(&view, win, job(true, "failed"));
         assert_eq!(shown(win, Role::Status, "Running · Server on port 8000"), 1, "{width}");
-        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
         receive(&view, win, job(false, "done"));
-        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
         view.read_with(win, |v, cx| {
             let state = v.model.read(cx).agent.state();
             let helper = &state.turns().last().unwrap().subagents[0];
@@ -290,16 +304,28 @@ fn running_commands_and_waits_stay_distinct_with_keyboard_access_to_both_stops(c
         super::focus_button(win, "Show work details");
         super::press_and_hold(win, "space");
         assert_eq!(shown(win, Role::Button, "Hide work details"), 1);
-        let command_stop = "Stop background work from this turn";
+        let command_stop = "Stop command";
         assert_eq!(shown(win, Role::Button, command_stop), 1, "{width}");
         assert_eq!(shown(win, Role::Button, "Stop wait"), 1, "{width}");
         super::forks::tab_to(win, command_stop);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        super::press_and_hold(win, "space");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::StopCommand {
+                thread: "source".into(),
+                act: "check".into()
+            }],
+        );
+        assert_eq!(shown(win, Role::Button, "Stop wait"), 1);
         super::focus_button(win, "Stop wait");
         receive(&view, win, json!({"reply":"waits","waits":[]}));
         assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
-        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
-        super::focus_button(win, "Stop");
+        super::focus_button(win, "Stop command");
         receive(
             &view,
             win,
@@ -307,7 +333,7 @@ fn running_commands_and_waits_stay_distinct_with_keyboard_access_to_both_stops(c
             "kind":"command","title":"cargo test","state":"done"}),
         );
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
-        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
     }
 }
 
@@ -332,15 +358,14 @@ fn a_stop_beside_an_earlier_command_never_selects_the_new_turn(cx: &mut TestAppC
                     .handle_intent(AgentIntent::Action(ThreadAction::StopRunning("check".into())))
             })
         };
-        assert_eq!(shown(win, Role::Button, "Stop background work from this turn"), 1);
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1);
         let effects = stop(win);
-        assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Stop {thread, turn:Some(3)}) if thread == "source")));
+        assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::StopCommand {thread, act}) if thread == "source" && act == "check")));
         receive(&view, win, job("done"));
-        assert!(
-            !stop(win)
-                .iter()
-                .any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Stop { .. })))
-        );
+        assert!(!stop(win).iter().any(|effect| matches!(
+            effect,
+            AgentEffect::SendLeverCommand(AgentCommand::StopCommand { .. } | AgentCommand::Stop { .. })
+        )));
         view.read_with(win, |v, cx| {
             assert_eq!(v.model.read(cx).agent.state().current_turn(), Some(4));
         });

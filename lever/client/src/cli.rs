@@ -63,6 +63,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent retry THREAD             send an unanswered message again
+       crowbar-agent stop-command THREAD ACT  stop one background command or server
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -188,6 +189,10 @@ pub(crate) enum Command {
     },
     Stop {
         thread: String,
+    },
+    StopCommand {
+        thread: String,
+        act: String,
     },
     StopGroup {
         thread: String,
@@ -923,9 +928,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 action,
             });
         }
-        if first == "stop-group" {
+        if matches!(first, "stop-command" | "stop-group") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
+                [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopCommand {
+                    thread: thread.clone(),
+                    act: act.clone(),
+                }),
+                _ if first == "stop-command" => {
+                    Err("Use stop-command THREAD ACT with the IDs beside the command.".into())
+                }
                 [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
                     thread: thread.clone(),
                     group: group.clone(),
@@ -1974,6 +1986,13 @@ mod tests {
             })
         );
         assert_eq!(
+            read(&["stop-command", "parent", "act-1"]),
+            Ok(Command::StopCommand {
+                thread: "parent".into(),
+                act: "act-1".into(),
+            })
+        );
+        assert_eq!(
             read(&["stop-group", "parent", "g-1"]),
             Ok(Command::StopGroup {
                 thread: "parent".into(),
@@ -1981,6 +2000,11 @@ mod tests {
             })
         );
         for args in [
+            &["stop-command"][..],
+            &["stop-command", "parent"],
+            &["stop-command", "parent", ""],
+            &["stop-command", "parent", "--stop"],
+            &["stop-command", "parent", "one", "two"],
             &["stop-group"][..],
             &["stop-group", "parent"],
             &["stop-group", "parent", ""],

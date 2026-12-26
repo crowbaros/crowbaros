@@ -1106,6 +1106,18 @@ for line in sys.stdin:
             emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta="tick\n")
             if text == "late answer":
                 emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Here again")
+        elif text == "let a helper serve":
+            emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
+            emit("turn/started", threadId="worker", turn={"id": "work"})
+            done("Working.")
+            while not (Path(cwd) / "launch").exists():
+                time.sleep(.01)
+            item = {"type": "commandExecution", "id": "serve", "command": "serve"}
+            emit("item/started", threadId="worker", turnId="work", item={**item, "status": "inProgress"})
+            subprocess.Popen([sys.executable, "probe.py"], cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            emit("item/completed", threadId="worker", turnId="work", item={**item, "status": "completed", "exitCode": 0})
+            emit("turn/completed", threadId="worker", turn={"id": "work", "status": "completed"})
         elif text == "leave a helper command":
             emit("thread/started", thread={"id":"worker", "parentThreadId":sid, "agentNickname":"Helper"})
             emit("turn/started", threadId="worker", turn={"id":"work"})
@@ -1168,8 +1180,14 @@ for line in sys.stdin:
                 samples.write("cancelled\n")
             send(id=slow_sample, result={"sourceTurnId": str(turn), "text": "Stale suggestion"})
     elif method == "thread/backgroundTerminals/terminate":
+        if params == {"threadId": "worker", "processId": "500"}:
+            emit("item/completed", threadId="worker", turnId="work", item={
+                "type": "commandExecution", "id": "test", "processId": "500", "status": "failed", "exitCode": -1})
+            continue
         assert params == {"threadId":sid, "processId":"200"}
         (home / "terminated").touch()
+        if (home / "ignore-background-stop").exists():
+            continue
         emit("item/completed", turnId="1", item={"type":"commandExecution", "id":"serve",
              "processId":"200", "command":"serve", "status":"failed", "exitCode":-1})
     elif method == "turn/interrupt":

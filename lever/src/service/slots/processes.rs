@@ -2,95 +2,130 @@ use crate::cgroup::CgroupManager;
 use crate::sys::{self, PidFd, ProcessExitStatus, WakePipe};
 use crowbar_protocol::lever::ActState;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::{BufRead, BufReader};
 use std::os::fd::RawFd;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+mod scan;
+use scan::{Child, Listener, Process, ProcessId, children};
+
 const RECHECK: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(in crate::service) struct Owner {
+    pub(in crate::service) turn: u64,
+    pub(in crate::service) helper: Option<String>,
+}
+
 struct Prompt {
-    turn: u64,
+    owner: Owner,
     began: u64,
-    command: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Processes {
-    prompt: Option<Prompt>,
-    pub(super) end_on_stop: bool,
+    prompts: Vec<Prompt>,
+    commands: HashSet<Owner>,
+    group_stop: GroupStop,
+    checked_idle: Option<Instant>,
     next: Option<Instant>,
     scan: Option<Scan>,
     running: HashMap<String, Running>,
-    candidates: HashMap<(u32, u64), Prompt>,
+    candidates: HashMap<ProcessId, Owner>,
+}
+
+#[derive(Default, PartialEq)]
+enum GroupStop {
+    #[default]
+    None,
+    IfBusy,
+    AfterReply,
 }
 
 struct Running {
-    fd: Option<PidFd>,
-    verify_since: Option<u64>,
-    stopping: bool,
-    listener: Option<Listener>,
+    owner: Owner,
+    source: Source,
+    members: Vec<Process>,
+    sockets: HashMap<u64, Listener>,
+    stop: Stop,
+}
+
+enum Source {
+    Checking,
+    Reported(ProcessId),
+    Discovered(String),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Stop {
+    None,
+    Asked,
+    Force,
 }
 
 struct Scan {
     wake: WakePipe,
     receiver: Receiver<Vec<Child>>,
-    prompt: Prompt,
     checking: HashSet<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Listener {
-    Tcp(u16),
-    Local,
-}
-
-struct Child {
-    pid: u32,
-    started: u64,
-    listener: Option<Listener>,
-    orphan: bool,
-    name: Option<String>,
-    fd: PidFd,
 }
 
 pub(in crate::service) struct ProcessChange {
     pub(in crate::service) call: String,
-    pub(in crate::service) start: Option<(u64, String)>,
+    pub(in crate::service) start: Option<(Owner, String)>,
     pub(in crate::service) state: ActState,
     pub(in crate::service) detail: Option<String>,
 }
 
 impl Processes {
     pub(super) fn begin(&mut self, turn: u64) {
-        self.end_on_stop = false;
-        self.prompt = Some(Prompt {
-            turn,
+        self.group_stop = GroupStop::None;
+        self.prompts.push(Prompt {
+            owner: Owner { turn, helper: None },
             began: sys::boot_ticks(),
-            command: false,
         });
     }
 
-    pub(super) fn command(&mut self, turn: u64) {
-        if let Some(prompt) = self.prompt.as_mut().filter(|prompt| prompt.turn == turn) {
-            prompt.command = true;
+    pub(super) fn command(&mut self, turn: u64, helper: Option<&str>) {
+        let owner = Owner {
+            turn,
+            helper: helper.map(str::to_owned),
+        };
+        if !self.prompts.iter().any(|prompt| prompt.owner.turn == turn) {
+            return;
         }
+        if let Some(last) = self.prompts.last_mut()
+            && last.owner != owner
+        {
+            if last.owner.turn == turn && !self.commands.contains(&last.owner) {
+                for candidate in self.candidates.values_mut() {
+                    if *candidate == last.owner {
+                        *candidate = owner.clone();
+                    }
+                }
+                last.owner = owner.clone();
+            } else {
+                self.prompts.push(Prompt {
+                    owner: owner.clone(),
+                    began: sys::boot_ticks(),
+                });
+            }
+        }
+        self.commands.insert(owner);
     }
 
     pub(super) fn check(&mut self) {
-        if self.prompt.is_some() {
+        if !self.prompts.is_empty() || self.has_work() {
             self.next = Some(Instant::now());
         }
     }
 
-    pub(super) fn reported(&mut self, call: String, pid: u32) {
+    pub(super) fn reported(&mut self, call: String, pid: u32, owner: Owner) {
         self.running.entry(call).or_insert_with(|| Running {
-            fd: self.prompt.and_then(|_| PidFd::open(pid).ok()),
-            verify_since: self.prompt.map(|prompt| prompt.began),
-            stopping: false,
-            listener: None,
+            owner,
+            source: Source::Checking,
+            members: Process::open(pid).into_iter().collect(),
+            sockets: HashMap::new(),
+            stop: Stop::None,
         });
         self.check();
     }
@@ -99,12 +134,50 @@ impl Processes {
         !self.running.is_empty()
     }
 
-    pub(super) fn stop(&mut self, call: &str, whole_thread: bool) -> bool {
-        self.end_on_stop |= whole_thread;
+    pub(super) fn check_before_idle(&mut self, since: Instant) -> bool {
+        if self.candidates.is_empty() || self.checked_idle == Some(since) {
+            return false;
+        }
+        self.checked_idle = Some(since);
+        self.check();
+        true
+    }
+
+    pub(super) fn may_have_work(&self) -> bool {
+        self.has_work() || !self.candidates.is_empty() || self.checking()
+    }
+
+    pub(super) fn stop_group(&mut self, commands: bool, working: bool) -> bool {
+        self.group_stop = if commands || self.may_have_work() {
+            GroupStop::AfterReply
+        } else {
+            GroupStop::IfBusy
+        };
+        self.has_work() || (!working && self.may_have_work())
+    }
+
+    pub(super) fn ending_group(&self) -> bool {
+        match self.group_stop {
+            GroupStop::None => false,
+            GroupStop::IfBusy => self.has_work() || !self.candidates.is_empty(),
+            GroupStop::AfterReply => true,
+        }
+    }
+
+    pub(super) fn stop(&mut self, call: &str) -> bool {
         let Some(running) = self.running.get_mut(call) else {
             return false;
         };
-        running.stopping = true;
+        running.stop = Stop::Asked;
+        self.check();
+        true
+    }
+
+    pub(super) fn force(&mut self, call: &str) -> bool {
+        let Some(running) = self.running.get_mut(call) else {
+            return false;
+        };
+        running.stop = Stop::Force;
         self.check();
         true
     }
@@ -113,7 +186,10 @@ impl Processes {
         self.scan.iter().map(|scan| scan.wake.fd()).chain(
             self.running
                 .values()
-                .filter_map(|job| job.fd.as_ref().map(PidFd::raw_fd)),
+                .filter(|job| {
+                    !matches!(job.source, Source::Checking) && (job.sockets.is_empty() || self.scan.is_none())
+                })
+                .flat_map(|job| job.members.iter().map(|member| member.fd.raw_fd())),
         )
     }
 
@@ -136,7 +212,6 @@ impl Processes {
         others: Vec<u32>,
         terminal_helper: &'static [&'static str],
     ) {
-        let Some(prompt) = self.prompt else { return };
         let Ok(wake) = WakePipe::new() else {
             self.next = Some(Instant::now() + RECHECK);
             return;
@@ -148,8 +223,15 @@ impl Processes {
         let worker = std::thread::Builder::new()
             .name("thread-processes".into())
             .spawn(move || {
-                let pids = groups.thread_child_pids(&thread, Some(harness), &others);
-                let _ = sender.send(children(pids, terminal_helper));
+                let members = || groups.thread_child_pids(&thread, Some(harness), &others);
+                let mut found = children(members(), terminal_helper);
+                if !found.is_empty() {
+                    let confirmed = members();
+                    found.retain(|child| {
+                        confirmed.binary_search(&child.process.id.pid).is_ok() || child.process.fd.has_exited()
+                    });
+                }
+                let _ = sender.send(found);
                 notify.wake();
             });
         if worker.is_ok() {
@@ -157,7 +239,6 @@ impl Processes {
             self.scan = Some(Scan {
                 wake,
                 receiver,
-                prompt,
                 checking,
             });
         } else {
@@ -167,100 +248,129 @@ impl Processes {
 
     pub(super) fn changes(&mut self) -> Vec<ProcessChange> {
         let mut changes = Vec::new();
+        if let Some(scan) = self.scan.take() {
+            match scan.receiver.try_recv() {
+                Ok(found) => self.observe(scan, found, &mut changes),
+                Err(TryRecvError::Disconnected) => self.check(),
+                Err(TryRecvError::Empty) => self.scan = Some(scan),
+            }
+        }
         self.running.retain(|call, job| {
-            if job.fd.as_ref().is_some_and(|fd| !fd.has_exited()) {
+            if matches!(job.source, Source::Checking) || !job.members.iter().any(|p| p.fd.has_exited()) {
+                return true;
+            }
+            if !job.sockets.is_empty() {
+                if self.scan.is_none() {
+                    self.next = Some(Instant::now());
+                }
                 return true;
             }
             changes.push(job.ended(call, false));
             false
         });
-        let Some(scan) = self.scan.take() else { return changes };
-        match scan.receiver.try_recv() {
-            Ok(children) => self.observe(scan, children, &mut changes),
-            Err(TryRecvError::Disconnected) => self.check(),
-            Err(TryRecvError::Empty) => self.scan = Some(scan),
-        }
         changes
     }
 
-    fn observe(&mut self, scan: Scan, children: Vec<Child>, changes: &mut Vec<ProcessChange>) {
-        let mut candidates = HashMap::new();
+    fn owners(&self, children: &[Child]) -> HashMap<ProcessId, Owner> {
+        let mut owners = HashMap::new();
+        let mut by_pid = HashMap::new();
+        for child in children {
+            let id = child.process.id;
+            let owner = self
+                .candidates
+                .get(&id)
+                .or_else(|| {
+                    child
+                        .parent
+                        .and_then(|pid| by_pid.get(&pid))
+                        .and_then(|key| owners.get(key))
+                })
+                .or_else(|| {
+                    self.prompts
+                        .iter()
+                        .rev()
+                        .find(|p| p.began <= id.started)
+                        .map(|p| &p.owner)
+                });
+            if let Some(owner) = owner {
+                owners.insert(id, owner.clone());
+                by_pid.insert(id.pid, id);
+            }
+        }
+        owners
+    }
+
+    fn observe(&mut self, scan: Scan, mut children: Vec<Child>, changes: &mut Vec<ProcessChange>) {
+        children.sort_unstable_by_key(|child| child.process.id);
+        let mut owners = self.owners(&children);
+        let mut pending = HashSet::new();
+        let mut reported = HashSet::new();
         self.running.retain(|call, job| {
-            if !scan.checking.contains(call) {
-                return true;
+            if matches!(job.source, Source::Checking) {
+                let id = job.members.first().map(|p| p.id);
+                if !scan.checking.contains(call) {
+                    pending.extend(id);
+                    return true;
+                }
+                let Some(id) = id.filter(|id| owners.get(id) == Some(&job.owner)) else {
+                    changes.push(job.ended(call, false));
+                    return false;
+                };
+                job.source = Source::Reported(id);
             }
-            let Some(fd) = job.fd.as_ref() else { return false };
-            let owned = children
-                .iter()
-                .find(|child| child.pid == fd.pid() && job.verify_since.is_none_or(|began| child.started >= began));
-            if owned.is_none()
-                || fd.has_exited()
-                || job
-                    .listener
-                    .is_some_and(|listener| owned.and_then(|c| c.listener) != Some(listener))
-            {
-                changes.push(job.ended(call, owned.is_some()));
-                return false;
-            }
-            job.verify_since = None;
-            if job.stopping {
-                let _ = fd.terminate();
+            if let Source::Reported(id) = job.source {
+                reported.insert(id);
             }
             true
         });
-        for child in children {
-            let key = (child.pid, child.started);
-            let prompt = self
-                .candidates
-                .get(&key)
-                .copied()
-                .or_else(|| self.prompt.filter(|current| current.began <= child.started))
-                .unwrap_or(scan.prompt);
-            if child.started < prompt.began {
-                continue;
+        children.retain(|child| {
+            let id = child.process.id;
+            let Some(owner) = owners.get(&id) else { return false };
+            !pending.contains(&id)
+                && !child.process.fd.has_exited()
+                && (reported.contains(&id)
+                    || !child.sockets.is_empty()
+                    || child.parent == Some(std::process::id()) && self.commands.contains(owner))
+        });
+        self.running.retain(|call, job| {
+            if matches!(job.source, Source::Checking) {
+                return true;
             }
-            candidates.insert(key, prompt);
-            if self
-                .running
-                .values()
-                .any(|job| job.fd.as_ref().is_some_and(|fd| fd.pid() == child.pid))
-            {
-                continue;
+            let group = children
+                .extract_if(.., |child| {
+                    job.members.iter().any(|p| p.id == child.process.id) || job.shares(child)
+                })
+                .collect::<Vec<_>>();
+            if group.is_empty() {
+                let owned = job.members.iter().any(|p| owners.contains_key(&p.id));
+                changes.push(job.ended(call, owned));
+                return false;
             }
-            let title = if let Some(listener) = child.listener {
-                match listener {
-                    Listener::Tcp(port) => format!("Server on port {port}"),
-                    Listener::Local => "Server on a local socket".into(),
-                }
-            } else if child.orphan && prompt.command {
-                child
-                    .name
-                    .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)))
-                    .unwrap_or_else(|| "Background command".to_owned())
-            } else {
+            if let Some(title) = job.update(group, &mut children, &mut owners) {
+                changes.push(ProcessChange::began(call.clone(), &job.owner, title));
+            }
+            job.signal();
+            true
+        });
+        children.reverse();
+        while let Some(first) = children.pop() {
+            let Some(owner) = owners.get(&first.process.id).cloned() else {
                 continue;
             };
-            if child.fd.has_exited() {
-                continue;
-            }
+            let mut job = Running {
+                owner,
+                source: Source::Discovered(String::new()),
+                members: Vec::new(),
+                sockets: HashMap::new(),
+                stop: Stop::None,
+            };
             let call = format!("process-{}", sys::random_hex(12));
-            self.running.insert(
-                call.clone(),
-                Running {
-                    fd: Some(child.fd),
-                    verify_since: None,
-                    stopping: false,
-                    listener: child.listener,
-                },
-            );
-            changes.push(ProcessChange {
-                call,
-                start: Some((prompt.turn, title)),
-                state: ActState::Background,
-                detail: None,
-            });
+            if let Some(title) = job.update(vec![first], &mut children, &mut owners) {
+                changes.push(ProcessChange::began(call.clone(), &job.owner, title));
+            }
+            self.running.insert(call, job);
         }
-        self.candidates = candidates;
+        self.candidates = owners;
         if !self.candidates.is_empty() && self.next.is_none() {
             self.next = Some(Instant::now() + RECHECK);
         }
@@ -268,13 +378,74 @@ impl Processes {
 }
 
 impl Running {
+    fn shares(&self, child: &Child) -> bool {
+        child.sockets.keys().any(|key| self.sockets.contains_key(key))
+    }
+
+    fn update(
+        &mut self,
+        mut group: Vec<Child>,
+        others: &mut Vec<Child>,
+        owners: &mut HashMap<ProcessId, Owner>,
+    ) -> Option<String> {
+        self.sockets.clear();
+        self.members.clear();
+        let name = group.first_mut().and_then(|child| child.name.take());
+        while !group.is_empty() {
+            for child in group.drain(..) {
+                owners.insert(child.process.id, self.owner.clone());
+                self.sockets.extend(child.sockets);
+                self.members.push(child.process);
+            }
+            group.extend(others.extract_if(.., |child| self.shares(child)));
+        }
+        self.members.sort_unstable_by_key(|p| p.id);
+        let Source::Discovered(title) = &mut self.source else {
+            return None;
+        };
+        let next = match self.sockets.values().min() {
+            Some(Listener::Tcp(port)) => format!("Server on port {port}"),
+            Some(Listener::Local) => "Server on a local socket".into(),
+            None => name
+                .filter(|name| {
+                    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+                })
+                .unwrap_or_else(|| "Background command".to_owned()),
+        };
+        if *title == next {
+            return None;
+        }
+        title.clone_from(&next);
+        Some(next)
+    }
+}
+
+impl ProcessChange {
+    fn began(call: String, owner: &Owner, title: String) -> Self {
+        Self {
+            call,
+            start: Some((owner.clone(), title)),
+            state: ActState::Background,
+            detail: None,
+        }
+    }
+}
+
+impl Running {
+    fn signal(&self) {
+        if !matches!(self.source, Source::Checking) && self.stop != Stop::None {
+            for member in &self.members {
+                let _ = member.fd.terminate(self.stop == Stop::Force);
+            }
+        }
+    }
+
     fn ended(&self, call: &str, owned: bool) -> ProcessChange {
-        let status = self
-            .fd
-            .as_ref()
-            .filter(|fd| self.verify_since.is_none() && fd.has_exited())
+        let fd = self.members.first().map(|member| &member.fd);
+        let status = fd
+            .filter(|fd| !matches!(self.source, Source::Checking) && fd.has_exited())
             .and_then(PidFd::read_exit_status);
-        let (state, detail) = if self.stopping && self.fd.is_some() && self.verify_since.is_none() {
+        let (state, detail) = if self.stop != Stop::None && fd.is_some() && !matches!(self.source, Source::Checking) {
             (ActState::Failed, "Stopped.".into())
         } else if let Some(ProcessExitStatus {
             exit_code: Some(code), ..
@@ -289,7 +460,7 @@ impl Running {
         }) = status
         {
             (ActState::Failed, format!("Ended by signal {signal}."))
-        } else if self.listener.is_some() && owned {
+        } else if !self.sockets.is_empty() && owned {
             (ActState::Done, "The server stopped listening.".into())
         } else {
             (ActState::Failed, "Lever couldn’t check how the command ended.".into())
@@ -303,83 +474,81 @@ impl Running {
     }
 }
 
-fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
-    let mut sockets = HashMap::new();
-    let mut children = Vec::new();
-    for pid in pids {
-        let Ok(fd) = PidFd::open(pid) else { continue };
-        let Some(started) = sys::start_time(pid) else { continue };
-        let name = sys::process_command(pid);
-        if sys::is_harness_helper(pid, name.as_deref(), terminal_helper) {
-            continue;
-        }
-        children.push(Child {
-            pid,
-            name,
-            fd,
-            started,
-            listener: None,
-            orphan: sys::parent_pid(pid) == Some(std::process::id()),
-        });
-        let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(link) = fs::read_link(entry.path()) else {
-                continue;
-            };
-            if let Some(inode) = link.to_str().and_then(socket_inode) {
-                sockets.insert(inode, children.len() - 1);
-            }
-        }
-    }
-    if !sockets.is_empty() {
-        for table in ["/proc/net/tcp", "/proc/net/tcp6", "/proc/net/unix"] {
-            let Ok(file) = fs::File::open(table) else { continue };
-            let parse = if table == "/proc/net/unix" {
-                local_listener
-            } else {
-                tcp_listener
-            };
-            for row in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-                if let Some((inode, listener)) = parse(&String::from_utf8_lossy(&row))
-                    && let Some(&child) = sockets.get(&inode)
-                {
-                    children[child].listener.get_or_insert(listener);
-                }
-            }
-        }
-    }
-    children
-}
-
-fn socket_inode(link: &str) -> Option<u64> {
-    link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
-}
-
-fn local_listener(row: &str) -> Option<(u64, Listener)> {
-    let mut fields = row.split_whitespace();
-    let flags = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
-    if flags & 0x10000 == 0 || !matches!(fields.next()?, "0001" | "0005") || fields.next()? != "01" {
-        return None;
-    }
-    Some((fields.next()?.parse().ok()?, Listener::Local))
-}
-
-fn tcp_listener(row: &str) -> Option<(u64, Listener)> {
-    let mut fields = row.split_whitespace();
-    let (_, port) = fields.nth(1)?.rsplit_once(':')?;
-    if fields.nth(1)? != "0A" {
-        return None;
-    }
-    let inode = fields.nth(5)?.parse().ok()?;
-    Some((inode, Listener::Tcp(u16::from_str_radix(port, 16).ok()?)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
+
+    fn checking(processes: &mut Processes) -> mpsc::Sender<Vec<Child>> {
+        let (sender, receiver) = mpsc::channel();
+        processes.scan = Some(Scan {
+            wake: WakePipe::new().unwrap(),
+            receiver,
+            checking: processes.running.keys().cloned().collect(),
+        });
+        sender
+    }
+
+    #[test]
+    fn an_exit_during_ownership_verification_keeps_the_verified_exit_code() {
+        use std::process::{Command, Stdio};
+
+        for ready in [true, false] {
+            for code in [0, 7] {
+                let mut processes = Processes::default();
+                processes.begin(1);
+                let mut command = Command::new("sh")
+                    .args(["-c", &format!("read line; exit {code}")])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let pid = command.id();
+                processes.reported("job".into(), pid, Owner { turn: 1, helper: None });
+                let sender = checking(&mut processes);
+                let found = children(vec![pid], &[]);
+                drop(command.stdin.take());
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !found[0].process.fd.has_exited() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                if !ready {
+                    assert!(processes.changes().is_empty());
+                }
+                sender.send(found).ok().unwrap();
+                let changes = processes.changes();
+                assert_eq!(command.wait().unwrap().code(), Some(code));
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].detail, Some(format!("Ended with exit code {code}.")));
+                assert_eq!(
+                    changes[0].state,
+                    if code == 0 { ActState::Done } else { ActState::Failed }
+                );
+                assert!(processes.changes().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_event_can_qualify_an_orphan_seen_by_an_earlier_scan() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        let mut job = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = job.id();
+        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        assert!(processes.changes().is_empty());
+        processes.command(1, Some("helper"));
+        processes.begin(2);
+        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        let changes = processes.changes();
+        drop(job.stdin.take());
+        assert!(job.wait().unwrap().success());
+        assert_eq!(changes.len(), 1);
+        let owner = &changes[0].start.as_ref().unwrap().0;
+        assert_eq!(owner.turn, 1);
+        assert_eq!(owner.helper.as_deref(), Some("helper"));
+    }
 
     #[test]
     fn a_scan_in_flight_cannot_attach_a_later_turns_server_to_an_earlier_one() {
@@ -391,24 +560,120 @@ mod tests {
         for (second, owner) in [(started + 1, 1), (started, 2), (started - 1, 2)] {
             let mut processes = Processes::default();
             processes.begin(1);
-            processes.prompt.as_mut().unwrap().began = started - 2;
+            processes.prompts.last_mut().unwrap().began = started - 2;
             let scan = Scan {
                 wake: WakePipe::new().unwrap(),
                 receiver: mpsc::channel().1,
-                prompt: processes.prompt.unwrap(),
                 checking: HashSet::new(),
             };
             processes.begin(2);
-            processes.prompt.as_mut().unwrap().began = second;
+            processes.prompts.last_mut().unwrap().began = second;
             let mut found = children(vec![pid], &[]);
-            found[0].listener = Some(Listener::Local);
+            found[0].sockets.insert(1, Listener::Local);
             let mut changes = Vec::new();
             processes.observe(scan, found, &mut changes);
             assert_eq!(changes.len(), 1);
-            assert_eq!(changes[0].start.as_ref().unwrap().0, owner);
+            assert_eq!(changes[0].start.as_ref().unwrap().0.turn, owner);
         }
         drop(server.stdin.take());
         assert!(server.wait().unwrap().success());
+    }
+
+    #[test]
+    fn an_adopted_job_keeps_its_act_and_its_turn_while_workers_share_a_late_listener() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.command(1, None);
+        let mut leader = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = leader.id();
+        let one = || children(vec![pid], &[]);
+        checking(&mut processes).send(one()).ok().unwrap();
+        let began = processes.changes();
+        assert_eq!(began.len(), 1);
+        let call = &began[0].call;
+        processes.begin(2);
+        let mut worker = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let mut group = children(vec![pid, worker.id()], &[]);
+        group[1].parent = Some(pid);
+        for child in &mut group {
+            child.sockets.insert(1, Listener::Tcp(8080));
+        }
+        checking(&mut processes).send(group).ok().unwrap();
+        let bound = processes.changes();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(&bound[0].call, call);
+        assert_eq!(
+            bound[0].start,
+            Some((Owner { turn: 1, helper: None }, "Server on port 8080".into()))
+        );
+        assert_eq!(processes.running[call].members.len(), 2);
+        assert_eq!(processes.running.len(), 1);
+        drop(worker.stdin.take());
+        assert!(worker.wait().unwrap().success());
+        checking(&mut processes).send(one()).ok().unwrap();
+        let closed = processes.changes();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(&closed[0].call, call);
+        assert_eq!(closed[0].start, began[0].start);
+        assert_eq!(closed[0].state, ActState::Background);
+        drop(leader.stdin.take());
+        assert!(leader.wait().unwrap().success());
+        let ended = processes.changes();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(&ended[0].call, call);
+        assert_eq!(ended[0].state, ActState::Done);
+    }
+
+    #[test]
+    fn an_idle_deadline_checks_a_late_listener_once_and_stop_can_end_each_stage() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.check();
+        assert!(processes.stop_group(false, false));
+        let mut job = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let scan = checking(&mut processes);
+        processes.next = None;
+        assert!(processes.stop_group(false, false));
+        scan.send(children(vec![job.id()], &[])).ok().unwrap();
+        assert!(processes.changes().is_empty());
+        assert!(processes.stop_group(false, false));
+        let since = Instant::now();
+        assert!(processes.check_before_idle(since));
+        assert_eq!(processes.wait(Instant::now()), Some(Duration::ZERO));
+        assert!(!processes.check_before_idle(since));
+        drop(job.stdin.take());
+        assert!(job.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_pid_reported_by_the_wrong_turn_never_receives_a_signal() {
+        use std::process::{Command, Stdio};
+
+        let mut other = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = other.id();
+        let started = sys::start_time(pid).unwrap();
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.prompts.last_mut().unwrap().began = started;
+        processes.begin(2);
+        processes.prompts.last_mut().unwrap().began = started + 1;
+        processes.reported("wrong".into(), pid, Owner { turn: 2, helper: None });
+        assert!(processes.stop("wrong"));
+        assert!(processes.force("wrong"));
+        checking(&mut processes).send(children(vec![pid], &[])).ok().unwrap();
+        let changes = processes.changes();
+        drop(other.stdin.take());
+        assert!(other.wait().unwrap().success());
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].state, ActState::Failed);
+        assert_eq!(
+            changes[0].detail.as_deref(),
+            Some("Lever couldn’t check how the command ended.")
+        );
     }
 
     #[test]
@@ -420,13 +685,12 @@ mod tests {
             let pid = other.id();
             let mut processes = Processes::default();
             processes.begin(1);
-            processes.prompt.as_mut().unwrap().began = sys::start_time(pid).unwrap() + u64::from(member);
-            processes.reported("job".into(), pid);
-            assert!(processes.stop("job", false));
+            processes.prompts.last_mut().unwrap().began = sys::start_time(pid).unwrap() + u64::from(member);
+            processes.reported("job".into(), pid, Owner { turn: 1, helper: None });
+            assert!(processes.stop("job"));
             let scan = Scan {
                 wake: WakePipe::new().unwrap(),
                 receiver: mpsc::channel().1,
-                prompt: processes.prompt.unwrap(),
                 checking: processes.running.keys().cloned().collect(),
             };
             let mut changes = Vec::new();
@@ -437,30 +701,6 @@ mod tests {
             assert!(!processes.has_work());
             assert_eq!(changes.len(), 1);
             assert_eq!(changes[0].state, ActState::Failed);
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn local_listeners_exclude_connected_sockets_and_datagrams(
-            inode in 1..=u64::MAX, kind in 1..=5u8, state in 1..=4u8, accepts in any::<bool>()
-        ) {
-            let flags = if accepts { "00010000" } else { "00000000" };
-            let row = format!("0000000000000000: 00000002 00000000 {flags} {kind:04X} {state:02X} {inode} some path");
-            let listener = accepts && matches!(kind,1 | 5) && state == 1;
-            prop_assert_eq!(local_listener(&row), listener.then_some((inode,Listener::Local)));
-        }
-
-        #[test]
-        fn only_listening_sockets_supply_a_port(
-            inode in 1..=u64::MAX, port in 1..=u16::MAX,
-            state in prop_oneof![Just(10u8),any::<u8>()], v6 in any::<bool>()
-        ) {
-            let address = if v6 { "00000000000000000000000000000000" } else { "0100007F" };
-            let row = format!("   0: {address}:{port:04X} {address}:0000 {state:02X} 00000000:00000000 00:00000000 00000000  1000 0 {inode} 1");
-            prop_assert_eq!(tcp_listener(&row), (state == 10).then_some((inode,Listener::Tcp(port))));
-            prop_assert_eq!(socket_inode(&format!("socket:[{inode}]")), Some(inode));
-            prop_assert_eq!(socket_inode(&format!("pipe:[{inode}]")), None);
         }
     }
 }

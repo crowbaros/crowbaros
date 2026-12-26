@@ -594,8 +594,12 @@ pub(crate) fn show_act(answer: &mut Answer, thread: &str, subagent: Option<&str>
     });
     let title = plain(&act.title);
     let state = plain(act.state.as_str());
-    let stop = if act.state == ActState::Background && crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread) {
-        format!(" · Stop the thread with crowbar-agent --stop {thread}")
+    let stop = if act.state == ActState::Background
+        && crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread)
+        && act.id.starts_with("act-")
+        && act.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        format!(" · Stop with crowbar-agent stop-command {thread} {}", act.id)
     } else {
         String::new()
     };

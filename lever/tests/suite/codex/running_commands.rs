@@ -1,3 +1,5 @@
+mod ownership;
+
 use super::real_client::{PLAIN_CALLS, ready_when, real_codex};
 use super::*;
 use crate::common::{alive, read_pid_file, wait_until, wait_within};
@@ -146,10 +148,10 @@ fn a_helpers_command_outlives_both_turns_and_ends_under_the_helper() {
 }
 
 fn quick_idle(dir: &Path, instance: Value) -> RunningLever {
-    quick_idle_in(dir, instance, &dir.join("no-cgroups"))
+    quick_idle_in(dir, instance, &dir.join("no-cgroups"), 1500)
 }
 
-fn quick_idle_in(dir: &Path, instance: Value, group: &Path) -> RunningLever {
+fn quick_idle_in(dir: &Path, instance: Value, group: &Path, idle_ms: u64) -> RunningLever {
     let file = dir.join("settings.json");
     let settings = json!({"version":1,"instances":[instance],"new_thread":{}});
     fs::write(&file, settings.to_string()).unwrap();
@@ -163,7 +165,7 @@ fn quick_idle_in(dir: &Path, instance: Value, group: &Path) -> RunningLever {
             "--cgroup-dir".into(),
             group.display().to_string(),
             "--idle-timeout-ms".into(),
-            "1500".into(),
+            idle_ms.to_string(),
         ],
         &[],
     )
@@ -288,7 +290,7 @@ fn opencode_listener(group: Option<&Path>) {
     fs::write(work.join("probe.py"), LISTENER).unwrap();
     let calls = json!([{"name":"shell","arguments":{"command":LEAVE_LISTENER}}]);
     let (_model, instance) = real_opencode::real_opencode(&dir.0, &calls);
-    let lever = quick_idle_in(&dir.0, instance, group.unwrap_or(&dir.0.join("no-cgroups")));
+    let lever = quick_idle_in(&dir.0, instance, group.unwrap_or(&dir.0.join("no-cgroups")), 1500);
     let mut peer = handshake(&lever.person);
     ready_when(&mut peer, &work, "not-signed-in");
     let sent = call(
@@ -424,7 +426,7 @@ fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
     let terminal = promotion::terminal(&dir.0, &lever);
     let (thread, turn) = send(&mut peer, None, "leave two commands");
     turn_events(&mut peer, &thread, turn);
-    let stop = format!("crowbar-agent --stop {thread}");
+    let stop = format!("crowbar-agent stop-command {thread} ");
     let (ok, shown) = terminal(&["--resume", &thread], "");
     assert!(ok && shown.contains("[act] build (background)"), "{shown}");
     assert_eq!(shown.matches(&stop).count(), 2, "{shown}");
@@ -439,7 +441,12 @@ fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
         "{saved}"
     );
     assert_eq!(saved.matches(&stop).count(), 1, "{saved}");
-    assert!(terminal(&["--stop", &thread], "").0);
+    let act = resume(&mut peer, &thread)["turns"][0]["acts"][1]["act"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(saved.contains(&format!("{stop}{act}")), "{saved}");
+    assert!(terminal(&["stop-command", &thread, &act], "").0);
     wait_until("the last command to stop", || {
         resume(&mut peer, &thread)["working"] == false
     });
@@ -453,9 +460,18 @@ fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
     turn_events(&mut peer, &helper, turn);
     let (ok, child) = terminal(&["--resume", &helper], "");
     assert!(
-        ok && child.contains("[subagent:") && child.contains(&format!("crowbar-agent --stop {helper}")),
+        ok && child.contains("[subagent:") && child.contains(&format!("crowbar-agent stop-command {helper} act-")),
         "{child}"
     );
+    let id = resume(&mut peer, &helper)["turns"][0]["subagents"][0]["acts"][0]["act"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(terminal(&["stop-command", &helper, &id], "").0);
+    wait_until("the helper’s command to stop", || {
+        let saved = resume(&mut peer, &helper);
+        saved["working"] == false && saved["turns"][0]["subagents"][0]["acts"][0]["detail"] == "Stopped."
+    });
 }
 
 fn prepare_listener(peer: &mut UnixStream, work: &Path) -> String {
@@ -490,46 +506,6 @@ fn launch_listener(peer: &mut UnixStream, work: &Path, script: &str) -> String {
     let thread = reply["thread"].as_str().unwrap();
     assert_eq!(text_of(&turn_events(peer, thread, 1)), "Preparing.");
     thread.into()
-}
-
-#[test]
-fn stopping_an_earlier_turn_leaves_a_later_listener_in_the_same_thread_running() {
-    let dir = TempDir::new();
-    let lever = start(&dir.0);
-    let work = dir.0.join("work");
-    let mut peer = handshake(&lever.person);
-    let thread = launch_listener(&mut peer, &work, LISTENER);
-    let server = work.join("server");
-    let first = read_pid_file(&server);
-    wait_until("the first turn's listener", || {
-        resume(&mut peer, &thread)["turns"][0]["acts"][0]["state"] == "background"
-    });
-    fs::remove_file(&server).unwrap();
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","thread":thread,"instance":"fixture",
-        "cwd":work,"text":"prepare a listener"}),
-    );
-    assert_eq!(sent["turn"], 2);
-    turn_events(&mut peer, &thread, 2);
-    let second = read_pid_file(&server);
-    assert_ne!(first, second);
-    wait_until("the second turn's listener", || {
-        resume(&mut peer, &thread)["turns"][1]["acts"][0]["state"] == "background"
-    });
-    assert_eq!(
-        call(&mut peer, json!({"op":"stop","thread":thread,"turn":1}))["reply"],
-        "ok"
-    );
-    wait_within(Duration::from_secs(5), "the earlier listener to stop", || {
-        !alive(first) && resume(&mut peer, &thread)["turns"][0]["acts"][0]["detail"] == "Stopped."
-    });
-    let saved = resume(&mut peer, &thread);
-    assert_eq!(saved["working"], true);
-    assert_eq!(saved["turns"][1]["acts"][0]["state"], "background");
-    assert!(alive(second) && listening(&work));
-    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
-    wait_until("the remaining server to stop", || !alive(second));
 }
 
 #[test]
@@ -613,17 +589,23 @@ with socket.socket(socket.AF_UNIX) as local:
 #[test]
 fn a_listener_that_binds_later_releases_the_harness_when_its_socket_closes() {
     let dir = TempDir::new();
-    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let lever = quick_idle_in(
+        &dir.0,
+        codex_instance("fixture", "Fixture", &dir.0),
+        &dir.0.join("no-cgroups"),
+        3000,
+    );
     let work = dir.0.join("work");
     let mut peer = handshake(&lever.person);
     let thread = prepare_listener(&mut peer, &work);
     let pid = read_pid_file(&work.join("child"));
     assert_ne!(resume(&mut peer, &thread)["working"], true);
+    std::thread::sleep(Duration::from_millis(1250));
     fs::write(work.join("bind"), "").unwrap();
     wait_until("a listening socket to hold the harness", || {
         resume(&mut peer, &thread)["working"] == true
     });
-    std::thread::sleep(Duration::from_millis(1700));
+    std::thread::sleep(Duration::from_millis(3200));
     assert!(listening(&work));
     let retired = || lever.log_text().contains(&format!("for {thread} after idle timeout"));
     assert!(!retired());

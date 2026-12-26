@@ -74,7 +74,8 @@ impl Service {
             {
                 let inst_id = inst_id.clone();
                 self.refresh_models_after_sign_in(&key, &inst_id, log);
-            } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) {
+            } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) && !self.check_before_idle(&key)
+            {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after idle timeout", log);
                 if let Some(thread_id) = thread_id {

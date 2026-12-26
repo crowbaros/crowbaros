@@ -307,6 +307,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenViewedImage(_)
         | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopCommand { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -727,6 +728,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
         "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
+        "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
@@ -976,6 +978,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 *request = key;
             }
             request
+        }
+        "stop-command" => {
+            let Some(act) = filled(value, "act").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one running command and its thread.");
+            };
+            ClientRequest::StopCommand {
+                thread: thread(value)?,
+                act: act.into(),
+            }
         }
         "stop-group" => {
             let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
@@ -2179,6 +2190,10 @@ mod tests {
             ClientRequest::Stop {
                 thread: thread(),
                 turn: None,
+            },
+            ClientRequest::StopCommand {
+                thread: thread(),
+                act: "a-1".into(),
             },
             ClientRequest::StopGroup {
                 thread: thread(),

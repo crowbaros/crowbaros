@@ -808,7 +808,7 @@ impl Service {
     pub(super) fn harness_would_start(&self, key: &HarnessKey, instance_id: &str) -> bool {
         !self.harnesses.holds(key)
             || self.harnesses.instance_of(key) != Some(instance_id)
-            || (self.slot_is_stale(key) && !self.slot_has_active_work(key))
+            || (self.slot_is_stale(key) && !self.slot_busy_or_checking(key))
     }
 
     pub(super) fn slot_is_stale(&self, key: &HarnessKey) -> bool {
@@ -1609,9 +1609,9 @@ impl Service {
         }
     }
 
-    pub(super) fn command_ran(&mut self, thread: &str, turn: u64) {
+    pub(super) fn command_ran(&mut self, thread: &str, turn: u64, helper: Option<&str>) {
         if let Some(processes) = self.thread_processes(thread) {
-            processes.command(turn);
+            processes.command(turn, helper);
         }
     }
 
@@ -1622,21 +1622,43 @@ impl Service {
     }
 
     pub(super) fn watch_command(&mut self, thread: &str, call: String, pid: u32) {
-        if let Some(processes) = self.thread_processes(thread) {
-            processes.reported(call, pid);
+        if let Some((turn, helper)) = self.turns.command_owner(thread, &call)
+            && let Some(processes) = self.thread_processes(thread)
+        {
+            processes.reported(call, pid, processes::Owner { turn, helper });
         }
     }
 
-    pub(super) fn has_running_processes(&self, thread: &str) -> bool {
-        self.harnesses
-            .slots
-            .get(&HarnessKey::Thread(thread.into()))
-            .is_some_and(|slot| slot.processes.has_work())
+    pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
+        self.harnesses.slots.iter().filter_map(|(key, slot)| {
+            let thread = key.thread_id()?;
+            slot.processes.may_have_work().then(|| thread.to_string())
+        })
     }
 
-    pub(super) fn stop_process(&mut self, thread: &str, call: &str, whole_thread: bool) -> bool {
+    pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
+        let commands = self.turns.has_moved_command(thread);
+        let working = self.turns.works(thread);
         self.thread_processes(thread)
-            .is_some_and(|p| p.stop(call, whole_thread))
+            .is_some_and(|processes| processes.stop_group(commands, working))
+    }
+
+    pub(super) fn ending_process_group(&self, thread: &str) -> bool {
+        self.recorded().stop_stands(thread)
+            && self
+                .harnesses
+                .slots
+                .get(&HarnessKey::Thread(thread.into()))
+                .is_some_and(|slot| slot.processes.ending_group())
+    }
+
+    pub(super) fn stop_process(&mut self, thread: &str, call: &str) -> bool {
+        self.thread_processes(thread).is_some_and(|p| p.stop(call))
+    }
+
+    pub(super) fn force_stop_process(&mut self, thread: &str, call: &str) -> bool {
+        self.thread_processes(thread)
+            .is_some_and(|processes| processes.force(call))
     }
 
     pub(super) fn stopped_command_groups(&self) -> Vec<String> {
@@ -1645,8 +1667,10 @@ impl Service {
             .iter()
             .filter_map(|(key, slot)| {
                 let thread = key.thread_id()?;
-                (slot.processes.end_on_stop && self.recorded().stop_stands(thread) && !self.slot_has_active_work(key))
-                    .then(|| thread.to_owned())
+                (slot.processes.ending_group()
+                    && self.recorded().stop_stands(thread)
+                    && !self.slot_has_active_work(key))
+                .then(|| thread.to_owned())
             })
             .collect()
     }
@@ -1666,7 +1690,6 @@ impl Service {
 
     pub(super) fn process_changes(&mut self) -> Vec<(String, processes::ProcessChange)> {
         let mut changes = Vec::new();
-        let now = Instant::now();
         let mut checks = Vec::new();
         for (key, slot) in &mut self.harnesses.slots {
             let HarnessKey::Thread(thread) = key else { continue };
@@ -1676,7 +1699,7 @@ impl Service {
                     .into_iter()
                     .map(|change| (thread.clone(), change)),
             );
-            if slot.processes.wait(now) == Some(Duration::ZERO)
+            if slot.processes.wait(Instant::now()) == Some(Duration::ZERO)
                 && let Some(pid) = slot.harness.pid()
             {
                 checks.push((key.clone(), thread.clone(), pid));
@@ -1690,6 +1713,13 @@ impl Service {
             }
         }
         changes
+    }
+
+    pub(super) fn check_before_idle(&mut self, key: &HarnessKey) -> bool {
+        self.harnesses.slots.get_mut(key).is_some_and(|slot| {
+            slot.idle_since
+                .is_some_and(|since| slot.processes.check_before_idle(since))
+        })
     }
 
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
@@ -1748,7 +1778,7 @@ impl Service {
                 if let Some(tid) = key.thread_id() {
                     self.catalog.forget_thread_commands(tid);
                 }
-            } else if self.slot_is_stale(&key) && !self.slot_has_active_work(&key) {
+            } else if self.slot_is_stale(&key) && !self.slot_busy_or_checking(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             } else {
                 if let Some(tid) = key.thread_id()
@@ -2143,9 +2173,18 @@ impl Service {
         }
     }
 
+    fn slot_busy_or_checking(&self, key: &HarnessKey) -> bool {
+        self.slot_has_active_work(key)
+            || self
+                .harnesses
+                .slots
+                .get(key)
+                .is_some_and(|slot| slot.processes.checking())
+    }
+
     /// Whether a settings change must wait for the harness in this slot.
     pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
-        self.slot_has_active_work(key)
+        self.slot_busy_or_checking(key)
             || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
             || self.slot_report_wait(key).is_some_and(|left| !left.is_zero())
     }
@@ -2699,6 +2738,33 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_peer_whose_request_ends_with_the_thread_gets_a_complete_reason() {
+        let (mut service, dir) = test_service("stopped");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let key = HarnessKey::Thread("t-stopped".into());
+        let (harness, _) = StubHarness::new(Some("store:a"));
+        service
+            .harnesses
+            .slots
+            .insert(key.clone(), managed("inst", harness, false, false));
+        service.turns.push_pending_delete(super::super::turns::PendingDelete {
+            peers: vec![1],
+            thread: "t-stopped".into(),
+            harness_key: key,
+            remaining: Default::default(),
+            in_flight: None,
+            warning: None,
+        });
+        let ended = service.end_thread_processes("t-stopped", "on Stop", &mut log);
+        assert_eq!(ended.replies.len(), 1);
+        assert_eq!(
+            ended.replies[0].message.refusal_message(),
+            Some("The harness was stopped.")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

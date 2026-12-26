@@ -1539,15 +1539,11 @@ impl AgentController {
             }
             ThreadAction::ToggleSubagentFooter(id) => self.unfolded.toggle_subagent_footer(id),
             ThreadAction::StopRunning(id) => {
-                let owner = self
-                    .state
-                    .background_commands()
-                    .find_map(|(turn, act)| (act.id == id).then_some(turn));
                 if self.state.can_stop()
                     && let Some(thread) = self.state.thread().map(str::to_owned)
-                    && let Some(turn) = owner
+                    && self.state.background_commands().any(|(_, act)| act.id == id)
                 {
-                    self.stop_work(thread, Some(turn), effects);
+                    self.send_stop(AgentCommand::StopCommand { thread, act: id }, effects);
                 }
             }
             ThreadAction::StopWaitingChild(thread) => {

@@ -134,6 +134,36 @@ impl Service {
         }
     }
 
+    pub(super) fn escalate_command_stop(&mut self, thread: &str, call: &str, log: &mut Log) -> Option<Broadcast> {
+        if self.force_stop_process(thread, call) {
+            return None;
+        }
+        let (turn, helper) = self.turns.command_owner(thread, call)?;
+        let patch = crate::store::ActPatch {
+            thread_id: thread,
+            turn_number: turn,
+            harness_call_id: call,
+            is_new: true,
+            kind: None,
+            title: None,
+            state: Some(&crowbar_protocol::lever::ActState::Background),
+            detail: Some("The harness hasn’t stopped this command. Stop the thread to end all its work."),
+            replace_detail: true,
+        };
+        self.record().command_state(&patch, helper.as_deref(), log)
+    }
+
+    pub(super) fn handle_stop_command(&mut self, thread: &str, act: &str) -> RequestOutcome {
+        let Some(call) = self.turns.ask_command_to_stop(thread, act) else {
+            return error_outcome(ErrorCode::Refused, "That command has stopped or is already stopping.");
+        };
+        self.stop_command(thread, &call);
+        RequestOutcome {
+            reply: Some(ok_reply()),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn handle_stop(
         &mut self,
         thread_id: &str,
@@ -331,7 +361,7 @@ impl Service {
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
-        if self.has_running_processes(thread_id) {
+        if self.stop_process_group(thread_id) {
             let ended = self.end_thread_processes(thread_id, "on Stop", log);
             self.reply_later_all(ended.replies);
             broadcasts.extend(ended.broadcasts);

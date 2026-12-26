@@ -3681,6 +3681,10 @@ impl<'a> Recorder<'a> {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {
                     self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
                 }
+                if act.state == ActState::Background {
+                    self.turns
+                        .bind_command(patch.thread_id, turn, None, patch.harness_call_id, &act.id);
+                }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
@@ -3768,6 +3772,15 @@ impl<'a> Recorder<'a> {
         };
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
+                if act.state == ActState::Background {
+                    self.turns.bind_command(
+                        patch.thread_id,
+                        turn,
+                        Some(patch.subagent_id),
+                        patch.harness_call_id,
+                        &act.id,
+                    );
+                }
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
                     message: subagent_act_event(patch.thread_id, turn, patch.subagent_id, &act),

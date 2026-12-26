@@ -496,12 +496,18 @@ impl Service {
                 log,
             ));
         }
-        for tid in self.threads_overdue_to_stop_a_command() {
-            effects.extend(self.kill_harness_slot(
-                &HarnessKey::Thread(tid),
-                "it did not stop a command when asked",
-                log,
-            ));
+        for (thread, call) in self.turns.overdue_commands(self.stop_timeout) {
+            if let Some(call) = call {
+                effects
+                    .broadcasts
+                    .extend(self.escalate_command_stop(&thread, &call, log));
+            } else {
+                effects.extend(self.kill_harness_slot(
+                    &HarnessKey::Thread(thread),
+                    "it did not stop a command when asked",
+                    log,
+                ));
+            }
         }
         for key in self.harnesses_overdue_to_stop_their_own_turn() {
             effects.extend(self.kill_harness_slot(&key, "it did not stop a turn it began when asked", log));

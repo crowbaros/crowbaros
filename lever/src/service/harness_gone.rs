@@ -21,7 +21,7 @@ impl Service {
             Some(instance_id) => self.after_harness_gone_for(
                 &HarnessKey::Thread(thread_id.to_string()),
                 Some(&instance_id),
-                reason,
+                "The harness was stopped.",
                 false,
                 log,
             ),

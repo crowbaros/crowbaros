@@ -277,6 +277,7 @@ impl Service {
             | ClientRequest::SetEffort { .. }
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
+            | ClientRequest::StopCommand { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
@@ -719,6 +720,7 @@ impl Service {
                 offset,
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
+            ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
             ClientRequest::StopGroup { thread, group } => {
                 match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),
