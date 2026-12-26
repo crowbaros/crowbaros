@@ -32,6 +32,7 @@ pub(super) struct Processes {
     scan: Option<Scan>,
     running: HashMap<String, Running>,
     candidates: HashMap<ProcessId, Owner>,
+    linked: Vec<ProcessChange>,
 }
 
 #[derive(Default, PartialEq)]
@@ -74,6 +75,7 @@ pub(in crate::service) struct ProcessChange {
     pub(in crate::service) start: Option<(Owner, String)>,
     pub(in crate::service) state: ActState,
     pub(in crate::service) detail: Option<String>,
+    pub(in crate::service) tracked_by: Option<String>,
 }
 
 impl Processes {
@@ -120,13 +122,42 @@ impl Processes {
     }
 
     pub(super) fn reported(&mut self, call: String, pid: u32, owner: Owner) {
-        self.running.entry(call).or_insert_with(|| Running {
-            owner,
-            source: Source::Checking,
-            members: Process::open(pid).into_iter().collect(),
-            sockets: HashMap::new(),
-            stop: Stop::None,
-        });
+        if self.running.contains_key(&call) {
+            return;
+        }
+        let process = Process::open(pid);
+        let job = if let Some(id) = process.as_ref().map(|p| p.id)
+            && let Some((server, mut job)) = self
+                .running
+                .extract_if(|_, job| {
+                    matches!(job.source, Source::Discovered(_))
+                        && job.owner == owner
+                        && job
+                            .members
+                            .iter()
+                            .any(|member| member.id == id && !member.fd.has_exited())
+                })
+                .next()
+        {
+            self.linked.push(ProcessChange {
+                call: server,
+                start: None,
+                state: ActState::Done,
+                detail: Some("Listed with the command that started it.".into()),
+                tracked_by: Some(call.clone()),
+            });
+            job.source = Source::Reported(id);
+            job
+        } else {
+            Running {
+                owner,
+                source: Source::Checking,
+                members: process.into_iter().collect(),
+                sockets: HashMap::new(),
+                stop: Stop::None,
+            }
+        };
+        self.running.insert(call, job);
         self.check();
     }
 
@@ -255,7 +286,7 @@ impl Processes {
     }
 
     pub(super) fn changes(&mut self) -> Vec<ProcessChange> {
-        let mut changes = Vec::new();
+        let mut changes = std::mem::take(&mut self.linked);
         if let Some(scan) = self.scan.take() {
             match scan.receiver.try_recv() {
                 Ok(found) => self.observe(scan, found, &mut changes),
@@ -435,6 +466,7 @@ impl ProcessChange {
             start: Some((owner.clone(), title)),
             state: ActState::Background,
             detail: None,
+            tracked_by: None,
         }
     }
 }
@@ -478,6 +510,7 @@ impl Running {
             start: None,
             state,
             detail: Some(detail),
+            tracked_by: None,
         }
     }
 }
@@ -560,6 +593,62 @@ mod tests {
         let owner = &changes[0].start.as_ref().unwrap().0;
         assert_eq!(owner.turn, 1);
         assert_eq!(owner.helper.as_deref(), Some("helper"));
+    }
+
+    #[test]
+    fn a_late_process_report_keeps_the_running_command_and_its_stop() {
+        use std::process::{Command, Stdio};
+
+        for stopped in [true, false] {
+            for in_flight in [true, false] {
+                let mut processes = Processes::default();
+                processes.begin(1);
+                processes.command(1, None);
+                let mut server = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+                let pid = server.id();
+                let listener = || {
+                    let mut found = children(vec![pid], &[]);
+                    found[0].sockets.insert(1, Listener::Tcp(8080));
+                    found
+                };
+                checking(&mut processes).send(listener()).ok().unwrap();
+                let began = processes.changes();
+                let discovered = &began[0].call;
+                if stopped {
+                    assert!(processes.stop(discovered));
+                }
+                let pending = in_flight.then(|| checking(&mut processes));
+                processes.reported("command".into(), pid, Owner { turn: 1, helper: None });
+                let scan = pending.unwrap_or_else(|| checking(&mut processes));
+                scan.send(listener()).ok().unwrap();
+                let changes = processes.changes();
+                assert!(
+                    changes.iter().all(|change| change.call != "command"),
+                    "the live command ended early"
+                );
+                assert!(processes.running.contains_key("command"));
+                assert_eq!(processes.running.len(), 1);
+                let job = &processes.running["command"];
+                assert_eq!(job.stop == Stop::Asked, stopped, "the command lost its Stop");
+                assert_eq!(changes.len(), 1);
+                assert_eq!(&changes[0].call, discovered);
+                assert_eq!(changes[0].state, ActState::Done);
+                assert_eq!(changes[0].tracked_by.as_deref(), Some("command"));
+                if !stopped {
+                    drop(server.stdin.take());
+                }
+                wait_for_exit(&job.members[0].fd);
+                checking(&mut processes).send(Vec::new()).ok().unwrap();
+                let ended = processes.changes();
+                assert_eq!(server.wait().unwrap().success(), !stopped);
+                assert_eq!(ended.len(), 1);
+                assert_eq!(ended[0].call, "command");
+                assert_eq!(
+                    ended[0].detail.as_deref(),
+                    Some(if stopped { "Stopped." } else { "Ended with exit code 0." })
+                );
+            }
+        }
     }
 
     #[test]

@@ -955,6 +955,15 @@ impl TurnTracker {
         }
     }
 
+    pub(super) fn transfer_command_stop(&mut self, thread: &str, server: &str, command: &str) {
+        if let Some(commands) = self.moved_commands.get_mut(thread)
+            && let Some(stop) = commands.get(server).and_then(|cmd| cmd.stop_asked)
+            && let Some(job) = commands.get_mut(command)
+        {
+            job.stop_asked.get_or_insert(stop);
+        }
+    }
+
     fn ask_command_to_stop(&mut self, thread: &str, act: &str) -> Option<String> {
         let (call, command) = self
             .moved_commands
@@ -3826,6 +3835,26 @@ mod tests {
 
         db.execute_batch("DROP TABLE ignored_sessions;").unwrap();
         assert!(service.native_fork_for_turn("child", 2, "fixture", None).is_none());
+    }
+
+    #[test]
+    fn a_server_attached_to_its_command_keeps_the_same_stop_deadline() {
+        let mut turns = TurnTracker::default();
+        for call in ["server", "command", "another"] {
+            assert!(turns.note_moved_command("thread", 1, None, call, &ActState::Background));
+            turns.bind_command("thread", 1, None, call, call);
+        }
+        assert_eq!(turns.ask_command_to_stop("thread", "server").as_deref(), Some("server"));
+        let deadline = turns.moved_command_stops().next().unwrap();
+        turns.transfer_command_stop("thread", "server", "command");
+        assert!(turns.note_moved_command("thread", 1, None, "server", &ActState::Done));
+        assert_eq!(turns.moved_command_stops().collect::<Vec<_>>(), [deadline]);
+        assert_eq!(turns.ask_command_to_stop("thread", "command"), None);
+        assert_eq!(
+            turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), Some("command".into()))]
+        );
+        assert!(turns.overdue_commands(Duration::ZERO).is_empty());
     }
 
     #[test]

@@ -1820,6 +1820,9 @@ impl Service {
     pub(super) fn record_process_changes(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for (thread, change) in self.process_changes() {
+            if let Some(command) = &change.tracked_by {
+                self.turns.transfer_command_stop(&thread, &change.call, command);
+            }
             let (turn, subagent, title) = if let Some((owner, title)) = change.start {
                 if self.ending_process_group(&thread) {
                     continue;
