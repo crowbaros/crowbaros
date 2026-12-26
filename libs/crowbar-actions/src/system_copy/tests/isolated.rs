@@ -211,6 +211,83 @@ fn root_of_a_copy_has_the_listed_capabilities_and_the_filter_and_gains_nothing()
 }
 
 #[test]
+fn a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had() {
+    if !alone("isolated::a_command_starts_only_after_a_slow_first_process_gave_up_what_it_had") {
+        return;
+    }
+    let mut fixture = Fixture::with_programs();
+    let stand_in = fixture.dir.path().join("bwrap");
+    let script = "#!/bin/bash\nulimit -Sn \"$(ulimit -Hn)\"\nmost=$(ulimit -n)\n\
+                  [ \"$most\" != unlimited ] && [ \"$most\" -lt 20100 ] || most=20100\n\
+                  for ((i = 100; i < most; i++)); do exec {file}< /dev/null; done\n\
+                  exec /usr/bin/bwrap \"$@\"\n";
+    fs::write(&stand_in, script).unwrap();
+    set_mode(&stand_in, 0o755);
+    let id = fixture.create();
+    STAND_IN.set(stand_in).unwrap();
+    fixture.copies.bwrap = || Command::new(STAND_IN.get().unwrap());
+    for _ in 0..3 {
+        let status = run(&fixture, &command(&id, &["cat", "/proc/1/status"])).unwrap().stdout;
+        assert!(hold::settled(&status, 0), "{status}");
+    }
+    let files = run(
+        &fixture,
+        &shell(&id, "for f in /proc/1/fd/*; do echo \"${f##*/}\"; done"),
+    )
+    .unwrap()
+    .stdout;
+    assert_eq!(files.lines().count(), 4, "{files}");
+}
+
+#[test]
+fn a_command_waits_until_it_is_let_go() {
+    if !alone("isolated::a_command_waits_until_it_is_let_go") {
+        return;
+    }
+    let fixture = Fixture::with_programs();
+    let id = fixture.create();
+    let path = fixture.root_of(&id);
+    let root = File::open(&path).unwrap();
+    let argv = ["sh", "-c", "echo ran > /etc/motd"].map(str::to_owned);
+    let mut isolated = isolation::Isolated::prepare(isolation::bwrap, (&root, &path), "/", &argv).unwrap();
+    let hold = isolated.open_gate().unwrap().unwrap();
+    while !hold.settled() {
+        assert!(isolated.child.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(1));
+    }
+    sleep(Duration::from_millis(300));
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
+    hold.let_go().unwrap();
+    isolated.child.wait().unwrap();
+    assert!(matches!(isolated.ended(), isolation::Ended::Exited(0)));
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"ran\n");
+}
+
+#[test]
+fn the_first_process_is_done_only_without_capabilities_and_with_the_filter() {
+    let status = |inherited: &str, others: &str, filters: u64| {
+        format!(
+            "Name:\tbwrap\nCapInh:\t{inherited}\nCapPrm:\t{others}\nCapEff:\t{others}\n\
+             CapBnd:\t00000000800401ff\nCapAmb:\t0000000000000000\nSeccomp:\t2\nSeccomp_filters:\t{filters}\n"
+        )
+    };
+    const NONE: &str = "0000000000000000";
+    const LISTED: &str = "00000000800401ff";
+    for before in [0, 1] {
+        assert!(hold::settled(&status(NONE, NONE, before + 1), before));
+        for unfinished in [
+            status(NONE, NONE, before),
+            status(LISTED, LISTED, before),
+            status(LISTED, NONE, before + 1),
+            status(NONE, LISTED, before + 1),
+            String::new(),
+        ] {
+            assert!(!hold::settled(&unfinished, before), "{unfinished}");
+        }
+    }
+}
+
+#[test]
 fn a_command_does_not_wait_for_another_whose_isolation_is_slow() {
     if !alone("isolated::a_command_does_not_wait_for_another_whose_isolation_is_slow") {
         return;
