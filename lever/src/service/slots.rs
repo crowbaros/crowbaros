@@ -1604,7 +1604,9 @@ impl Service {
     }
 
     pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
-        if let Some(processes) = self.thread_processes(thread) {
+        if !self.recorded().stop_stands(thread)
+            && let Some(processes) = self.thread_processes(thread)
+        {
             processes.begin(turn);
         }
     }
@@ -2822,6 +2824,45 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_turn_opened_under_stop_cannot_release_the_group_while_another_command_is_ending() {
+        let (mut service, dir) = test_service("held");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let thread = "t-held";
+        let key = HarnessKey::Thread(thread.into());
+        let (mut harness, _) = StubHarness::new(Some("store:a"));
+        let mut leader = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        harness.pid = Some(leader.id());
+        service
+            .harnesses
+            .slots
+            .insert(key, managed("inst", harness, false, false));
+        service.begin_process_tracking(thread, 1);
+        for command in ["one", "two"] {
+            service
+                .turns
+                .note_moved_command(thread, 1, None, command, &crowbar_protocol::lever::ActState::Background);
+        }
+        service.stop_turn(thread, None, true, &mut log);
+        assert!(!service.stop_process_group(thread));
+        assert!(service.ending_process_group(thread));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "one", &crowbar_protocol::lever::ActState::Stopped);
+        service.begin_process_tracking(thread, 2);
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "two", &crowbar_protocol::lever::ActState::Stopped);
+        let ending = service.stopped_command_groups();
+        drop(leader.stdin.take());
+        assert!(leader.wait().unwrap().success());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(ending, [thread]);
     }
 
     #[test]

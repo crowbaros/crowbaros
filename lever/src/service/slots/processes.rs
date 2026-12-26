@@ -33,6 +33,8 @@ pub(super) struct Processes {
     scan: Option<Scan>,
     running: HashMap<String, Running>,
     terminals: HashMap<String, terminals::Invocation>,
+    terminal_members: HashSet<ProcessId>,
+    confirming_survivors: bool,
     candidates: HashMap<ProcessId, Owner>,
     linked: Vec<ProcessChange>,
 }
@@ -52,6 +54,13 @@ struct Running {
     sockets: HashMap<u64, Listener>,
     stop: Stop,
     signalled: HashSet<ProcessId>,
+    stopping_group: Option<StoppingGroup>,
+}
+
+struct StoppingGroup {
+    leader: ProcessId,
+    session: u32,
+    confirming: bool,
 }
 
 enum Source {
@@ -60,7 +69,7 @@ enum Source {
     Discovered(String),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Stop {
     None,
     Asked,
@@ -162,13 +171,7 @@ impl Processes {
                 })
                 .next()
         {
-            self.linked.push(ProcessChange {
-                call: server,
-                start: None,
-                state: ActState::Done,
-                detail: Some("Listed with the command that started it.".into()),
-                tracked_by: Some(call.clone()),
-            });
+            self.linked.push(ProcessChange::listed_with(server, Some(call.clone())));
             job.owner = owner;
             job.source = Source::Reported(id);
             job
@@ -180,6 +183,7 @@ impl Processes {
                 sockets: HashMap::new(),
                 stop: Stop::None,
                 signalled: HashSet::new(),
+                stopping_group: None,
             }
         };
         self.running.insert(call, job);
@@ -268,7 +272,7 @@ impl Processes {
     }
 
     pub(super) fn checking(&self) -> bool {
-        self.scan.is_some() || self.next.is_some_and(|next| next <= Instant::now())
+        self.confirming_survivors || self.scan.is_some() || self.next.is_some_and(|next| next <= Instant::now())
     }
 
     pub(super) fn start(
@@ -367,6 +371,49 @@ impl Processes {
         owners
     }
 
+    fn link_servers(
+        &mut self,
+        families: &Families<'_>,
+        roots: &HashSet<ProcessId>,
+        listed: &mut HashSet<ProcessId>,
+        changes: &mut Vec<ProcessChange>,
+    ) {
+        if !listed.is_empty() {
+            self.running.retain(|call, job| {
+                if job.stop == Stop::None && job.covered_by(listed) {
+                    changes.push(ProcessChange::listed_with(call.clone(), None));
+                    return false;
+                }
+                true
+            });
+        }
+        if roots.is_empty() {
+            return;
+        }
+        let commands: Vec<_> = self
+            .running
+            .iter()
+            .filter_map(|(call, job)| {
+                let Source::Reported(id) = job.source else { return None };
+                Some((id, call.clone(), job.owner.turn))
+            })
+            .collect();
+        for (root, call, turn) in commands {
+            let branch = families.branch(vec![root], roots);
+            let servers: Vec<_> = self
+                .running
+                .extract_if(|_, job| job.owner.turn == turn && job.covered_by(&branch))
+                .collect();
+            if let Some(command) = self.running.get_mut(&call) {
+                for (name, server) in servers {
+                    command.inherit_stop(server);
+                    changes.push(ProcessChange::listed_with(name, Some(call.clone())));
+                }
+            }
+            listed.extend(branch);
+        }
+    }
+
     fn stopping_members(&self, families: &Families<'_>) -> HashMap<ProcessId, String> {
         let mut stopping = HashMap::new();
         if self.running.values().all(|job| job.stop == Stop::None) {
@@ -381,7 +428,20 @@ impl Processes {
             if job.stop == Stop::None || matches!(job.source, Source::Checking) {
                 continue;
             }
-            let roots = job.members.iter().map(|p| p.id).collect();
+            let mut roots: Vec<_> = job.members.iter().map(|p| p.id).collect();
+            if let Some(group) = &job.stopping_group
+                && sys::start_time(group.leader.pid).is_none_or(|birth| birth == group.leader.started)
+            {
+                roots.extend(families.live.values().filter_map(|child| {
+                    let id = child.process.id;
+                    (child.parent == Some(std::process::id())
+                        && child.group == Some(group.leader.pid)
+                        && child.session == Some(group.session)
+                        && id.started >= group.leader.started
+                        && !assigned.contains(&id))
+                    .then_some(id)
+                }));
+            }
             for id in families.branch(roots, &assigned) {
                 stopping.insert(id, call.clone());
             }
@@ -414,17 +474,22 @@ impl Processes {
         });
         children.retain(|child| {
             let id = child.process.id;
-            !pending.contains(&id) && owners.contains_key(&id) && !child.process.fd.has_exited()
+            owners.contains_key(&id) && !child.process.fd.has_exited()
         });
         let families = Families::from_children(&children);
+        let mut listed = terminals::listed(&families, &owners, &self.terminals);
+        let previous = std::mem::replace(&mut self.terminal_members, listed.clone());
+        reported.extend(&pending);
+        self.link_servers(&families, &reported, &mut listed, changes);
+        listed.extend(families.branch(pending.iter().copied().collect(), &reported));
         let stopping = self.stopping_members(&families);
-        let listed = terminals::listed(&families, &owners, &self.terminals, &reported);
         children.retain(|child| {
             let id = child.process.id;
-            stopping.contains_key(&id)
-                || reported.contains(&id)
-                || !child.sockets.is_empty()
-                || child.parent == Some(std::process::id()) && self.commands.contains(&owners[&id])
+            !pending.contains(&id)
+                && (stopping.contains_key(&id)
+                    || reported.contains(&id)
+                    || !child.sockets.is_empty()
+                    || child.parent == Some(std::process::id()) && self.commands.contains(&owners[&id]))
         });
         self.running.retain(|call, job| {
             if matches!(job.source, Source::Checking) {
@@ -437,6 +502,13 @@ impl Processes {
                 })
                 .collect::<Vec<_>>();
             if group.is_empty() {
+                if let Some(stopping) = &mut job.stopping_group
+                    && !stopping.confirming
+                {
+                    stopping.confirming = true;
+                    self.next = Some(Instant::now());
+                    return true;
+                }
                 let owned = job.members.iter().any(|p| owners.contains_key(&p.id));
                 changes.push(job.ended(call, owned));
                 return false;
@@ -448,6 +520,8 @@ impl Processes {
             true
         });
         children.retain(|child| !listed.contains(&child.process.id));
+        self.confirming_survivors = children.iter().any(|child| previous.contains(&child.process.id));
+        children.retain(|child| !previous.contains(&child.process.id));
         children.reverse();
         while let Some(first) = children.pop() {
             let Some(owner) = owners.get(&first.process.id).cloned() else {
@@ -460,6 +534,7 @@ impl Processes {
                 sockets: HashMap::new(),
                 stop: Stop::None,
                 signalled: HashSet::new(),
+                stopping_group: None,
             };
             let call = format!("process-{}", sys::random_hex(12));
             if let Some(title) = job.update(vec![first], &mut children, &mut owners) {
@@ -475,6 +550,22 @@ impl Processes {
 }
 
 impl Running {
+    fn covered_by(&self, ids: &HashSet<ProcessId>) -> bool {
+        matches!(self.source, Source::Discovered(_))
+            && !self.members.is_empty()
+            && self.members.iter().all(|member| ids.contains(&member.id))
+    }
+
+    fn inherit_stop(&mut self, server: Self) {
+        if server.stop > self.stop {
+            self.signalled.clear();
+            self.stop = server.stop;
+        }
+        if server.stop == self.stop {
+            self.signalled.extend(server.signalled);
+        }
+    }
+
     fn shares(&self, child: &Child) -> bool {
         child.sockets.keys().any(|key| self.sockets.contains_key(key))
     }
@@ -485,6 +576,22 @@ impl Running {
         others: &mut Vec<Child>,
         owners: &mut HashMap<ProcessId, Owner>,
     ) -> Option<String> {
+        if let Some(stopping) = &mut self.stopping_group {
+            stopping.confirming = false;
+        } else if self.stop != Stop::None
+            && let Source::Reported(leader) = self.source
+            && let Some(session) = group.iter().find_map(|child| {
+                (child.process.id == leader && child.group == Some(leader.pid))
+                    .then_some(child.session)
+                    .flatten()
+            })
+        {
+            self.stopping_group = Some(StoppingGroup {
+                leader,
+                session,
+                confirming: false,
+            });
+        }
         self.sockets.clear();
         self.members.clear();
         let name = group.first_mut().and_then(|child| child.name.take());
@@ -518,6 +625,16 @@ impl Running {
 }
 
 impl ProcessChange {
+    fn listed_with(call: String, command: Option<String>) -> Self {
+        Self {
+            call,
+            start: None,
+            state: ActState::Done,
+            detail: Some("Listed with the command that started it.".into()),
+            tracked_by: command,
+        }
+    }
+
     fn began(call: String, owner: &Owner, title: String) -> Self {
         Self {
             call,
@@ -531,7 +648,7 @@ impl ProcessChange {
 
 impl Running {
     fn needs_scan_on_exit(&self) -> bool {
-        self.members.len() > 1 || !self.sockets.is_empty()
+        self.stopping_group.is_some() || self.members.len() > 1 || !self.sockets.is_empty()
     }
 
     fn signal(&mut self) {
@@ -944,6 +1061,132 @@ mod tests {
     }
 
     #[test]
+    fn a_late_terminal_event_covers_a_listener_only_while_the_native_job_is_running() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        let program = r#"import os, socket, sys
+os.setsid()
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    print(listener.getsockname()[1], flush=True)
+    sys.stdin.read()"#;
+        let argv = ["python3", "-c", program];
+        let line = shlex::try_join(argv).unwrap();
+        let mut worker = Command::new(argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let port = BufReader::new(worker.stdout.take().unwrap())
+            .lines()
+            .next()
+            .unwrap()
+            .unwrap();
+        let pid = worker.id();
+        let scan = || children(vec![pid], &[]);
+        checking(&mut processes).send(scan()).ok().unwrap();
+        let server = processes.changes();
+        assert_eq!(server.len(), 1);
+        assert_eq!(server[0].start.as_ref().unwrap().1, format!("Server on port {port}"));
+        processes.command(1, None);
+        processes.terminal(std::process::id(), 1, None, "native", &line);
+        checking(&mut processes).send(scan()).ok().unwrap();
+        let joined = processes.changes();
+        assert!(!processes.stop("native"));
+        processes.terminal_ended("native", 1);
+        checking(&mut processes).send(scan()).ok().unwrap();
+        let draining = processes.changes();
+        assert!(processes.checking());
+        assert!(processes.wait(Instant::now()).is_some());
+        checking(&mut processes).send(scan()).ok().unwrap();
+        let again = processes.changes();
+        drop(worker.stdin.take());
+        assert!(worker.wait().unwrap().success());
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].call, server[0].call);
+        assert_eq!(joined[0].state, ActState::Done);
+        assert!(
+            draining.is_empty(),
+            "a terminating worker appeared as a separate command"
+        );
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].state, ActState::Background);
+    }
+
+    #[test]
+    fn a_late_shell_report_covers_its_listening_child_and_keeps_stop_scoped() {
+        use std::process::{Command, Stdio};
+
+        for in_flight in [false, true] {
+            for early_stop in [false, true] {
+                let mut processes = Processes::default();
+                processes.begin(1);
+                processes.command(1, None);
+                let mut jobs =
+                    ["shell", "worker", "other"].map(|_| Command::new("cat").stdin(Stdio::piped()).spawn().unwrap());
+                let [shell, worker, other] = jobs.each_ref().map(std::process::Child::id);
+                let scan = || {
+                    let mut found = children(vec![shell, worker, other], &[]);
+                    found[0].parent = None;
+                    found[1].parent = Some(shell);
+                    found[1].sockets.insert(1, Listener::Tcp(8080));
+                    found[2].parent = Some(shell);
+                    found
+                };
+                let owner = Owner { turn: 1, helper: None };
+                processes.reported("other".into(), other, owner.clone());
+                let first = checking(&mut processes);
+                if in_flight {
+                    processes.reported("job".into(), shell, owner.clone());
+                }
+                first.send(scan()).ok().unwrap();
+                let started = processes.changes();
+                if !in_flight {
+                    if early_stop {
+                        assert!(processes.stop(&started[0].call));
+                    }
+                    processes.reported("job".into(), shell, owner);
+                } else if early_stop {
+                    assert!(processes.stop("job"));
+                }
+                checking(&mut processes).send(scan()).ok().unwrap();
+                let joined = processes.changes();
+                let count = processes.running.len();
+                if !early_stop {
+                    assert!(processes.stop("job"));
+                    checking(&mut processes).send(scan()).ok().unwrap();
+                    processes.changes();
+                }
+                let status = jobs.each_mut().map(|child| {
+                    drop(child.stdin.take());
+                    child.wait().unwrap().success()
+                });
+                assert_eq!(
+                    status,
+                    [false, false, true],
+                    "pending {in_flight}, early Stop {early_stop}"
+                );
+                assert_eq!(count, 2);
+                if in_flight {
+                    assert!(started.is_empty());
+                } else {
+                    assert_eq!(started.len(), 1);
+                    assert!(
+                        joined
+                            .iter()
+                            .any(|c| c.call == started[0].call && c.tracked_by.as_deref() == Some("job"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stop_reaches_a_reported_jobs_descendants_and_spares_a_separate_job() {
         use std::process::{Command, Stdio};
 
@@ -973,6 +1216,57 @@ mod tests {
             j.wait().unwrap().success()
         });
         assert_eq!(status, [false, false, false, true]);
+    }
+
+    #[test]
+    fn a_stopped_group_keeps_only_its_own_adopted_workers_after_the_leader_exits() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.command(1, None);
+        let run = |group| {
+            Command::new("cat")
+                .process_group(group)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut leader = run(0);
+        let root = leader.id();
+        let mut jobs = [run(root as i32), run(root as i32), run(0)];
+        let [worker, other, separate] = jobs.each_ref().map(std::process::Child::id);
+        for (name, pid) in [("job", root), ("other", other)] {
+            processes.reported(name.into(), pid, Owner { turn: 1, helper: None });
+        }
+        assert!(processes.stop("job"));
+        checking(&mut processes)
+            .send(children(vec![root, other], &[]))
+            .ok()
+            .unwrap();
+        let mut states = processes.changes();
+        assert!(!leader.wait().unwrap().success());
+        states.extend(processes.changes());
+        checking(&mut processes)
+            .send(children(vec![worker, other, separate], &[]))
+            .ok()
+            .unwrap();
+        states.extend(processes.changes());
+        let status = jobs.each_mut().map(|j| {
+            drop(j.stdin.take());
+            j.wait().unwrap().success()
+        });
+        assert_eq!(status, [false, true, true]);
+        assert_eq!(states.iter().filter(|change| change.start.is_some()).count(), 1);
+        assert!(states.iter().all(|change| change.call != "other"));
+        checking(&mut processes).send(Vec::new()).ok().unwrap();
+        states.extend(processes.changes());
+        checking(&mut processes).send(Vec::new()).ok().unwrap();
+        states.extend(processes.changes());
+        let ended: Vec<_> = states.iter().filter(|change| change.call == "job").collect();
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].state, ActState::Stopped);
     }
 
     #[test]

@@ -618,25 +618,35 @@ cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 
 A command can also leave a server behind. A worker checks the thread's
 control group, or its recorded process group and descendants on the
 fallback. It matches listening TCP and Unix sockets to the processes
-that own them. Workers sharing a socket appear as one server. Lever shows
-a TCP port or says the server uses a local socket, keeping the socket path
-private. It follows the server as workers and sockets change. A worker
-inherits its parent's turn. A process first seen after another message
-arrives still belongs to the turn that started it.
+that own them. Workers sharing a socket appear as one server. A listener
+found before OpenCode reports its shell joins that command once Lever
+verifies the shell and its children. It keeps any Stop already in progress.
+When a command leads its own process group, Lever checks for workers
+left in that group at shutdown. It checks the session and the leader’s
+start time and leaves other jobs alone.
+Lever shows a TCP port or says the server uses a local socket, keeping the
+socket path private. It follows the server as workers and sockets change.
+A worker inherits its parent's turn. A process first seen after another
+message arrives still belongs to the turn that started it.
 
 Codex and Claude Code identify tasks by their own IDs. When the
 arguments of a command match just one private terminal session on that
 turn and its leader still runs directly under the harness, the command
 also stands for its listener. Lever compares the arguments in memory.
-Only the harness can stop a task by its ID. A server that outlives the
-command, starts a separate session or has no clear match gets its own
-**Stop**.
+For scripts it also checks the script name and arguments after a shell,
+Python, Node, Ruby or Perl interpreter. For a command like `npm run dev` it
+can also recognize the process title that npm writes. Only the harness
+can stop a task by its ID. A server that outlives the command, starts a
+separate session or has no clear match gets its own **Stop**. Lever checks
+again as a task ends to confirm that its server is still running.
 
 A command left to Lever as its parent also counts when it runs without
-a socket. The harness itself, OpenCode's private terminal daemon and
-Lever's MCP bridge never count. A Stop of the thread ends these processes
-together. Deleting a thread with work still running requires stopping it
-first.
+a socket. A server started by a tool in the thread counts even if the
+harness reports no shell command. That includes a listener started by
+an external MCP tool. The harness itself, OpenCode's private terminal
+daemon and Lever's MCP bridge never count. A Stop of the thread ends these
+processes together. Deleting a thread with work still running requires
+stopping it first.
 
 The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
 run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to

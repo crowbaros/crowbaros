@@ -213,14 +213,16 @@ fn quick_idle_in(dir: &Path, instance: Value, group: &Path, idle_ms: u64) -> Run
     )
 }
 
-fn command_without_a_socket(kind: &str) {
+fn command_without_a_socket(kind: &str, script: bool) {
     use super::real_client::instance_ready;
+    use std::os::unix::fs::PermissionsExt;
     let dir = TempDir::new();
     let work = dir.0.join("work");
     fs::create_dir(&work).unwrap();
     fs::write(
         work.join("probe.py"),
-        r#"import os, sys, time
+        r#"#!/usr/bin/env python3
+import os, sys, time
 from pathlib import Path
 
 name = sys.argv[1]
@@ -240,8 +242,13 @@ raise SystemExit(7)
 "#,
     )
     .unwrap();
+    if script {
+        fs::set_permissions(work.join("probe.py"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let calls = ["keep", "stop"].map(|name| {
-        let command = if name == "stop" {
+        let command = if script && name == "stop" {
+            "./probe.py stop".to_owned()
+        } else if name == "stop" {
             "python3 probe.py stop | cat".to_owned()
         } else {
             format!("python3 probe.py {name}")
@@ -326,19 +333,31 @@ raise SystemExit(7)
 #[test]
 #[ignore = "needs CROWBAR_CLAUDE"]
 fn real_claude_command_without_a_socket_holds_the_harness_until_it_exits() {
-    command_without_a_socket("claude");
+    command_without_a_socket("claude", false);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX"]
 fn real_codex_command_without_a_socket_holds_the_harness_until_it_exits() {
-    command_without_a_socket("codex");
+    command_without_a_socket("codex", false);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE"]
 fn real_opencode_command_without_a_socket_holds_the_harness_until_it_exits() {
-    command_without_a_socket("opencode");
+    command_without_a_socket("opencode", false);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE"]
+fn real_claude_lists_an_executable_script_once() {
+    command_without_a_socket("claude", true);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX"]
+fn real_codex_lists_an_executable_script_once() {
+    command_without_a_socket("codex", true);
 }
 
 const LEAVE_LISTENER: &str = "python3 probe.py </dev/null >out 2>&1 & n=0; while ! test -s port && test $n -lt 100; do n=$((n+1)); sleep 0.05; done; echo started";
@@ -756,4 +775,82 @@ fn an_acp_command_can_leave_a_running_job_without_native_background_metadata() {
     assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
     wait_until("the detached job to stop", || !alive(job));
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE"]
+fn real_opencode_scoped_stop_reaches_a_worker_started_during_shutdown() {
+    opencode_stop_during_exit(None);
+    if let Some(control) = crate::thread_processes::DelegatedCgroupGuard::try_create() {
+        opencode_stop_during_exit(Some(&control.root));
+    }
+}
+
+fn opencode_stop_during_exit(group: Option<&Path>) {
+    let dir = TempDir::new();
+    let work = real_opencode::project(&dir.0);
+    let program = r#"import os, signal, sys, time
+from pathlib import Path
+
+def running():
+    return Path("probe.py").exists() and not Path("finish").exists() and time.monotonic() < deadline
+
+deadline = time.monotonic() + 40
+if sys.argv[1] == "stop":
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signals = {signal.SIGTERM}
+    signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    Path("stop").write_text(str(os.getpid()))
+    while running() and signal.sigtimedwait(signals, 0.1) is None:
+        pass
+    if not running():
+        raise SystemExit
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+    pid = os.fork()
+    if pid:
+        Path("child").write_text(str(pid))
+        os._exit(0)
+else:
+    Path("keep").write_text(str(os.getpid()))
+while running():
+    time.sleep(0.05)
+"#;
+    fs::write(work.join("probe.py"), program).unwrap();
+    let calls = ["keep", "stop"].map(|name| {
+        json!({"name":"shell","arguments":{
+        "command":format!("exec python3 probe.py {name}"),"background":true}})
+    });
+    let (_model, instance) = real_opencode::real_opencode(&dir.0, &json!(calls));
+    let lever = quick_idle_in(&dir.0, instance, group.unwrap_or(&dir.0.join("no-cgroups")), 1500);
+    let mut peer = handshake(&lever.person);
+    ready_when(&mut peer, &work, "not-signed-in");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real",
+        "model":real_opencode::MODEL,"mode":"full-access","text":"Make the calls."}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let keep = read_pid_file(&work.join("keep"));
+    let stop = read_pid_file(&work.join("stop"));
+    let saved = resume(&mut peer, thread);
+    let acts = &saved["turns"][0]["acts"];
+    assert_eq!(acts.as_array().unwrap().len(), 2);
+    assert_eq!(acts[0]["state"], "background");
+    assert_eq!(acts[1]["state"], "background");
+    let request = json!({"op":"stop-command","thread":thread,"act":acts[1]["act"]});
+    assert_eq!(call(&mut peer, request)["reply"], "ok");
+    let child = read_pid_file(&work.join("child"));
+    wait_within(
+        Duration::from_secs(8),
+        "the selected process and its last worker to stop",
+        || !alive(child) && !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "stopped",
+    );
+    let saved = resume(&mut peer, thread);
+    let live = [keep, stop, child].map(alive);
+    fs::write(work.join("finish"), "").unwrap();
+    assert_eq!(live, [true, false, false]);
+    assert_eq!(saved["turns"][0]["acts"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["turns"][0]["acts"][1]["state"], "stopped");
 }

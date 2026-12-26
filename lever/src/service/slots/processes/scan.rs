@@ -36,8 +36,9 @@ pub(super) struct Child {
     pub(super) process: Process,
     pub(super) sockets: HashMap<u64, Listener>,
     pub(super) parent: Option<u32>,
+    pub(super) group: Option<u32>,
     pub(super) session: Option<u32>,
-    pub(super) arguments: [u8; 32],
+    pub(super) arguments: Vec<[u8; 32]>,
     pub(super) name: Option<String>,
 }
 
@@ -81,6 +82,43 @@ impl<'a> Families<'a> {
     }
 }
 
+pub(super) fn process_arguments(raw: &[u8], name: Option<&str>) -> Vec<[u8; 32]> {
+    let mut matches = vec![Sha256::digest(raw).into()];
+    let Some(end) = raw.iter().position(|b| *b == 0) else {
+        return matches;
+    };
+    let rest = &raw[end + 1..];
+    if let Some(title) = name
+        && title.as_bytes() == &raw[..end]
+        && !rest.is_empty()
+        && rest.iter().all(|&byte| byte == 0)
+        && let Some(script) = title.strip_prefix("npm run ")
+        && !script.is_empty()
+        && !script.contains(char::is_whitespace)
+    {
+        matches.push(Sha256::digest(format!("npm\0run\0{script}\0")).into());
+    }
+    let program = raw[..end].rsplit(|b| *b == b'/').next().unwrap_or_default();
+    if !matches!(
+        program,
+        b"python3" | b"python" | b"node" | b"ruby" | b"perl" | b"sh" | b"bash" | b"dash" | b"zsh"
+    ) {
+        return matches;
+    }
+    let Some(script) = rest.split(|b| *b == 0).next() else {
+        return matches;
+    };
+    if script.starts_with(b"/") || script.starts_with(b"./") || script.starts_with(b"../") {
+        matches.push(Sha256::digest(rest).into());
+        if script.starts_with(b"/")
+            && let Some(last) = script.iter().rposition(|b| *b == b'/')
+        {
+            matches.push(Sha256::digest(&rest[last + 1..]).into());
+        }
+    }
+    matches
+}
+
 pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
     let mut sockets: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut children = Vec::new();
@@ -90,14 +128,16 @@ pub(super) fn children(pids: Vec<u32>, terminal_helper: &[&str]) -> Vec<Child> {
         let Some(arguments) = sys::command_arguments(pid, name.as_deref(), terminal_helper) else {
             continue;
         };
-        let (parent, session) = sys::parent_and_session(pid).unzip();
+        let arguments = process_arguments(&arguments, name.as_deref());
+        let family = sys::parent_group_session(pid);
         children.push(Child {
             process,
             name,
             sockets: HashMap::new(),
-            parent,
-            session,
-            arguments: Sha256::digest(arguments).into(),
+            parent: family.map(|(parent, _, _)| parent),
+            group: family.map(|(_, group, _)| group),
+            session: family.map(|(_, _, session)| session),
+            arguments,
         });
         let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
             continue;

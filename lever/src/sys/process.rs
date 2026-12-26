@@ -669,9 +669,13 @@ pub(crate) fn command_arguments(pid: u32, command: Option<&str>, terminal_helper
     Some(raw)
 }
 
-pub(crate) fn parent_and_session(pid: u32) -> Option<(u32, u32)> {
+pub(crate) fn parent_group_session(pid: u32) -> Option<(u32, u32, u32)> {
     let fields = stat_fields(pid)?;
-    Some((fields.get(1)?.parse().ok()?, fields.get(3)?.parse().ok()?))
+    Some((
+        fields.get(1)?.parse().ok()?,
+        fields.get(2)?.parse().ok()?,
+        fields.get(3)?.parse().ok()?,
+    ))
 }
 
 pub(crate) fn boot_ticks() -> u64 {

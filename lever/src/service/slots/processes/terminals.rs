@@ -59,16 +59,17 @@ pub(super) fn listed(
     families: &Families<'_>,
     owners: &HashMap<ProcessId, Owner>,
     commands: &HashMap<String, Invocation>,
-    reported: &HashSet<ProcessId>,
 ) -> HashSet<ProcessId> {
-    if commands.is_empty() && reported.is_empty() {
+    if commands.is_empty() {
         return HashSet::new();
     }
     let mut sessions = HashSet::new();
     for job in commands.values() {
         let mut matches = families.live.values().filter_map(|child| {
             let session = child.session?;
-            if owners[&child.process.id].turn != job.turn || !job.arguments.contains(&child.arguments) {
+            if owners[&child.process.id].turn != job.turn
+                || !child.arguments.iter().any(|args| job.arguments.contains(args))
+            {
                 return None;
             }
             families
@@ -88,12 +89,14 @@ pub(super) fn listed(
             sessions.insert(session);
         }
     }
-    let mut listed = families.branch(reported.iter().copied().collect(), &HashSet::new());
-    listed.extend(families.live.values().filter_map(|child| {
-        let session = child.session?;
-        sessions.contains(&session).then_some(child.process.id)
-    }));
-    listed
+    families
+        .live
+        .values()
+        .filter_map(|child| {
+            let session = child.session?;
+            sessions.contains(&session).then_some(child.process.id)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -133,12 +136,11 @@ mod tests {
         let commands = HashMap::from([("job".into(), Invocation::parse(harness, 1, None, "serve").unwrap())]);
         let mut owners = HashMap::new();
         for child in &mut found {
-            child.arguments = arguments(&["serve".into()]);
+            child.arguments = vec![arguments(&["serve".into()])];
             child.session = Some(child.process.id.pid);
             owners.insert(child.process.id, Owner { turn: 1, helper: None });
         }
-        let covered =
-            |children: &[_], owners: &_| listed(&Families::from_children(children), owners, &commands, &HashSet::new());
+        let covered = |children: &[_], owners: &_| listed(&Families::from_children(children), owners, &commands);
         let first = found[0].process.id;
         let second = found[1].process.id;
         assert!(covered(&found, &owners).is_empty());
@@ -151,6 +153,40 @@ mod tests {
         owners.get_mut(&first).unwrap().turn = 1;
         found[0].parent = None;
         assert!(covered(&found, &owners).is_empty());
+    }
+
+    #[test]
+    fn the_script_path_and_every_argument_must_match_the_job() {
+        use std::process::{Command, Stdio};
+
+        let mut program = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let mut found = super::super::children(vec![program.id()], &[]);
+        drop(program.stdin.take());
+        assert!(program.wait().unwrap().success());
+        let harness = std::process::id();
+        let id = found[0].process.id;
+        found[0].session = Some(id.pid);
+        let owners = HashMap::from([(id, Owner { turn: 1, helper: None })]);
+        let commands = HashMap::from([(
+            "task".into(),
+            Invocation::parse(harness, 1, None, "npm run dev").unwrap(),
+        )]);
+        for (args, name, matched) in [
+            ("npm run dev\0\0\0", "npm run dev", true),
+            ("npm run dev\0\0\0", "node", false),
+            ("npm run dev\0", "npm run dev", false),
+            ("npm run dev extra\0\0\0", "npm run dev extra", false),
+            ("npm run dev\0extra\0", "npm run dev", false),
+            ("node\0/usr/bin/npm\0run\0dev\0", "node", true),
+            ("node\0/usr/bin/npm\0run\0test\0", "node", false),
+            ("node\0/usr/bin/npm\0run\0dev\0local\0", "node", false),
+            ("node\0/usr/bin/pnpm\0run\0dev\0", "node", false),
+            ("cat\0/usr/bin/npm\0run\0dev\0", "cat", false),
+        ] {
+            found[0].arguments = super::super::scan::process_arguments(args.as_bytes(), Some(name));
+            let seen = listed(&Families::from_children(&found), &owners, &commands);
+            assert_eq!(seen.contains(&id), matched, "{args:?}");
+        }
     }
 
     #[test]

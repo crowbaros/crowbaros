@@ -412,13 +412,18 @@ fn a_listener_launched_by_a_helper_after_the_parent_finishes_stays_with_the_help
 
 #[test]
 fn a_native_command_lists_its_listener_once_and_never_hides_a_separate_server() {
-    for handed_off in [false, true] {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (handed_off, executable) in [(false, false), (true, false), (false, true)] {
         let dir = TempDir::new();
         let work = dir.0.join("work");
         let other = work.join("other");
         fs::create_dir_all(&other).unwrap();
-        for at in [&work, &other] {
-            fs::write(at.join("probe.py"), LISTENER).unwrap();
+        fs::write(other.join("probe.py"), LISTENER).unwrap();
+        let probe = work.join("probe.py");
+        fs::write(&probe, format!("#!/usr/bin/env python3\n{LISTENER}")).unwrap();
+        if executable {
+            fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let lever = start(&dir.0);
         let mut peer = handshake(&lever.person);

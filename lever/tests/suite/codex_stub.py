@@ -1131,14 +1131,15 @@ for line in sys.stdin:
                 "type":"commandExecution", "id":"test", "processId":"500", "status":"completed", "exitCode":0})
             done("Passed.")
         elif text == "start two listeners":
-            def serve(folder, name):
-                return subprocess.Popen([sys.executable, "probe.py", name], cwd=folder, start_new_session=True,
+            def serve(folder, args):
+                return subprocess.Popen(args, cwd=folder, start_new_session=True,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-            serving = serve(cwd, "native")
-            serve(Path(cwd) / "other", "independent")
+            native = ["./probe.py"] if os.access(Path(cwd) / "probe.py", os.X_OK) else [sys.executable, "probe.py"]
+            serving = serve(cwd, [*native, "native"])
+            serve(Path(cwd) / "other", [sys.executable, "probe.py", "independent"])
             emit("item/started", turnId=str(turn), item={"type":"commandExecution", "id":"serve",
-                 "command":f"/bin/bash -c '{sys.executable} probe.py native'", "processId":"200",
+                 "command":f"/bin/bash -c '{' '.join(native)} native'", "processId":"200",
                  "source":"unifiedExecStartup", "status":"inProgress"})
             done("Listening.")
         elif text == "hand off the server":
