@@ -1,7 +1,7 @@
 # Vendor apps and recipes (`crowbar vendor-apps`)
 
-`crowbar vendor-apps` installs a vendor app, one that Void's repositories do
-not carry, from its vendor's own release. It also installs a website as an app
+`crowbar vendor-apps` installs a vendor app from its vendor's own release and
+not from Void's packages. It also installs a website as an app
 ([below](#a-web-app)), and an app from Void's packages with the setup that makes
 it ready to use ([below](#a-void-app)).
 The engine lives in [`libs/crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md),
@@ -317,7 +317,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `description` | yes | One line that says what the app is, without its name: `Google's web browser`. 1 to 80 characters. |
 | `[app]` | shipped: yes, your own: no | What people see of the app: `name`, `group`, `maker`, `about`, `notes`, `words`, `homepage` and `plate`. See [What people see](#what-people-see). |
 | `format` | yes | `tarball`: a tar archive compressed with gzip, or with zstd where the file's name ends in `.zst`, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
-| `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
+| `updates_itself` | yes | `true` when the app keeps itself up to date, so `update` leaves it. |
 | `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. In a recipe of the person's own exactly one of `--version`, `-V`, `-v`, `-version` and `version` follows it. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
 | `version_env` | no | Environment variables for that command, as a table, for an app that would otherwise report something other than the program installed: `{ OLLAMA_HOST = "127.0.0.1:1" }`. At most 16, each name up to 64 bytes and each value up to 1024. |
 | `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
@@ -866,7 +866,7 @@ entry = "t3code.desktop"
   runnable at `~/.local/share/crowbaros/apps/<name>/<name>.AppImage`. The
   name has no version, and the person can write the folder, so an app that
   updates itself, as T3 Code does, replaces that file in place and the
-  launcher entry still finds it. `--update` leaves such an app to itself.
+  launcher entry still finds it. `update` leaves such an app to itself.
 - **The launcher entry** is the AppImage's own, at the top of its squashfs.
   Every `Exec` line starts the kept AppImage with the arguments the vendor
   gave, and `TryExec` names it, added where the vendor wrote none, so a
@@ -891,7 +891,7 @@ entry = "t3code.desktop"
   one of those paths that is not this app's is left as it is, and the
   install is refused before anything is put in place. One of the app's own
   is the app's only while it is a file: a link or a folder put in its place
-  since refuses the install too, and `--remove` leaves it.
+  since refuses the install too, and `remove` leaves it.
 - **A path the entry cannot hold.** `Exec` names the AppImage by its full
   path. A path with a space or another character the Desktop Entry
   Specification reserves is put in double quotes. A path that would need an
@@ -1084,7 +1084,7 @@ pgp = "dists/stable/InRelease"
   folder, as a square PNG or an SVG.
   The command writes the icons where it writes an AppImage's icons.
 - **Updates.** A package placed this way does not update itself
-  (`updates_itself = false`): no apt runs. `--update` reads the index,
+  (`updates_itself = false`): no apt runs. `update` reads the index,
   checks the package's file, SHA-256, and full Debian version (so Debian
   revision and epoch bumps install even when the app's `--version` output
   is unchanged), and leaves a newer installed version alone if the index
@@ -1167,7 +1167,7 @@ part that cannot be put back, such as a link in a `~/.local/bin` that is
 out of reach, is said plainly, and the journal is kept, so the next run
 that takes the lock finishes the job. Until then, that app cannot be
 installed, updated, or removed, and the command says why; other apps, and
-`--list`, are not held up. The app's own folder is put back last, once
+`list`, are not held up. The app's own folder is put back last, once
 all else is, and nothing else the lock does touches an app whose journal
 is kept. A journal only names the places an
 install writes, each written plainly and at its own depth, such as
@@ -1182,7 +1182,7 @@ While it puts an app in place or removes one, the command holds
 two runs never change the same folder at once. It does not hold it during a
 download or an ask. `list` and `show` take the lock only when it is free and
 otherwise read what is there, so they never wait for an install; the lock is opened with no
-link followed, and never emptied. Each run that takes it, `--list` too,
+link followed, and never emptied. Each run that takes it, `list` too,
 puts right what a run that was stopped left: its staging folder and its download
 go; a
 journal whose id the app's record does not carry is undone, as a failure

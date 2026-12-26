@@ -1174,6 +1174,10 @@ class Desktop(BuildFixture):
         software = topics['Software'].read_text()
         delegation = topics['Delegation'].read_text()
         self.assertIn('crowbar software', software)
+        listed = next(line for line in entry.splitlines() if '(software.md)' in line)
+        for phrase in ('install, set up, update or remove apps and packages', 'bring the machine up to date',
+                       'make a website an app'):
+            self.assertIn(phrase, listed)
         self.assertNotIn('xbps-install', entry + software)
         told = ' '.join(software.split())
         self.assertIn("give the `app.name` together with the package's `name`", told)

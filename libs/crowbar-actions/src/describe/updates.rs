@@ -235,7 +235,7 @@ pub(super) fn update_everything(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
-        summary: "Update Void packages and vendor apps after a snapshot, behind one ask.".to_string(),
+        summary: "Bring the machine up to date: Void packages and vendor apps, after a snapshot, behind one ask.".to_string(),
         description: "Bring the whole machine up to date: Void packages and vendor apps, after a snapshot, behind one ask. When no snapshot can be made, nothing is updated. Once the system is up to date, it removes old kernels, packages nothing uses and downloaded package files. When only vendor apps have updates and none needs a Void package, there is no ask and no snapshot, since no snapshot holds the home, and the apps are updated at once. From a thread it answers once the person said yes, or at once when there is no ask, and then goes on by itself, also after a Stop. Follow it with 'software progress' and wait while its state is looking, asking or running. Pass without_snapshot only when the person chose to go on without one.".to_string(),
         mutates: true,
         needs_root: false,

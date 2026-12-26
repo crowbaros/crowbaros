@@ -25,6 +25,68 @@ fn an_app_s_name_never_stands_for_its_package_with_the_person() {
 }
 
 #[test]
+fn the_agent_is_sent_to_the_list_of_apps_before_void_s_packages() {
+    let search = descriptor_for(ActionId::SoftwareSearch);
+    assert!(search.summary.contains("vendor-apps list"), "{}", search.summary);
+    assert!(
+        search.description.contains("vendor-apps list"),
+        "{}",
+        search.description
+    );
+    for id in [ActionId::SoftwareInstall, ActionId::SoftwareRemove] {
+        let action = descriptor_for(id);
+        let packages = action.input_schema["properties"]["packages"]["description"]
+            .as_str()
+            .unwrap();
+        for told in [packages, action.description.as_str()] {
+            assert!(told.contains("vendor-apps list"), "{id:?}: {told}");
+        }
+    }
+    let list = descriptor_for(ActionId::VendorAppsList);
+    for told in [list.summary, list.description] {
+        assert!(
+            told.contains("Look here first") && told.contains("Void's packages"),
+            "{told}"
+        );
+    }
+    for id in [
+        ActionId::VendorAppsList,
+        ActionId::VendorAppsInstall,
+        ActionId::VendorAppsRemove,
+    ] {
+        let summary = descriptor_for(id).summary;
+        assert!(summary.contains("the catalog"), "{id:?}: {summary}");
+    }
+    let everything = descriptor_for(ActionId::SoftwareUpdateEverything).summary;
+    assert!(everything.contains("machine up to date"), "{everything}");
+}
+
+#[test]
+fn a_request_to_change_software_names_no_command_to_the_person() {
+    let commands: Vec<String> = ActionId::ALL
+        .iter()
+        .flat_map(|id| {
+            [
+                format!("{} {}", id.thing(), id.act()),
+                crowbar_protocol::lever::action_tool_name(id.thing(), id.act()),
+            ]
+        })
+        .collect();
+    for id in ActionId::ALL
+        .iter()
+        .filter(|id| matches!(id.thing(), "software" | "vendor-apps"))
+    {
+        let action = descriptor_for(*id);
+        if action.mutates {
+            let named = commands
+                .iter()
+                .find(|command| action.summary.contains(command.as_str()));
+            assert_eq!(named, None, "{id:?}: {}", action.summary);
+        }
+    }
+}
+
+#[test]
 fn a_field_marked_write_only_is_secret_and_no_other_is() {
     let mut with_secret = descriptor_for(ActionId::AppsStart);
     with_secret.input_schema = json!({
