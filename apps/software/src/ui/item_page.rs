@@ -255,11 +255,13 @@ pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mu
             .child(pen.button(&format!("panel-action-{at}"), &button, w, cx))
     });
     let printed = shown.printed.map(|all| details(view, all, w, cx));
+    let is_told = shown.sign != Sign::Note;
+    let spoken = format!("{}. {}", shown.title, shown.words);
     panel(p)
         .child(message(
             (icon, ink, 24.),
             text(("panel-title", at), Role::Heading, shown.title),
-            text(("panel-words", at), role, shown.words),
+            text(("panel-words", at), role, shown.words).when(is_told, |words| words.aria_label(spoken)),
             p,
         ))
         .children(printed)

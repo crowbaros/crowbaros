@@ -104,7 +104,10 @@ fn a_failed_install_is_said_on_its_page_and_anywhere_else_until_it_is_left(cx: &
     page.win.run_until_parked();
     let tree = page.tree();
     tree.assert_visible(Role::Heading, "Spotify wasn't installed");
-    tree.assert_visible(Role::Alert, "The download did not match its checksum.");
+    tree.assert_visible(
+        Role::Alert,
+        "Spotify wasn't installed. The download did not match its checksum.",
+    );
     assert!(!tree.assert_visible(Role::Button, "Install Spotify").disabled);
     page.machine.asked();
     page.keys("alt-left");

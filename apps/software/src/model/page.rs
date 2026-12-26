@@ -5,8 +5,9 @@ use super::facts;
 pub use super::facts::{Details, Fact, InIt, NO_BROWSER, PackageDetails, WebDetails, Within};
 use super::item::{AppItem, FILES_MISSING, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
-use super::setup::{Left, Step, left};
+use super::setup::{Left, left};
 use super::shelf::{Loaded, Shelf};
+use super::step::Step;
 use super::system::SystemRow;
 use crowbar_actions::apps::end_of_host;
 
@@ -267,39 +268,29 @@ pub fn open_button(app: &InIt) -> Option<Button> {
     Some(button("Open", &app.name, Act::Open(entry), Look::Quiet, None))
 }
 
-fn leads(item: &AppItem, left: &Left, shelf: &Shelf) -> Option<Button> {
+/// The button that goes on with what an app still needs, on its page and beside
+/// every other.
+pub(super) fn leads(item: &AppItem, left: &Left, shelf: &Shelf) -> Option<Button> {
     let label = item.label();
     match left {
         Left::Nothing | Left::NotKnown => None,
-        Left::Setup { needs_network, .. } => Some(finish_button(item, *needs_network, shelf)),
+        Left::Setup { needs_network, .. } => Some(button(
+            "Finish setup",
+            &format!("of {label}"),
+            Act::Install(item.id.clone()),
+            Look::Primary,
+            blocked(shelf, *needs_network),
+        )),
         Left::Next { next, step, .. } => {
             let waits = (*step == Step::Beginning).then(|| format!("Asking {label} where this goes on…"));
             Some(Button {
+                label: next.label.clone(),
+                name: format!("{}, {label}", next.label),
+                act: Act::BeginStep(item.id.clone()),
                 look: Look::Primary,
                 blocked: waits.or_else(|| (!shelf.online).then(|| WAITS.into())),
-                ..step_button(item, &next.label)
             })
         }
-    }
-}
-
-pub(super) fn finish_button(item: &AppItem, needs_network: bool, shelf: &Shelf) -> Button {
-    button(
-        "Finish setup",
-        &format!("of {}", item.label()),
-        Act::Install(item.id.clone()),
-        Look::Primary,
-        blocked(shelf, needs_network),
-    )
-}
-
-pub(super) fn step_button(item: &AppItem, label: &str) -> Button {
-    Button {
-        label: label.into(),
-        name: format!("{label}, {}", item.label()),
-        act: Act::BeginStep(item.id.clone()),
-        look: Look::Plain,
-        blocked: None,
     }
 }
 
@@ -325,20 +316,23 @@ fn buttons(item: &AppItem, left: &Left, shelf: &Shelf) -> Vec<Button> {
         return buttons;
     }
     buttons.extend(leads(item, left, shelf));
+    let look = |buttons: &[Button]| match left {
+        Left::NotKnown => Look::Plain,
+        _ if buttons.is_empty() => Look::Primary,
+        _ => Look::Plain,
+    };
     if item.state == State::UpdateReady && !comes_with_the_rest(item) {
         let update = Act::Update(item.id.clone());
         buttons.push(button(
             "Update",
             &item.label(),
             update,
-            if buttons.is_empty() { Look::Primary } else { Look::Plain },
+            look(&buttons),
             blocked(shelf, true),
         ));
     }
     if let Some(entry) = &item.opens {
-        let leads = buttons.is_empty() && *left != Left::NotKnown;
-        let look = if leads { Look::Primary } else { Look::Plain };
-        buttons.push(open(item, entry, look));
+        buttons.push(open(item, entry, look(&buttons)));
     }
     buttons.extend(remove_button(item, shelf).map(|remove| Button {
         look: Look::Plain,
@@ -356,10 +350,7 @@ pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage
         ..facts::with_needs(item, read)
     };
     let job = running(&item.id, shelf);
-    let left = match job {
-        Some(_) => Left::Nothing,
-        None => left(item, read.and_then(Details::of_an_app), shelf.step(&item.id)),
-    };
+    let left = left(item, read.and_then(Details::of_an_app), shelf);
     AppPage {
         name: item.name.clone(),
         is_technical: item.is_technical(),
@@ -425,15 +416,11 @@ fn panels(item: &AppItem, details: Option<&Details>, left: &Left, shelf: &Shelf)
         .collect()
 }
 
-pub(super) fn not_set_up(item: &AppItem) -> String {
-    format!("{} isn't fully set up", item.label())
-}
-
-fn what_is_left(item: &AppItem, left: &Left) -> Option<Panel> {
+pub(super) fn what_is_left(item: &AppItem, left: &Left) -> Option<Panel> {
     let label = item.label();
     let (title, words, sign) = match left {
         Left::Nothing | Left::NotKnown => return None,
-        Left::Setup { why, .. } => (not_set_up(item), why.clone(), Sign::Note),
+        Left::Setup { why, .. } => (format!("{label} isn't fully set up"), why.clone(), Sign::Note),
         Left::Next {
             next,
             step,

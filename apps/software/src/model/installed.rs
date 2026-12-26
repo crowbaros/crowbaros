@@ -41,7 +41,7 @@ pub fn line(app: &AppItem) -> String {
 
 /// [`line`], and that part of the app's setup is not done where that is so.
 pub fn line_with_setup(app: &AppItem, shelf: &Shelf) -> String {
-    if shelf.has_setup_left(app) {
+    if shelf.has_setup_left(app) == Some(true) {
         format!("{} · Not fully set up", line(app))
     } else {
         line(app)

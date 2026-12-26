@@ -4,66 +4,56 @@
 
 use super::item::AppItem;
 use super::job::{Doing, How, JobView};
-use super::page::{Panel, Sign, finish_button, not_set_up, result, step_button};
-use super::setup::Step;
+use super::page::{Panel, Sign, leads, result, what_is_left};
+use super::setup::{Left, left};
 use super::shelf::Shelf;
-use crowbar_actions::job::NextStep;
+use super::step::Step;
 
 /// What is said of `job` beside another page, with the button that goes on from
-/// there. A step that is the person's own is told once the app has said that it
-/// is not done.
+/// there: the one the app's page has. A step that is the person's own is told
+/// once the app has said that it is not done.
 pub fn elsewhere(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     let failed = result(job, shelf).filter(|panel| panel.sign == Sign::Alert);
-    match failed {
-        Some(failed) => Some(with_the_setup_left(failed, job, shelf)),
-        None => leads_on(job, shelf),
-    }
-}
-
-fn with_the_setup_left(failed: Panel, job: &JobView, shelf: &Shelf) -> Panel {
-    let is_cut_off = job.doing == Doing::Install && job.ended.as_ref().is_some_and(|ended| ended.how != How::Done);
-    let item = shelf.item(&job.item).filter(|_| is_cut_off);
-    match item.filter(|item| shelf.has_setup_left(item) && !item.has_no_recipe()) {
-        Some(item) => Panel {
-            title: not_set_up(&item),
-            button: Some(finish_button(&item, lacks_a_package(&item, shelf), shelf)),
+    let rest = shelf.item(&job.item).and_then(|item| {
+        let left = left_by(job, &item, shelf);
+        let button = leads(&item, &left, shelf);
+        Some(Panel {
+            button,
+            ..what_is_left(&item, &left)?
+        })
+    });
+    match (failed, rest) {
+        (Some(failed), Some(rest)) => Some(Panel {
+            title: rest.title,
+            button: rest.button,
             ..failed
-        },
-        None => failed,
+        }),
+        (failed, rest) => failed.or(rest),
     }
 }
 
-fn lacks_a_package(item: &AppItem, shelf: &Shelf) -> bool {
-    shelf.packages.ready().is_some() && item.packages.iter().any(|name| shelf.package(name).is_none())
+fn left_by(job: &JobView, item: &AppItem, shelf: &Shelf) -> Left {
+    let how = job.ended.as_ref().map(|ended| ended.how);
+    let leaves_a_step = how == Some(How::Done) && job.next.is_some();
+    let was_cut_off = job.doing == Doing::Install && matches!(how, Some(How::Failed | How::CutShort));
+    match left(item, None, shelf) {
+        left @ Left::Setup { .. } if leaves_a_step || was_cut_off => left,
+        left @ Left::Next { .. } if leaves_a_step => left,
+        _ => Left::Nothing,
+    }
 }
 
-fn leads_on(job: &JobView, shelf: &Shelf) -> Option<Panel> {
-    let (item, next) = step_left_by(job, shelf)?;
-    let is_left = matches!(
-        shelf.step(&item.id),
-        Some(Step::Left | Step::Beginning | Step::InTheBrowser)
-    );
-    is_left.then(|| Panel {
-        title: format!("{} is installed", item.label()),
-        words: next.says.clone(),
-        sign: Sign::Done,
-        button: Some(step_button(&item, &next.label)),
-        printed: None,
-    })
-}
-
-/// The installed app that `job` left a step of to the person, and that step as
-/// it was when the job ended.
-pub fn step_left_by<'a>(job: &'a JobView, shelf: &Shelf) -> Option<(AppItem, &'a NextStep)> {
+/// The installed app that `job` left a step of to the person.
+pub fn step_left_by(job: &JobView, shelf: &Shelf) -> Option<AppItem> {
     let went_well = job.ended.as_ref()?.how == How::Done;
     let item = shelf.item(&job.item).filter(AppItem::is_installed)?;
-    let next = job.next.as_ref()?;
-    went_well.then_some((item, next))
+    (went_well && job.next.is_some()).then_some(item)
 }
 
-/// Whether the step that `job` left is done and the job has nothing else to
-/// tell.
+/// Whether the step that `job` left is done, and neither the app nor the job has
+/// anything else to tell.
 pub fn is_over(job: &JobView, shelf: &Shelf) -> bool {
-    let step = step_left_by(job, shelf).and_then(|(item, _)| shelf.step(&item.id));
-    step == Some(Step::Done) && result(job, shelf).is_none()
+    step_left_by(job, shelf)
+        .is_some_and(|item| shelf.step(&item.id) == Some(Step::Done) && left(&item, None, shelf) == Left::Nothing)
+        && result(job, shelf).is_none()
 }

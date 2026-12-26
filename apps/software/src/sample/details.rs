@@ -5,7 +5,6 @@ use super::{MB, catalog, own_recipe, own_website};
 use crate::model::item::{AppItem, From, ItemId, Mine};
 use crate::model::page::{Details, PackageDetails, WebDetails};
 use crate::model::shelf::VoidRow;
-use crowbar_actions::job::NextStep;
 use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{
@@ -136,10 +135,7 @@ fn of_void(app: &mut VendorAppDetails, item: &AppItem) {
     app.origin = Some("Void".into());
     app.format = None;
     app.updates_itself = None;
-    app.next = is_tailscale.then(|| NextStep {
-        label: "Sign in".into(),
-        says: "One step left. Sign in to add this machine to your network.".into(),
-    });
+    app.next.clone_from(&item.next);
     app.entry = (!is_tailscale).then(|| format!("{}.desktop", app.name));
     app.needs_root = true;
     app.root_packages.clone_from(&item.packages);

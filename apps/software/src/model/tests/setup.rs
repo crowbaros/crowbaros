@@ -15,8 +15,8 @@ use crate::model::page::{
 use crate::model::remove::question;
 use crate::model::request;
 use crate::model::search::search;
-use crate::model::setup::Step;
 use crate::model::shelf::{InstalledApp, InstalledPackages, Loaded, Part, Reading, Shelf};
+use crate::model::step::Step;
 use crate::model::system::{SystemRow, Why};
 use crate::sample::{self, scripted::Scripted};
 use crowbar_actions::job::{JobRequest, NextStep};
@@ -26,6 +26,7 @@ use proptest::prelude::*;
 use std::path::Path;
 
 const SAYS: &str = "One step left. Sign in to add this machine to your network.";
+const IN_THE_BROWSER: &str = "It goes on in your browser. Come back here once you are done.";
 
 fn row(name: &str) -> SystemRow {
     SystemRow {
@@ -71,6 +72,25 @@ fn page_with(shelf: &Shelf, change: impl FnOnce(&mut VendorAppDetails)) -> AppPa
         change(app);
     });
     page(&item, &details, shelf)
+}
+
+/// Has the step of this app be this far, as if nothing had been known of it.
+fn at(shelf: &mut Shelf, id: &ItemId, step: Step) {
+    let (apps, warnings) = (shelf.catalog.clone(), Vec::new());
+    let gone = Vec::new();
+    shelf.take(Reading::Catalog { apps: gone, warnings });
+    let warnings = Vec::new();
+    shelf.take(Reading::Catalog { apps, warnings });
+    let is_done = match step {
+        Step::NotKnown => return drop(shelf.ask(id)),
+        Step::Beginning => return drop(shelf.begin(id)),
+        Step::Left => None,
+        Step::InTheBrowser => Some(false),
+        Step::Done => Some(true),
+    };
+    if let Some(begun) = shelf.begin(id) {
+        shelf.hear(&begun, is_done);
+    }
 }
 
 fn setup(app: &mut VendorAppDetails) -> &mut VendorAppSetup {
@@ -135,6 +155,7 @@ fn the_page_of_a_void_app_says_what_its_install_adds_turns_on_and_asks_for() {
             None,
             "Your yes once, to install a system package",
         ),
+        (&[], false, true, None, "Your yes once, to install system packages"),
         (&[], true, true, None, "Your yes once, to install it and set it up"),
         (
             &["one", "two"],
@@ -164,19 +185,16 @@ fn the_page_of_a_void_app_says_what_its_install_adds_turns_on_and_asks_for() {
         assert_eq!(fact("Needs").as_deref(), Some(needs));
     }
 
-    let there = with_tailscale(|_| {});
-    let shown = page_with(&there, |app| app.next = None);
+    let there = with_tailscale(|item| item.next = None);
+    let shown = page_with(&there, |_| {});
     assert_eq!(labels(&shown.head), ["Remove…"]);
     let turns_on = ("Also does", "Turns on the tailscaled service, so it runs from startup");
     assert_eq!(facts(&shown), [FROM, VERSION, ("Installed size", "40 MB"), turns_on]);
     let off = page_with(&there, |app| setup(app).services_off = names(&["tailscaled"]));
     assert!(!facts(&off).contains(&turns_on), "it is off");
 
-    let there = with_tailscale(|item| item.revision = None);
-    let refused = page_with(&there, |app| {
-        app.next = None;
-        setup(app).unfinished = true;
-    });
+    let there = with_tailscale(|item| (item.revision, item.next) = (None, None));
+    let refused = page_with(&there, |app| setup(app).unfinished = true);
     assert_eq!(
         said(&refused.panels)[0].1,
         "It still works, and it is updated with the system. You can remove it."
@@ -237,7 +255,7 @@ fn a_void_app_that_something_needs_is_offered_for_removal_nowhere_and_says_what_
 
 #[test]
 fn a_void_app_with_an_update_waits_for_the_rest_of_the_system() {
-    let mut shelf = with_tailscale(|_| {});
+    let mut shelf = with_tailscale(|item| item.next = None);
     let mut ready = shelf.updates.clone();
     ready.packages = vec![PendingPackage {
         name: "tailscale".into(),
@@ -248,7 +266,7 @@ fn a_void_app_with_an_update_waits_for_the_rest_of_the_system() {
         size: 1,
     }];
     shelf.take(Reading::Updates(ready));
-    let shown = page_with(&shelf, |app| app.next = None);
+    let shown = page_with(&shelf, |_| {});
     assert_eq!(labels(&shown.head), ["Remove…"], "never one alone");
     assert_eq!(shown.panels[0].title, "An update is ready");
     let version = shown.facts.iter().find(|fact| fact.label == "Version").unwrap();
@@ -302,11 +320,133 @@ fn an_unfinished_setup_says_what_is_missing_and_finishing_it_is_the_one_thing_to
 }
 
 #[test]
+fn a_setup_names_the_service_that_is_off_where_the_app_has_several() {
+    let shelf = with_tailscale(|_| {});
+    for (services, off, why) in [
+        (&["docker"][..], &["docker"][..], "Its service is off."),
+        (&["docker", "containerd"], &["docker"], "Its docker service is off."),
+        (
+            &["docker", "containerd"],
+            &["docker", "containerd"],
+            "Its services are off.",
+        ),
+        (
+            &["one", "two", "three"],
+            &["one", "three"],
+            "Its one and three services are off.",
+        ),
+    ] {
+        let shown = page_with(&shelf, |app| {
+            let setup = setup(app);
+            (setup.unfinished, setup.services, setup.services_off) = (true, names(services), names(off));
+        });
+        assert_eq!(shown.panels[0].words, why);
+    }
+}
+
+#[test]
+fn an_app_goes_with_its_own_packages_that_need_it_and_says_which_of_them_stay() {
+    use crate::model::system::{InstalledPackage, rows};
+    use std::collections::{BTreeMap, BTreeSet};
+    let shelf_with = |others: &[(&str, &str)]| {
+        let mut shelf = with_tailscale(|item| {
+            item.packages = names(&["office-common", "office-writer", "office-fonts"]);
+        });
+        let installed = [
+            ("office-common", ""),
+            ("office-writer", "office-common"),
+            ("office-fonts", ""),
+        ];
+        let there = installed.iter().chain(others).map(|(name, needs)| InstalledPackage {
+            name: (*name).into(),
+            by_hand: true,
+            needs: Vec::from_iter((!needs.is_empty()).then(|| (*needs).into())),
+            ..InstalledPackage::default()
+        });
+        let in_use = ["office-writer", "office-fonts"].map(|name| (name.into(), names(&["Tailscale"])));
+        with_packages(
+            &mut shelf,
+            rows(there.collect(), &BTreeSet::new(), &BTreeMap::from(in_use)),
+        );
+        shelf
+    };
+    let needed_by = |shelf: &Shelf| shelf.item(&app("tailscale")).unwrap().needed_by;
+    let shelf = shelf_with(&[]);
+    assert_eq!(needed_by(&shelf), [""; 0], "its own part goes with it");
+    assert_eq!(needed_by(&shelf_with(&[("letters", "office-writer")])), ["letters"]);
+    assert_eq!(
+        needed_by(&shelf_with(&[("office-more", "office-common")])),
+        ["office-more"]
+    );
+    assert_eq!(
+        needed_by(&shelf_with(&[("another", "office-fonts")])),
+        [""; 0],
+        "it stays"
+    );
+
+    let asked = |going: &[&str]| {
+        let details = told(&app("tailscale"), |app| {
+            (app.installed, app.removes_packages) = (true, names(going));
+        });
+        question(&shelf.item(&app("tailscale")).unwrap(), &details, false, &shelf).notes
+    };
+    let one = asked(&["office-common", "office-writer"]);
+    assert_eq!(
+        one[one.len() - 2..],
+        [
+            "Removes the Void packages office-common and office-writer.",
+            "office-fonts stays. It was there before, or something else needs it."
+        ]
+    );
+    let two = asked(&["office-common"]);
+    assert!(two.contains(
+        &"office-writer and office-fonts stay. They were there before, or something else needs them.".into()
+    ));
+    let whole = asked(&["office-common", "office-writer", "office-fonts"]);
+    assert!(!whole.iter().any(|note| note.contains("there before")));
+}
+
+#[test]
+fn a_question_is_about_what_it_named_and_nothing_else() {
+    use crate::model::remove::no_longer_about;
+    let krita = shelf().item(&package("krita")).unwrap();
+    let chrome = shelf().item(&app("google-chrome")).unwrap();
+    let tailscale = with_tailscale(|_| {}).item(&app("tailscale")).unwrap();
+    let is = |state| AppItem {
+        state,
+        ..chrome.clone()
+    };
+    let of_void = AppItem {
+        from: From::Void,
+        ..chrome.clone()
+    };
+    for (was, now, why) in [
+        (&krita, &tailscale, Some("krita is part of Tailscale now.")),
+        (
+            &chrome,
+            &is(State::NotInstalled),
+            Some("Google Chrome isn't installed any more."),
+        ),
+        (
+            &chrome,
+            &of_void,
+            Some("Google Chrome is another app of that name now. Look at it before you remove it."),
+        ),
+        (&chrome, &is(State::FilesMissing), None),
+        (&chrome, &is(State::NotKnown), None),
+        (&is(State::Installed), &chrome, None),
+        (&is(State::NotInstalled), &chrome, None),
+    ] {
+        assert_eq!(no_longer_about(was, now).as_deref(), why, "{:?}", now.state);
+    }
+}
+
+#[test]
 fn how_the_last_job_ended_never_hides_what_is_left_of_the_setup() {
     const NO: &str = "The answer was no, so nothing was changed.";
     const CUT_SHORT: &str = "It was cut short before it was done. Try it again.";
     const BROKEN: &str = "The service did not start.";
-    let mut shelf = with_tailscale(|_| {});
+    let mut shelf = with_tailscale(|item| item.next = None);
     for doing in [Doing::Install, Doing::Remove] {
         for (how, why) in [
             (How::Done, None),
@@ -319,7 +459,6 @@ fn how_the_last_job_ended_never_hides_what_is_left_of_the_setup() {
             shelf.take(Reading::Job { app, updating: None });
             let shown = |unfinished: bool| {
                 page_with(&shelf, |app| {
-                    app.next = None;
                     setup(app).unfinished = unfinished;
                     setup(app).services_off = names(if unfinished { &["tailscaled"] } else { &[] });
                 })
@@ -374,7 +513,6 @@ fn the_step_that_is_the_persons_own_is_the_one_thing_to_do_until_it_is_done() {
     let id = app("tailscale");
     let mut shelf = with_tailscale(|_| {});
     let running = "Tailscale is installed and running";
-    let in_the_browser = "It goes on in your browser. Come back here once you are done.";
     for (step, buttons, panel) in [
         (None, &["Remove…"][..], None),
         (Some(Step::NotKnown), &["Remove…"], None),
@@ -383,12 +521,12 @@ fn the_step_that_is_the_persons_own_is_the_one_thing_to_do_until_it_is_done() {
         (
             Some(Step::InTheBrowser),
             &["Sign in", "Remove…"],
-            Some((running, in_the_browser)),
+            Some((running, IN_THE_BROWSER)),
         ),
         (Some(Step::Done), &["Remove…"], None),
     ] {
         if let Some(step) = step {
-            shelf.set_step(id.clone(), step);
+            at(&mut shelf, &id, step);
         }
         let shown = page_with(&shelf, |_| {});
         assert_eq!(labels(&shown.head), buttons, "{step:?}");
@@ -403,7 +541,7 @@ fn the_step_that_is_the_persons_own_is_the_one_thing_to_do_until_it_is_done() {
             assert_eq!((shown.panels[0].sign, &shown.panels[0].button), (Sign::Done, &None));
         }
     }
-    shelf.set_step(id.clone(), Step::Left);
+    at(&mut shelf, &id, Step::Left);
     let without_a_service = page_with(&shelf, |app| setup(app).services.clear());
     assert_eq!(without_a_service.panels[0].title, "Tailscale is installed");
     let opens = page_with(
@@ -423,8 +561,6 @@ fn the_step_that_is_the_persons_own_is_the_one_thing_to_do_until_it_is_done() {
         panic!("no job runs");
     };
     assert_eq!(buttons[0].blocked.as_deref(), Some("It waits for the network."));
-    shelf.set_step(app("another"), Step::Done);
-    assert_eq!(shelf.step(&id), Some(Step::Left), "each app has its own");
 }
 
 fn measured(setup_unfinished: bool) -> Reading {
@@ -450,21 +586,23 @@ fn that_leaves_a_step(how: How) -> JobView {
 fn an_install_that_leaves_a_step_leads_to_it_from_every_other_page_once_the_app_says_it_is_left() {
     let job = that_leaves_a_step(How::Done);
     let mut shelf = with_tailscale(|_| {});
+    at(&mut shelf, &app("tailscale"), Step::Left);
+    assert_eq!(elsewhere(&job, &shelf), None, "whether its setup holds is not read");
+    at(&mut shelf, &app("tailscale"), Step::NotKnown);
+    shelf.take(measured(false));
     for (step, is_led) in [
-        (None, false),
-        (Some(Step::NotKnown), false),
-        (Some(Step::Left), true),
-        (Some(Step::InTheBrowser), true),
-        (Some(Step::Done), false),
+        (Step::NotKnown, false),
+        (Step::Left, true),
+        (Step::InTheBrowser, true),
+        (Step::Done, false),
     ] {
-        if let Some(step) = step {
-            shelf.set_step(app("tailscale"), step);
-        }
+        at(&mut shelf, &app("tailscale"), step);
         let led = elsewhere(&job, &shelf);
         assert_eq!(led.is_some(), is_led, "{step:?}");
-        assert_eq!(is_over(&job, &shelf), step == Some(Step::Done), "{step:?}");
+        assert_eq!(is_over(&job, &shelf), step == Step::Done, "{step:?}");
         if let Some(led) = led {
-            assert_eq!(said(std::slice::from_ref(&led)), [("Tailscale is installed", SAYS)]);
+            let says = if step == Step::Left { SAYS } else { IN_THE_BROWSER };
+            assert_eq!(said(std::slice::from_ref(&led)), [("Tailscale is installed", says)]);
             let button = led.button.unwrap();
             assert_eq!(
                 (button.label.as_str(), button.act),
@@ -472,7 +610,7 @@ fn an_install_that_leaves_a_step_leads_to_it_from_every_other_page_once_the_app_
             );
         }
     }
-    shelf.set_step(app("tailscale"), Step::Left);
+    at(&mut shelf, &app("tailscale"), Step::Left);
     let without = JobView {
         next: None,
         ..job.clone()
@@ -492,7 +630,8 @@ fn a_setup_that_was_cut_off_leads_to_finishing_it_from_every_other_page_while_it
         (Doing::Install, How::Failed, false, false),
         (Doing::Remove, How::Failed, true, false),
     ] {
-        let mut shelf = with_tailscale(|_| {});
+        let mut shelf = with_tailscale(|item| item.packages.push("client".into()));
+        with_packages(&mut shelf, vec![row("tailscale"), row("client")]);
         shelf.take(measured(is_left));
         shelf.take(Reading::Network { online: false });
         let told = elsewhere(&the_job(doing, how, Some(WHY)), &shelf).unwrap();
@@ -505,7 +644,7 @@ fn a_setup_that_was_cut_off_leads_to_finishing_it_from_every_other_page_while_it
                 (finish.label.as_str(), &finish.act, &finish.blocked),
                 ("Finish setup", &Act::Install(app("tailscale")), &None)
             );
-            with_packages(&mut shelf, Vec::new());
+            with_packages(&mut shelf, vec![row("tailscale")]);
             let told = elsewhere(&the_job(doing, how, Some(WHY)), &shelf).unwrap();
             assert!(told.button.unwrap().blocked.is_some(), "a package has to be fetched");
         }
@@ -531,6 +670,17 @@ fn a_setup_that_is_not_done_is_told_in_the_list_of_installed_apps() {
         let tailscale = shelf.item(&app("tailscale")).unwrap();
         assert_eq!(installed::line_with_setup(&tailscale, &shelf), line);
     }
+    let there = shelf.catalog.clone();
+    let mut apps = there.clone();
+    for app in &mut apps {
+        app.state = State::NotInstalled;
+    }
+    for apps in [apps, there] {
+        let warnings = Vec::new();
+        shelf.take(Reading::Catalog { apps, warnings });
+    }
+    let tailscale = shelf.item(&app("tailscale")).unwrap();
+    assert_eq!(shelf.has_setup_left(&tailscale), None, "it is another install");
 }
 
 fn engine(is_installed: bool) -> Shelf {
@@ -662,7 +812,103 @@ fn any_step() -> impl Strategy<Value = Option<Step>> {
     ]))
 }
 
+fn the_one_that_leads(panel: Option<&Panel>, head: &Head) -> [Option<crate::model::page::Button>; 2] {
+    let leads = |button: &&crate::model::page::Button| matches!(button.act, Act::Install(_) | Act::BeginStep(_));
+    let Head::Buttons(buttons) = head else {
+        panic!("no job of its own runs");
+    };
+    [
+        panel.and_then(|panel| panel.button.clone()),
+        buttons.iter().find(leads).cloned(),
+    ]
+}
+
 proptest! {
+    #[test]
+    fn every_other_page_leads_on_with_the_button_of_the_app_s_own_page_whatever_changed_since_the_install(
+        [is_unfinished, misses_one, online, runs] in any::<[bool; 4]>(),
+        step in any_step(),
+        how in prop::sample::select(vec![How::Done, How::Failed, How::CutShort]),
+    ) {
+        let mut shelf = with_tailscale(|item| item.packages.push("client".into()));
+        let rows = if misses_one { vec![row("tailscale")] } else { vec![row("tailscale"), row("client")] };
+        with_packages(&mut shelf, rows);
+        shelf.take(measured(is_unfinished));
+        shelf.take(Reading::Network { online });
+        let running = runs.then(sample::installing);
+        shelf.take(Reading::Job { app: running, updating: None });
+        if let Some(step) = step {
+            at(&mut shelf, &app("tailscale"), step);
+        }
+        let job = match how {
+            How::Done => that_leaves_a_step(how),
+            _ => the_job(Doing::Install, how, Some("No.")),
+        };
+        let line = elsewhere(&job, &shelf);
+        let shown = page_with(&shelf, |app| {
+            setup(app).unfinished = is_unfinished;
+            app.missing_packages = names(if misses_one { &["client"] } else { &[] });
+        });
+        let [there, own] = the_one_that_leads(line.as_ref(), &shown.head);
+        prop_assert_eq!(&there, &own.filter(|own| own.label == "Finish setup" || how == How::Done));
+        if let Some(there) = there {
+            prop_assert_eq!(there.label == "Finish setup", is_unfinished);
+            prop_assert_eq!(line.unwrap().title.ends_with("fully set up"), is_unfinished);
+        }
+        prop_assert_eq!(is_over(&job, &shelf), how == How::Done && step == Some(Step::Done) && !is_unfinished);
+    }
+
+    #[test]
+    fn only_the_answer_to_the_newest_question_about_an_install_is_heard_and_one_status_is_asked_at_a_time(
+        acts in prop::collection::vec((0..4_usize, any::<prop::sample::Index>(), any::<Option<bool>>()), 0..40),
+    ) {
+        let id = app("tailscale");
+        let mut shelf = with_tailscale(|_| {});
+        let mut asked: Vec<(crate::model::step::Question, bool)> = Vec::new();
+        let mut newest = None;
+        for (act, which, is_done) in acts {
+            match act {
+                0 => {
+                    let question = shelf.ask(&id);
+                    prop_assert_eq!(question.is_some(), newest.is_none());
+                    asked.extend(question.map(|question| (question, false)));
+                    newest = newest.or(Some(asked.len() - 1));
+                }
+                1 => {
+                    let is_begun = newest.is_some_and(|at: usize| asked[at].1);
+                    let question = shelf.begin(&id);
+                    prop_assert_eq!(question.is_none(), is_begun);
+                    if let Some(question) = question {
+                        asked.push((question, true));
+                        newest = Some(asked.len() - 1);
+                    }
+                }
+                2 if !asked.is_empty() => {
+                    let at = which.index(asked.len());
+                    let before = shelf.clone();
+                    let heard = shelf.hear(&asked[at].0, is_done);
+                    prop_assert_eq!(heard.is_some(), newest == Some(at));
+                    if heard.is_some() {
+                        newest = None;
+                        prop_assert_eq!(shelf.step(&id) == Some(Step::Done), is_done == Some(true));
+                    } else {
+                        prop_assert!(shelf == before, "a late answer changes nothing");
+                    }
+                }
+                2 => {}
+                _ => {
+                    let (apps, warnings) = (shelf.catalog.clone(), Vec::new());
+                    shelf.take(Reading::Catalog { apps: Vec::new(), warnings: Vec::new() });
+                    prop_assert_eq!((shelf.ask(&id), shelf.begin(&id)), (None, None), "it is not there");
+                    shelf.take(Reading::Catalog { apps, warnings });
+                    prop_assert_eq!(shelf.step(&id), None);
+                    newest = None;
+                }
+            }
+            prop_assert_eq!(shelf.waits_for_an_answer(&id), newest.is_some());
+        }
+    }
+
     #[test]
     fn an_installed_void_app_has_one_thing_to_do_first_and_says_why(
         [is_unfinished, has_next, opens, has_recipe, online, runs, is_needed] in any::<[bool; 7]>(),
@@ -673,6 +919,7 @@ proptest! {
         let mut shelf = with_tailscale(|item| {
             item.opens = opens.then(|| "tailscale.desktop".into());
             item.revision.take_if(|_| !has_recipe);
+            item.next.take_if(|_| !has_next);
         });
         shelf.take(Reading::Network { online });
         let app = match ended {
@@ -681,10 +928,9 @@ proptest! {
         };
         shelf.take(Reading::Job { app, updating: None });
         if let Some(step) = step {
-            shelf.set_step(super::app("tailscale"), step);
+            at(&mut shelf, &super::app("tailscale"), step);
         }
         let shown = page_with(&shelf, |app| {
-            app.next.take_if(|_| !has_next);
             setup(app).unfinished = is_unfinished;
             if is_needed {
                 setup(app).needed_by = names(&["mesh"]);
@@ -725,10 +971,16 @@ proptest! {
         let there = sample::packages_with(&["calibre"], Path::new(""));
         machine.set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
         let mut shelf = shelf_of(&machine);
-        if let Some(step) = step {
-            shelf.set_step(id.clone(), step);
-        }
         let is_there = matches!(state, State::Installed | State::UpdateReady);
+        let next = has_next.then(|| NextStep { label: "Sign in".into(), says: SAYS.into() });
+        let mut apps = shelf.catalog.clone();
+        for app in apps.iter_mut().filter(|app| app.id == id && is_there) {
+            (app.state, app.next) = (State::Installed, next.clone());
+        }
+        shelf.take(Reading::Catalog { apps, warnings: Vec::new() });
+        if let Some(step) = step {
+            at(&mut shelf, &id, step);
+        }
         let is_a_package = matches!(id, ItemId::Package(_));
         let needed_by = names(if is_needed { &["mesh"] } else { &[] });
         let entry = String::from(if is_a_package { "calibre-gui.desktop" } else { "app.desktop" });
@@ -737,6 +989,7 @@ proptest! {
             needed_by: needed_by.clone(),
             opens: (opens && !is_a_package && !has_no_files).then(|| entry.clone()),
             mine: if is_own && id == app("slack") { Mine::Own { replaces_shipped: false } } else { Mine::No },
+            next: next.filter(|_| !is_a_package),
             ..shelf.item(&id).unwrap()
         };
         let details = match machine.show(&id, false) {
@@ -746,7 +999,6 @@ proptest! {
             }
             _ => told(&id, |app| {
                 app.installed = is_there;
-                app.next = has_next.then(|| NextStep { label: "Sign in".into(), says: SAYS.into() });
                 let setup = app.setup.get_or_insert_default();
                 (setup.unfinished, setup.needed_by) = (is_unfinished, needed_by);
             }),
@@ -768,6 +1020,16 @@ proptest! {
             panic!("no job runs");
         };
         prop_assert!(buttons.iter().skip(1).all(|button| button.look != Look::Primary), "{:?}", buttons);
+        let is_not_known = is_there && item.next.is_some() && matches!(step, None | Some(Step::NotKnown));
+        let before = page(&item, &Loaded::Loading, &shelf).head;
+        for (head, is_read) in [(&shown.head, true), (&before, false)] {
+            let Head::Buttons(buttons) = head else {
+                panic!("no job runs");
+            };
+            let has_a_first = buttons.iter().any(|button| button.look == Look::Primary);
+            let is_open = is_not_known && !(is_read && is_unfinished);
+            prop_assert!(!(is_open && has_a_first), "what is left is not known: {buttons:?}");
+        }
     }
 
     #[test]

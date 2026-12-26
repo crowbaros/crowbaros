@@ -289,17 +289,27 @@ pub(super) fn strip(
     layout: Layout,
     p: UiPalette,
 ) -> AnyElement {
+    let words = text(id, role, words)
+        .min_w_0()
+        .when(layout == Layout::Compact, gpui::Styled::flex_grow_1);
+    let end: Vec<_> = end.into_iter().collect();
+    let end = (!end.is_empty()).then(|| div().flex().flex_none().max_w_full().gap(px(10.)).children(end));
     let line = across()
         .flex()
         .items_center()
         .gap(px(10.))
         .child(p.icon(icon, ink, 16.).flex_none())
         .child(
-            text(id, role, words)
+            div()
+                .flex()
+                .flex_1()
+                .flex_wrap()
                 .min_w_0()
-                .when(layout == Layout::Compact, gpui::Styled::flex_1),
-        )
-        .children(end);
+                .items_center()
+                .gap_x(px(10.))
+                .child(words)
+                .children(end),
+        );
     div()
         .flex_none()
         .px(px(layout.inset()))

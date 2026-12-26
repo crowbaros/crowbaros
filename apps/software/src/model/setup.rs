@@ -3,40 +3,32 @@
 //! and the step that only the person can take, such as signing in.
 
 use super::item::{AppItem, From};
+use super::shelf::Shelf;
+use super::step::Step;
 use crowbar_actions::job::NextStep;
 use crowbar_actions::software::updates::listed;
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSetup};
 
-/// How far the person's own step of an installed app is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// The app is asked whether it is done, for the first time.
-    NotKnown,
-    Left,
-    /// The app is asked for the page the step goes on at.
-    Beginning,
-    /// That page is open in the person's browser.
-    InTheBrowser,
-    Done,
-}
-
-/// What is said once the person's own step is done.
-pub const READY: &str = "That's done. It is ready to use.";
+/// What is said once the app says that the person's own step is done. That is
+/// all it says: a sign-in can still wait for somebody else.
+pub const STEP_IS_DONE: &str = "That step is done.";
 /// Why the step did not begin where the rest of the setup comes first.
 pub const SET_UP_FIRST: &str = "Its setup has to be finished first.";
+
+const DOES_NOT_HOLD: &str = "A setup step didn't finish, or no longer holds.";
 
 /// What an installed app still needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Left {
     Nothing,
+    /// It is not known yet, so nothing is the first thing to do.
+    NotKnown,
     /// The rest of its setup. `why` says which part, in a sentence.
     Setup {
         why: String,
         needs_network: bool,
     },
-    /// Its own step, once it is known whether that is done.
-    NotKnown,
-    /// Its own step, which is one of the others in [`Step`].
+    /// Its own step, which is `Left`, `Beginning` or `InTheBrowser`.
     Next {
         next: NextStep,
         step: Step,
@@ -44,37 +36,52 @@ pub(super) enum Left {
     },
 }
 
-pub(super) fn left(item: &AppItem, app: Option<&VendorAppDetails>, step: Option<Step>) -> Left {
-    let Some(app) = app.filter(|app| app.installed && item.is_installed()) else {
+/// What `item` needs now. The details of its page say which part of its setup
+/// is not done. Without them the lists say whether any part is.
+pub(super) fn left(item: &AppItem, told: Option<&VendorAppDetails>, shelf: &Shelf) -> Left {
+    let is_at_work = shelf.under_way().is_some_and(|job| job.item == item.id);
+    if is_at_work || !item.is_installed() {
         return Left::Nothing;
+    }
+    let told = told.filter(|app| app.installed);
+    let setup = told.and_then(|app| app.setup.as_ref());
+    let is_unfinished = match told {
+        Some(_) => Some(setup.is_some_and(|setup| setup.unfinished)),
+        None => shelf.has_setup_left(item),
     };
-    if let Some(setup) = app.setup.as_ref().filter(|setup| setup.unfinished) {
+    if is_unfinished == Some(true) {
         if item.has_no_recipe() {
             return Left::Nothing;
         }
+        let missing = told.map_or_else(|| shelf.missing_packages(item), |app| app.missing_packages.clone());
         return Left::Setup {
-            why: why(setup, &app.missing_packages),
-            needs_network: !app.missing_packages.is_empty(),
+            why: why(setup, &missing),
+            needs_network: !missing.is_empty(),
         };
     }
-    match (&app.next, step) {
+    match (&item.next, shelf.step(&item.id)) {
+        _ if is_unfinished.is_none() => Left::NotKnown,
         (None, _) | (Some(_), Some(Step::Done)) => Left::Nothing,
         (Some(_), None | Some(Step::NotKnown)) => Left::NotKnown,
         (Some(next), Some(step)) => Left::Next {
             next: next.clone(),
             step,
-            has_a_service: app.setup.as_ref().is_some_and(|setup| !setup.services.is_empty()),
+            has_a_service: setup.is_some_and(|setup| !setup.services.is_empty()),
         },
     }
 }
 
-fn why(setup: &VendorAppSetup, missing: &[String]) -> String {
-    let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
-    match (setup.services_off.len(), &missing[..]) {
-        (0, []) => "A setup step didn't finish, or no longer holds.".into(),
-        (0, missing) => format!("It needs {} too.", listed(missing)),
-        (1, _) => "Its service is off.".into(),
-        _ => "Its services are off.".into(),
+fn why(setup: Option<&VendorAppSetup>, missing: &[String]) -> String {
+    let names = |names: &[String]| listed(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let off = setup.map_or(&[][..], |setup| &setup.services_off);
+    let are_all_off = setup.is_some_and(|setup| off.len() >= setup.services.len());
+    match (off, missing) {
+        ([], []) => DOES_NOT_HOLD.into(),
+        ([], missing) => format!("It needs {} too.", names(missing)),
+        ([_], _) if are_all_off => "Its service is off.".into(),
+        ([only], _) => format!("Its {only} service is off."),
+        _ if are_all_off => "Its services are off.".into(),
+        (several, _) => format!("Its {} services are off.", names(several)),
     }
 }
 

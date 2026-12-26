@@ -5,6 +5,7 @@ use super::packaged::apps_of;
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::shelf::{InstalledApp, InstalledPackages, VoidRow};
 use crate::model::system::{SystemRow, Why};
+use crowbar_actions::job::NextStep;
 use crowbar_actions::vendor_apps::recipe::Group::{self, Browsers, Chat, Create, Develop, Services, Work};
 use std::collections::HashMap;
 use std::path::Path;
@@ -279,6 +280,10 @@ impl Known {
             bytes: None,
             opens: is_there.then(|| format!("{}.desktop", self.name)),
             revision: Some("0".repeat(64)),
+            next: (self.name == "tailscale").then(|| NextStep {
+                label: "Sign in".into(),
+                says: "One step left. Sign in to add this machine to your network.".into(),
+            }),
             packages: if self.from == VOID {
                 let named = IN_VOID.iter().find(|(app, _)| *app == self.name);
                 vec![named.map_or(self.name, |(_, package)| package).into()]
@@ -308,6 +313,7 @@ pub fn own_recipe() -> AppItem {
         bytes: None,
         opens: None,
         revision: Some("1".repeat(64)),
+        next: None,
         packages: Vec::new(),
     }
 }

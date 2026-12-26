@@ -19,6 +19,7 @@ pub mod request;
 pub mod search;
 pub mod setup;
 pub mod shelf;
+pub mod step;
 pub mod system;
 #[cfg(test)]
 mod tests;

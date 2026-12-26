@@ -1635,6 +1635,10 @@ address = "https://lantern.example/"
 
 const RECORD: &str = "home/.local/share/crowbaros/apps/harbor/.crowbar-install.json";
 
+fn listing(app: &str) -> String {
+    format!("{{\"desktop\": [\".local/share/applications/{app}.desktop\"]}}")
+}
+
 fn catalog() -> Fixture {
     let home = Fixture::new();
     home.write("recipes/harbor.toml", DOWNLOAD);
@@ -1772,7 +1776,8 @@ fn an_app_whose_system_files_are_missing_is_shown_and_removed_as_the_person_s_an
     );
     home.write("base-apps", "");
     assert_eq!(offered(&home), ["harbor"]);
-    home.write(RECORD, "{\"system\": \"/opt/crowbar-check-gone\"}");
+    let record = listing("harbor").replace('{', "{\"system\": \"/opt/crowbar-check-gone\", ");
+    home.write(RECORD, record);
     assert_eq!(offered(&home), [""; 0]);
     home.write(
         "home/.local/share/applications/harbor.desktop",
@@ -1832,7 +1837,9 @@ fn an_entry_can_be_removed_when_software_installed_it_or_a_package_brought_it_af
     home.entry("harbor.desktop", "");
     home.entry("made-by-hand.desktop", "");
     home.entry("krita.desktop", "");
-    home.write(RECORD, "{}");
+    home.write(RECORD, listing("harbor"));
+    home.entry("codex.desktop", "");
+    home.write(&RECORD.replace("harbor", "codex"), "{}");
     for id in [
         "com.crowbaros.New.desktop",
         "foot.desktop",
@@ -1846,7 +1853,7 @@ fn an_entry_can_be_removed_when_software_installed_it_or_a_package_brought_it_af
         system("local/applications", id);
     }
     home.entry("notes.desktop", "NoDisplay=true\n");
-    home.write(&RECORD.replace("harbor", "notes"), "{}");
+    home.write(&RECORD.replace("harbor", "notes"), listing("notes"));
     home.write(
         "system/applications/handler.desktop",
         "[Desktop Entry]\nType=Application\nName=Handler\nExec=true\nNoDisplay=true\n",

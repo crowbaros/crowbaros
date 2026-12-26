@@ -8,7 +8,6 @@ use crowbaros_software::model::act::Route;
 use crowbaros_software::model::item::State;
 use crowbaros_software::model::job::{Doing, Ended, How, JobView};
 use crowbaros_software::model::page::Details;
-use crowbaros_software::model::setup::Step;
 use crowbaros_software::model::shelf::{InstalledApp, Loaded, Part, Reading};
 use crowbaros_software::sample::{self, scripted::Scripted};
 use std::path::Path;
@@ -99,6 +98,7 @@ fn job(has_failed: bool) -> JobView {
 
 pub(super) fn pose_the_window(scene: &str, software: &mut Software) {
     if scene == "in-the-browser" {
-        software.shelf.set_step(sample::app("tailscale"), Step::InTheBrowser);
+        let begun = software.shelf.begin(&sample::app("tailscale"));
+        begun.map(|begun| software.shelf.hear(&begun, Some(false)));
     }
 }

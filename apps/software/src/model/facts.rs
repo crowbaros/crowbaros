@@ -16,6 +16,7 @@ const A_LITTLE: u64 = 5_000_000;
 /// What is said of a web app that no installed browser can open.
 pub const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
 const A_SYSTEM_PACKAGE: &str = "Your yes once, to install a system package";
+const SYSTEM_PACKAGES: &str = "Your yes once, to install system packages";
 const RUNS_NOW: &str = "It is running now. Reopen it afterwards.";
 
 /// What is read of one app or package once its page opens.
@@ -218,6 +219,10 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
     let newer = newer.or_else(|| of_the_package().filter(|_| item.state == State::UpdateReady));
     let shown = |version| of_the_app(&item.from, version_in(version)).to_owned();
     let newer = newer.map(|newer| format!("{} is ready.", shown(newer)));
+    let plain = match app.missing_packages.len() {
+        0 | 1 => A_SYSTEM_PACKAGE,
+        _ => SYSTEM_PACKAGES,
+    };
     let runs = update.filter(|_| !app.running.is_empty()).map(|_| RUNS_NOW.to_owned());
     let of_the_update: Vec<String> = newer.into_iter().chain(runs).collect();
     let download = match update {
@@ -240,7 +245,7 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         is_new.then(|| Fact {
             small: is_own.then(|| "A recipe of your own can never install the maker's files as root.".into()),
             ..match of_void {
-                Some(_) => fact("Needs", setup::needs(app).unwrap_or(A_SYSTEM_PACKAGE)),
+                Some(_) => fact("Needs", setup::needs(app).unwrap_or(plain)),
                 None => fact("Needs", needs(adds.len(), app.system.is_some())),
             }
         }),

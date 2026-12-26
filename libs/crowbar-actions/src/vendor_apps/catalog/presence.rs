@@ -1,9 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crowbar_ipc::root_helper::SERVICE_DIR;
+use serde::Deserialize;
 
-use crate::vendor_apps::recipe::{Entry, Source};
+use crate::apps::PERSONAL_APPLICATIONS;
+use crate::vendor_apps::recipe::{Entry, Source, check_name};
 
 /// The folder in the home that holds one folder for each app it installed.
 pub const APPS_FOLDER: &str = ".local/share/crowbaros/apps";
@@ -13,6 +15,7 @@ pub const INSTALL_RECORD: &str = ".crowbar-install.json";
 
 const XBPS_DATABASE: &str = "/var/db/xbps";
 const PROGRAMS: &str = "/usr/bin";
+const MOST_IN_A_RECORD: u64 = 1 << 20;
 #[cfg(feature = "test-support")]
 const ENV_TEST_SYSTEM: &str = "CROWBAR_TEST_SYSTEM";
 
@@ -66,6 +69,23 @@ impl Machine {
     /// The record of a downloaded app's install.
     pub fn install_record(&self, name: &str) -> PathBuf {
         self.home.join(APPS_FOLDER).join(name).join(INSTALL_RECORD)
+    }
+
+    /// The app whose install put the launcher entry of this ID in the home, as
+    /// the record of that install says. The person can have an entry of their
+    /// own with the name of an app: that one is no app's.
+    pub fn app_of_entry(&self, entry: &str) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Record {
+            #[serde(default)]
+            desktop: Vec<PathBuf>,
+        }
+        let app = entry.strip_suffix(".desktop").filter(|app| check_name(app).is_ok())?;
+        let file = Path::new(PERSONAL_APPLICATIONS).join(entry);
+        let record = crowbar_fs::read_regular_bounded(&self.install_record(app), MOST_IN_A_RECORD).ok()?;
+        let record: Record = serde_json::from_slice(&record).ok()?;
+        let is_its_own = record.desktop.contains(&file) && self.home.join(file).is_file();
+        is_its_own.then(|| app.to_owned())
     }
 
     pub(crate) fn was_changed_between(&self, name: &str, since: u64, now: u64) -> bool {

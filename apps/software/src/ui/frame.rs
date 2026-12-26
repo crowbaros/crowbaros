@@ -266,7 +266,8 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     let words = format!("{}. {}", panel.title, panel.words);
     let (role, sign) = match panel.sign {
         Sign::Done => (Role::Status, (Icon::Check, p.success)),
-        Sign::Alert | Sign::Note => (Role::Alert, (Icon::Info, p.danger)),
+        Sign::Note => (Role::Status, (Icon::Info, p.muted)),
+        Sign::Alert => (Role::Alert, (Icon::Info, p.danger)),
     };
     Some(strip(
         "ended",

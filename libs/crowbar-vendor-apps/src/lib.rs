@@ -233,6 +233,11 @@ pub fn packages_in_use() -> Result<BTreeMap<String, Vec<String>>, ActionError> {
     Ok(install::packages_in_use(&Context::from_env()?))
 }
 
+/// The app whose install put the launcher entry of this ID in the home.
+pub fn app_of_entry(entry: &str) -> Option<String> {
+    Context::from_env().ok()?.home.machine().app_of_entry(entry)
+}
+
 /// Lists all known vendor-app recipes and which are installed, with versions.
 pub fn list() -> Result<VendorAppList, ActionError> {
     Engine.list()

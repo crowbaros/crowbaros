@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::address::host;
+use crowbar_actions::job::NextStep;
 use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use crowbar_actions::vendor_apps::recipe::Group;
 use std::path::PathBuf;
@@ -60,6 +61,8 @@ pub struct AppItem {
     /// Identifies the recipe this was read from. An install names it, so that
     /// a recipe that has changed since is refused.
     pub revision: Option<String>,
+    /// The step it leaves to the person once it is installed, such as signing in.
+    pub next: Option<NextStep>,
     /// The Void packages an app of the catalog is made of, and one that is the
     /// same app until it is installed by itself, so that no list shows it a
     /// second time under a package's name.

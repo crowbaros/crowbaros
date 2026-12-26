@@ -529,7 +529,8 @@ fn a_website_that_was_not_added_leaves_the_form_as_it_was_and_says_why(cx: &mut 
     page.job(Some(adding(Some(How::Failed))));
     let title = format!("Hacker News ({NEWS}) wasn't added");
     page.tree().assert_visible(Role::Heading, &title);
-    page.tree().assert_visible(Role::Alert, "The disk is full.");
+    page.tree()
+        .assert_visible(Role::Alert, &format!("{title}. The disk is full."));
     assert_eq!(page.focused(), "Add Hacker News");
     page.click(Role::Button, "Details");
     page.tree().assert_visible(Role::Label, "No space left on device");

@@ -35,10 +35,11 @@ use crowbaros_software::model::item::{AppItem, ItemId, State};
 use crowbaros_software::model::job::{How, JobView};
 use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
 use crowbaros_software::model::page::{Details, busy, in_the_trash};
+use crowbaros_software::model::remove::no_longer_about;
 use crowbaros_software::model::request;
 use crowbaros_software::model::search::PACKAGES_AT_ONCE;
-use crowbaros_software::model::setup::Step;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
+use crowbaros_software::model::step::Question;
 use crowbaros_software::model::website::{ADD_A_WEBSITE, app_of, is_added, under_way};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseDownEvent, Pixels, Point, Role,
@@ -215,8 +216,7 @@ impl Software {
                     this.look_what_is_in_use(cx);
                 }
                 if w.is_window_active() {
-                    this.ask_about_the_step(w, cx);
-                    this.ask_what_the_job_left(w, cx);
+                    this.look_again(w, cx);
                 }
             }),
         ];
@@ -328,14 +328,21 @@ impl Software {
             let ready = ready.clone();
             self.updates.update(cx, |updates, cx| updates.found(ready, cx));
         }
-        let was_left = step::to_ask_of_the_job(&self.route, &self.shelf);
+        let asked_about = self.asks_about();
+        let was_at = self.route.clone();
         let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
         let were_there: HashSet<String> = self.shelf.apps().filter_map(|app| app.opens.clone()).collect();
         let was_at_work = self.is_at_work();
         let mut again = self.shelf.take(reading);
         self.route = self.stand_in(self.route.clone());
-        if was_left.is_none() {
-            self.ask_what_the_job_left(w, cx);
+        let is_of_another = self.route != was_at;
+        if is_of_another {
+            self.turn += 1;
+            self.opened.details = Loaded::Loading;
+        }
+        let is_asked = |id: &ItemId| self.shelf.step(id).is_some();
+        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf).filter(|id| !is_asked(id)) {
+            self.ask(&id, Ask::WhetherItIsDone, w, cx);
         }
         if was_at_work
             && !again.is_empty()
@@ -384,11 +391,15 @@ impl Software {
                 updates.look_when_old(cx);
             }
         });
-        if was_shown.is_some() && self.is_gone(&self.route) {
+        let another = asked_about.zip(self.asks_about());
+        if let Some(why) = another.and_then(|(was, now)| no_longer_about(&was, &now)) {
+            self.go_back(w, cx);
+            self.say(Notice::Problem(why), cx);
+        } else if was_shown.is_some() && self.is_gone(&self.route) {
             let notice = self.notice.take();
             self.go_back(w, cx);
             self.notice = notice;
-        } else if !again.is_empty() || has_changed || is_back_online {
+        } else if !again.is_empty() || has_changed || is_of_another || is_back_online {
             self.read_details(w, cx);
         }
         for part in again {
@@ -472,8 +483,10 @@ impl Software {
                     if this.visit != visit {
                         return false;
                     }
-                    if !release || details.is_ok() {
-                        this.opened.details = details.into();
+                    match details {
+                        Ok(details) => this.know(details),
+                        Err(why) if !release => this.opened.details = Loaded::Failed(why),
+                        Err(_) => {}
                     }
                     cx.notify();
                     true
@@ -489,73 +502,111 @@ impl Software {
                 if this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
                 }
-                this.ask_about_the_step(w, cx);
+                let Route::Item(id) = this.route.clone() else {
+                    return;
+                };
+                if !this.ask(&id, Ask::WhetherItIsDone, w, cx) {
+                    this.hand_over_to_the_main_action(w, cx);
+                }
             });
         })
         .detach();
     }
 
-    fn ask_about_the_step(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = step::to_ask(&self.route, &self.opened, &self.shelf) else {
-            self.look_at_the_setup(w, cx);
-            return;
-        };
-        if self.shelf.step(&id).is_none() {
-            self.shelf.set_step(id.clone(), Step::NotKnown);
-            cx.notify();
+    fn know(&mut self, details: Details) {
+        if let Some(app) = details.of_an_app() {
+            self.shelf.learn(app);
         }
-        self.ask_an_app(id, Ask::WhetherItIsDone, w, cx);
+        self.opened.details = Loaded::Ready(details);
     }
 
-    fn ask_what_the_job_left(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if let Some(id) = step::to_ask_of_the_job(&self.route, &self.shelf) {
-            self.ask_an_app(id, Ask::WhetherItIsDone, w, cx);
+    fn look_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf) {
+            self.ask(&id, Ask::Again, w, cx);
+        }
+        let Route::Item(id) = &self.route else {
+            return;
+        };
+        let app = self.opened.details.ready().and_then(Details::of_an_app);
+        let has_a_setup = app.is_some_and(|app| app.installed && app.setup.is_some());
+        if !self.ask(&id.clone(), Ask::Again, w, cx) && has_a_setup {
+            self.read_details(w, cx);
         }
     }
 
     fn begin_the_step(&mut self, id: ItemId, w: &mut Window, cx: &mut Context<Self>) {
-        if self.shelf.step(&id) == Some(Step::Beginning) {
-            return;
-        }
         self.go(Route::Item(id.clone()), w, cx);
+        let Some(question) = self.shelf.begin(&id) else {
+            return;
+        };
         self.notice = None;
-        self.shelf.set_step(id.clone(), Step::Beginning);
         self.hands_over = Some(HandOver {
             from: None,
             to: After::Main,
             job: None,
         });
-        self.ask_an_app(id, Ask::ToBegin, w, cx);
+        self.put(question, Ask::ToBegin, w, cx);
     }
 
-    fn ask_an_app(&self, id: ItemId, asked: Ask, w: &Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, id: &ItemId, asked: Ask, w: &Window, cx: &mut Context<Self>) -> bool {
+        if let Some(question) = self.shelf.ask(id) {
+            self.put(question, asked, w, cx);
+            cx.notify();
+        }
+        self.shelf.waits_for_an_answer(id)
+    }
+
+    fn put(&self, question: Question, asked: Ask, w: &Window, cx: &mut Context<Self>) {
         let (visit, machine) = (self.visit, self.machine.clone());
-        let only_now = matches!(asked, Ask::WhetherItIsDone);
+        let item = self.shelf.item(&question.app);
+        let has_setup_left = item.and_then(|item| self.shelf.has_setup_left(&item));
         cx.spawn_in(w, async move |this, cx| {
             let ask = cx
                 .background_executor()
-                .spawn(async move { Answer::of(&*machine, id, asked) });
+                .spawn(async move { Answer::of(&*machine, question, asked, has_setup_left) });
             let answer = ask.await;
-            let _ = this.update_in(cx, |this, w, cx| {
-                let is_of_now = !only_now || this.visit == visit;
-                let answer = if is_of_now { answer } else { answer.without_details() };
-                if let Some(notice) = answer.take_in(&this.route, &mut this.opened, &mut this.shelf) {
-                    this.say(notice, cx);
-                }
-                if let Some(job) = this.shelf.job.as_ref().filter(|job| is_over(job, &this.shelf)) {
-                    this.mark_seen(job.job.clone(), w, cx);
-                }
-                this.look_at_the_setup(w, cx);
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |this, w, cx| this.hear(answer, visit, w, cx));
         })
         .detach();
     }
 
-    fn look_at_the_setup(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn hear(&mut self, answer: Answer, visit: u64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(heard) = self.shelf.hear(&answer.question, answer.is_done()) else {
+            return;
+        };
+        let app = answer.question.app.clone();
+        let is_on_its_page = self.route == Route::Item(app.clone());
+        if is_on_its_page && self.visit != visit && answer.details.is_some() {
+            self.read_details(w, cx);
+        } else if let Some(details) = answer.details.clone() {
+            if is_on_its_page {
+                self.visit += 1;
+                self.know(details);
+            } else if let Some(told) = details.of_an_app() {
+                self.shelf.learn(told);
+            }
+        }
+        if let Some(notice) = answer.said(heard.before).filter(|_| is_on_its_page) {
+            self.say(notice, cx);
+        }
+        if let Some(job) = self.shelf.job.as_ref().filter(|job| is_over(job, &self.shelf)) {
+            self.mark_seen(job.job.clone(), w, cx);
+        }
+        if !heard.again || !self.ask(&app, Ask::Again, w, cx) {
+            self.hand_over_to_the_main_action(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn hand_over_to_the_main_action(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Route::Item(id) = &self.route else {
             return;
         };
+        let told = self.opened.details.ready().and_then(Details::of_an_app);
+        let is_there = self.shelf.item(id).is_some_and(|item| item.is_installed());
+        if told.is_some_and(|app| app.installed != is_there) {
+            return;
+        }
         let is_over = self.begins.is_none() && self.shelf.under_way().is_none();
         let goes_to_main = |hand_over: &mut HandOver| is_over && matches!(hand_over.to, After::Main);
         if self.hands_over.take_if(goes_to_main).is_some()
@@ -564,12 +615,13 @@ impl Software {
         {
             w.focus(&self.pen.focus(MAIN, cx), cx);
         }
-        let item = self.shelf.item(id).filter(AppItem::is_installed);
-        let known = item.map(|item| self.shelf.has_setup_left(&item));
-        let found = step::is_unfinished(&self.opened);
-        if known.is_some() && found.is_some() && known != found {
-            self.read(Part::Installed, w, cx);
-        }
+    }
+
+    fn asks_about(&self) -> Option<AppItem> {
+        let Route::Remove(id) = &self.route else {
+            return None;
+        };
+        self.shelf.item(id)
     }
 
     fn look_what_is_in_use(&mut self, cx: &mut Context<Self>) {

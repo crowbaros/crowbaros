@@ -6,12 +6,14 @@ use super::*;
 use crowbar_actions::job::NextStep;
 use crowbaros_software::model::item::State;
 use crowbaros_software::model::job::{Doing, Ended, How};
-use crowbaros_software::model::setup::{READY, SET_UP_FIRST};
+use crowbaros_software::model::setup::{SET_UP_FIRST, STEP_IS_DONE};
 use crowbaros_software::model::shelf::InstalledApp;
+use crowbaros_software::model::step::Step;
 use crowbaros_software::sample::{self, app, catalog};
 
 const SAYS: &str = "One step left. Sign in to add this machine to your network.";
-const IN_THE_BROWSER: &str = "It goes on in your browser. Come back here once you are done.";
+const IN_THE_BROWSER: &str =
+    "Tailscale is installed and running. It goes on in your browser. Come back here once you are done.";
 const IS_RUNNING: &str = "Tailscale is installed and running";
 const SIGN_IN: &str = "Sign in, Tailscale";
 const FINISH: &str = "Finish setup of Tailscale";
@@ -97,6 +99,7 @@ fn comes_back(page: &mut Shown<'_>) {
 
 fn ends(page: &mut Shown<'_>, how: How, is_unfinished: bool) {
     page.machine.say(tailscale(), told(is_unfinished));
+    page.machine.set(Part::Installed, listed(is_unfinished));
     page.machine.set(Part::Catalog, there(true));
     page.job(Some(installing(Some(how))));
 }
@@ -132,7 +135,7 @@ fn one_yes_leads_to_the_sign_in_and_the_page_sees_that_it_is_done_all_by_keyboar
     assert_eq!(page.focused(), SIGN_IN, "it has the place of Install");
     let tree = page.tree();
     tree.assert_visible(Role::Heading, IS_RUNNING);
-    tree.assert_visible(Role::Status, SAYS);
+    tree.assert_visible(Role::Status, &format!("{IS_RUNNING}. {SAYS}"));
 
     page.machine.asked();
     page.keys("enter");
@@ -150,7 +153,7 @@ fn one_yes_leads_to_the_sign_in_and_the_page_sees_that_it_is_done_all_by_keyboar
     comes_back(&mut page);
     let seen = Asked::Seen(sample::installing().job);
     assert_eq!(page.machine.asked(), [is_done, show(), seen]);
-    page.tree().assert_visible(Role::Status, READY);
+    page.tree().assert_visible(Role::Status, STEP_IS_DONE);
     assert!(!has(&mut page, Role::Button, SIGN_IN) && !has(&mut page, Role::Heading, IS_RUNNING));
     assert_eq!(page.focused(), "Tailscale");
     page.keys("tab");
@@ -184,9 +187,12 @@ fn a_step_that_is_done_already_is_not_mentioned_and_one_that_cannot_be_told_is_o
         page.machine.asked();
         open(&mut page, Route::Item(tailscale()));
         let is_done = Asked::IsStepDone("tailscale".into());
-        assert_eq!(page.machine.asked(), [show(), is_done, show()]);
+        assert_eq!(page.machine.asked(), [show(), is_done], "it is shown once");
         assert_eq!(has(&mut page, Role::Button, SIGN_IN), is_offered);
-        assert!(!has(&mut page, Role::Status, READY), "the person did nothing here");
+        assert!(
+            !has(&mut page, Role::Status, STEP_IS_DONE),
+            "the person did nothing here"
+        );
         open(&mut page, Route::Item(app("google-chrome")));
         page.machine.asked();
         comes_back(&mut page);
@@ -240,7 +246,14 @@ fn a_setup_that_failed_says_what_is_left_and_finishing_it_leads_on_to_the_sign_i
         } else {
             Role::Alert
         };
-        tree.assert_visible(role, "The service did not start. Its service is off.");
+        let words = "The service did not start. Its service is off.";
+        let title = "Tailscale isn't fully set up";
+        let words = if role == Role::Alert {
+            format!("{title}. {words}")
+        } else {
+            words.into()
+        };
+        tree.assert_visible(role, &words);
         assert!(tree.find(Role::Button, SIGN_IN).is_none());
         assert_eq!(page.focused(), FINISH, "{how:?}");
     }
@@ -516,9 +529,166 @@ fn what_the_last_job_left_or_failed_at_fits_beside_a_page_at_every_size(cx: &mut
                 let at = format!("{words} {text}px {width}");
                 let tree = page.tree();
                 tree.assert_visible(role, &words);
-                tree.assert_visible(Role::Button, way_on);
+                let button = tree.assert_visible(Role::Button, way_on).bounds.unwrap();
+                let told = tree.assert_visible(role, &words).bounds.unwrap();
+                let room = (told.x1 - told.x0) / 2.;
+                assert!(room >= 240., "{room} px for the words: {at}");
+                let beside = (told.x1 <= button.x0, told.y1 <= button.y0);
+                assert!(beside.0 != beside.1, "beside or below: {at}");
                 super::navigation::assert_nothing_leaves(&mut page, width, &at);
             }
         }
     }
+}
+
+#[gpui::test]
+fn a_question_is_left_once_what_it_names_is_part_of_another_app_or_gone(cx: &mut TestAppContext) {
+    let krita = ItemId::Package("krita".into());
+    for becomes in [true, false] {
+        let mut page = shown(Opening::At(Route::Installed), cx);
+        open(&mut page, Route::Remove(krita.clone()));
+        page.tab_to("Remove krita");
+        let turn = page.win.update(|_, cx| page.app.read(cx).turn);
+        let why = if becomes {
+            let mut apps = catalog(Path::new(""));
+            let it = apps.iter_mut().find(|item| item.id == tailscale()).unwrap();
+            it.state = State::Installed;
+            it.packages = vec!["tailscale".into(), "krita".into()];
+            page.machine.say(tailscale(), told(false));
+            let warnings = Vec::new();
+            page.reads(Part::Catalog, Reading::Catalog { apps, warnings });
+            "krita is part of Tailscale now."
+        } else {
+            let mut there = sample::packages();
+            there.rows.retain(|row| row.name != "krita");
+            there.apps.retain(|app| app.id != krita);
+            page.reads(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+            "krita isn't installed any more."
+        };
+        assert_eq!(page.route(), Route::Installed);
+        page.tree().assert_visible(Role::Alert, why);
+        assert!(
+            page.win.update(|_, cx| page.app.read(cx).turn) > turn,
+            "a second click is stopped"
+        );
+        page.machine.asked();
+        page.keys("enter");
+        let asked = page.machine.asked();
+        assert!(!asked.iter().any(|asked| matches!(asked, Asked::Start(_))), "{asked:?}");
+    }
+}
+
+#[gpui::test]
+fn every_other_page_waits_for_the_network_too_and_finishes_a_setup_that_no_longer_holds_first(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    ends(&mut page, How::Done, false);
+    page.reads(Part::Network, Reading::Network { online: false });
+    assert!(page.tree().find(Role::Button, SIGN_IN).unwrap().disabled);
+    page.reads(Part::Network, Reading::Network { online: true });
+    assert!(!page.tree().find(Role::Button, SIGN_IN).unwrap().disabled);
+    page.machine.say(tailscale(), told(true));
+    comes_back(&mut page);
+    let tree = page.tree();
+    let words = "Tailscale isn't fully set up. A setup step didn't finish, or no longer holds.";
+    tree.assert_visible(Role::Status, words);
+    assert!(tree.find(Role::Button, SIGN_IN).is_none());
+    page.click(Role::Button, FINISH);
+    let asked = page.machine.asked();
+    assert!(asked.iter().any(|asked| matches!(asked, Asked::Start(_))), "{asked:?}");
+}
+
+#[gpui::test]
+fn an_app_is_asked_once_at_a_time_and_once_more_when_the_person_came_back_meanwhile(cx: &mut TestAppContext) {
+    let page = installed(cx, false);
+    page.machine.asked();
+    page.app.update_in(page.win, |app, w, cx| {
+        for _ in 0..5 {
+            app.look_again(w, cx);
+        }
+    });
+    page.win.run_until_parked();
+    let is_done = Asked::IsStepDone("tailscale".into());
+    assert_eq!(page.machine.asked(), [is_done.clone(), show(), is_done, show()]);
+}
+
+#[gpui::test]
+fn what_an_app_said_of_its_step_ends_with_that_install_of_it(cx: &mut TestAppContext) {
+    let mut page = installed(cx, false);
+    page.tab_to(SIGN_IN);
+    page.keys("enter");
+    page.tree().assert_visible(Role::Status, IN_THE_BROWSER);
+    page.machine.asked();
+    page.reads(Part::Catalog, there(false));
+    assert!(
+        !page.machine.asked().contains(&Asked::IsStepDone("tailscale".into())),
+        "it is not there"
+    );
+    page.reads(Part::Catalog, there(true));
+    let tree = page.tree();
+    tree.assert_visible(Role::Status, &format!("{IS_RUNNING}. {SAYS}"));
+    assert!(page.machine.asked().contains(&Asked::IsStepDone("tailscale".into())));
+
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.machine.step("tailscale", Ok(true));
+    ends(&mut page, How::Done, false);
+    page.machine.step("tailscale", Ok(false));
+    page.machine.asked();
+    let newer = JobView {
+        job: "newer".into(),
+        ..installing(Some(How::Done))
+    };
+    page.job(Some(newer));
+    assert!(page.machine.asked().contains(&Asked::IsStepDone("tailscale".into())));
+    assert!(has(&mut page, Role::Status, &format!("Tailscale is installed. {SAYS}")));
+}
+
+#[gpui::test]
+fn an_answer_about_an_app_that_went_or_an_older_job_is_not_heard(cx: &mut TestAppContext) {
+    let job = |id: &str| Reading::Job {
+        app: Some(JobView {
+            job: id.into(),
+            ..installing(Some(How::Done))
+        }),
+        updating: None,
+    };
+    for is_removed in [true, false] {
+        let mut page = shown(Opening::At(Route::Discover(None)), cx);
+        page.machine.step("tailscale", Ok(true));
+        page.machine.say(tailscale(), told(false));
+        page.machine.set(Part::Installed, listed(false));
+        page.reads(Part::Catalog, there(true));
+        page.machine.asked();
+        page.app.update_in(page.win, |app, w, cx| {
+            app.take(job("older"), w, cx);
+            assert_eq!(app.shelf.step(&tailscale()), Some(Step::NotKnown));
+            if is_removed {
+                app.take(there(false), w, cx);
+            } else {
+                app.shelf.take(job("newer"));
+            }
+        });
+        page.win.run_until_parked();
+        let asked = page.machine.asked();
+        assert!(asked.contains(&Asked::IsStepDone("tailscale".into())));
+        assert!(!asked.iter().any(|asked| matches!(asked, Asked::Seen(_))), "{asked:?}");
+        let step = page.app.update_in(page.win, |app, _, _| app.shelf.step(&tailscale()));
+        assert_eq!(step, None, "removed: {is_removed}");
+    }
+}
+
+#[gpui::test]
+fn the_page_of_an_app_with_a_service_is_read_again_once_its_window_is_in_front(cx: &mut TestAppContext) {
+    let signal = app("signal");
+    let told = |is_unfinished: bool| {
+        let Some(Details::App(mut app)) = sample::details(&signal) else {
+            panic!("Signal is an app of the catalog");
+        };
+        app.setup.as_mut().unwrap().unfinished = is_unfinished;
+        Ok(Details::App(app))
+    };
+    let mut page = shown(Opening::At(Route::Item(signal.clone())), cx);
+    assert!(!has(&mut page, Role::Button, "Finish setup of Signal"));
+    page.machine.say(signal.clone(), told(true));
+    comes_back(&mut page);
+    page.tree().assert_visible(Role::Button, "Finish setup of Signal");
 }
