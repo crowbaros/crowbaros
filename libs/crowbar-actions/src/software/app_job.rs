@@ -8,7 +8,7 @@ mod tests;
 
 use super::output::UpdateOutput;
 use super::updates::{ReadyUpdates, UpdateResult, updated_since};
-use super::{installed_versions, pending_install, validate_packages};
+use super::{PendingPackage, installed_versions, plan_install, validate_packages};
 use crate::error::ActionError;
 use crate::job::{
     self, AppNotes, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, NextStep, Progress,
@@ -195,7 +195,7 @@ impl Machine<'_> {
             tether.begun(&tell.writer);
         }
         let went = self.run(request, &tell);
-        if let Err(e) = self.settle_updates(request, went.is_ok()) {
+        if let Err(e) = self.settle_updates(request, went.as_ref().err()) {
             tell.writer.log(&format!("{e}\n"));
         }
         tell.finish(&went);
@@ -208,9 +208,12 @@ impl Machine<'_> {
         Ok(())
     }
 
-    fn settle_updates(&self, request: &JobRequest, went_well: bool) -> Result<(), ActionError> {
+    fn settle_updates(&self, request: &JobRequest, failure: Option<&ActionError>) -> Result<(), ActionError> {
+        if failure.is_some_and(|error| root_helper::waits_for_an_update(&error.message)) {
+            return ReadyUpdates::note_behind(self.jobs, now());
+        }
         let up_to_date = match request {
-            JobRequest::Install { name, .. } if went_well => std::slice::from_ref(name),
+            JobRequest::Install { name, .. } if failure.is_none() => std::slice::from_ref(name),
             JobRequest::Remove { name, .. } if !self.vendor_apps.is_installed(name) => std::slice::from_ref(name),
             _ => &[],
         };
@@ -291,9 +294,9 @@ impl Machine<'_> {
 
     fn install_packages(&self, packages: &[String], tell: &Teller<'_>) -> Result<(), ActionError> {
         tell.begin(StepName::Look);
-        tell.follow(packages)?;
+        tell.follow(&plan_install(self.root_helper_socket, packages)?);
         self.as_root(
-            &RootAct::software_install(packages, None),
+            &RootAct::software_install(packages, Some(true)),
             StepName::Download,
             tell,
             |text| {
@@ -348,20 +351,14 @@ impl Teller<'_> {
                     noted: noted.to_vec(),
                 };
                 self.writer.keep(|job| job.app = Some(asked));
-                if self.is_waiting(StepName::Download)
-                    && self.is_waiting(StepName::SetUp)
-                    && let Err(e) = self.follow(packages)
-                {
-                    self.writer.log(&format!("{e}\n"));
-                }
             }
+            Progress::Plan(pending) => self.follow(pending),
         }
     }
 
-    fn follow(&self, packages: &[String]) -> Result<(), ActionError> {
-        let output = UpdateOutput::of(&pending_install(packages)?);
+    fn follow(&self, pending: &[PendingPackage]) {
+        let output = UpdateOutput::of(pending);
         *self.packages.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
-        Ok(())
     }
 
     fn follow_text(&self, text: &str) {

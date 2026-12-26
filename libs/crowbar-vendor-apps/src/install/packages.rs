@@ -106,8 +106,7 @@ pub(crate) fn in_use(cx: &Context) -> BTreeMap<String, Vec<String>> {
     let mut in_use: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for app in cx.home.installed_names() {
         let record = cx.home.record(&app).ok().flatten();
-        let recipe = cx.places.find(&app).ok().flatten();
-        let recipe = recipe.and_then(|found| installed::as_installed(found, record.as_ref()).ok());
+        let recipe = installed::recipe_of(cx, &app, record.as_ref()).ok().flatten();
         let mut named = added.remove(&app).unwrap_or_default();
         named.extend(record.map_or_default(|record| record.packages));
         named.extend(recipe.map_or_default(|found| found.entry.void_packages().to_vec()));

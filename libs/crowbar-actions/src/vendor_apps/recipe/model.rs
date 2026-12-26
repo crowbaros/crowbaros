@@ -435,7 +435,7 @@ impl RootSteps {
         let missing: Vec<String> = self.packages.iter().filter(|p| !is_installed(p)).cloned().collect();
         let mut acts = Vec::with_capacity(usize::from(!missing.is_empty()) + self.install.len());
         if !missing.is_empty() {
-            acts.push(RootAct::software_install(&missing, None));
+            acts.push(RootAct::software_install(&missing, Some(true)));
         }
         for cmd in &self.install {
             acts.push(cmd.to_root_act(Some(version))?);

@@ -73,7 +73,7 @@ use crate::restart;
 use crate::root_password;
 use crate::snapshots;
 use crate::sys;
-use acts::{ResolvedAct, ServiceAct, SoftwareAct};
+use acts::{ResolvedAct, ServiceAct, SoftwareAct, XBPS_INSTALL};
 use clean_up::{CleanUp, Leftovers, Tools};
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
@@ -348,6 +348,22 @@ impl Tools for SystemTools {
         printed.ok_or_else(|| "xbps-remove found none of them".to_string())
     }
 
+    fn would_install(&self, packages: &[&str]) -> Result<String, String> {
+        let root = self.root.to_string_lossy();
+        let args = [&["-r", &*root, "-n", "--"], packages].concat();
+        let mut rows = String::new();
+        self.run(
+            XBPS_INSTALL,
+            args.into_iter().map(str::to_string).collect(),
+            &mut |stream, text| {
+                if stream == OutputStream::Stdout {
+                    rows.push_str(text);
+                }
+            },
+        )?;
+        Ok(rows)
+    }
+
     fn run(
         &self,
         program: &str,
@@ -491,7 +507,13 @@ impl Backend for SystemBackend {
                 || exec::ran_result(act),
             ),
             ResolvedAct::Software(software) => {
-                let ran = exec::run_root_act(act, caller_gone, on_output);
+                let ran = match software {
+                    SoftwareAct::Install { .. } => {
+                        let tools = SystemTools { root: "/".into() };
+                        exec::run_install(act, &act.commands(), &tools, on_output)
+                    }
+                    _ => exec::run_root_act(act, caller_gone, on_output),
+                };
                 let held_fails = matches!(software, SoftwareAct::Update { .. });
                 let boot = boot_kernel::after_packages(Path::new("/"), held_fails, &mut |text| {
                     on_output(OutputStream::Stdout, text);

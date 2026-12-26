@@ -38,6 +38,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Ten `search-*.png` frames, both scopes, an older reply, reconnect, Back and drafts across project moves |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
+| [File links in answers](#review-a-file-link) | `lab/void/desktop_check.py --only file-links` | Eight `drawer-file-links-*.png` frames, the keyboard menu, Editor, Files and a missing path |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
 | [Project moves and folder recovery](#review-project-moves-and-folder-recovery) | `lab/void/desktop_check.py --only project-moves` | Nine `drawer-moves-*.png` frames, selected text, Undo, a lost reply and folder identity checks |
 | [Project history](#review-project-history) | `lab/void/desktop_check.py --only project-history` | Four `drawer-*.png` frames, scoped tool results and a selected passage |
@@ -779,6 +780,20 @@ The check returns to the draft, clicks the link and verifies the same
 target. In 04, both links should be muted after deletion. Check
 `results.json` for the saved draft, original Markdown in the transcript
 and message count.
+
+### Review a file link
+
+Run `lab/void/desktop_check.py --only file-links`. The
+[scenario](scenarios/file_links.py) uses a local scripted Model in a
+folder with a document, a ZIP archive, a subfolder, a script and a link
+to a desktop entry. Open `drawer-file-links-*.png` in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Type a draft, press Shift+Tab three times, then Shift+F10 | 01–02 | Readable paths and a focused menu with Open, Show in Files and Copy path |
+| Choose Show in Files on the bundle, then click Notes | 03–04 | Files selects `pages.zip` without extracting it. Editor opens `Reading list.txt`. |
+| Click the folder, script and shortcut links | 05–07 | Files opens the right folder, then selects the two items. The check copies each selection's full path and checks that neither ran. |
+| Click the missing link and choose Copy path | 08 | The notice explains what is missing. The clipboard gets the resolved path with its space and without the line number. The draft remains unsent. |
 
 ### Review changes during a turn
 

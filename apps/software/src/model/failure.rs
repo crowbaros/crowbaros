@@ -2,6 +2,8 @@
 //! What went wrong, in words for the person. What a program printed is kept
 //! for **Details**.
 
+use crowbar_actions::root_helper::{if_no_update_waits, waits_for_an_update};
+
 const LOG_SHOWN: usize = 16_384;
 
 pub(super) const DISK_IS_FULL: &str = "The disk is full. Free some space, then try again.";
@@ -11,6 +13,7 @@ const BREAKS_ANOTHER: &str =
 const LIST_IS_UNREADABLE: &str = "Void's list of packages can't be read. Try again in a while.";
 const IN_USE: &str = "Another program is changing the system's packages. Try again when it is done.";
 const UPDATE_FIRST: &str = "The system has to be updated first. Open Updates to do that, then try again.";
+const IS_REPLACED: &str = "Void has replaced a file that this needs. Try again later.";
 const SOMETHING_ELSE: &str = "What the system said is under Details. Try again in a while.";
 
 const FULL: [&str; 2] = ["No space left on device", "insufficient disk space"];
@@ -55,11 +58,39 @@ pub fn of_the_system(error: &str) -> Option<&'static str> {
     if !is_printed(error) {
         return None;
     }
-    if has(&[XBPS_IS_ON_HOLD]) {
+    if !is_of_xbps(error) || has(&[XBPS_IS_ON_HOLD]) {
         return Some(SOMETHING_ELSE);
     }
     let known = OF_XBPS.iter().find(|(_, signs)| has(signs));
     Some(known.map_or(SOMETHING_ELSE, |(words, _)| words))
+}
+
+/// [`of_the_system`] for an act that installs packages and leaves the others as
+/// they are. One that waits for an update says so itself, and what to do where
+/// none waits. An install loads Void's list of packages first, so a file that
+/// list names and Void does not have was replaced a moment ago.
+pub fn of_an_install(error: &str) -> Option<String> {
+    if waits_for_an_update(error) {
+        let else_ = if_no_update_waits(error).unwrap_or("try again later.");
+        return Some(format!("{UPDATE_FIRST} If nothing waits there, {else_}"));
+    }
+    let is_replaced = |line: &str| line.contains("failed to download") && line.contains("': Not Found");
+    let known = of_the_system(error)?;
+    let why = match known {
+        NOT_DOWNLOADED if error.lines().any(is_replaced) => IS_REPLACED,
+        _ => known,
+    };
+    Some(why.to_owned())
+}
+
+/// Whether these words send the person to Updates.
+pub fn leads_to_updates(why: &str) -> bool {
+    why.contains(UPDATE_FIRST)
+}
+
+fn is_of_xbps(error: &str) -> bool {
+    let program = error.split(' ').next().unwrap_or_default();
+    program.rsplit('/').next().is_some_and(|name| name.starts_with("xbps-"))
 }
 
 fn is_printed(error: &str) -> bool {

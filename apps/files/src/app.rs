@@ -176,6 +176,7 @@ impl FilesApp {
                             this.run_archive(ArchiveAction::Extract, vec![path], cx);
                         }
                         this.sync_caches(cx);
+                        this.scroll_selected_into_view();
                         cx.notify();
                     }
                 }

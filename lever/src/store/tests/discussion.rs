@@ -565,3 +565,22 @@ fn assignments_are_held_to_the_exact_folder_they_were_given() {
         }
     }
 }
+
+#[test]
+fn earlier_turns_name_the_sender_when_an_agent_wrote_the_message() {
+    let store = group();
+    let sender = json!({"thread":"index","title":"Check the book","turn":1});
+    store
+        .conn
+        .execute(
+            "UPDATE turns SET state='done',sender=?1,answer='Ready',ended_at=10 WHERE thread_id='parent'",
+            [sender.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        store.parent_history("parent", 2).unwrap(),
+        json!([{
+            "turn":1,"sender":sender,"message":"Read","agent":"Ready"
+        }])
+    );
+}

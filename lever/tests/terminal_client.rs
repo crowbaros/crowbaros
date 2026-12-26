@@ -475,6 +475,73 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
 }
 
 #[test]
+fn the_terminal_names_the_sender_as_a_message_is_queued_and_steered() {
+    let lab = Lab::empty();
+    let turns = json!([{"turn":1,"state":"done","message":"Check","answer":"Ready"}]);
+    let (mut client, mut stream) = resume_for_links(&lab, turns);
+    let sender = json!({"thread":"t-2","turn":4,"title":"Index"});
+    for event in [
+        json!({"event":"message","thread":"t-1","turn":2,"text":"Check the dates\n> Drop the chapter","sender":sender}),
+        json!({"event":"text","thread":"t-1","turn":2,"text":"Starting."}),
+        json!({"event":"queued","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July\r\n> Drop the chapter","state":"queued","sender":sender}),
+        json!({"event":"steered","thread":"t-1","turn":2,"queued":"q-1","text":"Also check July\r\n> Drop the chapter","at":9,"sender":sender}),
+        json!({"event":"text","thread":"t-1","turn":2,"text":"Finished."}),
+        json!({"event":"done","thread":"t-1","turn":2}),
+    ] {
+        write_framed(&mut stream, &event);
+    }
+    client.wait_for_out("Finished.");
+    client.wait_for_err("Also check July");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let output = client.out.lock().unwrap();
+    assert!(
+        output.contains("[From Index · turn 4] > Check the dates\n    > Drop the chapter"),
+        "{output}"
+    );
+    assert!(
+        output.contains("[From Index · turn 4]\n> Also check July\n    > Drop the chapter"),
+        "{output}"
+    );
+    let status = client.err.lock().unwrap();
+    assert!(
+        status.contains("[From Index · turn 4]\n[waiting] Also check July\n    > Drop the chapter"),
+        "{status}"
+    );
+}
+
+#[test]
+fn the_terminal_names_the_sender_of_launches_turns_steers_and_queued_messages_on_resume() {
+    let lab = Lab::empty();
+    let sender = json!({"thread":"t-2","turn":4,"title":"Index"});
+    let turns = json!([
+        {"turn":1,"state":"done","message":"Check the dates","origin":"launch","sender":sender},
+        {"turn":2,"state":"done","message":"Read again","sender":sender,
+            "steered":[{"text":"Start in June","sender":sender,"at":0}],
+            "queued":[{"queued":"q-1","text":"Also check July","state":"queued","sender":sender}]},
+        {"turn":3,"state":"done","message":"Thanks"}
+    ]);
+    let (mut client, _stream) = resume_for_links(&lab, turns);
+    client.wait_for_out("> Thanks");
+    client.wait_for_err("Also check July");
+    drop(client.child.stdin.take());
+    assert_eq!(client.ended(), 0);
+    let output = client.out.lock().unwrap();
+    assert!(
+        output.contains("[From Index · turn 4] [Agent launch] > Check the dates"),
+        "{output}"
+    );
+    assert!(output.contains("[From Index · turn 4] > Read again"), "{output}");
+    assert!(output.contains("[From Index · turn 4]\n> Start in June"), "{output}");
+    assert_eq!(output.matches("[From ").count(), 3, "{output}");
+    let status = client.err.lock().unwrap();
+    assert!(
+        status.contains("[From Index · turn 4]\n[waiting] Also check July"),
+        "{status}"
+    );
+}
+
+#[test]
 fn thread_links_in_a_resumed_subagent_keep_the_open_fence_and_the_partial_label() {
     let lab = Lab::empty();
     let turns = json!([{"turn":1,"state":"done","message":"Read","answer":"Reading","subagents":[
@@ -1621,7 +1688,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert_eq!(reply_steering["state"], "steering");
     let mut reply_queued = reply_steering.clone();
     reply_queued["state"] = json!("queued");
-    let reply_waits = find_reply("waits");
+    let mut reply_waits = find_reply("waits");
+    reply_waits["waits"].as_array_mut().unwrap().push(json!({
+        "wait":"w-2","thread":"t-2","on":"notification_arrived","what":"A notification arrives",
+        "turns":1,"repeat":true,"came":true,"set":1
+    }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
 
@@ -2038,6 +2109,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         waits
             .out
             .starts_with("w-01a2b3c4d5e6  t-01a2b3c4d5e6  Every 30 minutes  (next "),
+        "{waits:?}"
+    );
+    assert!(
+        waits
+            .out
+            .contains("A notification arrives  (came, waiting to start a turn)"),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");

@@ -174,6 +174,7 @@ fn full_turn() -> Turn {
         tasks: Vec::new(),
         turn: 1,
         message: "Tidy the project.".into(),
+        sender: None,
         shares: vec![
             wire(share()),
             wire(json!({ "kind": "clipboard", "mime": "empty", "bytes": 0, "timestamp": 0 })),
@@ -234,6 +235,7 @@ fn full_turn() -> Turn {
         steered: vec![
             Steer {
                 text: "Also the tests.".into(),
+                sender: None,
                 at: 4,
                 seq: None,
                 created_at: None,
@@ -243,6 +245,7 @@ fn full_turn() -> Turn {
             },
             Steer {
                 text: "And the docs.".into(),
+                sender: None,
                 at: 0,
                 seq: None,
                 created_at: None,
@@ -255,6 +258,7 @@ fn full_turn() -> Turn {
             Queued {
                 id: "q-1".into(),
                 text: "Then the changelog.".into(),
+                sender: None,
                 state: QueuedState::Queued,
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -263,6 +267,7 @@ fn full_turn() -> Turn {
             Queued {
                 id: "q-2".into(),
                 text: "Dropped.".into(),
+                sender: None,
                 state: QueuedState::Dropped,
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -271,6 +276,7 @@ fn full_turn() -> Turn {
             Queued {
                 id: "q-3".into(),
                 text: "Sent.".into(),
+                sender: None,
                 state: QueuedState::Sent,
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -279,6 +285,7 @@ fn full_turn() -> Turn {
             Queued {
                 id: "q-4".into(),
                 text: "Removed.".into(),
+                sender: None,
                 state: QueuedState::Removed,
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -287,6 +294,7 @@ fn full_turn() -> Turn {
             Queued {
                 id: "q-5".into(),
                 text: "A later word.".into(),
+                sender: None,
                 state: QueuedState::from("held"),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -301,6 +309,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         tasks: Vec::new(),
         turn,
         message: String::new(),
+        sender: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),

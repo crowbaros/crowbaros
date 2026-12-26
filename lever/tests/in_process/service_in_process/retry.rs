@@ -880,3 +880,24 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
         );
     }
 }
+
+#[test]
+fn retry_does_not_tell_the_person_they_sent_another_threads_steer() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let sender = json!({"thread":"index","turn":4,"title":"Index"});
+    rusqlite::Connection::open(dir.0.join("lever.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO steers(thread_id,turn_number,text,at,seq,created_at,sender)
+         VALUES (?1,1,'Include July.',0,1,13,?2)",
+            rusqlite::params![rig.thread, sender.to_string()],
+        )
+        .unwrap();
+    let failed = rig.fail(1, unreachable());
+    assert_eq!(
+        failed["retry"]["ask"],
+        "This turn had taken later messages. Only its first message is sent again."
+    );
+    assert_eq!(rig.turns()[0]["retry"], failed["retry"]);
+}

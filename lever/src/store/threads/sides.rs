@@ -472,26 +472,29 @@ impl Store {
 
     fn side_history(&self, parent: &str, turn: u64) -> rusqlite::Result<String> {
         let mut query = self.conn.prepare(
-            "SELECT turn_number,state,CASE WHEN origin IS NULL THEN substr(message,1,?3) ELSE '' END,
-                    substr(answer,-?3)
+            "SELECT turn_number,state,CASE WHEN origin IS NULL OR (origin='launch' AND sender IS NOT NULL)
+                        THEN substr(message,1,?3) ELSE '' END,
+                    substr(answer,-?3),sender
              FROM turns WHERE thread_id=?1 AND turn_number<=?2 AND NOT import_pending
              ORDER BY turn_number DESC LIMIT 32",
         )?;
         let mut steers = self.conn.prepare(
-            "SELECT substr(text,1,?3) FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id DESC LIMIT 8",
+            "SELECT substr(text,1,?3),sender FROM steers WHERE thread_id=?1 AND turn_number=?2 ORDER BY id DESC LIMIT 8",
         )?;
         let mut history = excerpts::SideHistory::default();
         let mut rows = query.query(params![parent, turn as i64, excerpts::MAX_HANDOFF_BYTES as i64])?;
         while let Some(row) = rows.next()? {
             let number = row.get::<_, i64>(0)?;
-            let mut followups = steers
-                .query_map(params![parent, number, 4096], |r| r.get::<_, String>(0))?
+            let followups = steers
+                .query_map(params![parent, number, 4096], |r| {
+                    Ok((r.get::<_, String>(0)?, Self::read_sender(r, 1)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            followups.reverse();
             if !history.add(
                 number as u64,
                 &row.get::<_, String>(1)?,
                 &row.get::<_, String>(2)?,
+                Self::read_sender(row, 4)?.as_ref(),
                 &row.get::<_, String>(3)?,
                 &followups,
             ) {
@@ -518,7 +521,7 @@ impl Store {
         let mut query = self.conn.prepare(
             "SELECT continuation_ref,message,answer FROM turns t WHERE thread_id=?1 AND turn_number BETWEEN 1 AND ?2
              AND state='done' AND ended_at IS NOT NULL AND NOT import_pending AND continuation_ref<>''
-             AND shares IS NULL AND origin IS NULL AND images IS NULL AND documents IS NULL
+             AND shares IS NULL AND origin IS NULL AND sender IS NULL AND images IS NULL AND documents IS NULL
              AND length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB))<=?3
              AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=t.thread_id AND turn_number=t.turn_number)

@@ -2,7 +2,7 @@
 use super::*;
 use crate::agent::controller::NoteAction;
 use crate::agent::{AgentEffect, types::AgentCommand};
-use crowbar_protocol::{launcher::web_url_host, lever::HistoryQuery};
+use crowbar_protocol::lever::HistoryQuery;
 
 pub(super) mod search;
 
@@ -254,13 +254,13 @@ impl AgentSurface {
     pub(in crate::drawer) fn open_link_menu(
         &mut self,
         id: String,
-        url: String,
+        link: Link,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let back = window.focused(cx);
-        self.open_row_menu(id, RowKind::Link { url, back }, at, window, cx);
+        self.open_row_menu(id, RowKind::Link { link, back }, at, window, cx);
         if let Some(menu) = &mut self.navigation_mut().thread_menu {
             menu.row = Some(0);
         }
@@ -344,7 +344,7 @@ impl AgentSurface {
                 rows::icon_menu(connected),
             )),
             RowKind::Draft => Some((rows::draft_menu(), Vec::new())),
-            RowKind::Link { ref url, .. } => Some((rows::link_menu(web_url_host(url).is_some()), Vec::new())),
+            RowKind::Link { ref link, .. } => Some((rows::link_menu(link), Vec::new())),
             RowKind::Thread => {
                 let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
                 Some((
@@ -454,13 +454,17 @@ impl AgentSurface {
                 let Some(point) = menu.message else { return };
                 ThreadAction::Note(NoteAction::KeepMessage { thread, point })
             }
-            MenuItem::OpenLink | MenuItem::CopyLink => {
-                let RowKind::Link { url, .. } = menu.kind else { return };
+            MenuItem::OpenLink | MenuItem::ShowInFiles | MenuItem::CopyLink => {
+                let RowKind::Link { link, .. } = menu.kind else { return };
                 self.dismiss_row_menu(window, cx);
-                if item == MenuItem::CopyLink {
-                    self.copy_code(thread, url, cx);
-                } else {
-                    self.open_web_link(url, cx);
+                match (item, link) {
+                    (MenuItem::CopyLink, Link::File { path, .. }) => self.copy_code(thread, path, cx),
+                    (MenuItem::CopyLink, Link::Web { url, .. } | Link::Copy { url, .. }) => {
+                        self.copy_code(thread, url, cx);
+                    }
+                    (MenuItem::ShowInFiles, Link::File { path, .. }) => self.open_file_link(path, true, cx),
+                    (MenuItem::OpenLink, link) => self.follow_link(thread, link, window, cx),
+                    _ => {}
                 }
                 return;
             }

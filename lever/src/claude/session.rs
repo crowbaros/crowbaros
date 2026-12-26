@@ -29,6 +29,7 @@ impl ClaudeHarness {
         afresh: bool,
     ) -> Result<(), HarnessSpawnError> {
         self.session_initialized = false;
+        self.startup_output.set(None);
         self.caller.close();
         self.pending_controls.clear();
         self.permissions.clear();

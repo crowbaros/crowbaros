@@ -41,6 +41,83 @@ use crate::harness::{STARTING_MODE, SessionHistory};
 use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
 
 #[test]
+fn a_cross_thread_sender_snapshot_survives_source_deletion() {
+    let store = store_in_temp("sender-snapshot");
+    for (id, title) in [("source", "Source thread"), ("destination", "Destination thread")] {
+        store
+            .create_thread(
+                id,
+                &NewThread {
+                    project: None,
+                    title,
+                    cwd: "/tmp",
+                    harness_instance: "opencode",
+                    harness_name: "OpenCode",
+                    mode: "ask-first",
+                },
+                1,
+            )
+            .unwrap();
+    }
+    store.begin_turn("source", None, "Send this", None, 2).unwrap();
+    let source_turn_id = store.turn_id("source", 1).unwrap().unwrap();
+    store
+        .begin_turn_with_attachments(
+            "destination",
+            None,
+            "Received",
+            None,
+            TurnAttachments {
+                sent_by: Some(source_turn_id),
+                ..TurnAttachments::default()
+            },
+            3,
+        )
+        .unwrap();
+    let sender = store.get_thread("destination").unwrap().unwrap().turns[0]
+        .sender
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (sender.thread.as_str(), sender.title.as_str(), sender.turn),
+        ("source", "Source thread", 1)
+    );
+
+    store
+        .finish_turn("destination", 1, &TurnState::Failed, Some("No session"), 4)
+        .unwrap();
+    store.delete_thread("source", 5).unwrap();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 6).unwrap();
+    let retried = reopened
+        .begin_turn_with_attachments(
+            "destination",
+            None,
+            "Received",
+            None,
+            TurnAttachments {
+                sent_by: reopened.sent_by("destination", 1).unwrap(),
+                retried_turn: Some(1),
+                from_person: true,
+                ..TurnAttachments::default()
+            },
+            7,
+        )
+        .unwrap();
+    assert_eq!(retried, 2);
+    let record = reopened.get_thread("destination").unwrap().unwrap();
+    assert_eq!(record.turns.len(), 2);
+    for turn in &record.turns {
+        assert_eq!(turn.sender.as_ref(), Some(&sender));
+        assert_eq!(
+            reopened.message_sender("destination", turn.turn).unwrap().as_ref(),
+            Some(&sender)
+        );
+    }
+}
+
+#[test]
 fn the_choice_of_free_models_and_what_providers_offered_start_off_and_are_kept() {
     let store = store_in_temp("model-choices");
     assert!(!store.free_hosted_models().unwrap());

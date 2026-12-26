@@ -9,8 +9,9 @@ use super::keeps::{ForTheTrash, for_the_trash, removal_of, running_now};
 use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::side_by_side::side_by_side;
 use super::{
-    AsRoot, Context, check_home, check_root_acts, installed, label, packages, refuse_systems_root, reported_version,
-    run_before_removal, run_root_acts, run_unmet_root_acts, system, void_app,
+    AsRoot, Context, check_home, check_root_acts, installed, label, packages, refuse_systems_root,
+    refuse_while_its_packages_need_an_update, reported_version, run_before_removal, run_root_acts, run_unmet_root_acts,
+    system, void_app,
 };
 use crate::origin::Release;
 use crate::output::Output;
@@ -272,10 +273,10 @@ pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, recor
     if record.system.is_some() && there.is_none() {
         return Ok(Lookup::Gone);
     }
-    let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
-        return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
-    };
-    let found = installed::as_installed(found, Some(record)).map_err(ActionError::invalid_input)?;
+    let with_no_recipe =
+        |refused: Option<&str>| Missed::Held(ActionError::invalid_input(installed::why_nothing_updates(refused)));
+    let found = installed::recipe_of(cx, name, Some(record)).map_err(|why| with_no_recipe(Some(&why)))?;
+    let found = found.ok_or_else(|| with_no_recipe(None))?;
     let held = |by| Err(Missed::Held(ActionError::conflict(installed::why_held(by))));
     if let Some(by) = installed::held_by_its_recipe(&found, record) {
         return held(by);
@@ -441,6 +442,8 @@ fn update_one(
             return Ok(Some(skipped(name, &release, message, 0)));
         }
     };
+    let recipe = found.download().map_err(ActionError::invalid_input)?;
+    refuse_while_its_packages_need_an_update(root_helper_socket, recipe)?;
     let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
     let as_root = run_unmet_root_acts(
         cx,

@@ -179,14 +179,14 @@ impl AppItem {
     }
 
     /// What an install or a removal is of. For an app of the catalog that is its
-    /// name, with its recipe's file name unless CrowbarOS ships that recipe. For
-    /// a Void package it is the package, which can be far more than its app.
+    /// name, with its recipe's file name where the recipe is not one CrowbarOS
+    /// ships, since that can give any name. For a Void package it is the package,
+    /// which can be far more than its app.
     pub fn label(&self) -> String {
         let ItemId::App(app) = &self.id else {
             return self.id.name().into();
         };
-        let is_known = self.mine == Mine::No && !self.has_no_recipe();
-        crowbar_actions::vendor_apps::label(&self.name, app, is_known)
+        crowbar_actions::vendor_apps::label(&self.name, app, self.mine == Mine::No)
     }
 
     /// Its name, with its package's or its recipe's file name where those have

@@ -686,15 +686,12 @@ fn check_says_a_lookup_failed_and_ends_well_for_the_rest() {
     let out = person.ok(&["vendor-apps", "check", "--json"]);
     let answer: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
-        answer["results"][0]["status"], "failed",
+        answer["results"][0]["status"], "held",
         "a recipe gone is no unreachable vendor: {answer}"
     );
-    assert!(
-        answer["results"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("recipe is gone"),
-        "{answer}"
+    assert_eq!(
+        answer["results"][0]["message"],
+        "Its recipe is gone. It still works, and CrowbarOS doesn't update it."
     );
 }
 

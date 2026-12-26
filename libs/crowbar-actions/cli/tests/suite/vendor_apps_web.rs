@@ -677,7 +677,11 @@ fn a_download_whose_recipe_is_now_for_a_website_is_shown_and_removed_as_the_down
     assert_eq!(shown["trash_error"], Value::Null);
 
     let looked = person.json(&["vendor-apps", "check", "figma"]);
-    assert_eq!(looked["results"][0]["message"], why, "{looked}");
+    assert_eq!(looked["results"][0]["status"], "held", "{looked}");
+    assert_eq!(
+        looked["results"][0]["message"],
+        format!("Its recipe can't be used. It still works, and CrowbarOS doesn't update it.\n{why}")
+    );
 
     let gone = person.json(&["vendor-apps", "remove", "figma", "--trash"]);
     assert_eq!(gone["trashed"].as_array().unwrap().len(), 1, "{gone}");

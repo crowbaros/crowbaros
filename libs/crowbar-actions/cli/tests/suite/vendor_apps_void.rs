@@ -7,6 +7,7 @@ use super::software_jobs::{finish, install, job, start};
 use super::software_updates::{Machine, says};
 use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::job::{AppOutcome, JobRequest, NextStep, StepName, StepState};
+use crowbar_actions::software::updates::ReadyUpdates;
 use crowbar_ipc::root_helper::{
     AskRefusal, OutputStream, RESTORE_WAITS, RootAct, RootAction, RootErrorCode, RootReply, RootRequest,
     SystemFilesInstalled, SystemFilesOf,
@@ -179,7 +180,8 @@ impl Void {
                     says(framed, &[RootReply::Output { stream, text }]);
                 }
             }
-            says(framed, &[RootReply::Ok { result: json!({}) }]);
+            let result = json!({"action": "install", "packages": [], "exit_code": 0});
+            says(framed, &[RootReply::Ok { result }]);
         })
     }
 
@@ -324,6 +326,147 @@ fn carry_out(dir: &Path, act: &RootAct) -> Vec<String> {
         other => panic!("{other:?}"),
     }
     said
+}
+
+#[test]
+fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_it_would_change_one_that_is_there() {
+    let new = "needed-1_1 install x86_64 https://repo.example.org 4000 1000\n";
+    let update = format!("mesa-2_1 update x86_64 https://repo.example.org 4000 1000\n{new}");
+    let instead = format!("mesa-1_1 remove x86_64 https://repo.example.org 4000 1000\n{new}");
+    let no_answer = "ERROR: failed to open repository: https://repo.example.org: I/O error";
+    let update_first = "The system has to be updated first: this needs other versions of packages that are installed (mesa-2_1). Void's packages are updated together, never one alone.";
+    let instead_of = "It would take the place of mesa, so it was stopped. Remove mesa first, then try again.";
+    let unresolved = "ERROR: Transaction aborted due to unresolved shlibs.";
+    let conflict = "CONFLICT: needed-1_1 with installed pkg mesa-1_1 (matched by mesa)";
+    let update_first_with_its_words = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.\n/usr/bin/xbps-install (exit status: 8): ERROR: Transaction aborted due to unresolved shlibs.";
+    let conflict_with_its_words = "It conflicts with mesa, so it was stopped. Remove mesa first, then try again.\n/usr/bin/xbps-install (exit status: 11): CONFLICT: ";
+    let broken = "ERROR: needed-1_1: broken.";
+    let and_broken = format!("{no_answer}\n{broken}");
+    for (now, says, status, before, refusal) in [
+        (new, "", 0, "", None),
+        (&*update, "", 0, new, Some(update_first)),
+        (&*instead, "", 0, new, Some(instead_of)),
+        (new, no_answer, 0, &*update, None),
+        (&*update, no_answer, 0, new, Some(update_first)),
+        (new, &*and_broken, 0, &*update, Some(update_first)),
+        (new, broken, 0, new, Some(broken)),
+        ("", no_answer, 2, new, None),
+        ("", no_answer, 2, &*update, Some(update_first)),
+        ("", unresolved, 8, new, Some(update_first_with_its_words)),
+        ("", conflict, 11, new, Some(conflict_with_its_words)),
+    ] {
+        let void = Void::new();
+        void.app("first", "packages = [\"tree\"]");
+        void.machine.install("later");
+        void.machine.recipe("later", "\n[root]\npackages = [\"nspr\"]\n");
+        void.machine.publish("later", "2.0");
+        void.machine.recipe("needy", "\n[root]\npackages = [\"nss\"]\n");
+        void.machine.publish("needy", "1.0");
+        let says_now = format!("printf '%s' '{now}'; printf '%s' \"{says}\" >&2; exit {status}");
+        void.machine.program(
+            "xbps-install",
+            &format!(
+                "case \"$*\" in\n  '-M -n -- '*) {says_now} ;;\n  '-n -- '*) printf '{before}' ;;\n  *) exit 9 ;;\nesac"
+            ),
+        );
+        let told = void.answers(Answer::Yes);
+        let update = JobRequest::Update { name: "later".into() };
+        let packages = JobRequest::InstallPackages {
+            packages: vec!["jq".into()],
+        };
+        let mut asked_for = Vec::new();
+        for (request, package) in [
+            (install(&void.machine, "first"), "tree"),
+            (install(&void.machine, "needy"), "nss"),
+            (update, "nspr"),
+            (packages, "jq"),
+        ] {
+            let ended = finish(&void.machine, start(&void.machine, &request));
+            let error = ended.error.map_or_default(|error| error.message);
+            match refusal {
+                None => {
+                    assert_eq!(ended.outcome, AppOutcome::Done, "{request:?} {error}");
+                    asked_for.push(json!({"packages": [package], "sync": true}));
+                }
+                Some(refusal) => {
+                    assert_eq!(ended.outcome, AppOutcome::Failed, "{request:?}");
+                    assert!(error.contains(refusal), "{request:?} {error}");
+                    let waits = refusal.starts_with("The system has to be updated first");
+                    assert_eq!(ReadyUpdates::read(&void.machine.jobs()).is_behind(), waits, "{error}");
+                    let log = fs::read_to_string(void.machine.jobs().folder().join("app.log")).unwrap_or_default();
+                    assert!(!log.contains("Downloading"), "{log}");
+                }
+            }
+        }
+        let ran = void.machine.run(&["software", "install", "bat"]);
+        assert_eq!(ran.status.success(), refusal.is_none(), "{now} {says}");
+        match refusal {
+            None => asked_for.push(json!({"packages": ["bat"], "sync": true})),
+            Some(refusal) => {
+                let error = String::from_utf8_lossy(&ran.stderr);
+                assert!(error.contains(refusal), "{error}");
+            }
+        }
+        let args = |act: RootAct| match act {
+            RootAct::Action { args, .. } => args,
+            command @ RootAct::Command { .. } => panic!("{command:?}"),
+        };
+        let asked: Vec<Value> = told
+            .try_iter()
+            .filter(|request| !lists_snapshots(request))
+            .flat_map(|request| acts_of(&request))
+            .map(args)
+            .collect();
+        assert_eq!(asked, asked_for, "{now} {says}");
+    }
+}
+
+#[test]
+fn an_install_that_an_older_system_stops_is_told_to_restart_first_while_the_system_waits_to_go_back() {
+    let void = Void::new();
+    void.app("first", "packages = [\"tree\"]");
+    void.machine.install("later");
+    void.machine.recipe("later", "\n[root]\npackages = [\"nspr\"]\n");
+    void.machine.publish("later", "2.0");
+    void.machine.recipe("needy", "\n[root]\npackages = [\"nss\"]\n");
+    void.machine.publish("needy", "1.0");
+    let behind = "printf 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000\\n'";
+    let unresolved = "echo 'ERROR: Transaction aborted due to unresolved shlibs.' >&2; exit 8";
+    let update = JobRequest::Update { name: "later".into() };
+    let packages = JobRequest::InstallPackages {
+        packages: vec!["jq".into()],
+    };
+    let requests = [
+        install(&void.machine, "first"),
+        install(&void.machine, "needy"),
+        update,
+        packages,
+    ];
+    let told = void.answers(Answer::Yes);
+    for (says, reason) in [
+        (behind, "The system has to be updated first"),
+        (unresolved, "due to unresolved shlibs"),
+    ] {
+        void.machine.program("xbps-install", says);
+        for goes_back in [true, false] {
+            for request in &requests {
+                if goes_back {
+                    void.machine.goes_back_to("before-work");
+                }
+                let ended = finish(&void.machine, start(&void.machine, request));
+                assert_eq!(ended.outcome, AppOutcome::Failed, "{request:?}");
+                let error = ended.error.unwrap().message;
+                let expected = if goes_back { RESTORE_WAITS } else { reason };
+                assert!(error.contains(expected), "{request:?} {goes_back}: {error}");
+                assert_eq!(error.contains(RESTORE_WAITS), goes_back, "{request:?}: {error}");
+            }
+        }
+    }
+    void.machine.program("xbps-install", behind);
+    void.machine.goes_back_to("before-work");
+    let refused = void.refused(&["software", "install", "jq"]);
+    assert!(refused.contains(RESTORE_WAITS), "{refused}");
+    assert_eq!(asked(&told), [""; 0]);
 }
 
 #[test]

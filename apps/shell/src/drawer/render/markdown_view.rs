@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use std::borrow::Cow;
 
-use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
+use super::super::links::Link;
+use super::super::selection::{ARCHIVED_SCOPE, BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_label, message_name};
 use crowbar_protocol::launcher::web_url_host;
@@ -344,9 +345,17 @@ fn in_reading_order(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn address_link(label: &str, url: &str) -> Link {
+pub(super) fn address_link(label: &str, url: &str, folder: Option<&str>) -> Link {
     let label = in_reading_order(label);
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(path) = markdown::file::resolve(url, folder) {
+        let name = if label.is_empty() || label == path {
+            format!("Open {path}")
+        } else {
+            format!("Open {label}, {path}")
+        };
+        return Link::File { path, name };
+    }
     let shown = in_reading_order(url);
     let titled = !label.is_empty() && label != shown;
     let host = web_url_host(url);
@@ -418,15 +427,16 @@ pub(super) fn inline_code_colors(p: Palette, ink: u32) -> (u32, u32) {
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
-    styled_selectable_with_padding(spec, sel, px(0.))
+    styled_in_folder(spec, sel, sel.folder, px(0.))
 }
 
-fn styled_selectable_with_padding(
+fn styled_in_folder(
     spec: StyledLineSpec<'_>,
     sel: &SelectionRenderCtx<'_>,
+    folder: Option<&str>,
     padding: Pixels,
 ) -> AnyElement {
-    styled_segment(spec, sel).map_or_else(
+    styled_segment(spec, sel, folder).map_or_else(
         || div().into_any_element(),
         |(segment, _)| sel.selectable_with_padding(segment, padding),
     )
@@ -435,6 +445,7 @@ fn styled_selectable_with_padding(
 fn styled_segment(
     spec: StyledLineSpec<'_>,
     sel: &SelectionRenderCtx<'_>,
+    folder: Option<&str>,
 ) -> Option<(SelectableSegmentSpec, Vec<TextRun>)> {
     let StyledLineSpec {
         scope,
@@ -582,20 +593,26 @@ fn styled_segment(
                 .spans
                 .get(index + 1)
                 .is_some_and(|next| next.range.start == span.range.end && next.look.link == span.look.link);
-            if !continues && (display[start..] != **url || address_hides_host(url)) {
-                let suffix = format!(" ({})", in_reading_order(&link_place(url)));
-                display.push_str(&suffix);
-                runs.push(TextRun {
-                    len: suffix.len(),
-                    font: plain(weight),
-                    color: rgb(p.muted).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                });
-            }
             if !continues {
-                links.push((start..display.len(), address_link(&display[start..label_end], url)));
+                let label = &display[start..label_end];
+                let link = address_link(label, url, folder);
+                let place = match &link {
+                    Link::File { path, .. } => (label != path).then(|| path.clone()),
+                    _ => (label != url.as_str() || address_hides_host(url)).then(|| link_place(url)),
+                };
+                if let Some(place) = place {
+                    let suffix = format!(" ({})", in_reading_order(&place));
+                    display.push_str(&suffix);
+                    runs.push(TextRun {
+                        len: suffix.len(),
+                        font: plain(weight),
+                        color: rgb(p.muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                }
+                links.push((start..display.len(), link));
                 link_start = None;
             }
             display_spans.push(DisplaySpan {
@@ -816,6 +833,7 @@ fn thread_source(
             join_markdown: join,
         },
         sel,
+        sel.folder,
     )
     .map(|(mut segment, _)| {
         segment.labels = std::iter::once(0..segment.display_text.len()).collect();
@@ -983,6 +1001,7 @@ fn thread_excerpt(
             join_markdown: join,
         },
         sel,
+        sel.quote_folder(&place.thread),
     )
     .map(|(mut segment, runs)| {
         let words = before.len()..segment.display_text.len() - after.len();
@@ -1221,7 +1240,7 @@ pub(super) fn message_bubble_with(
                         };
                         had_segment = true;
                         pending_blanks = 0;
-                        col = col.child(styled_selectable_with_padding(
+                        col = col.child(styled_in_folder(
                             StyledLineSpec {
                                 scope,
                                 line: &markdown::code_spans(line),
@@ -1232,6 +1251,7 @@ pub(super) fn message_bubble_with(
                                 join_markdown: join,
                             },
                             sel,
+                            sel.folder,
                             padding,
                         ));
                     }
@@ -1596,24 +1616,35 @@ pub(super) fn answer_blocks_at(
                 }
                 list
             }
-            markdown::Block::Quote(line) => div()
-                .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::mix(p.canvas, p.muted, 0.46)))
-                .text_color(rgb(p.muted))
-                .child(styled_selectable(
-                    StyledLineSpec {
-                        scope: prefix,
-                        line: &line,
-                        palette: p,
-                        weight: FontWeight::NORMAL,
-                        block_kind: BlockKind::Quote,
-                        join_plain: Cow::Borrowed(join),
-                        join_markdown: Cow::Borrowed(join),
-                    },
-                    sel,
-                )),
+            markdown::Block::Quote { line, lead_in } => {
+                let source = lead_in
+                    .as_deref()
+                    .filter(|_| prefix.starts_with(ARCHIVED_SCOPE))
+                    .and_then(QuotePlace::parse_header);
+                let folder = source
+                    .as_ref()
+                    .map_or(sel.folder, |place| sel.quote_folder(&place.thread));
+                div()
+                    .w_full()
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(rgb(style::mix(p.canvas, p.muted, 0.46)))
+                    .text_color(rgb(p.muted))
+                    .child(styled_in_folder(
+                        StyledLineSpec {
+                            scope: prefix,
+                            line: &line,
+                            palette: p,
+                            weight: FontWeight::NORMAL,
+                            block_kind: BlockKind::Quote,
+                            join_plain: Cow::Borrowed(join),
+                            join_markdown: Cow::Borrowed(join),
+                        },
+                        sel,
+                        folder,
+                        px(0.),
+                    ))
+            }
             markdown::Block::Table(rows) => {
                 let (headed, rows) = markdown::table_cells(&rows);
                 let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);

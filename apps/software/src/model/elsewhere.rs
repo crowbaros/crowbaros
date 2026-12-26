@@ -24,8 +24,8 @@ pub fn elsewhere(job: &JobView, shelf: &Shelf) -> Option<Panel> {
     });
     match (failed, rest) {
         (Some(failed), Some(rest)) => Some(Panel {
+            button: failed.button.or(rest.button),
             title: rest.title,
-            button: rest.button,
             ..failed
         }),
         (failed, rest) => failed.or(rest),

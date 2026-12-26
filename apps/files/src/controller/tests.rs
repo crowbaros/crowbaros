@@ -927,6 +927,26 @@ fn over_budget_grid_image_replaced_with_animated_webp_revalidates_before_quick_p
 }
 
 #[test]
+fn showing_a_hidden_file_selects_it_without_revealing_other_hidden_items() {
+    let dir = temp_dir();
+    let path = dir.path().join(".app.desktop");
+    fs::write(&path, "entry").unwrap();
+    fs::write(dir.path().join(".other"), "private").unwrap();
+    let launcher = MockLauncher::ok();
+    let (mut controller, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        path.clone(),
+        launcher.clone(),
+    );
+    assert!(controller.apply_initial_open(init.run()).0);
+    assert_eq!(controller.pane().selected_entry().map(|e| &e.path), Some(&path));
+    assert_eq!(controller.pane().entries.len(), 1);
+    assert!(!controller.saved.show_hidden);
+    assert!(launcher.calls().is_empty());
+}
+
+#[test]
 fn refresh_before_initial_open_finishes_does_not_break_file_argument_startup() {
     let dir = temp_dir();
     let file = dir.path().join("target.txt");

@@ -28,6 +28,17 @@ pub(crate) trait ExternalLauncher: Send + Sync {
 #[derive(Default)]
 pub(crate) struct SystemLauncher;
 
+fn file_command(path: &Path) -> Command {
+    let mut command = Command::new("xdg-open");
+    command
+        .arg(path)
+        .env_remove(crowbar_protocol::launcher::FILES_REVEAL_ENV)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
 impl ExternalLauncher for SystemLauncher {
     fn read_photo(&self, args: PreviewArgs, cancelled: &AtomicBool) -> Result<Preview, String> {
         crowbar_actions::viewer::preview(args, cancelled).map_err(|error| error.message)
@@ -40,11 +51,7 @@ impl ExternalLauncher for SystemLauncher {
     }
 
     fn open_file(&self, path: &Path) -> Result<(), String> {
-        let child = Command::new("xdg-open")
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        let child = file_command(path)
             .spawn()
             .map_err(|e| format!("Could not open file with xdg-open: {e}"))?;
         reap(child);
@@ -92,4 +99,19 @@ fn reap(mut child: Child) {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_another_app_does_not_pass_on_the_request_to_select_an_archive() {
+        let command = file_command(Path::new("/tmp/book.html"));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| { key == crowbar_protocol::launcher::FILES_REVEAL_ENV && value.is_none() })
+        );
+    }
 }

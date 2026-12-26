@@ -3,6 +3,7 @@
 use super::act::{Act, Route};
 use super::facts;
 pub use super::facts::{Details, Fact, InIt, NO_BROWSER, PackageDetails, WebDetails, Within};
+use super::failure::leads_to_updates;
 use super::item::{AppItem, FILES_MISSING, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::setup::{Left, left};
@@ -483,10 +484,11 @@ fn panels(item: &AppItem, details: Option<&Details>, left: &Left, shelf: &Shelf)
         }],
         (ended, rest) => ended.into_iter().chain(rest).collect(),
     };
+    let is_led_to_updates = what_became_of_it.iter().any(|panel| leads_to_updates(&panel.words));
     let standing = no_recipe(item, details)
         .or_else(|| held(item, details?, shelf))
         .or_else(|| own_recipe(item).filter(|_| item.thread.is_none()))
-        .or_else(|| waiting_update(item));
+        .or_else(|| waiting_update(item, shelf).filter(|_| !is_led_to_updates));
     what_became_of_it
         .into_iter()
         .chain(files_missing(item, details))
@@ -588,7 +590,7 @@ pub fn result(job: &JobView, shelf: &Shelf) -> Option<Panel> {
             Sign::Alert
         },
         facts: Vec::new(),
-        button: None,
+        button: why.filter(|why| leads_to_updates(why)).and_then(|_| see_updates(shelf)),
         printed: ended.printed.clone(),
     })
 }
@@ -635,7 +637,7 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
     let still = match item.from {
         From::Web(_) => "It still works. You can remove it.",
         From::Void => "It still works, and it is updated with the system. You can remove it.",
-        From::Maker(_) | From::Place(_) => "It still works, and nothing updates it. You can remove it.",
+        From::Maker(_) | From::Place(_) => "It still works, and CrowbarOS doesn't update it. You can remove it.",
     };
     let what = item.line.rsplit(" · ").next();
     Some(Panel {
@@ -683,17 +685,21 @@ fn comes_with_the_rest(item: &AppItem) -> bool {
     matches!(item.id, ItemId::Package(_)) || item.from == From::Void
 }
 
-fn waiting_update(item: &AppItem) -> Option<Panel> {
+fn waiting_update(item: &AppItem, shelf: &Shelf) -> Option<Panel> {
     (item.state == State::UpdateReady && comes_with_the_rest(item)).then(|| Panel {
         title: "An update is ready".into(),
         words: "Void's packages are updated together, never one alone.".into(),
         sign: Sign::Note,
         facts: Vec::new(),
-        button: Some(Button {
-            name: "See updates".into(),
-            ..button(SEE_UPDATES, "", Act::Go(Route::Updates), Look::Plain, None)
-        }),
+        button: see_updates(shelf),
         printed: None,
+    })
+}
+
+fn see_updates(shelf: &Shelf) -> Option<Button> {
+    (!shelf.goes_back).then(|| Button {
+        name: SEE_UPDATES.into(),
+        ..button(SEE_UPDATES, "", Act::Go(Route::Updates), Look::Plain, None)
     })
 }
 

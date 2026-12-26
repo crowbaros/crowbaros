@@ -2,6 +2,7 @@
 
 use super::{app, details, package, shelf, told};
 use crate::model::item::{From, ItemId, State};
+use crate::model::job::{Ended, How, JobView};
 use crate::model::page::{
     Button, Details, Head, Panel, RowEnd, Sign, package_end, page, remove_button, remove_package_button, row_end,
 };
@@ -117,6 +118,48 @@ fn the_rest_of_a_setup_waits_for_the_restart() {
         (finish.label.as_str(), finish.blocked.as_deref()),
         ("Finish setup", WAITS)
     );
+}
+
+#[test]
+fn beside_the_restore_no_panel_leads_to_updates_and_an_update_that_waits_is_told_once() {
+    let mut shelf = going_back();
+    let mut krita = shelf.item(&package("krita")).unwrap();
+    krita.state = State::UpdateReady;
+    let titles_and_buttons = |shelf: &Shelf| -> Vec<(String, Option<String>)> {
+        let panels = page(&krita, &details(&krita.id), shelf).panels.into_iter();
+        panels
+            .map(|panel| (panel.title, panel.button.map(|button| button.label)))
+            .collect()
+    };
+    let ready = "An update is ready".to_owned();
+    assert_eq!(titles_and_buttons(&shelf), [(ready.clone(), None)]);
+    let failed = JobView {
+        item: krita.id.clone(),
+        name: "krita".into(),
+        ended: Some(Ended {
+            how: How::Failed,
+            why: Some("The system has to be updated first. Open Updates to do that, then try again.".into()),
+            notes: Vec::new(),
+            printed: None,
+        }),
+        ..sample::installing()
+    };
+    shelf.take(Reading::Job {
+        app: Some(failed),
+        updating: None,
+    });
+    for goes_back in [true, false] {
+        shelf.goes_back = goes_back;
+        let leads = (!goes_back).then(|| "See updates".to_owned());
+        let told = titles_and_buttons(&shelf);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].1, leads);
+    }
+    shelf.take(Reading::Job {
+        app: None,
+        updating: None,
+    });
+    assert_eq!(titles_and_buttons(&shelf), [(ready, Some("See updates".into()))]);
 }
 
 fn asked(shelf: &Shelf, id: &ItemId, told: &Loaded<Details>) -> Option<String> {

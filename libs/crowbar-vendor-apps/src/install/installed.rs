@@ -24,6 +24,11 @@ pub(super) fn folder(cx: &Context, name: &str, record: &Record) -> Option<String
     is_in_the_home.then(|| cx.home.app(name).display().to_string())
 }
 
+pub(super) fn recipe_of(cx: &Context, name: &str, record: Option<&Record>) -> Result<Option<Found>, String> {
+    let found = cx.places.find(name)?;
+    found.map(|found| as_installed(found, record)).transpose()
+}
+
 pub(super) fn as_installed(mut found: Found, record: Option<&Record>) -> Result<Found, String> {
     let Some(record) = record else {
         return Ok(found);
@@ -46,6 +51,14 @@ pub(super) const fn why_held(by: HeldBy) -> &'static str {
         HeldBy::ReleaseMoved => {
             "Its files come from another place than when you installed it, so CrowbarOS leaves it as it is until you install it again."
         }
+    }
+}
+
+pub(super) fn why_nothing_updates(refused: Option<&str>) -> String {
+    let still = "It still works, and CrowbarOS doesn't update it.";
+    match refused {
+        None => format!("Its recipe is gone. {still}"),
+        Some(why) => format!("Its recipe can't be used. {still}\n{why}"),
     }
 }
 

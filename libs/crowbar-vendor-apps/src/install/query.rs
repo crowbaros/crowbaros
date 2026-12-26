@@ -5,7 +5,7 @@ use super::keeps::{self, running_now};
 use super::names::refuse_a_name_in_use;
 use super::{
     Context, check_asked_for, check_home, installed, missing_recipe_error, packages, record_version,
-    refuse_systems_root, removal_now, system, unmet_packages,
+    refuse_systems_root, removal_now, system, title_with_no_recipe, unmet_packages,
     void_app::{self, Left, VOID},
 };
 use crate::digest::Algorithm;
@@ -18,7 +18,7 @@ use crowbar_actions::root_helper;
 use crowbar_actions::software::{installed_versions, pending_install};
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
 use crowbar_actions::vendor_apps::recipe::{
-    App, AppKind, Entry, Found, Recipe, RecipeFile, Removal, Source, TakenFrom, VoidApp, check_creates, check_keeps,
+    AppKind, Entry, Found, Recipe, RecipeFile, Removal, Source, TakenFrom, VoidApp, check_creates, check_keeps,
     check_name, saved_by,
 };
 use crowbar_actions::vendor_apps::{
@@ -138,7 +138,7 @@ fn with_no_recipe(cx: &Context, name: &str, record: &Record) -> VendorAppSummary
     let file = cx.places.file(name);
     VendorAppSummary {
         name: name.to_string(),
-        title: title_with_no_recipe(name, record),
+        title: title_with_no_recipe(cx, name, Some(record)),
         description: String::new(),
         kind: record.kind(),
         group: None,
@@ -158,13 +158,6 @@ fn with_no_recipe(cx: &Context, name: &str, record: &Record) -> VendorAppSummary
         setup_unfinished: false,
         version: None,
         version_error: None,
-    }
-}
-
-fn title_with_no_recipe(name: &str, record: &Record) -> String {
-    match &record.void {
-        Some(entry) => entry.app.name.clone(),
-        None => App::named_for(name).name,
     }
 }
 
@@ -263,13 +256,7 @@ pub(crate) fn show_app(
     check_asked_for(cx, name)?;
     let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let record = installed::now(cx, name)?;
-    let found = cx.places.find(name);
-    let found = found.and_then(|found| {
-        found
-            .map(|found| installed::as_installed(found, record.as_ref()))
-            .transpose()
-    });
-    let (found, recipe_error) = match found {
+    let (found, recipe_error) = match installed::recipe_of(cx, name, record.as_ref()) {
         Err(why) if record.is_some() => (None, Some(why)),
         found => (found.map_err(ActionError::invalid_input)?, None),
     };
@@ -420,7 +407,7 @@ pub(crate) fn show_app(
                 its_commands.unwrap_or_else(|| (Vec::new(), Vec::new(), rec.root_remove.clone()));
             Ok(VendorAppDetails {
                 name: name.to_string(),
-                title: title_with_no_recipe(name, &rec),
+                title: title_with_no_recipe(cx, name, Some(&rec)),
                 description: String::new(),
                 kind: rec.kind(),
                 group: None,
@@ -1056,8 +1043,8 @@ packages = ["libplayer"]
         fs::write(cx.home.app("gone").join(INSTALL_RECORD), "not a record").unwrap();
         fs::write(cx.home.app("player").join(INSTALL_RECORD), "not a record").unwrap();
         let used = |name: &str| packages::in_use(&cx).remove(name).unwrap_or_default();
-        assert_eq!(used("libgone"), ["Gone (gone)"]);
-        assert_eq!(used("libplayer"), ["Gone (gone)", "Player (player)"]);
+        assert_eq!(used("libgone"), ["Gone"]);
+        assert_eq!(used("libplayer"), ["Gone", "Player (player)"]);
         assert_eq!(used("other"), Vec::<String>::new());
     }
 

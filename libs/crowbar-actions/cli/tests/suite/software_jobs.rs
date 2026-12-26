@@ -180,7 +180,10 @@ fn an_install_has_its_file_here_and_checked_before_its_one_ask_and_notes_the_pac
     let (asked, answer) = answers(&machine);
     let child = start(&machine, &install(&machine, "needy"));
     let request = act_of(asked.recv_timeout(SOON).unwrap());
-    assert_eq!(request, ("software install".into(), json!({"packages": ["nss"]})));
+    assert_eq!(
+        request,
+        ("software install".into(), json!({"packages": ["nss"], "sync": true}))
+    );
     let (asking, state) = job(&machine);
     assert_eq!(state, JobState::Asking);
     assert_eq!(asking.title, "Needy Tool");
@@ -786,7 +789,10 @@ fn an_app_that_needs_a_package_a_removal_takes_waits_until_the_removal_is_over_o
             assert_eq!(added(&machine), Value::Null);
             let child = start(&machine, &install(&machine, "second"));
             let request = act_of(asked.recv_timeout(SOON).unwrap());
-            assert_eq!(request, ("software install".into(), json!({"packages": ["shared"]})));
+            assert_eq!(
+                request,
+                ("software install".into(), json!({"packages": ["shared"], "sync": true}))
+            );
             is_carried_out(&machine, &answer, "ii nano-9_1 Editor\nii shared-1_1 b\n");
             assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
         }
@@ -805,7 +811,10 @@ fn a_removal_leaves_the_package_that_an_install_which_waits_at_its_ask_needs() {
     machine.recipe("second", "\n[root]\npackages = [\"shared\", \"more\"]\n");
     let child = start(&machine, &install(&machine, "second"));
     let request = act_of(asked.recv_timeout(SOON).unwrap());
-    assert_eq!(request, ("software install".into(), json!({"packages": ["more"]})));
+    assert_eq!(
+        request,
+        ("software install".into(), json!({"packages": ["more"], "sync": true}))
+    );
     let removed = machine.json(&["vendor-apps", "remove", "first", "--json"]);
     assert_eq!(removed["removed_packages"], json!([]));
     assert!(asked.try_recv().is_err());
@@ -1654,10 +1663,7 @@ fn a_recipe_that_cannot_be_read_lets_nothing_of_the_app_or_of_what_it_may_share_
 fn a_removal_that_does_not_know_what_the_app_alone_uses_gives_no_command_to_delete_it() {
     for (refused, says) in [
         (None, None),
-        (
-            Some("tool"),
-            Some("Whether what Tool (tool) keeps is its alone is not known"),
-        ),
+        (Some("tool"), Some("Whether what Tool keeps is its alone is not known")),
         (Some("other"), Some("Whether what Tool keeps is its alone is not known")),
     ] {
         let machine = Machine::new();
@@ -2108,7 +2114,10 @@ fn void_packages_come_and_go_by_name_as_a_job_that_shows_how_far_they_are() {
     let request = act_of(asked.recv_timeout(SOON).unwrap());
     assert_eq!(
         request,
-        ("software install".into(), json!({"packages": ["tree", "jq"]}))
+        (
+            "software install".into(),
+            json!({"packages": ["tree", "jq"], "sync": true})
+        )
     );
     assert_eq!(job(&machine).0.title, "tree, jq");
     let output = |text: &str| RootReply::Output {
@@ -2351,7 +2360,7 @@ fn a_job_marks_a_package_that_is_there_already_as_chosen_beside_one_it_installs(
     let machine = Machine::new();
     machine.program(
         "xbps-install",
-        "[ \"$*\" = '-n -- nano tree' ] || exit 9\necho \"ERROR: Package \\`nano' already installed.\" >&2\n\
+        "[ \"$*\" = '-M -n -- nano tree' ] || exit 9\necho \"ERROR: Package \\`nano' already installed.\" >&2\n\
          echo 'tree-1_1 install x86_64 https://repo.example.org 4000 1000'",
     );
     let (asked, answer) = answers(&machine);
@@ -2362,7 +2371,10 @@ fn a_job_marks_a_package_that_is_there_already_as_chosen_beside_one_it_installs(
     let request = act_of(asked.recv_timeout(SOON).unwrap());
     assert_eq!(
         request,
-        ("software install".into(), json!({"packages": ["nano", "tree"]}))
+        (
+            "software install".into(),
+            json!({"packages": ["nano", "tree"], "sync": true})
+        )
     );
 }
 

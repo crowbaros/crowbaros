@@ -176,7 +176,8 @@ pub struct Updated {
 #[serde(rename_all = "snake_case")]
 pub enum FailedKind {
     App,
-    /// An app that no update takes until the person installs it again.
+    /// An app that no update takes until the person installs it again or gives
+    /// it a recipe that can be used.
     Held,
     /// Void's packages as a whole.
     System,

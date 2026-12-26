@@ -165,7 +165,8 @@ fn run_crowbar(
         .env("PATH", "/usr/bin:/bin")
         .env("CROWBAR_INSTALL_SHIPPED_RECIPES", shipped)
         .env("CROWBAR_ROOT_HELPER_SOCKET", root_sock)
-        .env("CROWBAR_TEST_SYSTEM", home.join("no-system"));
+        .env("CROWBAR_TEST_SYSTEM", home.join("no-system"))
+        .env("CROWBAR_TEST_XBPS_INSTALL", "/bin/true");
     if let Some(tid) = thread_id {
         cmd.env("CROWBAR_THREAD_ID", tid);
     }
@@ -451,7 +452,7 @@ fn recipe_needing_root_raises_one_ask_with_whole_list_and_runs_nothing_on_no() {
                 RootAct::Action {
                     thing: "software".into(),
                     act: "install".into(),
-                    args: json!({ "packages": ["libfoo", "libbar"] }),
+                    args: json!({ "packages": ["libfoo", "libbar"], "sync": true }),
                 },
                 RootAct::Command {
                     argv: vec!["/usr/bin/install".into(), "-d".into(), "/etc/rooted-v3.1.0".into()],

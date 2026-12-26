@@ -225,6 +225,23 @@ impl Pair {
         self.harness.take_calls();
     }
 
+    fn resume_target(&mut self) -> Value {
+        self.service
+            .handle_request(
+                4,
+                true,
+                false,
+                &json!({"op":"resume","thread":self.target}),
+                &mut self.log,
+            )
+            .reply
+            .unwrap()
+    }
+
+    fn sender(&self) -> Value {
+        json!({"thread":self.caller,"title":"Index","turn":1})
+    }
+
     fn assert_no_delivery(&self) {
         assert!(!self.harness.take_calls().into_iter().any(|c| matches!(
             c,
@@ -258,6 +275,7 @@ fn full_access_queues_without_steering_then_stop_drops_the_queue() {
     assert!(queued["note"].as_str().unwrap().contains("calling turn"));
     assert!(queued["queued_id"].as_str().unwrap().starts_with("q-"));
     assert_eq!(queued["thread_id"], pair.target);
+    assert_eq!(pair.resume_target()["turns"][0]["queued"][0]["sender"], pair.sender());
     assert_eq!(queued["link"], format!("[Chapter](crowbar-thread://{})", pair.target));
     assert!(
         !pair
@@ -369,6 +387,32 @@ fn a_send_request_names_the_switches_it_would_run_with() {
     let other = pair.call(json!({"thread_id":pair.target,"message":"Read it.","model":"beta"}));
     let card = pair.request(&other);
     assert!(!card["detail"].as_str().unwrap().contains("Switched on"), "{card}");
+}
+
+#[test]
+fn a_live_message_and_the_reopened_thread_agree_about_the_sender() {
+    let mut pair = Pair::new("full-access");
+    pair.finish();
+    let deadline = Instant::now() + LIMIT;
+    let mut events = pair
+        .service
+        .handle_request_from(TOOL, false, true, Some(pair.peer), &pair.send("auto"), &mut pair.log)
+        .broadcasts;
+    let message = loop {
+        if let Some(found) = events
+            .into_iter()
+            .find(|b| b.message["event"] == "message" && b.thread_id == pair.target)
+        {
+            break found.message;
+        }
+        assert!(Instant::now() < deadline, "missing message");
+        events = pair.service.on_wake(&mut pair.log).broadcasts;
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(message["sender"], pair.sender());
+    let record = pair.resume_target();
+    assert_eq!(record["turns"][1]["sender"], pair.sender());
+    assert!(record["turns"][0].get("sender").is_none());
 }
 
 #[test]
@@ -514,6 +558,15 @@ fn the_harness_must_accept_a_steer_and_an_explicit_steer_never_falls_back_to_the
             taken: if taken { Ok(()) } else { Err("too late".into()) },
         });
         let effects = pair.service.on_harness_readable(&mut pair.log);
+        if taken {
+            let live = effects
+                .broadcasts
+                .iter()
+                .find(|b| b.message["event"] == "steered")
+                .unwrap();
+            assert_eq!(live.message["sender"], pair.sender());
+            assert_eq!(pair.resume_target()["turns"][0]["steered"][0]["sender"], pair.sender());
+        }
         let reply = effects.replies.into_iter().find(|r| r.peer_id == TOOL).map_or_else(
             || pair.next(),
             |r| {

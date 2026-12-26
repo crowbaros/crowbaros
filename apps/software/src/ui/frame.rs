@@ -284,7 +284,8 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     });
     let name = format!("Dismiss {}", panel.title);
     let dismiss = pen.link("ended-dismiss", "Dismiss", name, Act::Seen, w, cx);
-    let goes_on = panel.button.map(|button| pen.ask("ended-goes-on", button, w, cx));
+    let goes_on = panel.button.filter(|button| button.act != Act::Go(route.clone()));
+    let goes_on = goes_on.map(|button| pen.ask("ended-goes-on", button, w, cx));
     let (role, sign) = match panel.sign {
         Sign::Done => (Role::Status, (Icon::Check, p.success)),
         Sign::Note => (Role::Status, (Icon::Info, p.muted)),

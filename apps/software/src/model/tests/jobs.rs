@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 
+use crate::model::act::{Act, Route};
 use crate::model::item::ItemId;
 use crate::model::job::{Doing, How, JobView, view};
 use crate::model::page::{Panel, Sign, page};
 use crate::model::shelf::{Loaded, Reading};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppResult, Job, JobState};
+use crowbar_actions::root_helper::{batch_failure, refusal_of_an_install};
 use crowbar_actions::snapshots::RESTORE_WAITS;
-use crowbar_actions::vendor_apps::ROOT_PART_IS_DONE;
+use crowbar_actions::vendor_apps::{ROOT_PART_IS_DONE, SETUP_IS_LEFT};
 use serde_json::json;
 
 fn job(changes: &serde_json::Value) -> Job<AppResult> {
@@ -269,6 +271,168 @@ fn what_xbps_printed_is_told_in_plain_words_and_kept_for_details() {
             (else_, Some(ended_early))
         );
     }
+}
+
+#[test]
+fn an_install_that_an_older_system_stops_says_to_update_first_and_leads_there() {
+    let update_first = "The system has to be updated first. Open Updates to do that, then try again. If nothing waits there, try again later.";
+    let replaced = "Void has replaced a file that this needs. Try again later.";
+    let breaks = "It would break another package, so it was stopped. Which one is under Details. Try again later.";
+    let not_downloaded = "A download from Void failed. Check the network, then try again.";
+    let full = "The disk is full. Free some space, then try again.";
+    let told = |request: &serde_json::Value, error: &str| {
+        let error = ActionError::io(error);
+        let ended = json!({"finished_at": 2, "outcome": "failed", "error": error});
+        let shown = view(
+            &job(&json!({"request": request, "result": ended})),
+            JobState::Finished,
+            "",
+        );
+        let told = result(&shown.unwrap()).unwrap();
+        (told.words, told.button.map(|button| (button.name, button.act)))
+    };
+    let installs = [
+        json!({"do": "install", "name": "first", "revision": "0"}),
+        json!({"do": "update", "name": "first"}),
+        json!({"do": "install_packages", "packages": ["first"]}),
+    ];
+    let removals = [
+        json!({"do": "remove", "name": "first", "trash": false}),
+        json!({"do": "remove_packages", "packages": ["first"]}),
+    ];
+    let failed = |request: &serde_json::Value, printed: &str| {
+        let mut alone = format!("{HELPER}{printed}");
+        if installs.contains(request) {
+            alone = refusal_of_an_install(Err(&alone), |_| true).unwrap_or(alone);
+        }
+        let batch = batch_failure(1, 3, &alone);
+        let words = told(request, &alone);
+        for error in [batch.clone(), format!("{batch} {SETUP_IS_LEFT}")] {
+            assert_eq!(told(request, &error), words, "{error}");
+        }
+        words
+    };
+    for (printed, of_an_install, of_a_removal) in [
+        (
+            "app-1.0_1: broken, unresolvable shlib `libfoo.so.1'\nERROR: Transaction aborted due to unresolved shlibs.",
+            update_first,
+            breaks,
+        ),
+        (
+            "foo-2.0_1 in transaction breaks installed pkg `app-1.0_1'\nERROR: Transaction aborted due to unresolved dependencies.",
+            update_first,
+            breaks,
+        ),
+        (
+            "ERROR: [trans] failed to download `new-0.9_1' signature from `https://repo.example.org/current': Not Found\nERROR: Transaction failed! see above for errors.",
+            replaced,
+            not_downloaded,
+        ),
+        (
+            "ERROR: [trans] failed to download `new-0.9_1' package from `https://repo.example.org/current': Not Found\nERROR: Transaction failed! see above for errors.",
+            replaced,
+            not_downloaded,
+        ),
+    ] {
+        for request in &installs {
+            let see_updates = (of_an_install == update_first).then(|| ("See updates".into(), Act::Go(Route::Updates)));
+            assert_eq!(
+                failed(request, printed),
+                (of_an_install.into(), see_updates),
+                "{request} {printed}"
+            );
+        }
+        for request in &removals {
+            assert_eq!(
+                failed(request, printed),
+                (of_a_removal.into(), None),
+                "{request} {printed}"
+            );
+        }
+    }
+    let refused = |rows| refusal_of_an_install(Ok(rows), |_| true).unwrap();
+    let behind = refused("lib-2.0_1 update x86_64 https://repo.example.org 1 1");
+    let instead = refused("old-1.0_1 remove x86_64 https://repo.example.org 1 1");
+    for request in &installs {
+        let see_updates = Some(("See updates".into(), Act::Go(Route::Updates)));
+        for error in [behind.clone(), batch_failure(1, 3, &behind)] {
+            assert_eq!(
+                told(request, &error),
+                (update_first.into(), see_updates.clone()),
+                "{request}"
+            );
+        }
+        assert_eq!(told(request, &instead), (instead.clone(), None), "{request}");
+    }
+    let conflict = "CONFLICT: foe-1.0_1 with installed pkg dep-1.0_1 (matched by dep>=0)\nERROR: Transaction aborted due to conflicting packages.";
+    let remove_first = "It conflicts with dep, so it was stopped. Remove dep first, then try again.";
+    for (requests, words) in [(&installs[..], remove_first), (&removals, breaks)] {
+        for request in requests {
+            assert_eq!(failed(request, conflict), (words.into(), None), "{request}");
+        }
+    }
+    let with_an_older_one = conflict.replace("dep>=0", "dep<2.0_1");
+    let update_or_remove = "The system has to be updated first. Open Updates to do that, then try again. If nothing waits there, remove dep first, then try again.";
+    for request in &installs {
+        let see_updates = Some(("See updates".into(), Act::Go(Route::Updates)));
+        assert_eq!(
+            failed(request, &with_an_older_one),
+            (update_or_remove.into(), see_updates),
+            "{request}"
+        );
+    }
+    for (printed, words) in [
+        (
+            "ERROR: [trans] failed to download `new-0.9_1' signature from `https://repo.example.org/current': Transient resolver failure\nERROR: Transaction failed! see above for errors.",
+            not_downloaded,
+        ),
+        (
+            "ERROR: [reposync] failed to fetch file `https://repo.example.org/current/x86_64-repodata': Not Found",
+            not_downloaded,
+        ),
+        (
+            "ERROR: [trans] failed to download `new-0.9_1' signature from `https://repo.example.org/current': Not Found\nERROR: new-0.9_1: [unpack] failed to extract file `/usr/bin/new': No space left on device",
+            full,
+        ),
+    ] {
+        for request in installs.iter().chain(&removals) {
+            assert_eq!(failed(request, printed), (words.into(), None), "{request} {printed}");
+        }
+    }
+}
+
+#[test]
+fn only_an_error_of_xbps_is_read_as_one_and_what_was_done_before_it_stays_told() {
+    let see_details = "What the system said is under Details. Try again in a while.";
+    let printed = "failed to download `x' from `vendor.example.org': Not Found";
+    let setup_failed =
+        "/usr/bin/vendor-setup (exit status: 1): It did not go well. The Void packages installed for it stay: nss.";
+    let off = "Service 'dockerd' is not installed.";
+    let told = |error: String| {
+        let shown = result(&ended("failed", Some(ActionError::io(error)), "")).unwrap();
+        (shown.words, shown.button)
+    };
+    for (error, words) in [
+        (
+            format!("/usr/bin/vendor-setup (exit status: 1): {printed}"),
+            see_details.to_owned(),
+        ),
+        (
+            batch_failure(1, 2, &format!("/usr/bin/vendor-setup (exit status: 1): {printed}")),
+            see_details.to_owned(),
+        ),
+        (batch_failure(1, 2, off), off.to_owned()),
+        (batch_failure(2, 2, setup_failed), batch_failure(2, 2, setup_failed)),
+        (batch_failure(2, 3, off), batch_failure(2, 3, off)),
+    ] {
+        assert_eq!(told(error.clone()), (words, None), "{error}");
+    }
+    let (words, _) = told(batch_failure(
+        2,
+        2,
+        &format!("/usr/bin/vendor-setup (exit status: 1): {printed}"),
+    ));
+    assert!(words.contains("act 2 of 2") && !words.contains("Void"), "{words}");
 }
 
 #[test]

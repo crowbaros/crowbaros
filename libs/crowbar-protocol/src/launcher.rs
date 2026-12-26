@@ -38,6 +38,7 @@ pub use usage::{LauncherUsage, UsageEntry, usage_token};
 
 pub const VIEWER_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Viewer.desktop";
 pub const FILES_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Files.desktop";
+pub const FILES_REVEAL_ENV: &str = "CROWBAR_FILES_REVEAL";
 pub const SOFTWARE_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Software.desktop";
 pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
 pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
@@ -623,10 +624,13 @@ pub enum Request {
         /// Its file name in the person's `Videos/Recordings`.
         name: String,
     },
-    /// Open a local regular file in the person's default app. Replies with [`Done`].
+    /// Open a document in its default app, or show a folder or program in Files.
+    /// Replies with [`Done`] or [`FileRefusal`].
     OpenFile {
         /// Full path to the file.
         path: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        show_in_files: bool,
     },
     /// Open a web link in the person's default browser. Replies with [`Done`].
     OpenUrl {
@@ -1115,6 +1119,13 @@ pub struct LauncherEntries {
     /// How many icons were left to draw for a later reply.
     #[serde(default, deserialize_with = "lenient")]
     pub deferred: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRefusal {
+    Missing,
+    Unavailable,
 }
 
 /// The reply to [`Request::PickFiles`].
@@ -1740,8 +1751,16 @@ mod tests {
             (
                 Request::OpenFile {
                     path: "/home/alex/spec.pdf".into(),
+                    show_in_files: false,
                 },
                 json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
+            ),
+            (
+                Request::OpenFile {
+                    path: "/home/alex/Reading list.md".into(),
+                    show_in_files: true,
+                },
+                json!({"op":"open_file","path":"/home/alex/Reading list.md","show_in_files":true}),
             ),
             (
                 Request::FindRecording {

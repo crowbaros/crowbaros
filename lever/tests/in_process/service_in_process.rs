@@ -183,6 +183,8 @@ fn in_process_turn_lifecycle_persists_to_sqlite_and_streams_events() {
     let thread_id = reply["thread"].as_str().unwrap().to_string();
     assert_eq!(reply["turn"], 1);
     assert_eq!(handle.spawns(), 1);
+    let message = out.broadcasts.iter().find(|b| b.message["event"] == "message").unwrap();
+    assert!(message.message.get("sender").is_none(), "{}", message.message);
 
     drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-1", "ask-first");
 

@@ -7,7 +7,7 @@ use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install
 use super::claims::For;
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
-use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps_but};
+use super::{AsRoot, Context, installed, label, packages, refuse_systems_root, unmet_packages, void_apps_but};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
@@ -197,12 +197,10 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
-        let found = cx.places.find(&name).map_err(unread)?;
-        if found.is_none() && record.web.is_some() {
-            continue;
-        }
-        let found = found.ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
-        if let Some(recipe) = found.entry.download() {
+        let found = installed::recipe_of(cx, &name, Some(&record)).ok().flatten();
+        let is_of_an_own_recipe = record.recipe.starts_with(&cx.places.person);
+        let is_known_by_crowbaros = found.as_ref().is_some_and(|found| !found.mine) && !is_of_an_own_recipe;
+        if let Some(recipe) = found.as_ref().and_then(|found| found.entry.download()) {
             used.extend(recipe.void_packages().iter().cloned());
         }
         used.extend(record.packages);
@@ -223,7 +221,7 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Entry(_) => AppImage::open(&cx.home.app(&name).join(&image.file))
                 .and_then(|image| image.search(&mut search))
                 .map_err(unread)?,
-            AppImageVersion::Release(_) if found.mine => {
+            AppImageVersion::Release(_) if !is_known_by_crowbaros => {
                 let named = unneeded.iter().filter(|(_, files)| files.is_used_by_name());
                 used.extend(named.map(|(package, _)| package.clone()));
             }
@@ -365,20 +363,71 @@ mod tests {
     }
 
     #[test]
-    fn an_app_whose_recipe_or_record_cannot_be_read_leaves_what_it_uses_unknown() {
+    fn an_app_with_no_usable_recipe_uses_what_its_record_names_and_its_files_hold() {
         let apps = Apps::new();
-        apps.install("app", &[("app", b"\x7fELF")], |_| {});
-        assert!(apps.in_use().unwrap_err().contains("no recipe"));
-        fs::write(apps.cx.places.person.join("app.toml"), "description = 1").unwrap();
-        assert!(apps.in_use().unwrap_err().contains("is refused"));
+        let own = apps.cx.places.person.join("app.toml");
+        let website = "description = \"A site\"\n[web]\naddress = \"https://site.example/\"\n";
+        let void_app = "description = \"An app\"\n[void]\npackages = [\"tool\"]\n";
+        let release = || AppImageRecord {
+            file: "app.AppImage".into(),
+            version: AppImageVersion::Release("v1".into()),
+        };
+        let unusable = [None, Some("description = 1"), Some(website), Some(void_app)];
+        for (folder, no_use) in ["shipped", "person"]
+            .into_iter()
+            .flat_map(|folder| unusable.map(|toml| (folder, toml)))
+        {
+            let shipped = apps.cx.places.shipped.join("app.toml");
+            for (its_folder, recipe) in [("shipped", &shipped), ("person", &own)] {
+                match no_use.filter(|_| folder == its_folder) {
+                    Some(toml) => fs::write(recipe, toml).unwrap(),
+                    None if recipe.exists() => fs::remove_file(recipe).unwrap(),
+                    None => {}
+                }
+            }
+            apps.install("app", &[("app", b"\x7fELF libnss.so.3")], |record| {
+                record.packages = vec!["old-kernel".into()];
+            });
+            assert_eq!(apps.in_use().unwrap(), ["nss", "old-kernel"], "{no_use:?}");
+            apps.install("app", &[("app.AppImage", b"DWARFS")], |record| {
+                record.appimage = Some(release());
+            });
+            assert_eq!(apps.in_use().unwrap(), ["gtk", "named", "nss", "tool"], "{no_use:?}");
+        }
+    }
+
+    #[test]
+    fn an_appimage_of_the_persons_own_recipe_may_use_any_package_a_file_can_name_once_only_a_shipped_one_is_there() {
+        let apps = Apps::new();
+        let dwarfs = format!("{APPIMAGE}{DWARFS}");
+        fs::write(apps.cx.places.shipped.join("app.toml"), &dwarfs).unwrap();
+        for (from, used) in [
+            (&apps.cx.places.shipped, &[][..]),
+            (&apps.cx.places.person, &["gtk", "named", "nss", "tool"]),
+        ] {
+            apps.install("app", &[("app.AppImage", b"DWARFS")], |record| {
+                record.recipe = from.join("app.toml");
+                record.appimage = Some(AppImageRecord {
+                    file: "app.AppImage".into(),
+                    version: AppImageVersion::Release("v1".into()),
+                });
+            });
+            assert_eq!(apps.in_use().unwrap(), used, "{}", from.display());
+        }
+    }
+
+    #[test]
+    fn an_app_whose_record_cannot_be_read_leaves_what_it_uses_unknown() {
+        let apps = Apps::new();
         fs::write(apps.cx.places.person.join("app.toml"), RECIPE).unwrap();
+        apps.install("app", &[("app", b"\x7fELF")], |_| {});
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.home.app("app").join(INSTALL_RECORD), "{").unwrap();
         assert!(apps.in_use().unwrap_err().contains("cannot read"));
     }
 
     #[test]
-    fn a_web_app_uses_no_package_with_or_without_its_recipe_and_one_that_is_refused_leaves_that_unknown() {
+    fn a_web_app_uses_no_package_whatever_its_recipe_is() {
         let apps = Apps::new();
         let recipe = apps.cx.places.shipped.join("site.toml");
         fs::write(
@@ -394,7 +443,7 @@ mod tests {
         });
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(&recipe, "web = [").unwrap();
-        assert!(apps.in_use().unwrap_err().starts_with("site: "));
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::remove_file(&recipe).unwrap();
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
     }

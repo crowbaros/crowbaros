@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use super::address::{host, label};
-use super::failure::{DISK_IS_FULL, of_the_system, printed, said};
+use super::failure::{DISK_IS_FULL, of_an_install, of_the_system, printed, said};
 use super::item::{AppItem, ItemId};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobRequest, JobState, NextStep, Step, StepName, StepState};
+use crowbar_actions::root_helper::without_its_batch;
 use crowbar_actions::vendor_apps::{
     LOST_A_PACKAGE, OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, SETUP_IS_LEFT, WHOSE_IS_UNKNOWN,
 };
@@ -189,7 +190,7 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
         can_stop: job.can_stop,
         ended: ended.map(|how| Ended {
             how,
-            why: why(how, job.result.as_ref()),
+            why: why(doing, how, job.result.as_ref()),
             notes,
             printed: printed_by(how, job.result.as_ref(), log),
         }),
@@ -197,26 +198,30 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
     })
 }
 
-fn why(how: How, result: Option<&AppResult>) -> Option<String> {
+fn why(doing: Doing, how: How, result: Option<&AppResult>) -> Option<String> {
     let error = result.and_then(|result| result.error.as_ref());
     match how {
         How::Done => None,
         How::CalledOff => error.map(|_| "The answer was no, so nothing was changed.".into()),
-        How::Failed => Some(error.map_or_else(|| NOT_DONE.into(), what_failed)),
+        How::Failed => Some(error.map_or_else(|| NOT_DONE.into(), |error| what_failed(doing, error))),
         How::CutShort => Some("It was cut short before it was done. Try it again.".into()),
     }
 }
 
-fn what_failed(error: &ActionError) -> String {
+fn what_failed(doing: Doing, error: &ActionError) -> String {
+    let of_xbps = |message: &str| match doing {
+        Doing::Install | Doing::Update => of_an_install(message),
+        Doing::Add | Doing::Remove => of_the_system(message).map(str::to_owned),
+    };
     let (message, is_partly_gone) = match error.message.strip_suffix(ROOT_PART_IS_DONE) {
         Some(message) => (message, true),
         None => (error.message.as_str(), false),
     };
-    let message = message.strip_suffix(SETUP_IS_LEFT).unwrap_or(message).trim_end();
+    let message = without_its_batch(message.strip_suffix(SETUP_IS_LEFT).unwrap_or(message).trim_end());
     let why = if message.contains(WHOSE_IS_UNKNOWN) {
         NOT_TO_THE_TRASH.into()
-    } else if let Some(why) = of_the_system(message) {
-        why.into()
+    } else if let Some(why) = of_xbps(message) {
+        why
     } else if message.trim().is_empty() {
         NOT_DONE.into()
     } else if message.contains("://") && NEVER_ARRIVED.iter().any(|sign| message.contains(sign)) {

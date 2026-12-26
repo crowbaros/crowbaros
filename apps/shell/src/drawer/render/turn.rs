@@ -533,6 +533,50 @@ pub(super) fn has_prose(timeline: &[agent::TimelineItem<'_>]) -> bool {
 }
 
 impl AgentSurface {
+    pub(super) fn sender_heading(
+        &self,
+        scope: &str,
+        sender: &crowbar_protocol::lever::MessageSender,
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = format!("message-sender:{scope}");
+        let label = sender.heading();
+        let Some(enabled) = self.thread_link_enabled(&sender.thread, true, cx) else {
+            return div()
+                .id(SharedString::from(id))
+                .role(Role::Label)
+                .aria_label(label.clone())
+                .min_w_0()
+                .max_w_full()
+                .self_end()
+                .px(px(5.))
+                .text_size(p.interface.px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .text_ellipsis()
+                .child(label);
+        };
+        let link = forks::relation(&id, label, enabled, p).max_w_full().self_end();
+        if !enabled {
+            return link;
+        }
+        let target = sender.thread.clone();
+        let point = ForkPoint {
+            turn: sender.turn,
+            message: ForkMessage::Message,
+        };
+        let link = reveal_on_focus(link.child(self.thread_control(id)), &[scroll], window, cx);
+        activate_button(
+            link,
+            move |this, window, cx| {
+                this.open_thread_link(target.clone(), Some(point), window, cx);
+            },
+            cx,
+        )
+    }
+
     pub(super) fn connected_thread<'a>(&self, record: &'a agent::AgentState) -> Option<&'a str> {
         record.thread().filter(|_| self.reachable)
     }
@@ -2172,6 +2216,9 @@ impl AgentSurface {
                 .when_some(thumbs, gpui::ParentElement::child)
                 .when_some(docs, gpui::ParentElement::child)
                 .when_some(delegate, gpui::ParentElement::child)
+                .when_some(turn.sender.as_ref(), |col, sender| {
+                    col.child(self.sender_heading(&scope, sender, &reading.handle, p, window, cx))
+                })
                 .when_some(bubble, gpui::ParentElement::child)
                 .when_some(footer, gpui::ParentElement::child);
             turn_col = turn_col.child(branch(msg_block, ForkMessage::Message, window, cx));
@@ -2596,6 +2643,16 @@ impl AgentSurface {
                             p,
                         )))
                     })
+                    .when_some(queued.sender.as_ref(), |col, sender| {
+                        col.child(self.sender_heading(
+                            &format!("turn-queued-{}", queued.id),
+                            sender,
+                            &reading.handle,
+                            p,
+                            window,
+                            cx,
+                        ))
+                    })
                     .when(
                         !queued.text.trim().is_empty() || (queued.images.is_empty() && queued.documents.is_empty()),
                         |col| {
@@ -2844,6 +2901,9 @@ impl AgentSurface {
         }
         if let Some(docs) = self.document_chips_row(&steer.documents, p, cx) {
             col = col.child(docs);
+        }
+        if let Some(sender) = &steer.sender {
+            col = col.child(self.sender_heading(scope, sender, &view.reading.handle, p, window, cx));
         }
         if !steer.text.trim().is_empty() || (steer.images.is_empty() && steer.documents.is_empty()) {
             col = col.child(message_bubble(

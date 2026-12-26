@@ -37,6 +37,12 @@ pub fn list_at(socket: &Path) -> Result<SnapshotInventory, ActionError> {
     list_answer_at(socket)?
 }
 
+/// Whether the root helper listening at `socket` says that the system goes back
+/// to a snapshot at the next restart.
+pub fn a_restore_waits_at(socket: &Path) -> bool {
+    list_at(socket).is_ok_and(|there| there.pending.is_some())
+}
+
 pub(crate) fn list_answer_at(socket: &Path) -> root_helper::Answered<SnapshotInventory> {
     match root_helper::query_answer(socket, RootAct::snapshots_list())? {
         Ok(value) => serde_json::from_value(value)

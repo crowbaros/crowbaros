@@ -37,6 +37,54 @@ fn failed(why: &str) -> JobView {
 }
 
 #[gpui::test]
+fn a_failure_that_an_update_cures_leads_to_updates_from_every_page_but_that_one(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    page.job(Some(failed(
+        "The system has to be updated first. Open Updates to do that, then try again.",
+    )));
+    for from in [Route::Installed, Route::Item(app("spotify"))] {
+        go(&mut page, from);
+        page.tab_to("See updates");
+        page.keys("enter");
+        assert_eq!(page.route(), Route::Updates);
+        let tree = page.tree();
+        tree.assert_visible(Role::Button, "Dismiss Spotify wasn't installed");
+        assert!(tree.find(Role::Button, "See updates").is_none());
+    }
+}
+
+#[gpui::test]
+fn one_button_leads_to_updates_where_a_failure_and_the_way_back_to_a_snapshot_both_do(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    let krita = ItemId::Package("krita".into());
+    page.job(Some(JobView {
+        item: krita.clone(),
+        name: "krita".into(),
+        ..failed("The system has to be updated first. Open Updates to do that, then try again.")
+    }));
+    let mut leading = |goes_back: bool| {
+        page.app.update_in(page.win, |app, _, cx| {
+            app.shelf.goes_back = goes_back;
+            cx.notify();
+        });
+        [
+            Route::Installed,
+            Route::Item(krita.clone()),
+            Route::Item(app("spotify")),
+            Route::Updates,
+        ]
+        .map(|route| {
+            go(&mut page, route);
+            let tree = page.tree();
+            let leads = |control: &&crowbar_ui::TreeControl| control.name == "See updates";
+            tree.controls.iter().filter(leads).count()
+        })
+    };
+    assert_eq!(leading(false), [1, 1, 1, 0]);
+    assert_eq!(leading(true), [1, 1, 1, 0]);
+}
+
+#[gpui::test]
 fn nothing_is_offered_for_install_until_it_is_known_what_is_there(cx: &mut TestAppContext) {
     let mut page = shown(Opening::At(Route::Discover(None)), cx);
     let no_install = |page: &mut Shown<'_>, name: &str| {

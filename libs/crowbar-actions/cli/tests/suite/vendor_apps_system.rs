@@ -425,7 +425,7 @@ fn an_app_s_void_packages_its_root_commands_and_its_files_are_one_list_of_acts_i
     let acts = helper.acts();
     assert_eq!(
         acts[0],
-        RootAct::software_install(&["crowbar-check-library".into()], None)
+        RootAct::software_install(&["crowbar-check-library".into()], Some(true))
     );
     assert!(matches!(&acts[1], RootAct::Command { argv, .. } if argv == &["/usr/bin/true"]));
     assert!(matches!(&acts[2], RootAct::Action { thing, .. } if thing == "system-files"));

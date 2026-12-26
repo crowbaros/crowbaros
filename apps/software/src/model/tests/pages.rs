@@ -534,7 +534,7 @@ fn an_installed_app_without_a_recipe_says_so_and_can_still_be_opened_and_removed
         app.latest_error = Some("It has no recipe that can be used.".into());
     });
     let item = shelf.item(&id).unwrap();
-    assert_eq!(item.label(), "LocalSend (localsend)");
+    assert_eq!(item.label(), "LocalSend");
     let page = page(&item, &refused, &shelf);
     assert_eq!(labels(&page.head), ["Open", "Remove…"]);
     let panel = &page.panels[0];

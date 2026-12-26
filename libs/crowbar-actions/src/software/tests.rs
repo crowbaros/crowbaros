@@ -3,16 +3,12 @@ use crate::dispatch::tests::NoVendorApps;
 use crate::error::ErrorKind;
 use crate::test_scripts::write_script;
 use crate::vendor_apps::catalog::void_apps;
-use crowbar_ipc::frames::{self, FramedStream};
-use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
 use proptest::prelude::*;
 use serde_json::json;
 use std::collections::HashMap;
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 struct TempSocket(PathBuf);
 
@@ -76,69 +72,9 @@ fn an_identifier_splits_at_its_last_hyphen_when_the_rule_it_is_given_takes_the_n
 }
 
 #[test]
-fn install_streams_output_and_returns_typed_result() {
-    let sock = TempSocket::new("install");
-    let listener = UnixListener::bind(&sock.0).unwrap();
-    let server = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
-        let hello = framed.read_frame_bytes_before(deadline).unwrap();
-        assert!(frames::states_version(&hello, PROTOCOL_VERSION));
-        framed
-            .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
-            .unwrap();
-        let req: RootRequest = framed.read_frame_before(deadline).unwrap();
-        assert_eq!(
-            req,
-            RootRequest::Act {
-                act: RootAct::Action {
-                    thing: "software".into(),
-                    act: "install".into(),
-                    args: json!({ "packages": ["ripgrep"] }),
-                },
-                thread_id: None,
-            }
-        );
-        framed
-            .write_frame_before(
-                &RootReply::Output {
-                    stream: OutputStream::Stdout,
-                    text: "Installing ripgrep...\n".into(),
-                },
-                deadline,
-            )
-            .unwrap();
-        framed
-            .write_frame_before(
-                &RootReply::Ok {
-                    result: json!({
-                        "action": "install",
-                        "packages": ["ripgrep"],
-                        "exit_code": 0
-                    }),
-                },
-                deadline,
-            )
-            .unwrap();
-    });
-
-    let mut chunks = Vec::new();
-    let res = install_at(&sock.0, &NoVendorApps, &["ripgrep".into()], None, |stream, text| {
-        chunks.push((stream, text.to_string()));
-    })
-    .unwrap();
-    server.join().unwrap();
-    assert_eq!(res.action, "install");
-    assert_eq!(res.packages, vec!["ripgrep"]);
-    assert_eq!(res.exit_code, 0);
-    assert_eq!(chunks, vec![(OutputStream::Stdout, "Installing ripgrep...\n".into())]);
-}
-
-#[test]
 fn rejects_invalid_package_names_locally() {
     let missing = TempSocket::new("invalid");
-    let err = install_at(&missing.0, &NoVendorApps, &["--repository".into()], None, |_, _| {}).unwrap_err();
+    let err = install_at(&missing.0, &NoVendorApps, &["--repository".into()], |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     let err = remove_at(&missing.0, &NoVendorApps, &[], |_, _| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);

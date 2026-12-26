@@ -695,7 +695,7 @@ fn root_steps_validate_expand_and_round_trip_through_toml() {
         RootAct::Action {
             thing: "software".into(),
             act: "install".into(),
-            args: json!({ "packages": ["libfoo", "bar"] }),
+            args: json!({ "packages": ["libfoo", "bar"], "sync": true }),
         }
     );
     assert_eq!(
@@ -1765,7 +1765,7 @@ proptest! {
         let missing: Vec<String> = packages.iter().filter(|(_, there)| !**there).map(|(name, _)| name.clone()).collect();
         let mut expected = Vec::new();
         if !missing.is_empty() {
-            expected.push(RootAct::software_install(&missing, None));
+            expected.push(RootAct::software_install(&missing, Some(true)));
         }
         expected.extend(vec![command.to_root_act(None).unwrap(); commands]);
         prop_assert_eq!(recipe.install_root_acts("1.2.3", |name| packages[name]).unwrap(), expected);

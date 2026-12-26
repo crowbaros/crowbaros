@@ -407,10 +407,6 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "maxItems": 64,
                         "items": { "type": "string" },
                         "description": "Void XBPS package names (or name-version identifiers) to install. For an app, look in vendor-apps list first."
-                    },
-                    "sync": {
-                        "type": "boolean",
-                        "description": "Optional override for syncing remote XBPS indexes (-S). Defaults to syncing only when local indexes are missing."
                     }
                 },
                 "required": ["packages"],

@@ -829,6 +829,8 @@ pub(crate) enum TurnState {
 pub(crate) struct Turn {
     pub(crate) turn: u64,
     pub(crate) message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sender: Option<crowbar_protocol::lever::MessageSender>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -910,12 +912,16 @@ pub(crate) struct Queued {
     pub(crate) documents: Vec<DocumentAttachmentWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) delegate: Option<TurnDelegate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sender: Option<crowbar_protocol::lever::MessageSender>,
 }
 
 /// A message the harness took into a turn under way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Steer {
     pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sender: Option<crowbar_protocol::lever::MessageSender>,
     /// How many bytes of the turn's answer had come when the harness took
     /// it: where in the answer it shows.
     pub(crate) at: usize,

@@ -973,6 +973,7 @@ pub struct TurnRecord {
     /// the person, as when a subagent's report wakes its thread; absent for
     /// the person's turns.
     pub origin: Option<TurnOrigin>,
+    pub sender: Option<crowbar_protocol::lever::MessageSender>,
     /// When the turn began, and when it ended, if it has.
     pub started: i64,
     pub ended: Option<i64>,
@@ -1017,6 +1018,7 @@ pub struct QueuedRecord {
     pub documents: Vec<DocumentAttachmentWire>,
     /// Persisted delegate target queued with this message.
     pub delegate: Option<TurnDelegate>,
+    pub sender: Option<crowbar_protocol::lever::MessageSender>,
     pub(crate) mode: Option<String>,
 }
 
@@ -1037,6 +1039,7 @@ pub struct SteerRecord {
     pub seq: u64,
     /// Unix timestamp in seconds when the steer was recorded.
     pub created_at: i64,
+    pub sender: Option<crowbar_protocol::lever::MessageSender>,
 }
 
 /// One message in a subagent's record: either the `prompt` given to it or

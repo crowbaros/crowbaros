@@ -1253,8 +1253,9 @@ fn software_install_and_remove_stream_output_and_support_json() {
     });
 
     let sock_str = sock_path.to_str().unwrap();
+    let env = [(ENV_SOCKET_PATH, sock_str), ("CROWBAR_TEST_XBPS_INSTALL", "/bin/true")];
 
-    let install = home.run_with_env(&["software", "install", "tree"], None, &[(ENV_SOCKET_PATH, sock_str)]);
+    let install = home.run_with_env(&["software", "install", "tree"], None, &env);
     assert!(
         install.status.success(),
         "stderr: {}",
@@ -1264,21 +1265,13 @@ fn software_install_and_remove_stream_output_and_support_json() {
     assert!(out.contains("Installing tree..."), "{out}");
     assert!(out.contains("Installed: tree"), "{out}");
 
-    let remove = home.run_with_env(
-        &["software", "remove", "tree", "--json"],
-        None,
-        &[(ENV_SOCKET_PATH, sock_str)],
-    );
+    let remove = home.run_with_env(&["software", "remove", "tree", "--json"], None, &env);
     assert!(remove.status.success());
     let val: Value = serde_json::from_slice(&remove.stdout).unwrap();
     assert_eq!(val["action"], "remove");
     assert_eq!(val["packages"], json!(["tree"]));
 
-    let refused = home.run_with_env(
-        &["software", "install", "ripgrep", "--json"],
-        None,
-        &[(ENV_SOCKET_PATH, sock_str)],
-    );
+    let refused = home.run_with_env(&["software", "install", "ripgrep", "--json"], None, &env);
     assert_eq!(
         refused.status.code(),
         Some(i32::from(ErrorKind::PermissionDenied.exit_code()))
@@ -1291,7 +1284,7 @@ fn software_install_and_remove_stream_output_and_support_json() {
             act: RootAct::Action {
                 thing: "software".into(),
                 act: "install".into(),
-                args: json!({ "packages": ["tree"] }),
+                args: json!({ "packages": ["tree"], "sync": true }),
             },
             thread_id: None,
         }

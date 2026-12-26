@@ -10,8 +10,8 @@ use crate::store::{
     ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
-    ActState, DocumentAttachmentWire, ImageAttachmentWire, RequestState, SubagentState, ThreadState, TurnOrigin,
-    TurnState,
+    ActState, DocumentAttachmentWire, ImageAttachmentWire, MessageSender, RequestState, SubagentState, ThreadState,
+    TurnOrigin, TurnState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -107,6 +107,8 @@ struct TurnView {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender: Option<MessageSender>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     steered: Vec<SteerView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -132,6 +134,8 @@ struct TurnView {
 #[derive(Debug, Clone, Serialize)]
 struct SteerView {
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender: Option<MessageSender>,
     at: u64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     images: Vec<ImageSummaryView>,
@@ -871,6 +875,7 @@ fn build_turn_view(
             truncated |= t;
             SteerView {
                 text,
+                sender: s.sender.clone(),
                 at: s.at,
                 images: summarize_images(&s.images),
                 documents: summarize_documents(&s.documents),
@@ -1007,6 +1012,7 @@ fn build_turn_view(
         ended: turn.ended,
         error,
         message,
+        sender: turn.sender.clone(),
         steered,
         images: summarize_images(&turn.images),
         documents: summarize_documents(&turn.documents),

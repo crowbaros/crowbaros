@@ -204,6 +204,10 @@ impl Tools for StandIn {
             .collect())
     }
 
+    fn would_install(&self, _packages: &[&str]) -> Result<String, String> {
+        unreachable!()
+    }
+
     fn run(
         &self,
         program: &str,
@@ -762,7 +766,11 @@ pub(super) fn publish(repo: &Path, packages: &[(&str, &str, &[&str])]) {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, vec![b'-'; 5000]).unwrap();
         }
-        let identifier = format!("{name}-1.0_1");
+        let identifier = if name.contains('_') {
+            (*name).to_string()
+        } else {
+            format!("{name}-1.0_1")
+        };
         let output = Command::new("/usr/bin/xbps-create")
             .current_dir(repo)
             .args(["-A", "noarch", "-n", &identifier, "-s", "test"])

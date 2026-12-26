@@ -297,6 +297,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
         images: Vec::new(),
         documents: Vec::new(),
         delegate: Some(expected.clone()),
+        sender: None,
     });
     let after = ctrl.render_snapshot();
     assert_eq!(after.state.turns().len(), 1);
@@ -462,6 +463,7 @@ fn queued_message_preserves_delegate_in_state() {
         images: Vec::new(),
         documents: Vec::new(),
         delegate: None,
+        sender: None,
     });
     let _ = ctrl.handle_event(AgentEvent::Queued {
         thread: "t-parent".into(),
@@ -469,6 +471,7 @@ fn queued_message_preserves_delegate_in_state() {
         queued: Queued {
             id: "q-1".into(),
             text: "Follow-up review".into(),
+            sender: None,
             state: QueuedState::Queued,
             images: Vec::new(),
             documents: Vec::new(),
@@ -602,6 +605,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
         images: vec![],
         documents: vec![],
         delegate: None,
+        sender: None,
     });
     ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
     let capacity = |active| AgentEvent::DelegateTargets {

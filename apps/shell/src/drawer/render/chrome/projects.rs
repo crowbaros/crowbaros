@@ -955,7 +955,9 @@ impl AgentSurface {
                             style::UI,
                             19.,
                             &self.code_view(cx),
-                            &self.selection_render_ctx(state, self.project_review_scroll(), p, cx),
+                            &self
+                                .selection_render_ctx(state, self.project_review_scroll(), p, cx)
+                                .in_thread(Some(thread), None),
                         )
                         .flex_none()
                     });

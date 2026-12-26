@@ -648,11 +648,11 @@ pub enum VendorAppCheckStatus {
     WithSystem,
     /// Its vendor could not be reached: offline, or its server down.
     Unreachable,
-    /// Its latest release was found and could not be used: its recipe is gone
-    /// or unsupported, or the release has no file for this machine.
+    /// Its latest release was found and could not be used: its recipe is
+    /// unsupported, or the release has no file for this machine.
     Failed,
-    /// No update takes it until the person installs it again, as [`HeldBy`]
-    /// says why.
+    /// No update takes it: its recipe is gone or cannot be used, or it stays as
+    /// it is until the person installs it again, as [`HeldBy`] says why.
     Held,
 }
 
@@ -684,7 +684,8 @@ pub struct VendorAppCheckItem {
 
 /// How an app is named to people: by its title, with its recipe's file name
 /// beside it unless CrowbarOS ships the recipe, since a recipe can give any
-/// title.
+/// title. One that is installed and has no recipe is titled by its own file name,
+/// which stands beside that only where another app has the same title.
 pub fn label(title: &str, name: &str, is_shipped: bool) -> String {
     if is_shipped {
         title.to_string()

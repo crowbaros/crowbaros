@@ -376,6 +376,9 @@ impl Shelf {
             app.state = if is_ready { State::UpdateReady } else { State::Installed };
             if let Some(package) = app.packages.first().filter(|_| app.is_made_of_packages()) {
                 app.state = package_state(updates, package);
+                if let Some(package) = row(package) {
+                    app.version = Some(version_in(&package.version).to_owned());
+                }
                 app.needed_by = needed_from_outside(&app.packages, &app.label(), row);
                 let sizes = app.packages.iter().filter_map(|name| row(name)?.bytes);
                 app.bytes = app.bytes.or(sizes.reduce(u64::saturating_add));

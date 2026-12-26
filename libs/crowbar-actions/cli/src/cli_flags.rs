@@ -310,43 +310,6 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
-        ActionId::SoftwareInstall => {
-            let mut packages = Vec::new();
-            let mut sync: Option<bool> = None;
-            let mut i = 0;
-            while i < flags.len() {
-                let arg = &flags[i];
-                let (flag, inline_val) = split_flag(arg);
-                if flag == "--sync" {
-                    let val = if let Some(v) = inline_val {
-                        v.to_string()
-                    } else {
-                        i += 1;
-                        flags
-                            .get(i)
-                            .cloned()
-                            .ok_or_else(|| ActionError::invalid_input("Missing value for --sync."))?
-                    };
-                    sync = Some(parse_bool("--sync", &val)?);
-                } else if arg.starts_with('-') {
-                    return Err(ActionError::invalid_input(format!(
-                        "Unknown option '{arg}' for software install."
-                    )));
-                } else {
-                    packages.push(arg.clone());
-                }
-                i += 1;
-            }
-            if packages.is_empty() {
-                return Err(ActionError::invalid_input("Usage: crowbar software install <pkg>..."));
-            }
-            let mut map = Map::new();
-            map.insert("packages".to_string(), json!(packages));
-            if let Some(s) = sync {
-                map.insert("sync".to_string(), Value::Bool(s));
-            }
-            Ok(Value::Object(map))
-        }
         ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => match flags {
             [label] if !label.starts_with('-') => Ok(json!({ "label": label })),
             _ => Err(ActionError::invalid_input(format!(
@@ -386,18 +349,22 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
             _ => Err(ActionError::invalid_input("Usage: crowbar diagnostics core <name>")),
         },
-        ActionId::SoftwareRemove => {
+        ActionId::SoftwareInstall | ActionId::SoftwareRemove => {
             let mut packages = Vec::new();
             for arg in flags {
                 if arg.starts_with('-') {
                     return Err(ActionError::invalid_input(format!(
-                        "Unknown option '{arg}' for software remove."
+                        "Unknown option '{arg}' for software {}.",
+                        id.act()
                     )));
                 }
                 packages.push(arg.clone());
             }
             if packages.is_empty() {
-                return Err(ActionError::invalid_input("Usage: crowbar software remove <pkg>..."));
+                return Err(ActionError::invalid_input(format!(
+                    "Usage: crowbar software {} <pkg>...",
+                    id.act()
+                )));
             }
             Ok(json!({ "packages": packages }))
         }

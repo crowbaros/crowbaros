@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::{
     AgentSurface,
     focus::activate_button,
+    links::Link,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
     style, tracked,
     waits::wait_title,
@@ -137,7 +138,7 @@ enum RowKind {
     Thread,
     Draft,
     Project { source: String },
-    Link { url: String, back: Option<FocusHandle> },
+    Link { link: Link, back: Option<FocusHandle> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

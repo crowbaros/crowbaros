@@ -13,6 +13,7 @@
 use super::{RootAct, RootRequest, SystemCopyEdit, SystemFilesRequest, UpdateRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 /// The package names of `software install` and `software remove`: an array
 /// of strings.
@@ -215,8 +216,9 @@ fn one_argument(key: &str, value: Value) -> Map<String, Value> {
 }
 
 impl RootAct {
-    /// `software install` of `packages`. With `sync` left out, the root
-    /// helper syncs XBPS's repository index when one is missing.
+    /// `software install` of `packages`, which changes no package that is
+    /// installed. With `sync` left out, the root helper syncs XBPS's
+    /// repository index when one is missing.
     pub fn software_install(packages: &[String], sync: Option<bool>) -> Self {
         let mut args = one_argument(ARG_PACKAGES, Value::from(packages));
         if let Some(sync) = sync {
@@ -322,6 +324,164 @@ impl RootAct {
 pub const APPLIED_ANSWER_LOST: &str =
     "Some files may have changed. See what took effect with: crowbar system-copy applied";
 
+/// How [`refusal_of_an_install`] starts when a newer system would take the
+/// install.
+pub const UPDATE_THE_SYSTEM_FIRST: &str = "The system has to be updated first";
+
+const TOGETHER: &str = "Void's packages are updated together, never one alone.";
+const IF_NO_UPDATE_WAITS: &str = "If no update waits, ";
+
+/// Why an install stops, in words, by its dry run, `xbps-install -n`: the rows
+/// that printed, or the error XBPS ended it with. `None` when it only adds
+/// packages or sets up one that is there and that another needs, and for an
+/// error that XBPS alone can tell. An unknown row counts as a change of a
+/// package that is installed. A package asked for by name that is there and
+/// not set up has no row: XBPS calls it installed.
+pub fn refusal_of_an_install(dry_run: Result<&str, &str>, is_installed: impl Fn(&str) -> bool) -> Option<String> {
+    match dry_run {
+        Ok(rows) => change_of_what_is_there(rows),
+        Err(error) => stopped_by_xbps(error, is_installed).map(|why| format!("{why}\n{error}")),
+    }
+}
+
+fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<String> {
+    let is_behind = [
+        "due to unresolved shlibs",
+        "due to unresolved dependencies",
+        "package must be updated, please run",
+    ];
+    if is_behind.iter().any(|sign| error.contains(sign)) {
+        return Some(format!(
+            "{UPDATE_THE_SYSTEM_FIRST}: this does not go with the packages that are installed. {TOGETHER} {IF_NO_UPDATE_WAITS}try again later."
+        ));
+    }
+    let conflicts: Vec<Conflict<'_>> = error.lines().filter_map(Conflict::of).collect();
+    let (mut in_the_way, mut too_old) = (BTreeSet::new(), BTreeSet::new());
+    for conflict in &conflicts {
+        if conflict.is_with_an_older_one {
+            too_old.insert(conflict.with);
+        } else if conflict.is_with_an_installed_one || is_installed(conflict.with) {
+            in_the_way.insert(conflict.with);
+        }
+    }
+    too_old.retain(|name| !in_the_way.contains(name));
+    let names = Vec::from_iter(in_the_way).join(", ");
+    if !too_old.is_empty() {
+        let old = Vec::from_iter(too_old).join(", ");
+        let too = if names.is_empty() {
+            String::new()
+        } else {
+            format!(" It also conflicts with {names}. Remove {names} in any case.")
+        };
+        return Some(format!(
+            "{UPDATE_THE_SYSTEM_FIRST}: this conflicts with the installed version of {old}. {TOGETHER} {IF_NO_UPDATE_WAITS}remove {old} first, then try again.{too}"
+        ));
+    }
+    if names.is_empty() {
+        let Conflict { package, with, .. } = conflicts.first()?;
+        return Some(format!(
+            "{package} and {with} can't be installed together, so it was stopped."
+        ));
+    }
+    Some(format!(
+        "It conflicts with {names}, so it was stopped. Remove {names} first, then try again."
+    ))
+}
+
+struct Conflict<'a> {
+    package: &'a str,
+    with: &'a str,
+    is_with_an_installed_one: bool,
+    is_with_an_older_one: bool,
+}
+
+impl<'a> Conflict<'a> {
+    fn of(line: &'a str) -> Option<Self> {
+        let (first, second) = line.split_once("CONFLICT: ")?.1.split_once(" with ")?;
+        let installed = second.strip_prefix("installed pkg ");
+        let (second, matched_by) = installed.unwrap_or(second).split_once(' ')?;
+        let (package, with) = if installed.is_some() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        Some(Self {
+            package: name_of(package),
+            with: name_of(with),
+            is_with_an_installed_one: installed.is_some(),
+            is_with_an_older_one: installed.is_some() && matched_by.contains('<'),
+        })
+    }
+}
+
+fn name_of(package: &str) -> &str {
+    package.rsplit_once('-').map_or(package, |(name, _)| name)
+}
+
+fn change_of_what_is_there(rows: &str) -> Option<String> {
+    let (mut other_versions, mut gone) = (Vec::new(), Vec::new());
+    for row in rows
+        .lines()
+        .filter(|row| !row.trim().is_empty() && !row.starts_with("[*] "))
+    {
+        let mut columns = row.split_whitespace();
+        let package = columns.next().unwrap_or_default();
+        match columns.next() {
+            Some("install" | "configure" | "hold") => {}
+            Some("remove") => gone.push(name_of(package)),
+            _ => other_versions.push(package),
+        }
+    }
+    if !other_versions.is_empty() {
+        return Some(format!(
+            "{UPDATE_THE_SYSTEM_FIRST}: this needs other versions of packages that are installed ({}). {TOGETHER}",
+            other_versions.join(", ")
+        ));
+    }
+    (!gone.is_empty()).then(|| {
+        let gone = gone.join(", ");
+        format!("It would take the place of {gone}, so it was stopped. Remove {gone} first, then try again.")
+    })
+}
+
+const BATCH_FAILED_AT: &str = "Batch failed at act ";
+
+/// The error of a batch of `total` acts whose act `at`, counted from 1, failed
+/// with `message`. None after it ran.
+pub fn batch_failure(at: usize, total: usize, message: &str) -> String {
+    format!("{BATCH_FAILED_AT}{at} of {total}: {message}")
+}
+
+/// Whether an act stopped with `error` because a newer system comes first, by
+/// [`refusal_of_an_install`], alone or as the first of a batch.
+pub fn waits_for_an_update(error: &str) -> bool {
+    without_its_batch(error).starts_with(UPDATE_THE_SYSTEM_FIRST)
+}
+
+/// What to do where no update waits after all, by an error that
+/// [`waits_for_an_update`]: the end of its sentence, such as `try again later.`
+pub fn if_no_update_waits(error: &str) -> Option<&str> {
+    let words = without_its_batch(error).lines().next()?;
+    words
+        .starts_with(UPDATE_THE_SYSTEM_FIRST)
+        .then(|| words.split_once(IF_NO_UPDATE_WAITS))?
+        .map(|(_, what)| what)
+}
+
+/// What the first act of a batch said, where `error` is the [`batch_failure`] of
+/// that one, or else all of `error`: after a later one it matters that others
+/// ran.
+pub fn without_its_batch(error: &str) -> &str {
+    let said = || {
+        let (total, said) = error
+            .strip_prefix(BATCH_FAILED_AT)?
+            .strip_prefix("1 of ")?
+            .split_once(": ")?;
+        total.parse::<usize>().ok().map(|_| said)
+    };
+    said().unwrap_or(error)
+}
+
 impl RootRequest {
     /// Whether the request is one act that changes files and records it.
     pub fn changes_files(&self) -> bool {
@@ -420,6 +580,123 @@ pub struct SoftwareUpdateResult {
 mod tests {
     use super::*;
     use crate::root_helper::{AppPackages, CleanUpRequest, RootRequest, SystemCopyFile, SystemFile};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn what_the_first_act_said_is_the_same_in_a_batch_and_alone_and_a_later_one_keeps_its_place(at in prop_oneof![Just(1usize), 2usize..99], total in 1usize..99, said in "[^B]\\PC{0,40}(\n\\PC{0,40})?") {
+            let error = batch_failure(at, total, &said);
+            prop_assert_eq!(without_its_batch(&error), if at == 1 { &said } else { &error });
+            prop_assert_eq!(without_its_batch(&said), &said);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn an_install_goes_on_exactly_when_it_changes_no_package_that_is_there(
+            rows in prop::collection::btree_map(
+                "[a-z]{1,8}(-[a-z]{1,4})?",
+                prop::sample::select(vec!["install", "configure", "hold", "remove", "update", "reinstall", "downgrade", "other"]),
+                0..6,
+            ),
+        ) {
+            let row = |(name, action): (&String, &&str)| format!("{name}-1.0_1 {action} x86_64 https://repo.example.org 40 10\n");
+            let printed: String = rows.iter().map(row).collect();
+            let printed = format!("[*] Updating repository `https://repo.example.org' ...\n\n{printed}");
+            let refusal = refusal_of_an_install(Ok(&printed), |_| true);
+            let leaves_it = |action: &str| ["install", "configure", "hold"].contains(&action);
+            prop_assert_eq!(refusal.is_none(), rows.values().all(|action| leaves_it(action)));
+            let refusal = refusal.unwrap_or_default();
+            let has_to_update = rows.values().any(|action| !leaves_it(action) && *action != "remove");
+            prop_assert_eq!(refusal.starts_with(UPDATE_THE_SYSTEM_FIRST), has_to_update);
+            for (name, action) in rows.iter().filter(|(_, action)| !leaves_it(action)) {
+                let is_told = !has_to_update || *action != "remove";
+                prop_assert!(!is_told || refusal.contains(name.as_str()), "{} {}", name, refusal);
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_conflict_waits_for_an_update_exactly_when_a_newer_version_takes_an_installed_package_out_of_the_way(
+            conflicts in prop::collection::vec(("old[a-c]", any::<bool>(), prop::sample::select(vec!["", ">=0", ">0", "<2.0_1", "<=1.0_1", ">=0<2.0_1"])), 1..6),
+        ) {
+            let line = |(name, is_declared_by_the_new, bound): &(String, bool, &str)| if *is_declared_by_the_new {
+                format!("CONFLICT: new-1.0_1 with installed pkg {name}-1.0_1 (matched by {name}{bound})\n")
+            } else {
+                format!("CONFLICT: {name}-1.0_1 with new-1.0_1 in transaction (matched by new{bound})\n")
+            };
+            let printed: String = conflicts.iter().map(line).collect();
+            let refusal = refusal_of_an_install(Err(&printed), |name| name != "new").unwrap();
+            let words = refusal.lines().next().unwrap();
+            let stays_in_the_way = |name: &str| conflicts.iter().any(|(with, by_the_new, bound)| with == name && !(*by_the_new && bound.contains('<')));
+            let waits = conflicts.iter().any(|(name, ..)| !stays_in_the_way(name));
+            prop_assert_eq!(waits_for_an_update(&refusal), waits);
+            prop_assert_eq!(if_no_update_waits(&refusal).is_some(), waits);
+            for (name, ..) in &conflicts {
+                let told = words.contains(&format!("installed version of {name}")) || words.contains(&format!(", {name}")) || words.contains(&format!("conflicts with {name}"));
+                prop_assert!(told, "{} {}", name, words);
+            }
+        }
+    }
+
+    #[test]
+    fn an_install_that_xbps_stops_is_told_in_words_with_what_xbps_said_after_them() {
+        let update_first = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.";
+        let remove = "It conflicts with old-lib, so it was stopped. Remove old-lib first, then try again.";
+        for (printed, words) in [
+            (
+                "app-1.0_1: broken, unresolvable shlib `libfoo.so.1'\nERROR: Transaction aborted due to unresolved shlibs.",
+                update_first,
+            ),
+            (
+                "MISSING: lib>=2\nERROR: Transaction aborted due to unresolved dependencies.",
+                update_first,
+            ),
+            (
+                "The 'xbps' package must be updated, please run `xbps-install -u xbps`",
+                update_first,
+            ),
+            (
+                "CONFLICT: new-1.0_1 with installed pkg old-lib-1.0_1 (matched by old-lib>=0)\nERROR: Transaction aborted due to conflicting packages.",
+                remove,
+            ),
+            (
+                "CONFLICT: old-lib-1.0_1 with new-1.0_1 in transaction (matched by new>=0)\nERROR: Transaction aborted due to conflicting packages.",
+                remove,
+            ),
+            (
+                "CONFLICT: new-1.0_1 with installed pkg old-lib-1.0_1 (matched by old-lib>=0)\nCONFLICT: new-1.0_1 with installed pkg older-2_1 (matched by older>=0)",
+                "It conflicts with old-lib, older, so it was stopped. Remove old-lib, older first, then try again.",
+            ),
+            (
+                "CONFLICT: new-1.0_1 with installed pkg old-lib-1.0_1 (matched by old-lib<2.0_1)\nERROR: Transaction aborted due to conflicting packages.",
+                "The system has to be updated first: this conflicts with the installed version of old-lib. Void's packages are updated together, never one alone. If no update waits, remove old-lib first, then try again.",
+            ),
+            (
+                "CONFLICT: new-1.0_1 with installed pkg old-lib-1.0_1 (matched by old-lib<=1.0_1)\nCONFLICT: new-1.0_1 with installed pkg older-2_1 (matched by older)",
+                "The system has to be updated first: this conflicts with the installed version of old-lib. Void's packages are updated together, never one alone. If no update waits, remove old-lib first, then try again. It also conflicts with older. Remove older in any case.",
+            ),
+            (
+                "CONFLICT: old-lib-1.0_1 with new-1.0_1 in transaction (matched by new<2.0_1)",
+                remove,
+            ),
+            (
+                "CONFLICT: newer-1.0_1 with new-1.0_1 in transaction (matched by new>=0)",
+                "new and newer can't be installed together, so it was stopped.",
+            ),
+        ] {
+            let error = format!("/usr/bin/xbps-install (exit status: 8): {printed}");
+            let refusal = refusal_of_an_install(Err(&error), |name| name.starts_with("old"));
+            assert_eq!(refusal, Some(format!("{words}\n{error}")));
+        }
+        for other in [
+            "ERROR: Package 'none' not found in repository pool.",
+            "ERROR: Transaction aborted due to insufficient disk space.",
+        ] {
+            assert_eq!(refusal_of_an_install(Err(other), |_| true), None);
+        }
+    }
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
