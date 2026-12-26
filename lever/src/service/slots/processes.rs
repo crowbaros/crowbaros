@@ -210,7 +210,12 @@ impl Processes {
         });
         for child in children {
             let key = (child.pid, child.started);
-            let prompt = self.candidates.get(&key).copied().unwrap_or(scan.prompt);
+            let prompt = self
+                .candidates
+                .get(&key)
+                .copied()
+                .or_else(|| self.prompt.filter(|current| current.began <= child.started))
+                .unwrap_or(scan.prompt);
             if child.started < prompt.began {
                 continue;
             }
@@ -375,6 +380,36 @@ fn tcp_listener(row: &str) -> Option<(u64, Listener)> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_scan_in_flight_cannot_attach_a_later_turns_server_to_an_earlier_one() {
+        use std::process::{Command, Stdio};
+
+        let mut server = Command::new("cat").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = server.id();
+        let started = sys::start_time(pid).unwrap();
+        for (second, owner) in [(started + 1, 1), (started, 2), (started - 1, 2)] {
+            let mut processes = Processes::default();
+            processes.begin(1);
+            processes.prompt.as_mut().unwrap().began = started - 2;
+            let scan = Scan {
+                wake: WakePipe::new().unwrap(),
+                receiver: mpsc::channel().1,
+                prompt: processes.prompt.unwrap(),
+                checking: HashSet::new(),
+            };
+            processes.begin(2);
+            processes.prompt.as_mut().unwrap().began = second;
+            let mut found = children(vec![pid], &[]);
+            found[0].listener = Some(Listener::Local);
+            let mut changes = Vec::new();
+            processes.observe(scan, found, &mut changes);
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].start.as_ref().unwrap().0, owner);
+        }
+        drop(server.stdin.take());
+        assert!(server.wait().unwrap().success());
+    }
 
     #[test]
     fn scoped_stop_never_signals_an_unrelated_or_pre_existing_process() {
