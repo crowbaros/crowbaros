@@ -19,6 +19,7 @@ struct Prompt {
 #[derive(Default)]
 pub(super) struct Processes {
     prompt: Option<Prompt>,
+    pub(super) end_on_stop: bool,
     next: Option<Instant>,
     scan: Option<Scan>,
     running: HashMap<String, Running>,
@@ -57,6 +58,7 @@ pub(in crate::service) struct ProcessChange {
 
 impl Processes {
     pub(super) fn begin(&mut self, turn: u64) {
+        self.end_on_stop = false;
         self.prompt = Some(Prompt {
             turn,
             began: sys::boot_ticks(),
@@ -90,7 +92,8 @@ impl Processes {
         !self.running.is_empty()
     }
 
-    pub(super) fn stop(&mut self, call: &str) -> bool {
+    pub(super) fn stop(&mut self, call: &str, whole_thread: bool) -> bool {
+        self.end_on_stop |= whole_thread;
         let Some(running) = self.running.get_mut(call) else {
             return false;
         };

@@ -319,9 +319,14 @@ fn codex_streams_reasoning_command_output_and_structured_compaction_without_gene
         "item/commandExecution/outputDelta",
         &json!({"itemId":"cmd-1","delta":"late ignored\n"}),
     );
+    let command = r#"["s-1","turn-1","cmd-1"]"#;
     assert!(matches!(
         &codex_proto.events[0],
-        Event::ActOutput { harness_call_id, text, .. } if harness_call_id == "cmd-1" && text == "stdout line\n"
+        Event::ActOutput { harness_call_id, text, .. } if harness_call_id == command && text == "stdout line\n"
+    ));
+    assert!(matches!(
+        &codex_proto.events[1],
+        Event::Act { harness_call_id, is_new: false, .. } if harness_call_id == command
     ));
     assert_eq!(
         codex_proto

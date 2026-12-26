@@ -2330,7 +2330,7 @@ impl Service {
         self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
         for call_id in commands_to_stop {
-            if !self.stop_process(thread_id, &call_id)
+            if !self.stop_process(thread_id, &call_id, current && hold)
                 && let Some(harness) = self.thread_harness_mut(thread_id)
             {
                 harness.stop_moved_command(&call_id);

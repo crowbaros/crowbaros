@@ -1634,8 +1634,21 @@ impl Service {
             .is_some_and(|slot| slot.processes.has_work())
     }
 
-    pub(super) fn stop_process(&mut self, thread: &str, call: &str) -> bool {
-        self.thread_processes(thread).is_some_and(|p| p.stop(call))
+    pub(super) fn stop_process(&mut self, thread: &str, call: &str, whole_thread: bool) -> bool {
+        self.thread_processes(thread)
+            .is_some_and(|p| p.stop(call, whole_thread))
+    }
+
+    pub(super) fn stopped_command_groups(&self) -> Vec<String> {
+        self.harnesses
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                let thread = key.thread_id()?;
+                (slot.processes.end_on_stop && self.recorded().stop_stands(thread) && !self.slot_has_active_work(key))
+                    .then(|| thread.to_owned())
+            })
+            .collect()
     }
 
     pub(super) fn process_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> + '_ {

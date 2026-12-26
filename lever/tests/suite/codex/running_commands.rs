@@ -109,6 +109,24 @@ fn late_command_exits_and_stop_belong_to_the_original_turn_and_process() {
 }
 
 #[test]
+fn a_harness_acknowledging_stop_cannot_leave_other_children_in_the_group() {
+    use crate::common::{alive, read_pid_file, wait_within};
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "leave a command with a child");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Started.");
+    let child = read_pid_file(&dir.0.join("child"));
+    assert!(alive(child));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("the harness to acknowledge Stop", || dir.0.join("terminated").exists());
+    wait_within(Duration::from_secs(4), "the other child to end", || !alive(child));
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["turns"][0]["acts"][0]["detail"], "Stopped.");
+    assert_eq!(saved["working"], false);
+}
+
+#[test]
 fn a_helpers_command_outlives_both_turns_and_ends_under_the_helper() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
@@ -456,4 +474,52 @@ fn a_server_first_seen_after_stop_cannot_restart_the_stopped_work() {
     });
     assert!(!listening(&work));
     assert_eq!(resume(&mut peer, &thread)["working"], false);
+}
+
+#[test]
+fn an_acp_command_can_leave_a_running_job_without_native_background_metadata() {
+    use crate::common::{alive, read_pid_file, write_script};
+    let dir = TempDir::new();
+    let pid_file = dir.0.join("job");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "agent_info":{"name":"Antigravity ACP Server","version":"1.5.28"},
+            "modes":true,"mode_values":["default"],
+            "turns":[{"match":"start a job","steps":[
+                {"kind":"unknown","update":{
+                    "sessionUpdate":"tool_call","toolCallId":"launch","name":"run_command",
+                    "kind":"execute","title":"Launch a job","status":"in_progress"
+                }},
+                {"kind":"spawn","pid_file":pid_file,"detach":true,"command":"exec sleep 60"},
+                {"kind":"unknown","update":{
+                    "sessionUpdate":"tool_call_update","toolCallId":"launch","status":"completed"
+                }},
+                {"kind":"text","text":"Launched."}
+            ]}]
+        }),
+    );
+    let lever = quick_idle(
+        &dir.0,
+        crate::harness_instances::antigravity_stub_instance(&dir, &script),
+    );
+    let mut peer = handshake(&lever.person);
+    let reply = call(
+        &mut peer,
+        json!({"op":"send","instance":"work","cwd":dir.0,"text":"start a job"}),
+    );
+    let thread = reply["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "Launched.", "{events:?}");
+    let job = read_pid_file(&pid_file);
+    wait_until("the command's job to appear", || {
+        let saved = resume(&mut peer, thread);
+        let acts = &saved["turns"][0]["acts"];
+        acts[0]["state"] == "done" && acts[1]["state"] == "background" && acts[1]["title"] == "sleep"
+    });
+    std::thread::sleep(Duration::from_millis(1800));
+    assert!(alive(job));
+    assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("the detached job to stop", || !alive(job));
 }

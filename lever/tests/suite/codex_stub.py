@@ -1117,6 +1117,13 @@ for line in sys.stdin:
             emit("item/completed", threadId="worker", turnId="work", item={
                 "type":"commandExecution", "id":"test", "processId":"500", "status":"completed", "exitCode":0})
             done("Passed.")
+        elif text == "leave a command with a child":
+            child = subprocess.Popen(["sleep", "60"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (home / "child").write_text(str(child.pid))
+            emit("item/started", turnId=str(turn), item={"type":"commandExecution", "id":"serve",
+                 "command":"serve", "processId":"200", "source":"unifiedExecStartup", "status":"inProgress"})
+            done("Started.")
         elif text == "leave two commands":
             for item_id, process in (("build", "100"), ("serve", "200")):
                 emit("item/started", turnId=str(turn), item={"type":"commandExecution", "id":item_id,

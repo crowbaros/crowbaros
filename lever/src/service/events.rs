@@ -1813,6 +1813,9 @@ impl Service {
 
     pub(super) fn record_process_changes(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
+        for thread in self.stopped_command_groups() {
+            effects.extend(self.end_thread_processes(&thread, "on Stop", log));
+        }
         for (thread, change) in self.process_changes() {
             let (turn, subagent, title) = if let Some((turn, title)) = change.start {
                 if self.turns.stop_held(&thread) {
