@@ -3955,14 +3955,17 @@ that applied.
   names the other thread only if this one may know of it.
 
 A change and the task after it that checks it stay together. If neither has a
-`workspace`, both share the folder in both cases, and so does a change whose
-check is given the folder.
+`workspace`, both share the folder in both cases. A change without one also
+stays in the folder if its check is given the folder or asks for a copy of
+current work. That copy is made after the change and has it.
 
 Lever chooses one only when the parent works at the root of the folder that
-would be copied and no refusal below is certain already. Otherwise the delegate
-shares the folder. So do several delegates whose `files` nobody named. Lever
-doesn't read briefs to find out. It decides once, before a card shows, and a
-thread that begins to edit later changes nothing.
+would be copied and no refusal below is certain already. Nor does it when the
+parent works in a copy of one project but belongs to another, which happens when
+that copy was added as a project. Asking for a further copy is then refused.
+Otherwise the delegate shares the folder. So do several delegates whose `files`
+nobody named. Lever doesn't read briefs to find out. It decides once, before a
+card shows, and a thread that begins to edit later changes nothing.
 
 **Making the copies.** Lever makes every copy before it saves a task, so the
 request takes as long as they do. The places of the delegates are taken

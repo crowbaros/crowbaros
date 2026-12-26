@@ -175,6 +175,14 @@ fn a_later_task_starts_where_lever_or_the_person_decided_and_not_where_the_reque
             None,
         ),
         (
+            FULL,
+            true,
+            shares("Write it", &[]),
+            in_a_copy("Check it", &[1]),
+            "once",
+            Some(json!({})),
+        ),
+        (
             "ask-first",
             false,
             in_a_copy("Write it", &[]),

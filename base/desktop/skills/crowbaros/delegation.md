@@ -128,7 +128,8 @@ work in copies or named `files` are likely to meet other work. Lever then
 chooses a copy. To make sure of the folder, pass
 `"workspace":{"type":"root"}`. A change and the `after` that checks it share
 this folder unless you ask for a copy, since a check doesn't see what is only
-in a copy. The receipt says where each delegate works.
+in a copy. You can ask for a copy for the check alone. The change then stays in
+this folder and is in that copy. The receipt says where each delegate works.
 
 A copy has the project's files as they are now, uncommitted and untracked
 ones included. It has no ignored files, build output, history or remote, so

@@ -768,6 +768,14 @@ impl Store {
         self.direct_copy(thread)
     }
 
+    pub(crate) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND project_id!=?2)",
+            [thread, &copy.project],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn thread_copy(&self, thread: &str) -> Result<Option<Box<ProjectCopy>>, ProjectError> {
         let Some((id, project, cwd, identity)) = self
             .conn
