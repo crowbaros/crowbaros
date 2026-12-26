@@ -3725,15 +3725,17 @@ or missing, the reply omits `evidence`. It also does so for a child with its
 parent's access once that child is [independent](#promote), since no parent is
 left to check it against, or once it or a thread it gave work to has changed
 files in its folder, since those edits would make its answer look stale. For a
-child with its own copy, edits in the parent's folder count too. A file
+child with its own copy, an edit in the parent's folder counts too, and so does
+one from an earlier task of that child. A file
 changed anywhere else makes no difference. Nor does what a thread made
 independent does after the assignment it was given.
 
 For a child with [its own copy](#where-a-delegate-works) every comparison looks
 at the folder in which the parent gave the work, and `folder` names it. In the
 copy nothing moves unless the child does it. The assigned turn's `source` is
-what Lever saw in that folder right before it began to copy, so a change between
-the copy and the brief counts. If the folder is gone, the comparison is unknown.
+what Lever saw in that folder right before it began to copy, also when the child
+is continued, so every change since the copy was made counts. If the folder is
+gone, the comparison is unknown.
 
 `checked` and the outer `revision` refer to the latest comparison.
 `folder_changed` and `settings_changed` on each source compare its record
@@ -3768,9 +3770,8 @@ as [`send`](#send) does. If the child is busy or its task is still open, as whil
 it waits for its delegates, Lever refuses it so the person
 can retry. An accepted recheck starts its own turn with a new observation. The
 assigned answer and the group’s return stay intact. A child with its parent's
-access can be rechecked while it is attached and neither it nor a thread it gave
-work to has changed files in its folder, or in the parent's folder if it has its
-own copy. Lever checks the folder and access as it did for the brief. A copy
+access can be rechecked while it is attached and its [evidence](#task-evidence)
+isn't left out because of changed files. Lever checks the folder and access as it did for the brief. A copy
 doesn't follow the project, so the drawer's text for a recheck there asks the
 child to read the project as it is now and change nothing in it.
 
@@ -3950,8 +3951,9 @@ that applied.
   folder.
 - One of its `files` is also expected to be changed by another delegate that
   would share the folder, or was changed by or given to another thread at work
-  there. The parent's own work doesn't count, nor do two tasks of which one
-  waits for the other.
+  there. The parent's own work and that of threads above it don't count, nor do
+  two tasks of which one waits for the other. `why` names the other thread only
+  if this one may know of it.
 
 Lever chooses one only when the parent works at the root of the folder that
 would be copied and no refusal below is certain already. Otherwise the delegate
@@ -3978,7 +3980,7 @@ folder the parent works in below that. It is also told what the copy was made
 from, what it lacks and how to see its own changes. A copy has no ignored files
 and no build output, so a first build takes longer. The project's [setup
 actions](#setup-during-launch) don't run. The child gets their names and
-commands and can run one if the work needs it.
+commands with its first brief and can run one if the work needs it.
 
 A copy is no limit on access. It keeps edits apart, and a child with Full access
 can still reach the project. An edit there that its harness reports is named by
@@ -4104,7 +4106,8 @@ them, so give a change and its check both the folder. The child is told which
 earlier tasks worked in a copy and where. If the files keep changing while a
 thread that can write works in the folder, Lever tries again after 2 and 8
 seconds and then every minute. With nobody at work there, the third such try
-ends the task. So does any other reason why the copy can't be made.
+ends the task. So does any other reason why the copy can't be made, or a parent
+that had Full access when Lever began to copy and has less when it is done.
 
 **What it gets.** The brief stays as approved. The child's instructions also
 hold up to 16 KiB of each answer from the tasks it waited for, and the files
@@ -4495,10 +4498,11 @@ leaves out the brief, raw errors and follow-ups. Deleting the child before
 delivery removes the answer, partial text and link. A delivered excerpt belongs
 to the parent's record.
 
-A task with [its own copy](#where-a-delegate-works) has `copy`. The message then
-says that the changes are only there and how to see them. It asks the parent to
-bring over only what the request covers, to run the checks again and to tell the
-person what is still only in a copy.
+A task with [its own copy](#where-a-delegate-works) has `copy`. If its brief may
+have been sent, the message says that the changes are only there and how to see
+them. It asks the parent to bring over only what the request covers, to run the
+checks again and to tell the person what is still only in a copy. `note` says the
+same on the first page of [`task_result`](#the-agents-task-tools) once the task has ended.
 
 If a task failed or was refused, the message asks the parent to tell the
 person the cause, what ran and what can still be done. The parent alone
@@ -4987,7 +4991,8 @@ Beside **Allow once** and **Decline** the card can offer to change [where the wo
 is done](#where-a-delegate-works), for every fresh delegate that can write.
 **Allow in separate copies** gives those that share the folder a copy of current
 work, if each of them can have one. **Allow in the project folder** is there when
-all of them have a copy of current work. The receipt says where each one works. A
+all of them have a copy of current work. It reads **Allow in the shared copy** if
+this thread works in a copy itself. The receipt says where each one works. A
 place alone never brings up a card.
 
 The [parallel review check](../docs/development/lever-parallel-reviews-2026-12-13.md)
@@ -5101,12 +5106,12 @@ mode. A client composing a first message before a thread exists may omit
 `parent_mode` is the access the parent has now. A parent that plans reports its
 planning access, whatever mode the person chose for it.
 
-`copies` says whether a delegate of this parent could have [its own
-copy](#where-a-delegate-works), as `"copies":{"available":true}`, or
-`"available":false` with a `why`. This comes from the record alone. Whether one
-particular copy works out shows when Lever makes it. If the parent works in a
+`copies` says whether a delegate that can change files could have [its own
+copy](#where-a-delegate-works), as `"available":true`, or `false` with a `why`.
+One particular copy can still fail when Lever makes it. If the parent works in a
 copy, `source` is the original project folder. Its commits aren't in the copy,
-so find one for `compare_with` there.
+so find one for `compare_with` there. `copies` is absent without a `thread` and
+where no listed target could change files.
 
 The fields of a target describe an assignment that leaves `access` out:
 
@@ -5147,12 +5152,6 @@ tasks that [wait to start](#starting-after-other-tasks). `level` is 0 for
 an originating thread, and `levels` is the setting. `available` is what can start
 now: the smaller room of the two, or 0 at the last level. The list
 reserves no place. Lever checks again on assignment.
-
-`copies` says whether a delegate that can change files may have its own copy of
-the project. When `available` is false, `why` gives the reason. `source` is the
-original project folder when the parent works in a copy itself. Lever reads this
-from its record, so making a copy can still fail. `copies` is absent without a
-thread and where no listed target could change files.
 
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the
