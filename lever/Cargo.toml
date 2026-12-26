@@ -32,6 +32,7 @@ fulcrum-wire = { path = "../compositor/wire" }
 git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
 ignore = "0.4"
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
+jiff = { workspace = true, features = ["serde"] }
 jpeg-encoder = "0.7"
 libc = { workspace = true }
 linux-raw-sys = { version = "0.12.1", features = ["landlock"] }

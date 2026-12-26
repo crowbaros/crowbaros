@@ -201,8 +201,9 @@ const APPS: [Known; 32] = [
     known("zoom", "Zoom", "Video meetings", Chat, WEB, "zoom"),
 ];
 
-const PLATED: [&str; 8] = [
+const PLATED: [&str; 9] = [
     "chatgpt",
+    "docker",
     "kdenlive",
     "linear",
     "notion",
@@ -269,7 +270,7 @@ impl Known {
                     path,
                     plate: PLATED.contains(&self.name),
                 }),
-                symbol: if self.from == WEB { Symbol::Website } else { Symbol::App },
+                ..IconRef::symbol(if self.from == WEB { Symbol::Website } else { Symbol::App })
             },
             mine: Mine::No,
             state: if is_there {

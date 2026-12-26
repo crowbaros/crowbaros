@@ -478,7 +478,7 @@ impl Rig {
                 self.harness
                     .take_calls()
                     .iter()
-                    .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.starts_with("Check the build log.\n\n[A wait you set came: Look again.]")))
+                    .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.starts_with("Check the build log.\n\n[A wait you set came: At ") && text.contains(r#""at":1,"#)))
             }
             Operation::Retry => {
                 self.accepts(&json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}}))

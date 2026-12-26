@@ -5,21 +5,22 @@ use crate::ActionError;
 use crate::settings_store::{self, StoreSpec};
 use chrono::Timelike;
 pub use crowbar_protocol::launcher::TimeFormat;
+use crowbar_protocol::time_format::SavedTimeFormat as Saved;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) const FILE_NAME: &str = "time-format.json";
+pub(crate) const FILE_NAME: &str = Saved::FILE_NAME;
 const LOCK_NAME: &str = "time-format.lock";
 
 const STORE: StoreSpec = StoreSpec {
     title: "Time format settings",
     noun: "time format settings",
     temp_prefix: "time-format",
-    max_bytes: 4 * 1024,
-    expected_schema: 1,
+    max_bytes: Saved::MAX_BYTES,
+    expected_schema: Saved::SCHEMA,
     write_denied_hint: None,
     save_failed_hint: None,
     lock_conflict_msg: "Another time format save is in progress. Try again.",
@@ -27,24 +28,12 @@ const STORE: StoreSpec = StoreSpec {
 
 /// Write a time of day as the person reads it: `3:05 PM` or `15:05`.
 pub fn clock(format: TimeFormat, at: &impl Timelike) -> String {
-    written(format, at, "")
+    format.clock(at.hour(), at.minute(), None)
 }
 
 /// [`clock`] to the second: `3:05:09 PM` or `15:05:09`.
 pub fn clock_with_seconds(format: TimeFormat, at: &impl Timelike) -> String {
-    written(format, at, &format!(":{:02}", at.second()))
-}
-
-fn written(format: TimeFormat, at: &impl Timelike, seconds: &str) -> String {
-    let minute = at.minute();
-    match format {
-        TimeFormat::TwelveHour => {
-            let (afternoon, hour) = at.hour12();
-            let half = if afternoon { "PM" } else { "AM" };
-            format!("{hour}:{minute:02}{seconds} {half}")
-        }
-        TimeFormat::TwentyFourHour => format!("{:02}:{minute:02}{seconds}", at.hour()),
-    }
+    format.clock(at.hour(), at.minute(), Some(at.second()))
 }
 
 /// Storage belongs to the person, including when the launcher reads it for the shell.
@@ -73,13 +62,6 @@ pub struct TimeFormatChoice {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeFormatGetArgs {}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Saved {
-    schema_version: u32,
-    format: TimeFormat,
-}
 
 /// The saved choice, or 12-hour before the first save.
 pub fn get(paths: &TimeFormatPaths) -> Result<TimeFormatChoice, ActionError> {

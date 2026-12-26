@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, title_adds_to_path,
-    wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
+    View, WaitTone, bar_offers_new_thread, chrome::wait_came_line, failure_summary, instance_trouble, model_matches,
+    title_adds_to_path, wait_countdown, wait_detail_line, wait_icon, wait_line,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -210,11 +210,12 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     };
     let wait = |on: &str, repeat: bool, held: Option<&str>, next: Option<i64>, turns: u64, came: bool| {
         agent::types::WaitWire {
+            calendar: None,
             wait: "w-1".into(),
             thread: "t-1".into(),
             on: on.into(),
             what: if on == "time" && repeat {
-                "Every day".into()
+                "Every 24 hours".into()
             } else {
                 "A window opens (app foot)".into()
             },
@@ -229,7 +230,7 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     };
     let twelve = TimeFormat::TwelveHour;
     let schedule = wait("time", true, None, Some(at(5, 7)), 3, false);
-    assert_eq!(wait_title(&schedule, today, twelve), "Every day");
+    assert_eq!(wait_title(&schedule, today, twelve), "Every 24 hours");
     assert_eq!(
         wait_line(&schedule, today, twelve),
         ("Next: tomorrow at 7:00 AM · started 3 turns".into(), WaitTone::Quiet)
@@ -284,14 +285,63 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
     assert_eq!(wait_icon("window_closed"), "application");
 
     assert_eq!(
-        wait_came_line("[A wait you set came: Process 4182 (npm) ends.]\n{}\nThe wait w-1 has ended."),
+        wait_came_line(
+            "[A wait you set came: Process 4182 (npm) ends.]\n{}\nThe wait w-1 has ended.",
+            None,
+            twelve
+        )
+        .0,
         "A wait came: Process 4182 (npm) ends"
     );
-    assert_eq!(wait_came_line("something else"), "A wait the Agent set came");
+    let note = "Read the full report.\n\nSummarize the open work and report back.";
+    let message = format!(
+        "{note}\n\n[A wait you set came: At 2026-12-04 18:00 UTC.]\n{}\nThe wait w-1 has ended.",
+        serde_json::json!({"event":"time","at":at(4,18)})
+    );
+    for (format, expected) in [
+        (twelve, "A wait came at 6:00 PM"),
+        (TimeFormat::TwentyFourHour, "A wait came at 18:00"),
+    ] {
+        let (line, preview) = wait_came_line(&message, None, format);
+        assert_eq!(line, expected);
+        assert!(preview.unwrap().starts_with("Read the full report. Summarize"));
+    }
+    for (seconds, expected) in [
+        (0, "A wait came at 6:00 PM"),
+        (77, "Due at 6:00 PM · 1m late"),
+        (191_520, "Due Dec 4 at 6:00 PM · 2d late"),
+    ] {
+        let event = serde_json::json!({"event":"time","at":at(4,18),"late_by_seconds":seconds});
+        let message =
+            format!("{note}\n\n[A wait you set came: 6:00 PM every day.]\n{event}\nThe wait w-1 waits again.");
+        assert_eq!(wait_came_line(&message, None, twelve).0, expected);
+    }
+    let unavailable = serde_json::json!({"event":"time","at":at(4,18),"time":null,"now":null,"late_by_seconds":77});
     assert_eq!(
         wait_came_line(
-            "Check the report.\n\nSummarize it.\n\n[A wait you set came: Every day.]\n{}\nThe wait w-1 waits again."
-        ),
+            &format!("[A wait you set came: Every hour.]\n{unavailable}"),
+            None,
+            twelve
+        )
+        .0,
+        "A wait came · 1m late"
+    );
+    let past = serde_json::json!({"event":"time","at":at(4,18)-3,"late_by_seconds":5});
+    assert_eq!(
+        wait_came_line(&format!("[A wait you set came: Check.]\n{past}"), None, twelve).0,
+        "A wait came at 6:00 PM"
+    );
+    assert_eq!(
+        wait_came_line("something else", None, twelve).0,
+        "A wait the Agent set came"
+    );
+    assert_eq!(
+        wait_came_line(
+            "Check the report.\n\nSummarize it.\n\n[A wait you set came: Every day.]\n{}\nThe wait w-1 waits again.",
+            None,
+            twelve
+        )
+        .0,
         "A wait came: Check the report. Summarize it. · Every day"
     );
 }
@@ -9959,6 +10009,7 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
 
     let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 4).unwrap();
     let timed = crate::agent::types::WaitWire {
+        calendar: None,
         wait: "w-1".into(),
         thread: "t-1".into(),
         on: "time".into(),
@@ -11038,6 +11089,94 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
         !all_text.contains("\"kind\":\"clipboard\""),
         "share read detail must show formatted ShareAudit summary, never raw JSON: {all_text}"
     );
+}
+
+#[test]
+fn a_delivered_reminder_keeps_its_clock_in_view_ahead_of_a_long_note() {
+    check_delivered_clock(0, "A wait came at 11:58 PM", "A wait came at 23:58");
+    check_delivered_clock(-3600, "A wait came at 10:58 PM", "A wait came at 22:58");
+    check_delivered_clock(
+        191_520,
+        "Due Dec 4 at 11:58 PM · 2d late",
+        "Due Dec 4 at 23:58 · 2d late",
+    );
+}
+
+fn check_delivered_clock(late: i64, twelve: &'static str, twenty_four: &'static str) {
+    use chrono::TimeZone;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    let (updates, heard) = async_channel::bounded(1);
+    cx.update(|cx| crowbar_ui::time_format::install((), heard, cx));
+    let at = chrono::Local
+        .with_ymd_and_hms(2026, 12, 4, 23, 58, 0)
+        .unwrap()
+        .timestamp();
+    let message = format!(
+        "Read the report.\n\n{}\n\n[A wait you set came: At 2026-12-04 23:58 UTC.]\n{}\nThe wait w-1 has ended.",
+        "Summarize the findings. ".repeat(24),
+        json!({"matched":true,"event":"time","at":at,"late_by_seconds":late.max(0)})
+    );
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    projects::deliver(
+        &view,
+        win,
+        json!({
+            "reply":"resumed","thread":"parent","title":"Reminders","cwd":"/work/project",
+            "turns":[{"turn":1,"origin":"wait","message":message,"answer":"The report is ready.","state":"done","started":at+late,"ended":at+late+2}]
+        }),
+    );
+    for (format, shown) in [
+        (TimeFormat::TwelveHour, twelve),
+        (TimeFormat::TwentyFourHour, twenty_four),
+    ] {
+        updates.force_send(format).unwrap();
+        win.run_until_parked();
+        let scale = win.update(|w, _| f64::from(w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let clock = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == gpui::Role::Label && n.label() == Some(shown))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let interface = view.read_with(win, |v, cx| v.palette(cx).interface);
+        let needed = win.update(|w, _| {
+            let run = gpui::TextRun {
+                font: interface.font(),
+                len: shown.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(shown.into(), interface.px(crate::drawer::style::SMALL), &[run], None)
+                .width()
+        });
+        assert!(clock.x0 >= 0. && clock.x1 <= 360. * scale, "{clock:?}");
+        assert!(
+            clock.width() / scale + 1. >= f64::from(f32::from(needed)),
+            "{shown} needs {needed:?}, got {clock:?}"
+        );
+        let preview = win.debug_bounds("delivered-wait-note").unwrap();
+        assert!(
+            preview.size.width > px(0.) && preview.right() <= px(360.),
+            "{preview:?}"
+        );
+        assert!(
+            f64::from(f32::from(preview.left())) >= clock.x1 / scale,
+            "{preview:?} {clock:?}"
+        );
+        assert!(
+            clock.y0 >= 0. && clock.y1 <= 720. * scale && clock.height() > 0.,
+            "{clock:?}"
+        );
+    }
 }
 
 #[gpui::test]

@@ -10,6 +10,7 @@ maker = "OpenAI"
 notes = ["OpenAI calls its Linux app a preview. It can't use your other apps for you yet."]
 words = ["ai", "chat", "codex", "programming"]
 homepage = "https://chatgpt.com/download"
+plate = true
 
 [origin]
 apt = "https://persistent.oaistatic.com/codex-app-prod/linux/deb"

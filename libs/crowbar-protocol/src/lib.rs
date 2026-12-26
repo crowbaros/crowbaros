@@ -41,6 +41,7 @@ pub mod recorder;
 pub mod service_report;
 pub mod settings;
 pub mod settings_bridge;
+pub mod time_format;
 pub mod transfer;
 pub mod video_embed;
 pub mod viewer;

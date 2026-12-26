@@ -13,18 +13,81 @@ use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
-pub(super) fn wait_came_line(message: &str) -> String {
+pub(super) fn wait_came_line(message: &str, started: Option<i64>, format: TimeFormat) -> (String, Option<String>) {
+    use chrono::TimeZone;
     let (note, details) = message
         .rsplit_once("\n\n")
         .map_or((None, message), |(note, details)| (Some(note), details));
-    let first = details.lines().next().unwrap_or_default();
-    match first
-        .strip_prefix("[A wait you set came: ")
+    let mut lines = details.lines();
+    let Some(what) = lines
+        .next()
+        .and_then(|first| first.strip_prefix("[A wait you set came: "))
         .and_then(|rest| rest.strip_suffix(".]"))
+        .filter(|what| !what.trim().is_empty())
+    else {
+        return ("A wait the Agent set came".into(), None);
+    };
+    if let Some(event) = lines
+        .next()
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        && event["event"] == "time"
+        && let Some(at) = event["at"]
+            .as_i64()
+            .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
-        Some(what) if !what.trim().is_empty() => format!("A wait came: {}", wait_summary(note, what)),
-        _ => "A wait the Agent set came".to_string(),
+        let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
+        let arrived = chrono::Local
+            .timestamp_opt(started.unwrap_or_else(|| at.timestamp().saturating_add(late)), 0)
+            .single()
+            .unwrap_or(at);
+        let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
+            if late < 60 {
+                "A wait came".into()
+            } else {
+                format!("A wait came · {} late", style::ago(late, 0))
+            }
+        } else if late < 60 {
+            let time = crowbar_actions::time_format::clock(format, &arrived);
+            format!("A wait came at {time}")
+        } else {
+            let time = crowbar_actions::time_format::clock(format, &at);
+            let date = if at.date_naive() == arrived.date_naive() {
+                String::new()
+            } else {
+                at.format(" %b %-d").to_string()
+            };
+            format!("Due{date} at {time} · {} late", style::ago(late, 0))
+        };
+        return (title, note.map(|text| preview_snippet(text, 48)));
     }
+    (format!("A wait came: {}", wait_summary(note, what)), None)
+}
+
+pub(super) fn wait_heading(turn: &agent::Turn, format: TimeFormat) -> Div {
+    let (title, note) = wait_came_line(&turn.message, turn.started, format);
+    let Some(note) = note else {
+        return div().min_w_0().text_ellipsis().child(title);
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .id(SharedString::from(format!("wait-time-{}", turn.turn)))
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .flex_none()
+                .child(title),
+        )
+        .child(
+            div()
+                .debug_selector(|| "delivered-wait-note".into())
+                .min_w_0()
+                .text_ellipsis()
+                .child(format!("· {note}")),
+        )
 }
 
 fn wait_summary(note: Option<&str>, what: &str) -> String {

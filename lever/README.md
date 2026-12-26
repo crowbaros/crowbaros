@@ -2027,11 +2027,51 @@ ACP today:
     turn a file wait started still works adds nothing to that wait: the turn
     is already looking, and its own edits would start the next. It comes
     again for what changes after.
-  - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
-    since 1970) or `in_minutes` for once; `every_minutes` for again and
-    again, from `at`, or one interval from now. A time that passed while Lever
-    or the machine was not running comes once when Lever starts, and a
-    schedule then moves on to its next time after now.
+  - `time` waits for an instant, a fixed interval or a local time of day.
+    For one turn, give `at` as an RFC 3339 time with its offset or seconds
+    since 1970, or give `in_minutes`. With `every_minutes` the interval
+    starts at that first time or one interval from now. An interval of
+    1,440 minutes is **Every 24 hours** even when the clocks change.
+
+    For a daily reminder, give `at` as a local time in `HH:MM`, from
+    `00:00` to `23:59`. To choose the days, include `weekdays` with one
+    to seven different lowercase weekday names. Leave out `in_minutes`,
+    `every_minutes` and `repeat`. This example starts a turn at 9 in
+    the morning each Monday and Friday.
+
+    ```json
+    {"on":"time","at":"09:00","weekdays":["monday","friday"],"note":"Check the backup log and report failed uploads here."}
+    ```
+
+    Lever works out each occurrence in the machine's time zone. It checks
+    the zone at startup and while it runs. When the zone changes, Lever
+    schedules the next eligible local time in the new zone. The time
+    the system installed the zone link counts, even if Lever reads the
+    change after the reminder falls due. A date overdue in both zones
+    still comes once, at the first opportunity. A match already waiting
+    for its turn keeps its original due time. A repeated hour
+    uses its first occurrence. A time in a gap moves forward by the size
+    of the gap, so 2:30 AM becomes 3:30 AM for a one-hour jump. A shift
+    that would put the reminder on another date skips that occurrence.
+    Moving the clock or calendar back cannot repeat a date the reminder
+    has already covered.
+
+    If Lever cannot read the time zone, a calendar reminder waits until
+    it can. One-time reminders and fixed intervals still come. The prompt
+    says local time is unavailable and gives the delay. The local clock
+    fields are then `null`.
+
+    If the machine or Lever was off, the first missed time starts one
+    turn when Lever is back. A schedule then moves to the next time
+    after the turn starts. Its prompt includes the due instant (`at` in
+    seconds since 1970), the due time (`time`) and the current time
+    (`now`) in the person's local clock format, and the elapsed delay
+    (`late_by_seconds`). The delay includes time waiting for a busy thread.
+    If the clock moves back between a match and its turn, the prompt
+    reports that correction and the delay is zero. The drawer shows the
+    local time the turn started. For a delay of a minute or more it shows
+    when the reminder was due and how late it came, with the date if the
+    reminder was due on a different day.
 
   A shared window drawing is not one: Fulcrum waits for a draw only under a
   use or capture share, which lasts a turn or is an allowance of its own, so
@@ -2065,10 +2105,11 @@ ACP today:
     be the 13th in the past hour, Lever holds the wait
     (`"held":"too-often"`) until the person's next message in the thread.
     Lifting that hold clears the count. A Stop and a message leave it intact.
-  - A schedule comes no more often than **every 5 minutes**, and is set at
-    most a year ahead. That bounds it: its times stay on their grid, so a
-    turn of it that started late, behind another turn, does not count
-    against the next.
+  - A fixed interval is at least **5 minutes**. Its times stay on their
+    grid even if a turn starts late. An instant that already matched
+    stays taken if the clock moves back. A calendar schedule comes at
+    most once per eligible local date. A wait can be set at most a year
+    ahead.
   - When a wait's event comes while its thread works, it waits for the
     thread to be free, after any queued message. A repeating event wait
     keeps the latest match. A one-time wait keeps the first. Two waits
@@ -8303,7 +8344,11 @@ its turn (`repeat`), when it was `set` and how many `turns` it has started.
 When present, `held` says why it is held (`stop`, `moved`, `too-often` or
 `passed`), `next` says when a schedule comes and `came` means its event came
 and its turn has yet to start. The thread may be busy or a repeating wait
-may be inside the minute between turns. Times are in seconds since 1970.
+may be inside the minute between turns. `set` and `next` are in seconds since
+1970. A reminder for a local time also carries `calendar` with its requested
+`hour` (0–23), `minute` (0–59) and `weekdays` in Monday-to-Sunday order.
+Clients can show the requested time in the person's clock format even when
+a gap moves the next occurrence.
 
 Errors: `invalid-request`, `storage-error`.
 

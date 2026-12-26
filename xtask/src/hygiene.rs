@@ -115,7 +115,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("input.json", "libs/crowbar-actions"),
     ("spelling.json", "libs/crowbar-actions"),
     ("spelling.lock", "libs/crowbar-actions"),
-    ("time-format.json", "libs/crowbar-actions"),
+    ("time-format.json", "libs/crowbar-protocol"),
     ("time-format.lock", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("windows.json", "libs/crowbar-actions"),

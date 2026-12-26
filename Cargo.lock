@@ -1624,6 +1624,7 @@ dependencies = [
  "git2",
  "ignore",
  "image",
+ "jiff 1.1.0",
  "jpeg-encoder",
  "libc",
  "linux-raw-sys",

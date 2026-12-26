@@ -129,12 +129,13 @@ impl Service {
                 if names.len() >= 3 {
                     continue;
                 }
+                let what = self.later.label(wait);
                 if let Some(note) = crate::service::later::wait_note(wait) {
-                    if reminders.insert((schedule, &wait.what, note.clone())) {
-                        names.push(reminder_name(&note, &wait.what));
+                    if reminders.insert((schedule, what.clone(), note.clone())) {
+                        names.push(reminder_name(&note, &what));
                     }
                 } else {
-                    include_name(names, &wait.what);
+                    include_name(names, &what);
                 }
             }
             live.push((working, asking, requests));

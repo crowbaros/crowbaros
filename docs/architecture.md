@@ -1516,10 +1516,11 @@ invalidates outstanding checks. Each app supplies the way to save one
 explicitly added or removed word.
 
 The [time format actions](../libs/crowbar-actions/README.md#time-format)
-own the choice of 12-hour or 24-hour time and the one formatter for a time
-a person reads. An app that shows times subscribes directly and the
-[launcher](../base/launcher/README.md#time-format) subscribes for the
-shell. [The UI toolkit](../libs/crowbar-ui/README.md#time-format) holds
+save the choice of 12-hour or 24-hour time. `crowbar-protocol` holds its
+file name, schema and formatter so Lever can read the saved choice for
+reminders without linking the actions. An app that shows times subscribes
+directly. The [launcher](../base/launcher/README.md#time-format) subscribes
+for the shell. [The UI toolkit](../libs/crowbar-ui/README.md#time-format) holds
 the current choice in each process and redraws its windows on a change.
 
 ## Appearance

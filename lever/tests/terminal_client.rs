@@ -1693,6 +1693,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "wait":"w-2","thread":"t-2","on":"notification_arrived","what":"A notification arrives",
         "turns":1,"repeat":true,"came":true,"set":1
     }));
+    reply_waits["waits"].as_array_mut().unwrap().push(json!({
+        "wait":"w-3","thread":"t-2","on":"time","what":"12:57 PM on Sat",
+        "turns":0,"repeat":true,"came":true,"set":1,"next":60
+    }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
 
@@ -2112,9 +2116,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{waits:?}"
     );
     assert!(
-        waits
-            .out
-            .ends_with("    Check the backup log.\n    Report failed uploads here.\nw-2  t-2  A notification arrives  (came, waiting to start a turn)\n"),
+        waits.out.ends_with(concat!(
+            "    Check the backup log.\n    Report failed uploads here.\n",
+            "w-2  t-2  A notification arrives  (came, waiting to start a turn)\n",
+            "w-3  t-2  12:57 PM on Sat  (came, waiting to start a turn)\n",
+        )),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
@@ -2305,10 +2311,52 @@ fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note(
     let lines = waits.out.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 5, "{waits:?}");
     assert!(lines[0].contains("  At ") && lines[0].contains("(next "));
+    assert!(!lines[0].contains("UTC"), "{}", lines[0]);
     assert_eq!(lines[1], "    Review the build log.");
     assert_eq!(lines[2], "");
     assert_eq!(lines[3], format!("    {detail}"));
     assert!(lines[4].ends_with("  A notification comes from Editor  (once)"));
+}
+
+#[test]
+fn waits_follow_the_persons_saved_format_while_lever_runs_and_intervals_stay_in_hours() {
+    use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
+    let lab = Lab::with_script(json!({"modes":true,"turns":[{"steps":[
+        {"kind":"mcp_call","id":"w1","tool":"set_wait",
+         "arguments":{"on":"time","in_minutes":600,"note":"Open the report."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w2","tool":"set_wait",
+         "arguments":{"on":"time","at":"09:05","weekdays":["monday","friday"],"note":"Check the figures."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w3","tool":"set_wait",
+         "arguments":{"on":"time","every_minutes":1440,"note":"Send a summary."},"reply":"Scheduled."}
+    ]}]}));
+    assert_eq!(lab.run(&["--mode", "full-access", "Check the report"], "").status, 0);
+    let dir = crowbar_fs::person_config_dir(&lab.directory.join("home"));
+    fs::create_dir_all(&dir).unwrap();
+    for (format, clock) in [
+        (TimeFormat::TwelveHour, "9:05 AM"),
+        (TimeFormat::TwentyFourHour, "09:05"),
+    ] {
+        fs::write(
+            dir.join(SavedTimeFormat::FILE_NAME),
+            serde_json::to_vec(&SavedTimeFormat {
+                schema_version: SavedTimeFormat::SCHEMA,
+                format,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let waits = lab.run(&["waits"], "");
+        assert_eq!(waits.status, 0, "{waits:?}");
+        let once = waits.out.lines().next().unwrap();
+        assert!(once.contains("  At ") && once.contains(" on "), "{once}");
+        assert_eq!(
+            once.contains(" AM ") || once.contains(" PM "),
+            format == TimeFormat::TwelveHour
+        );
+        assert!(waits.out.contains(&format!("  {clock} on Mon, Fri  ")), "{waits:?}");
+        assert!(waits.out.contains("  Every 24 hours  "), "{waits:?}");
+        assert!(!waits.out.contains("UTC") && !waits.out.contains("Every day"));
+    }
 }
 
 #[test]

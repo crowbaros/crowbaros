@@ -174,6 +174,7 @@ impl Schedule {
             wait,
             thread: thread.into(),
             on: "session".into(),
+            calendar: None,
             what: if jobs.len() == 1 {
                 "Claude Code job".into()
             } else {

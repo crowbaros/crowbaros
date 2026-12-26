@@ -2,6 +2,7 @@
 
 use super::super::waits::EventMatcher;
 use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, unix_now};
+use super::clock::{Calendar, Clock};
 use crate::mcp::MAX_WAIT_NOTE_BYTES;
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
@@ -53,9 +54,7 @@ pub(super) enum On {
         start_time: Option<u64>,
         command: Option<String>,
     },
-    Time {
-        every: Option<i64>,
-    },
+    Time,
 }
 
 /// What Lever holds in memory for one wait.
@@ -83,6 +82,8 @@ pub(super) struct Live {
 #[derive(Default)]
 pub(in super::super) struct LaterWaits {
     pub(super) loaded: bool,
+    pub(super) clock: Clock,
+    pub(super) schedules_current: bool,
     pub(super) live: HashMap<String, Live>,
     /// When Lever last tried to watch a thread's windows for its waits.
     pub(super) watcher_tried: HashMap<String, Instant>,
@@ -98,6 +99,31 @@ pub(in super::super) struct LaterWaits {
 }
 
 impl LaterWaits {
+    pub(super) fn refresh_zone(&mut self, log: &mut crate::log::Log) {
+        if self.clock.refresh() {
+            self.schedules_current = false;
+            if let Err(error) = self.clock.zone() {
+                let _ = log.write(crate::log::Event::Waits, error);
+            }
+        }
+    }
+
+    pub(super) fn schedule_pending(&self, record: &WaitRecord) -> bool {
+        if pending_release(record).is_some() {
+            return true;
+        }
+        match self.clock.zone_name() {
+            Err(_) => calendar(record).is_some(),
+            Ok(zone) => {
+                !self.schedules_current && record.pending.is_none() && calendar(record).is_some_and(|c| c.zone != zone)
+            }
+        }
+    }
+
+    pub(in super::super) fn label(&self, record: &WaitRecord) -> String {
+        self.clock.label(record, calendar(record).as_ref())
+    }
+
     pub(in super::super) fn poll_fds(&self) -> Vec<RawFd> {
         // A process that ended stays readable: it is not looked at again.
         self.live
@@ -131,7 +157,7 @@ impl LaterWaits {
                 if let Some(live) = self.live.get_mut(&record.id) {
                     live.unsaved = None;
                 }
-                wait_event(record, "held", None)
+                wait_event(record, "held", None, &self.clock)
             })
             .collect())
     }
@@ -191,9 +217,12 @@ pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {
         }),
         "time" => {
             checked_note(spec.get("note")?).ok()?;
-            Some(On::Time {
-                every: spec.get("every").and_then(Value::as_i64),
-            })
+            record.next_at?;
+            match timing(&spec)? {
+                Timing::Once if !record.repeat => Some(On::Time),
+                Timing::Interval(_) | Timing::Calendar(_) if record.repeat => Some(On::Time),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -204,13 +233,63 @@ pub(in super::super) fn wait_note(record: &WaitRecord) -> Option<String> {
     checked_note(spec.get("note")?).ok().map(str::to_owned)
 }
 
+enum Timing {
+    Once,
+    Interval(i64),
+    Calendar(Calendar),
+}
+
+fn timing(spec: &Value) -> Option<Timing> {
+    match (spec.get("every").filter(|v| !v.is_null()), spec.get("calendar")) {
+        (None, Some(_)) => Calendar::read(spec).map(Timing::Calendar),
+        (Some(seconds), None) => {
+            let every = seconds.as_i64()?;
+            (MIN_EVERY_SECS..=MAX_AHEAD_SECS)
+                .contains(&every)
+                .then_some(Timing::Interval(every))
+        }
+        (None, None) => Some(Timing::Once),
+        _ => None,
+    }
+}
+
+pub(super) fn calendar(record: &WaitRecord) -> Option<Calendar> {
+    if record.kind != "time" || !record.repeat {
+        return None;
+    }
+    match timing(&serde_json::from_str(&record.spec).ok()?)? {
+        Timing::Calendar(calendar) => Some(calendar),
+        _ => None,
+    }
+}
+
+pub(super) fn pending_release(record: &WaitRecord) -> Option<i64> {
+    let lifted = record.lifted_at?;
+    (record.kind == "time" && record.repeat && record.pending.is_none() && record.next_at? <= lifted).then_some(lifted)
+}
+
+pub(super) fn advance_time(record: &mut WaitRecord, now: i64, clock: &Clock) -> Result<(), String> {
+    let spec = serde_json::from_str(&record.spec).map_err(|e| e.to_string())?;
+    match timing(&spec) {
+        Some(Timing::Calendar(mut calendar)) => calendar.advance(record, now, clock),
+        Some(Timing::Interval(every)) => {
+            let at = record.next_at.ok_or("The wait has no next time.")?;
+            record.next_at = Some(next_after(at, every, now.max(at)));
+            Ok(())
+        }
+        _ => Err("The wait has no schedule.".into()),
+    }
+}
+
 /// A wait as the wire carries it.
-pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
+pub(super) fn wait_wire(record: &WaitRecord, clock: &Clock) -> WaitWire {
+    let calendar = calendar(record);
     WaitWire {
         wait: record.id.clone(),
         thread: record.thread_id.clone(),
         on: record.kind.clone(),
-        what: record.what.clone(),
+        what: clock.label(record, calendar.as_ref()),
+        calendar: calendar.map(|c| c.rule),
         note: wait_note(record),
         repeat: record.repeat,
         held: record.held.clone(),
@@ -221,8 +300,8 @@ pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
     }
 }
 
-pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>) -> Broadcast {
-    wire_event(wait_wire(record), state, why)
+pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>, clock: &Clock) -> Broadcast {
+    wire_event(wait_wire(record, clock), state, why)
 }
 
 pub(super) fn wire_event(wait: WaitWire, state: &str, why: Option<&str>) -> Broadcast {
@@ -286,22 +365,8 @@ pub(super) fn parse_rfc3339(text: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
 }
 
-/// A time in seconds since 1970, in UTC, as the person reads it.
-pub(super) fn format_utc(secs: i64) -> String {
-    let (y, m, d) = sys::civil_from_days(secs.div_euclid(86_400));
-    let rem = secs.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, (rem % 3600) / 60)
-}
-
 pub(super) fn format_every(secs: i64) -> String {
-    if secs % 86_400 == 0 {
-        let n = secs / 86_400;
-        if n == 1 {
-            "Every day".into()
-        } else {
-            format!("Every {n} days")
-        }
-    } else if secs % 3600 == 0 {
+    if secs % 3600 == 0 {
         let n = secs / 3600;
         if n == 1 {
             "Every hour".into()
@@ -379,7 +444,7 @@ pub(in super::super) fn parse_wait_note(args: &Value) -> Result<Option<&str>, St
     }
 }
 
-pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
+pub(super) fn parse_set_wait(args: &Value, now: i64, clock: &Clock) -> Result<NewWait, String> {
     let map = args
         .as_object()
         .ok_or_else(|| "set_wait arguments must be a JSON object.".to_string())?;
@@ -391,6 +456,7 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
         "title",
         "pid",
         "at",
+        "weekdays",
         "in_minutes",
         "every_minutes",
         "repeat",
@@ -488,76 +554,8 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
             })
         }
         "time" => {
-            only(&["at", "in_minutes", "every_minutes"])?;
-            let every = match map.get("every_minutes") {
-                None | Some(Value::Null) => None,
-                Some(v) => {
-                    let mins = v
-                        .as_i64()
-                        .ok_or_else(|| "'every_minutes' must be a whole number.".to_string())?;
-                    if mins < MIN_EVERY_SECS / 60 {
-                        return Err(format!(
-                            "A schedule comes no more often than every {} minutes.",
-                            MIN_EVERY_SECS / 60
-                        ));
-                    }
-                    if mins > MAX_AHEAD_SECS / 60 {
-                        return Err("'every_minutes' is too long.".to_string());
-                    }
-                    Some(mins * 60)
-                }
-            };
-            let at = match (
-                map.get("at").filter(|v| !v.is_null()),
-                map.get("in_minutes").filter(|v| !v.is_null()),
-            ) {
-                (Some(_), Some(_)) => return Err("Give 'at' or 'in_minutes', not both.".to_string()),
-                (Some(Value::String(s)), None) => Some(parse_rfc3339(s).ok_or_else(|| {
-                    format!("'at' must be a time with its offset, as 2026-12-05T09:00:00+01:00, not \"{s}\".")
-                })?),
-                (Some(Value::Number(n)), None) => Some(
-                    n.as_i64()
-                        .ok_or_else(|| "'at' must be whole seconds since 1970.".to_string())?,
-                ),
-                (Some(_), None) => return Err("'at' must be an RFC 3339 time or seconds since 1970.".to_string()),
-                (None, Some(v)) => {
-                    let mins = v
-                        .as_f64()
-                        .filter(|m| m.is_finite() && *m > 0.0)
-                        .ok_or_else(|| "'in_minutes' must be a number above 0.".to_string())?;
-                    if mins * 60.0 > MAX_AHEAD_SECS as f64 {
-                        return Err("A wait on the clock may be set at most a year ahead.".to_string());
-                    }
-                    Some(now + (mins * 60.0).ceil() as i64)
-                }
-                (None, None) => None,
-            };
-            let next_at = match (at, every) {
-                (Some(at), _) => at,
-                (None, Some(every)) => now + every,
-                (None, None) => {
-                    return Err("A wait on the clock needs 'at', 'in_minutes', or 'every_minutes'.".to_string());
-                }
-            };
-            if next_at <= now {
-                return Err(format!("{} has passed.", format_utc(next_at)));
-            }
-            if next_at.saturating_sub(now) > MAX_AHEAD_SECS {
-                return Err("A wait on the clock may be set at most a year ahead.".to_string());
-            }
-            let what = match every {
-                // The next trigger time is carried separately in the wait's `next` field.
-                Some(every) => format_every(every),
-                None => format!("At {}", format_utc(next_at)),
-            };
-            Ok(NewWait {
-                kind: "time",
-                spec: json!({ "every": every }),
-                what,
-                repeat: every.is_some(),
-                next_at: Some(next_at),
-                on: On::Time { every },
-            })
+            only(&["at", "weekdays", "in_minutes", "every_minutes"])?;
+            parse_time(args, now, clock)
         }
         "service_started" | "service_failed" => {
             only(&["service", "repeat"])?;
@@ -628,6 +626,103 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
     Ok(wait)
 }
 
+fn parse_time(map: &Value, now: i64, clock: &Clock) -> Result<NewWait, String> {
+    let weekdays = map.get("weekdays").filter(|value| !value.is_null());
+    if let Some(at) = map["at"].as_str().filter(|at| at.len() <= 5) {
+        if !map["in_minutes"].is_null() || !map["every_minutes"].is_null() {
+            return Err("Give a local HH:MM time on its own or with 'weekdays'.".into());
+        }
+        let calendar = Calendar::parse(at, weekdays, clock)?;
+        let next = calendar
+            .next(now, clock.zone()?)
+            .ok_or("The calendar has no next time.")?;
+        return Ok(NewWait {
+            kind: "time",
+            spec: json!({ "calendar": calendar }),
+            what: calendar.rule.label(clock.format()),
+            repeat: true,
+            next_at: Some(next),
+            on: On::Time,
+        });
+    }
+    if weekdays.is_some() {
+        return Err("Give 'weekdays' only with a local HH:MM time.".into());
+    }
+    let every = match map.get("every_minutes") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let mins = v
+                .as_i64()
+                .ok_or_else(|| "'every_minutes' must be a whole number.".to_string())?;
+            if mins < MIN_EVERY_SECS / 60 {
+                return Err(format!(
+                    "A schedule comes no more often than every {} minutes.",
+                    MIN_EVERY_SECS / 60
+                ));
+            }
+            if mins > MAX_AHEAD_SECS / 60 {
+                return Err("'every_minutes' is too long.".to_string());
+            }
+            Some(mins * 60)
+        }
+    };
+    let at = match (
+        map.get("at").filter(|v| !v.is_null()),
+        map.get("in_minutes").filter(|v| !v.is_null()),
+    ) {
+        (Some(_), Some(_)) => return Err("Give 'at' or 'in_minutes', not both.".to_string()),
+        (Some(Value::String(s)), None) => Some(
+            parse_rfc3339(s)
+                .ok_or_else(|| "Give 'at' as a local HH:MM time or a date and time with its offset.".to_string())?,
+        ),
+        (Some(Value::Number(n)), None) => Some(
+            n.as_i64()
+                .ok_or_else(|| "'at' must be whole seconds since 1970.".to_string())?,
+        ),
+        (Some(_), None) => return Err("'at' must be an RFC 3339 time or seconds since 1970.".to_string()),
+        (None, Some(v)) => {
+            let mins = v
+                .as_f64()
+                .filter(|m| m.is_finite() && *m > 0.0)
+                .ok_or_else(|| "'in_minutes' must be a number above 0.".to_string())?;
+            if mins * 60.0 > MAX_AHEAD_SECS as f64 {
+                return Err("A wait on the clock may be set at most a year ahead.".to_string());
+            }
+            Some(now + (mins * 60.0).ceil() as i64)
+        }
+        (None, None) => None,
+    };
+    let next_at = match (at, every) {
+        (Some(at), _) => at,
+        (None, Some(every)) => now + every,
+        (None, None) => {
+            return Err("A wait on the clock needs 'at', 'in_minutes', or 'every_minutes'.".to_string());
+        }
+    };
+    if next_at <= now {
+        return Err(if clock.zone().is_ok() {
+            format!("{} has passed.", clock.stamp(next_at, false))
+        } else {
+            "That time has passed.".into()
+        });
+    }
+    if next_at.saturating_sub(now) > MAX_AHEAD_SECS {
+        return Err("A wait on the clock may be set at most a year ahead.".to_string());
+    }
+    let what = match every {
+        Some(every) => format_every(every),
+        None => clock.once(next_at),
+    };
+    Ok(NewWait {
+        kind: "time",
+        spec: json!({ "every": every }),
+        what,
+        repeat: every.is_some(),
+        next_at: Some(next_at),
+        on: On::Time,
+    })
+}
+
 pub(super) fn gap_after_restart(kind: &str, fired: &[i64], now: i64) -> Duration {
     let Some(&last) = fired.last().filter(|_| kind != "time") else {
         return Duration::ZERO;
@@ -657,6 +752,10 @@ pub(super) fn next_after(at: i64, every: i64, now: i64) -> i64 {
 mod tests {
     use super::*;
 
+    fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
+        super::parse_set_wait(args, now, &Clock::default())
+    }
+
     #[test]
     fn rfc3339_times_are_read_with_their_offset() {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
@@ -666,7 +765,6 @@ mod tests {
         assert_eq!(parse_rfc3339("2026-12-05T09:00:00"), None, "a time needs its offset");
         assert_eq!(parse_rfc3339("2026-13-05T09:00:00Z"), None);
         assert_eq!(parse_rfc3339("tomorrow"), None);
-        assert_eq!(format_utc(1_796_457_600), "2026-12-05 08:00 UTC");
     }
 
     proptest::proptest! {
@@ -714,6 +812,8 @@ mod tests {
     #[test]
     fn every_new_clock_wait_needs_a_note_that_explains_what_to_do() {
         for mut args in [
+            json!({"on":"time","at":"09:00"}),
+            json!({"on":"time","at":"09:00","weekdays":["monday"]}),
             json!({"on":"time","at":100}),
             json!({"on":"time","at":"1970-01-01T00:02:00Z"}),
             json!({"on":"time","in_minutes":1}),
@@ -813,6 +913,54 @@ mod tests {
     }
 
     #[test]
+    fn a_day_on_the_clock_and_a_fixed_interval_have_distinct_schedules() {
+        let calendar = clock_wait(json!({"at":"09:00","weekdays":["monday","friday"]}), 0).unwrap();
+        assert!(calendar.repeat);
+        assert_eq!(calendar.spec["note"], "Check the build.");
+        assert_eq!(calendar.next_at, Some(86_400 + 9 * 3600));
+        assert_eq!(calendar.what, "9:00 AM on Mon, Fri");
+        let daily = clock_wait(json!({"at":"00:00"}), 0).unwrap();
+        assert_eq!(daily.what, "12:00 AM every day");
+        assert_eq!(daily.next_at, Some(86_400));
+        assert!(daily.spec.get("every").is_none());
+        let evening = clock_wait(json!({"at":"23:59","weekdays":["friday","monday"]}), 0).unwrap();
+        assert_eq!(evening.what, "11:59 PM on Mon, Fri");
+    }
+
+    #[test]
+    fn calendar_times_cannot_mix_days_with_an_instant_interval_or_event() {
+        for invalid in [
+            json!({"at":"24:00"}),
+            json!({"at":"09:60"}),
+            json!({"at":"9:00"}),
+            json!({"at":"09:00:00"}),
+            json!({"at":"09:00","every_minutes":1440}),
+            json!({"at":"09:00","in_minutes":10}),
+            json!({"at":"09:00","repeat":true}),
+            json!({"at":"09:00","weekdays":[]}),
+            json!({"at":"09:00","weekdays":"monday"}),
+            json!({"at":"09:00","weekdays":["monday","monday"]}),
+            json!({"at":"09:00","weekdays":["Monday"]}),
+            json!({"at":"09:00","weekdays":[0]}),
+            json!({"at":"2026-12-05T08:00Z","weekdays":["sunday"]}),
+            json!({"at":500,"weekdays":["monday"]}),
+            json!({"in_minutes":10,"weekdays":["monday"]}),
+            json!({"every_minutes":1440,"weekdays":["monday"]}),
+        ] {
+            assert!(clock_wait(invalid.clone(), 0).is_err(), "{invalid}");
+        }
+        assert!(parse_set_wait(&json!({"on":"notification_arrived","weekdays":["sunday"]}), 0).is_err());
+    }
+
+    #[test]
+    fn an_interval_of_24_hours_says_how_many_hours_it_waits() {
+        let interval = clock_wait(json!({"every_minutes":1440}), 0).unwrap();
+        assert_eq!(interval.what, "Every 24 hours");
+        assert_eq!(interval.next_at, Some(86_400));
+        assert_eq!(interval.spec["every"], 86_400);
+    }
+
+    #[test]
     fn huge_numbers_from_the_agent_are_refused_not_overflowed() {
         for timing in [
             json!({"every_minutes":i64::MAX}),
@@ -851,7 +999,7 @@ mod tests {
         let t = clock_wait(json!({"in_minutes":10}), now).unwrap();
         assert_eq!(t.next_at, Some(now + 600));
         assert!(!t.repeat);
-        assert_eq!(t.what, "At 2026-12-05 08:10 UTC");
+        assert_eq!(t.what, "At 8:10 AM on 2026-12-05");
 
         let s = clock_wait(json!({"every_minutes":15}), now).unwrap();
         assert!(s.repeat);

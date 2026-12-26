@@ -17,6 +17,7 @@ const ICON_FOLDER: &str = "hicolor/256x256/apps";
 pub(crate) const NAMED_FOR_A_WEBSITE: &str = "website-";
 const MOST_AT_ONE_HOST: usize = 99;
 const LONGEST_HOST: usize = 53;
+const FOR_WEBSITES: &str = "the shared icon for websites";
 
 pub(super) fn install(
     cx: &Context,
@@ -25,21 +26,36 @@ pub(super) fn install(
     out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, ActionError> {
     let app = CatalogApp { found, present: false };
-    let icon = match website::from_catalog(&app) {
-        Some(icon) => Some(icon),
-        None => read_site(&web.address, out).icon,
-    };
+    let icon = icon_of(&app, web, &Online::new(), out);
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     put_in_place(cx, &app.found, web, icon, Vec::new(), &lock, out)
 }
 
-fn read_site(address: &str, out: &Output<'_>) -> Site {
+fn icon_of(app: &CatalogApp, web: &WebApp, reader: &dyn Reader, out: &Output<'_>) -> Option<Vec<u8>> {
+    let beside_its_recipe = website::from_catalog(app);
+    if app.found.mine && beside_its_recipe.is_some() {
+        return beside_its_recipe;
+    }
+    let stands_in = match beside_its_recipe {
+        Some(_) => "the catalog's icon",
+        None => FOR_WEBSITES,
+    };
+    read_site(&web.address, reader, stands_in, out)
+        .icon
+        .or(beside_its_recipe)
+}
+
+fn read_site(address: &str, reader: &dyn Reader, stands_in: &str, out: &Output<'_>) -> Site {
     out.out_line(&format!("Reading {address} for what the site gives an app of it."));
-    let site = website::look_up(&Online::new(), address);
+    let site = website::look_up(reader, address);
     if let Some(why) = &site.unread {
-        out.err_line(&format!("The website could not be read. {why}"));
+        out.err_line(&format!(
+            "The website could not be read. {why} Its app has {stands_in}."
+        ));
     } else if site.icon.is_none() {
-        out.out_line("It gives no icon that can be used, so its app has the shared one for websites.");
+        out.out_line(&format!(
+            "It gives no icon that can be used, so its app has {stands_in}."
+        ));
     }
     site
 }
@@ -180,7 +196,11 @@ pub(crate) fn add_website(
     let (title, icon) = match (title, chosen) {
         (Some(title), Some(icon)) => (title.to_string(), Some(icon)),
         (title, chosen) => {
-            let site = read_site(&web.address, out);
+            let stands_in = match chosen {
+                Some(_) => "the icon you chose",
+                None => FOR_WEBSITES,
+            };
+            let site = read_site(&web.address, &Online::new(), stands_in, out);
             (title.map_or(site.name, str::to_string), chosen.or(site.icon))
         }
     };
@@ -287,6 +307,7 @@ mod tests {
     use crowbar_actions::job::Progress;
     use crowbar_actions::vendor_apps::recipe::Places;
     use std::cell::RefCell;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use tempfile::TempDir;
@@ -355,8 +376,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_icon_that_the_person_chose_is_the_one_named_where_the_website_cannot_be_read() {
+        let dir = TempDir::new().unwrap();
+        let cx = context(&dir);
+        let picture = dir.path().join("icon.svg");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+        std::fs::write(&picture, svg).unwrap();
+        for (icon, named) in [(Some(picture), "the icon you chose"), (None, FOR_WEBSITES)] {
+            let is_there = icon.is_some();
+            let args = VendorAppsAddWebsiteArgs {
+                address: format!("https://127.0.0.1:1/{is_there}"),
+                name: None,
+                icon,
+            };
+            let said = Mutex::new(String::new());
+            let told = |progress: Progress<'_>| {
+                if let Progress::Text(_, text) = progress {
+                    said.lock().unwrap().push_str(text);
+                }
+            };
+            add_website(&cx, &args, &Output::Reported(&told)).unwrap();
+            let said = said.into_inner().unwrap();
+            assert_eq!(said.matches(&format!(" Its app has {named}.\n")).count(), 1, "{said}");
+        }
+    }
+
     struct Site<'a> {
         html: &'static str,
+        picture: Vec<u8>,
         asked: &'a RefCell<Vec<String>>,
     }
 
@@ -366,7 +414,11 @@ mod tests {
             Ok(Answer {
                 location: None,
                 kind: "text/html".into(),
-                body: self.html.into(),
+                body: if url.path().ends_with(".png") {
+                    self.picture.clone()
+                } else {
+                    self.html.into()
+                },
             })
         }
     }
@@ -376,6 +428,7 @@ mod tests {
         let asked = RefCell::default();
         let site = Site {
             html: "<title>Its Own</title><link rel=manifest href=/site.json><link rel=icon href=/a.png>",
+            picture: Vec::new(),
             asked: &asked,
         };
         let goes_on = || asked.borrow().len() < wanted;
@@ -390,6 +443,66 @@ mod tests {
             icon: None,
             unread: None,
         }
+    }
+
+    fn first_pixel(png: &[u8]) -> [u8; 4] {
+        image::load_from_memory(png).unwrap().into_rgba8().get_pixel(0, 0).0
+    }
+
+    #[test]
+    fn a_web_app_has_the_icon_of_its_site_and_the_catalog_s_only_where_that_has_none_or_the_person_chose_it() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        let dir = TempDir::new().unwrap();
+        let cx = context(&dir);
+        let recipe = "description = \"Days\"\n[web]\naddress = \"https://calendar.example.org/\"\n";
+        let red = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        let mut green = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba(GREEN))
+            .write_to(&mut green, image::ImageFormat::Png)
+            .unwrap();
+        for folder in [&cx.places.shipped, &cx.places.person] {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("days.toml"), recipe).unwrap();
+        }
+        let icon = |picture: &[u8], is_read: bool| {
+            let found = cx.places.find("days").unwrap().unwrap();
+            let web = found.entry.web().unwrap().clone();
+            let app = CatalogApp { found, present: false };
+            let asked = RefCell::default();
+            let site = Site {
+                html: "<link rel=icon href=/a.png>",
+                picture: picture.into(),
+                asked: &asked,
+            };
+            let reader = WhileWanted {
+                reader: &site,
+                goes_on: &|| is_read,
+            };
+            let said = Mutex::new(String::new());
+            let told = |progress: Progress<'_>| {
+                if let Progress::Text(_, text) = progress {
+                    said.lock().unwrap().push_str(text);
+                }
+            };
+            let icon = icon_of(&app, &web, &reader, &Output::Reported(&told));
+            let said = said.into_inner().unwrap();
+            let named = ["the shared icon for websites", "the catalog's icon"].map(|icon| said.matches(icon).count());
+            (icon.as_deref().map(first_pixel), asked.borrow().len(), named)
+        };
+        let green = green.into_inner();
+        assert_eq!(icon(&green, true), (Some(GREEN), 2, [0, 0]));
+        assert_eq!(icon(&green, false), (None, 0, [1, 0]));
+
+        std::fs::write(cx.places.person.join("days.svg"), red).unwrap();
+        assert_eq!(icon(&green, true), (Some(RED), 0, [0, 0]));
+
+        std::fs::write(cx.places.shipped.join("days.svg"), red).unwrap();
+        std::fs::remove_file(cx.places.person.join("days.toml")).unwrap();
+        assert_eq!(icon(&green, true), (Some(GREEN), 2, [0, 0]));
+        let (drawn, _, named) = icon(b"", true);
+        assert_eq!((drawn, named), (Some(RED), [0, 1]));
+        assert_eq!(icon(&green, false), (Some(RED), 0, [0, 1]));
     }
 
     #[test]

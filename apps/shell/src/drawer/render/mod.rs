@@ -80,7 +80,7 @@ use super::{
     focus::{DecisionButton, DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
     reading::{NEWEST_HEIGHT, ReadingColumn},
 };
-use chrome::{HeaderContext, View, action_notice, wait_came_line};
+use chrome::{HeaderContext, View, action_notice, wait_heading};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
 #[cfg(test)]

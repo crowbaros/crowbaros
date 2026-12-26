@@ -833,6 +833,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
         rig.fail(1, unreachable());
         let thread = rig.thread.clone();
         drop(rig);
+        let due = unix_now() - 1;
         crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now())
             .unwrap()
             .insert_wait(&crowbar_lever::store::WaitRecord {
@@ -845,7 +846,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 held: None,
                 held_at: None,
                 lifted_at: None,
-                next_at: Some(unix_now() - 1),
+                next_at: Some(due),
                 pending: None,
                 fired: Vec::new(),
                 turns: 0,
@@ -864,8 +865,12 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 rig.turns()[1]["message"]
                     .as_str()
                     .unwrap()
-                    .starts_with("Check the backup.\n\n[A wait you set came: The hour.]\n")
+                    .starts_with("Check the backup.\n\n[A wait you set came: At ")
             );
+            let timing: serde_json::Value =
+                serde_json::from_str(rig.turns()[1]["message"].as_str().unwrap().lines().nth(3).unwrap()).unwrap();
+            assert_eq!(timing["at"], due);
+            assert_eq!(timing["event"], "time");
             let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
             assert_eq!(latest_author(&db, &thread), (2, false));
             continue;

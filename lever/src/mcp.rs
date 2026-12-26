@@ -953,10 +953,15 @@ fn set_wait_definition() -> Value {
                 "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
                 "at": {
                     "type": ["string", "integer"],
-                    "description": "For 'time': when, as an RFC 3339 time with its offset (e.g. '2026-12-05T09:00:00+01:00') or seconds since 1970."
+                    "description": "For 'time', give HH:MM (e.g. '09:00') to repeat at that local time every day or on the chosen weekdays. For one instant, give an RFC 3339 time with its offset or seconds since 1970."
+                },
+                "weekdays": {
+                    "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true,
+                    "items": { "type": "string", "enum": crowbar_protocol::lever::WaitDay::ALL },
+                    "description": "Only with a local HH:MM time. Omit for every day."
                 },
                 "in_minutes": { "type": "number", "exclusiveMinimum": 0, "description": "For 'time': this many minutes from now." },
-                "every_minutes": { "type": "integer", "minimum": 5, "description": "For 'time': again and again, this many minutes apart (at least 5)." }
+                "every_minutes": { "type": "integer", "minimum": 5, "description": "For 'time', repeat this many minutes apart (at least 5). Use at with HH:MM for a local clock time. Do not combine HH:MM with an interval." }
             },
             "required": ["on"],
             "if": { "properties": { "on": { "const": "time" } } },
@@ -1986,6 +1991,28 @@ mod tests {
         assert_eq!(schema["required"], json!(["on"]));
         assert_eq!(schema["if"]["properties"]["on"]["const"], "time");
         assert_eq!(schema["then"]["required"], json!(["note"]));
+        assert!(
+            schema["properties"]["at"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("HH:MM")
+        );
+        let days = &schema["properties"]["weekdays"];
+        assert_eq!(days["uniqueItems"], true);
+        assert_eq!(days["minItems"], 1);
+        assert_eq!(days["maxItems"], 7);
+        assert_eq!(
+            days["items"]["enum"],
+            json!([
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "sunday"
+            ])
+        );
         let note = &schema["properties"]["note"];
         assert_eq!(note["type"], "string");
         assert_eq!(note["minLength"], 1);
