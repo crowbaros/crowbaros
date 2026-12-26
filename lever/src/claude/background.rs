@@ -19,6 +19,7 @@ pub(super) struct StepWork {
 struct Waiting {
     task_id: String,
     command: bool,
+    helper: bool,
 }
 
 struct Moved {
@@ -42,17 +43,16 @@ impl StepWork {
             return;
         };
         let command = task["task_type"] == "local_bash";
+        let helper = task["owned_by_subagent"] == true || !task["parent_task_id"].is_null();
         if command && task["is_backgrounded"] == true {
             self.in_background(call, task_id);
-        } else if task["is_backgrounded"] == false
-            && task["owned_by_subagent"] != true
-            && task["parent_task_id"].is_null()
-        {
+        } else if task["is_backgrounded"] == false && (command || !helper) {
             self.waited_on.insert(
                 call.to_owned(),
                 Waiting {
                     task_id: task_id.to_owned(),
                     command,
+                    helper,
                 },
             );
         }
@@ -86,12 +86,12 @@ impl StepWork {
     }
 
     pub(super) fn step_ended(&mut self) {
-        self.waited_on.clear();
+        self.waited_on.retain(|_, work| work.helper);
     }
 
     pub(super) fn take_waited_on(&mut self) -> Vec<(String, String)> {
         self.waited_on
-            .drain()
+            .extract_if(|_, work| !work.helper)
             .map(|(call, work)| (call, work.task_id))
             .collect()
     }

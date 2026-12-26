@@ -2945,3 +2945,51 @@ fn claudes_own_background_command_tracks_its_task_from_the_result_to_the_notific
         assert!(heard(&mut harness, finished).is_empty());
     }
 }
+
+#[test]
+fn a_helpers_foreground_bash_can_be_backgrounded_by_claude_but_not_by_lever() {
+    use crate::harness::HarnessEvent;
+    for owner in [json!({"owned_by_subagent":true}), json!({"parent_task_id":"helper"})] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_started","task_id":"helper","tool_use_id":"launch",
+            "task_type":"local_agent","is_backgrounded":true}),
+        );
+        heard(
+            &mut harness,
+            json!({"type":"assistant","parent_tool_use_id":"launch","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"call","name":"Bash","input":{"command":"make"}}]}}),
+        );
+        let mut task = json!({"type":"system","subtype":"task_started","task_id":"build",
+            "tool_use_id":"call","task_type":"local_bash","is_backgrounded":false});
+        task.as_object_mut().unwrap().extend(owner.as_object().unwrap().clone());
+        heard(&mut harness, task);
+        assert!(harness.step_work.take_waited_on().is_empty());
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_updated","task_id":"build",
+            "patch":{"is_backgrounded":true}}),
+        );
+        let result = heard(
+            &mut harness,
+            json!({"type":"user","parent_tool_use_id":"launch","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"call","content":"Ready","is_error":false}]}}),
+        );
+        let reported = |events: &[HarnessEvent], wanted: &str| {
+            events.iter().any(|event| {
+                matches!(event, HarnessEvent::SubagentAct {
+                harness_subagent_id, harness_call_id, state:Some(state), ..
+            } if harness_subagent_id=="helper" && harness_call_id=="call" && state==wanted)
+            })
+        };
+        assert!(reported(&result, "background"), "{result:?}");
+        let ended = heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_notification","task_id":"build",
+            "tool_use_id":"call","status":"completed"}),
+        );
+        assert!(reported(&ended, "done"), "{ended:?}");
+    }
+}

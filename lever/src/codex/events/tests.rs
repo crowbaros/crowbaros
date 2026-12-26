@@ -2352,3 +2352,51 @@ fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
         assert!(codex.protocol.child_turns.is_empty());
     }
 }
+
+#[test]
+fn unfinished_commands_on_failed_or_interrupted_turns_do_not_run_on_as_background_work() {
+    for (status, stopping) in [("failed", false), ("interrupted", false), ("interrupted", true)] {
+        for helper in [false, true] {
+            let mut codex = test_codex("cat >/dev/null", None);
+            codex.protocol.session = Some("main".into());
+            codex.protocol.turn = Some(1);
+            codex.protocol.turn_id = Some("turn".into());
+            let sid = if helper { "helper" } else { "main" };
+            if helper {
+                codex.notification(
+                    "thread/started",
+                    &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+                );
+                codex.notification("turn/started", &json!({"threadId":sid,"turn":{"id":"turn"}}));
+            }
+            let item =
+                json!({"type":"commandExecution","id":"cmd","command":"serve","processId":"100","status":"inProgress"});
+            codex.notification("item/started", &json!({"threadId":sid,"turnId":"turn","item":item}));
+            if stopping {
+                codex.cancel_session(sid);
+            }
+            codex.protocol.events.clear();
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":sid,"turn":{"id":"turn","status":status,"error":{"message":"Failed."}}}),
+            );
+            let states: Vec<_> = codex
+                .protocol
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Act { state, .. } | Event::SubagentAct { state, .. } => state.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states, ["failed"], "{sid} {status} {stopping}");
+            assert!(
+                codex
+                    .protocol
+                    .commands
+                    .stop(&super::super::commands::call_id(sid, "turn", "cmd"))
+                    .is_none()
+            );
+        }
+    }
+}

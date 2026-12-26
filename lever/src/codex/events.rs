@@ -705,9 +705,9 @@ impl Codex {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
                 let outcome = offline.outcome(&params["turn"], stopping);
-                if let Some(turn) = turn_id {
-                    p.commands.leave_running(&p.thread, sid, turn, &mut p.events);
-                }
+                let terminate = turn_id.map_or_else(Vec::new, |turn| {
+                    p.commands.turn_ended(&p.thread, sid, turn, &outcome, &mut p.events)
+                });
                 if child {
                     let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
@@ -716,6 +716,9 @@ impl Codex {
                     p.child(sid, "", None, Some(state), error);
                 } else {
                     p.finish(outcome);
+                }
+                for params in terminate {
+                    self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);
                 }
             }
             "turn/plan/updated" => {

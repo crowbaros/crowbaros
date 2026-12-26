@@ -4114,6 +4114,7 @@ impl Service {
                 return self.fail_turn(child, turn, &err, log);
             }
         }
+        self.begin_process_tracking(child, turn);
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(
                 child,

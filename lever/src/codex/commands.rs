@@ -1,4 +1,4 @@
-use super::Event;
+use super::{Event, TurnOutcome};
 use serde_json::{Value, json};
 
 struct Command {
@@ -11,6 +11,10 @@ struct Command {
 }
 
 impl Command {
+    fn terminate(&self) -> Value {
+        json!({"threadId":self.session,"processId":self.process})
+    }
+
     fn update(&self, thread: &str, call: &str, state: &str, detail: Option<String>) -> Event {
         if self.child {
             Event::SubagentAct {
@@ -66,13 +70,33 @@ impl Commands {
         call
     }
 
-    pub(super) fn leave_running(&mut self, thread: &str, sid: &str, turn: &str, events: &mut Vec<Event>) {
-        for (call, command) in &mut self.live {
-            if !command.background && command.session == sid && command.turn == turn {
-                command.background = true;
-                events.push(command.update(thread, call, "background", None));
+    pub(super) fn turn_ended(
+        &mut self,
+        thread: &str,
+        sid: &str,
+        turn: &str,
+        outcome: &TurnOutcome,
+        events: &mut Vec<Event>,
+    ) -> Vec<Value> {
+        let mut terminate = Vec::new();
+        self.live.retain(|call, command| {
+            if command.background || command.session != sid || command.turn != turn {
+                return true;
             }
-        }
+            let detail = match outcome {
+                TurnOutcome::Done => {
+                    command.background = true;
+                    events.push(command.update(thread, call, "background", None));
+                    return true;
+                }
+                TurnOutcome::Stopped => "Stopped.",
+                TurnOutcome::Failed(_) => "The turn failed before Codex reported the command’s result.",
+            };
+            events.push(command.update(thread, call, "failed", Some(detail.into())));
+            terminate.push(command.terminate());
+            false
+        });
+        terminate
     }
 
     pub(super) fn finish(&mut self, thread: &str, sid: &str, turn: &str, item: &Value) -> Option<Event> {
@@ -112,6 +136,6 @@ impl Commands {
         if !command.background || std::mem::replace(&mut command.stopping, true) {
             return None;
         }
-        Some(json!({"threadId":command.session,"processId":command.process}))
+        Some(command.terminate())
     }
 }
