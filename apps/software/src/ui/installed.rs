@@ -81,7 +81,7 @@ fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful
         app.package(),
         Some(line.as_str()),
         app.whose(),
-        Some("installed"),
+        app.is_installed().then_some("installed"),
     ];
     let spoken: Vec<&str> = spoken.into_iter().flatten().collect();
     pen.row(&key, spoken.join(", "))

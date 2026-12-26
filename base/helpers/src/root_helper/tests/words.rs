@@ -219,7 +219,7 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
     );
     assert_eq!(
         ResolvedPlan::Batch(vec![ResolvedAct::Power(PowerAct::Sleep)]).ask_act(),
-        AskAct::batch(vec![cases[6].1.clone()])
+        AskAct::batch(1, vec![cases[6].1.clone()])
     );
     let AskAct::Batch(one) = ResolvedPlan::Batch(vec![ResolvedAct::Power(PowerAct::Sleep)]).ask_act() else {
         panic!("a list of one is still a batch");

@@ -22,9 +22,9 @@ const ACCESS_LIST: &[u8] = b"system.posix_acl_";
 /// The file system the changes are made in, and the account and group that
 /// own all of it.
 #[derive(Clone, Debug)]
-pub(super) struct Tree {
-    pub(super) root: PathBuf,
-    pub(super) owner: (u32, u32),
+pub(in crate::root_helper) struct Tree {
+    pub(in crate::root_helper) root: PathBuf,
+    pub(in crate::root_helper) owner: (u32, u32),
 }
 
 fn entry(folder: &File, name: &str) -> PathBuf {
@@ -57,7 +57,7 @@ impl Tree {
         }
     }
 
-    fn folder<'a>(&self, path: &'a str) -> io::Result<(File, &'a str)> {
+    pub(in crate::root_helper) fn folder<'a>(&self, path: &'a str) -> io::Result<(File, &'a str)> {
         let (folders, name) = path.rsplit_once('/').ok_or_else(unsafe_folder)?;
         let mut folder = self.folder_at(&self.root)?;
         for part in folders.split('/').filter(|part| !part.is_empty()) {

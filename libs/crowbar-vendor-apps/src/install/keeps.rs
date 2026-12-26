@@ -78,13 +78,19 @@ fn running_beside(cx: &Context, name: &str, record: &Record, keeps: &[String]) -
     let folder = cx.home.app(name);
     let real = leftovers::resolved(&folder);
     let (mut folders, _) = own_folders(cx, &[folder, real], keeps);
-    folders.extend(programs_of(cx, record).unwrap_or_default());
+    folders.extend(outside_the_home(cx, record).unwrap_or_default());
     leftovers::running_from(&folders)
 }
 
-fn programs_of(cx: &Context, record: &Record) -> Result<Vec<PathBuf>, String> {
-    let app = record.void_app();
-    app.map_or_else(|| Ok(Vec::new()), |app| installed::programs(cx, &app.packages))
+fn outside_the_home(cx: &Context, record: &Record) -> Result<Vec<PathBuf>, String> {
+    let programs = match record.void_app() {
+        Some(app) => installed::programs(cx, &app.packages)?,
+        None => Vec::new(),
+    };
+    Ok(programs
+        .into_iter()
+        .chain(record.system.iter().map(PathBuf::from))
+        .collect())
 }
 
 /// Where the app's own programs may run from: its folders, and each path it
@@ -136,7 +142,7 @@ pub(super) fn for_the_trash(
         others_known.clone().map_err(unknown)?;
         trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
     }
-    folders.extend(programs_of(cx, record).map_err(|e| {
+    folders.extend(outside_the_home(cx, record).map_err(|e| {
         let app = label(cx, name);
         ActionError::corrupt_state(format!(
             "The programs of {app} are not known, so nothing goes to the Trash: {e}"

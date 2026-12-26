@@ -36,6 +36,10 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
     let with_no_recipe = catalog.with_no_recipe.iter().map(with_no_recipe);
     let mut apps: Vec<AppItem> = catalog.apps.iter().map(item).chain(with_no_recipe).collect();
     for app in &mut apps {
+        if catalog.files_missing.iter().any(|name| name == app.id.name()) {
+            app.state = State::FilesMissing;
+            app.opens = None;
+        }
         app.opens = app.opens.take().filter(is_there);
         let has_no_entry = app.opens.is_none();
         app.icon
@@ -403,6 +407,34 @@ fast-web = "fast-web.AppImage"
         let gone = &apps(of(&catalog, &|_| false))[0];
         assert_eq!((&gone.opens, &gone.icon), (&None, &IconRef::symbol(Symbol::App)));
         assert!(gone.is_installed());
+    }
+
+    #[test]
+    fn an_app_whose_files_root_has_not_in_place_is_told_from_one_that_is_installed_or_never_was() {
+        let summary = serde_json::json!({
+            "name": "gone", "title": "Gone", "description": "", "kind": "download", "needs_root": true,
+            "source": "missing", "replaces_shipped": false, "origin": "github:example/gone",
+            "entry": "gone.desktop", "installed": false, "installed_path": "/home/alex/gone",
+        });
+        let catalog = Catalog {
+            apps: ["never", "fast-web"].map(|name| known(name, false, false)).into(),
+            with_no_recipe: vec![serde_json::from_value(summary).unwrap()],
+            files_missing: vec!["fast-web".into(), "gone".into()],
+            ..Catalog::default()
+        };
+        let apps = apps(of(&catalog, &|_| true));
+        let state = |name: &str| {
+            let app = apps.iter().find(|app| app.id.name() == name).unwrap();
+            (
+                app.state,
+                app.opens.as_deref(),
+                app.can_be_installed(),
+                app.can_be_removed(),
+            )
+        };
+        assert_eq!(state("never"), (State::NotInstalled, None, true, false));
+        assert_eq!(state("fast-web"), (State::FilesMissing, None, true, true));
+        assert_eq!(state("gone"), (State::FilesMissing, None, false, true));
     }
 
     #[test]

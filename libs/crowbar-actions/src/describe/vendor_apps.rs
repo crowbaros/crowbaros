@@ -87,6 +87,7 @@ fn vendor_app_summary_schema() -> Value {
             "address": { "type": "string", "description": "The page a web app opens at." },
             "entry": { "type": "string" },
             "installed": { "type": "boolean" },
+            "installed_path": { "type": "string", "description": "Its folder in the home. With installed false, the files root had in place are missing: install it again, or remove it." },
             "setup_unfinished": { "type": "boolean", "description": "Given where it is true: installed, and vendor-apps install does what is left of its setup." },
             "version": { "type": "string" },
             "version_error": { "type": "string" }
@@ -118,6 +119,38 @@ fn latest_schema() -> Value {
             "checksum_source": { "type": "string" }
         },
         "required": ["release", "bytes", "checksum_source"],
+        "additionalProperties": false
+    })
+}
+
+fn system_schema() -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": "Files root puts in a folder only root can change, for an app that needs system access.",
+        "properties": {
+            "folder": { "type": ["string", "null"] },
+            "release": { "type": ["string", "null"], "description": "The one release CrowbarOS lists, which an install takes." },
+            "files": { "type": ["integer", "null"], "minimum": 0 },
+            "programs": {
+                "type": "array",
+                "description": "Files that run in a group of their own.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "mode": { "type": "string" },
+                        "group": { "type": "string" }
+                    },
+                    "required": ["path", "mode", "group"],
+                    "additionalProperties": false
+                }
+            },
+            "groups": { "type": "array", "items": { "type": "string" } },
+            "in_place": { "type": ["string", "null"], "description": "The release there now." },
+            "changing": { "type": "boolean" },
+            "error": { "type": ["string", "null"], "description": "Why part of this is not known. A null in_place then says nothing." }
+        },
+        "required": ["folder", "release", "files", "programs", "groups", "in_place", "changing", "error"],
         "additionalProperties": false
     })
 }
@@ -178,12 +211,13 @@ fn vendor_app_details_schema() -> Value {
             "version": { "type": ["string", "null"] },
             "version_error": { "type": ["string", "null"] },
             "running": processes_schema("An installed app's own processes running now, which an update would replace the program of."),
-            "installed_path": { "type": ["string", "null"] },
+            "installed_path": { "type": ["string", "null"], "description": "Its folder in the home. With installed false, the files root had in place are missing: install it again, or remove it." },
             "links": { "type": "object", "additionalProperties": { "type": "string" } },
             "creates": { "type": "array", "items": { "type": "string" } },
             "root_packages": { "type": "array", "items": { "type": "string" } },
             "root_install": { "type": "array", "items": root_command_schema() },
             "root_remove": { "type": "array", "items": root_command_schema() },
+            "system": system_schema(),
             "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
             "missing_packages_bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The room those take once installed, with what they need. Given with release true, where Void's index says it." },
             "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
@@ -227,6 +261,7 @@ fn vendor_app_details_schema() -> Value {
             "root_packages",
             "root_install",
             "root_remove",
+            "system",
             "missing_packages",
             "missing_packages_bytes",
             "removes_packages",

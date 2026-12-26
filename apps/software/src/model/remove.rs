@@ -124,7 +124,9 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
         (State::NotKnown, Loaded::Failed(why)) => Some(why.clone()),
         (State::NotKnown, _) => Some(READING.into()),
         _ if is_unknown => Some(NEEDS_ARE_UNKNOWN.into()),
-        (State::Installed | State::UpdateReady, _) => stays(&item.needed_by).map(|why| format!("{why}.")),
+        (State::Installed | State::UpdateReady | State::FilesMissing, _) => {
+            stays(&item.needed_by).map(|why| format!("{why}."))
+        }
     };
     if blocked.is_some() {
         offer = None;

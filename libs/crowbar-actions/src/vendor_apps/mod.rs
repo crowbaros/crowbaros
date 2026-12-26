@@ -173,6 +173,9 @@ pub struct VendorAppSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     pub installed: bool,
+    /// Its folder in the home, while its record is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_path: Option<String>,
     /// Whether part of what the app needs of the system is not set up, which
     /// an install then does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -181,6 +184,15 @@ pub struct VendorAppSummary {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_error: Option<String>,
+}
+
+impl VendorAppSummary {
+    /// Whether root has none of its files in place although the home still has
+    /// its record, as after a snapshot is restored. It can be installed again
+    /// or removed.
+    pub fn files_are_missing(&self) -> bool {
+        !self.installed && self.installed_path.is_some()
+    }
 }
 
 /// Result returned by `vendor-apps list`.
@@ -230,6 +242,7 @@ pub struct VendorAppDetails {
     /// replace the program of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<VendorAppProcess>,
+    /// Its folder in the home, while its record is there.
     pub installed_path: Option<String>,
     pub links: BTreeMap<String, String>,
     pub creates: Vec<String>,
@@ -237,6 +250,8 @@ pub struct VendorAppDetails {
     pub root_packages: Vec<String>,
     pub root_install: Vec<RootCommand>,
     pub root_remove: Vec<RootCommand>,
+    /// What root puts in a folder of its own, for an app with system files.
+    pub system: Option<VendorAppSystem>,
     /// The Void packages of `root_packages` that are not installed.
     pub missing_packages: Vec<String>,
     /// The room those take once installed, with what they need themselves,
@@ -273,6 +288,51 @@ pub struct VendorAppDetails {
     pub latest: Option<VendorAppRelease>,
     /// Why the latest release that was asked for cannot be had.
     pub latest_error: Option<String>,
+}
+
+impl VendorAppDetails {
+    /// Whether root has none of its files in place although the home still has
+    /// its record, as after a snapshot is restored. It can be installed again
+    /// or removed.
+    pub fn files_are_missing(&self) -> bool {
+        !self.installed && self.installed_path.is_some()
+    }
+}
+
+/// The files of an app that root puts in a folder of its own, which only root
+/// can change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppSystem {
+    /// The folder they are in, or go in. `None` where nothing says it.
+    pub folder: Option<String>,
+    /// The one release CrowbarOS lists, which an install puts there.
+    pub release: Option<String>,
+    /// How many files that release has. The ask names each.
+    pub files: Option<usize>,
+    /// The files that run in a group of their own. Every other belongs to
+    /// root's group.
+    pub programs: Vec<VendorAppSystemProgram>,
+    /// Those groups, which root adds where they are missing.
+    pub groups: Vec<String>,
+    /// The release in the folder now, as the root helper says it.
+    pub in_place: Option<String>,
+    /// Whether an act on them is under way, or was cut short.
+    pub changing: bool,
+    /// Why part of this is not known. That `in_place` is `None` then says
+    /// nothing.
+    pub error: Option<String>,
+}
+
+/// A program of an app's that runs in a group of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppSystemProgram {
+    /// Its path in the folder.
+    pub path: String,
+    /// Its permissions, such as `2755`.
+    pub mode: String,
+    pub group: String,
 }
 
 /// What an app of Void's packages needs of the system besides them.

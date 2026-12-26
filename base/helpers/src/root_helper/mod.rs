@@ -10,12 +10,13 @@
 //! using `crowbar_ipc::cgroup` (preferring `SO_PEERPIDFD` verification) to
 //! attribute the request to a Lever thread or the person's own program.
 //!
-//! Read-only root queries (`snapshots list`, `system-copy applied` and `status`)
-//! run with no ask.
+//! Read-only root queries (`snapshots list`, `system-copy applied`,
+//! `system-files installed` and `status`) run with no ask.
 //! For system-changing acts (`software install`, `software remove`,
 //! `software update`, `power restart`, `power off`, `power sleep`,
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
-//! `services restart`, `services enable`, `services disable`, `diagnostics core`, `time-zone set`, an explicit root command of
+//! `services restart`, `services enable`, `services disable`, `diagnostics core`, `time-zone set`,
+//! `system-files install`, `system-files remove`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them, and `system-copy
 //! apply`, `system-copy undo` and `software update-everything`, each by
 //! itself), the helper
@@ -56,9 +57,11 @@ mod files;
 mod fulcrum;
 mod installed;
 mod plan;
+mod private_store;
 mod quote;
 mod services;
 mod session;
+mod system_files;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -97,6 +100,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use system_files::SystemFiles;
 use yolo::YoloRecord;
 use yolo_link::YoloLink;
 
@@ -270,6 +274,7 @@ trait Backend: Send + Sync {
     /// The files `system-copy apply` and `system-copy undo` change, and the
     /// records of both.
     fn files(&self) -> &Files;
+    fn system_files(&self) -> &SystemFiles;
     fn update_snapshots(&self) -> Result<Vec<String>, Failure>;
     fn snapshot_for_update(
         &self,
@@ -298,6 +303,7 @@ struct SystemBackend {
     yolo: Arc<YoloRecord>,
     files: Files,
     services: Services,
+    system_files: SystemFiles,
 }
 
 struct SystemTools {
@@ -491,6 +497,10 @@ impl Backend for SystemBackend {
                 });
                 exec::with_boot_check(ran, boot)
             }
+            ResolvedAct::SystemFiles(act) => {
+                let mut said = |text: String| on_output(OutputStream::Stdout, &format!("{text}\n"));
+                result_value(&self.system_files.run(act, &mut said)?)
+            }
             _ => exec::run_root_act(act, caller_gone, on_output),
         }
     }
@@ -501,6 +511,10 @@ impl Backend for SystemBackend {
 
     fn files(&self) -> &Files {
         &self.files
+    }
+
+    fn system_files(&self) -> &SystemFiles {
+        &self.system_files
     }
 
     fn update_snapshots(&self) -> Result<Vec<String>, Failure> {
@@ -600,6 +614,8 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
     )?;
     let files = Files::of_the_system();
     files.recover();
+    let system_files = SystemFiles::of_the_system(cfg.person_uid);
+    system_files.recover();
     let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
     let yolo = Arc::new(YoloRecord::new(
         cfg.yolo_rule.clone(),
@@ -619,6 +635,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         yolo,
         files,
         services: Services::of_the_system(),
+        system_files,
     });
     let active = Arc::new(AtomicUsize::new(0));
     println!(

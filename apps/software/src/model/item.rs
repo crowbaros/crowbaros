@@ -71,6 +71,18 @@ impl AppItem {
         matches!(self.state, State::Installed | State::UpdateReady)
     }
 
+    pub const fn can_be_installed(&self) -> bool {
+        match self.state {
+            State::NotInstalled => true,
+            State::FilesMissing => !self.has_no_recipe(),
+            State::NotKnown | State::Installed | State::UpdateReady => false,
+        }
+    }
+
+    pub const fn can_be_removed(&self) -> bool {
+        self.is_installed() || matches!(self.state, State::FilesMissing)
+    }
+
     /// Whether it is an installed app whose recipe is gone or refused, so that
     /// nothing can update it.
     pub const fn has_no_recipe(&self) -> bool {
@@ -163,13 +175,17 @@ impl AppItem {
 
     /// Its whole row in words, for a screen reader.
     pub fn spoken(&self) -> String {
-        let installed = self.is_installed().then_some("installed");
+        let state = match self.state {
+            State::Installed | State::UpdateReady => Some("installed"),
+            State::FilesMissing => Some(FILES_MISSING),
+            State::NotKnown | State::NotInstalled => None,
+        };
         let parts = [
             Some(self.name.as_str()),
             self.package(),
             Some(self.line.as_str()),
             self.tag(),
-            installed,
+            state,
         ];
         let said: Vec<&str> = parts.into_iter().flatten().filter(|part| !part.is_empty()).collect();
         said.join(", ")
@@ -177,6 +193,7 @@ impl AppItem {
 }
 
 pub const WEB_APP: &str = "Web app";
+pub const FILES_MISSING: &str = "Its files are missing";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum From {
@@ -225,6 +242,8 @@ pub enum State {
     NotInstalled,
     Installed,
     UpdateReady,
+    /// Its record is in the home, and root has none of its files in place.
+    FilesMissing,
 }
 
 /// What an app is shown by.

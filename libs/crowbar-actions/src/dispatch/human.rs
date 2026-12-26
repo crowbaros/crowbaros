@@ -29,7 +29,8 @@ use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppNextResult, VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppList, VendorAppNextResult, VendorAppRemoveResult, VendorAppSaveResult, VendorAppSystemProgram,
+    VendorAppUpdateResult,
     recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
@@ -1024,6 +1025,8 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
                         (None, Some(err)) => format!("installed (no version: {})", printable(err)),
                         (None, None) => "installed".to_string(),
                     }
+                } else if app.files_are_missing() {
+                    "files missing".to_string()
                 } else {
                     "available".to_string()
                 };
@@ -1108,6 +1111,8 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             (None, None) => "yes".to_string(),
         };
         lines.push(format!("installed: {ver}"));
+    } else if details.files_are_missing() {
+        lines.push("installed: no (its files are missing)".to_string());
     } else {
         lines.push("installed: no".to_string());
     }
@@ -1157,6 +1162,31 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.argv.join(" ")),
             printable(&cmd.cwd)
         ));
+    }
+    if let Some(system) = &details.system {
+        let facts = [
+            ("system-folder", system.folder.clone()),
+            ("system-release", system.release.clone()),
+            ("system-files", system.files.map(|files| files.to_string())),
+            (
+                "system-groups",
+                Some(system.groups.join(", ")).filter(|groups| !groups.is_empty()),
+            ),
+            ("system-in-place", system.in_place.clone()),
+            ("system-changing", system.changing.then(|| "true".to_string())),
+            ("system-error", system.error.clone()),
+        ];
+        for (key, value) in facts {
+            if let Some(value) = value {
+                lines.push(format!("{key}: {}", printable(&value)));
+            }
+        }
+        for VendorAppSystemProgram { path, mode, group } in &system.programs {
+            lines.push(format!(
+                "system-program: {}",
+                printable(&format!("{path} ({mode}, {group})"))
+            ));
+        }
     }
     for (key, packages) in [
         ("missing-packages", &details.missing_packages),

@@ -19,6 +19,11 @@ not tested it, names where its download is and not the maker it claims, and hold
 the recipe's text under **Recipe**. **Discard recipe** moves the file and its icon
 to the Trash while the app is not installed.
 
+An app whose files only root can change is installed only while they are there. When
+their folder in `/opt` is gone, as after a snapshot is restored, the app stays on
+**Installed** and says **Its files are missing**. Its page offers **Install** and
+**Remove…**, or **Remove…** alone when it has no recipe that can be used.
+
 A web app has **Web app** beside its name. Its page says which website it is, and
 in which browser it opens now. It has no version, size or update. A website that
 CrowbarOS does not ship is always shown with its own address, whatever its recipe

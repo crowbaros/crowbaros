@@ -1,13 +1,18 @@
 //! The system calls std does not offer the helpers: a command run as an
 //! account, signals to init and to a process group, a descriptor kept across
-//! exec, one that stands for a process, a wait on several of them, and the
-//! names of a file's extended attributes. Accounts and the
-//! sockets they own are `crowbar_person::account`'s.
+//! exec, one that stands for a process, a wait on several of them, the names of
+//! a file's extended attributes, the mount a file is on, the room on its file
+//! system and the writing out of it, two folders swapped in one step, and one
+//! moved to where nothing is.
+//! Accounts and the sockets they own are `crowbar_person::account`'s.
 
 use crowbar_person::account::{groups_of, take_account};
+use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 
 /// The user ID of the process at the other end of a Unix socket, as the
@@ -123,6 +128,66 @@ pub(crate) fn attributes(file: &std::fs::File) -> io::Result<Vec<u8>> {
     }
 }
 
+pub(crate) fn free_on_disk_of(file: &std::fs::File) -> io::Result<u64> {
+    // SAFETY: an all-zero statfs is valid, and the call fills it in through a
+    // descriptor we hold.
+    let (code, about) = unsafe {
+        let mut about: libc::statfs = std::mem::zeroed();
+        (libc::fstatfs(file.as_raw_fd(), &mut about), about)
+    };
+    if code != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = u64::try_from(about.f_bsize).unwrap_or(0);
+    Ok(about.f_bavail.saturating_mul(block))
+}
+
+pub(crate) fn mount_of(file: &std::fs::File) -> io::Result<u64> {
+    let how = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT | libc::AT_STATX_DONT_SYNC;
+    // SAFETY: an all-zero statx is valid, the empty name ends in NUL, and the
+    // call fills the statx in through a descriptor we hold.
+    let (code, about) = unsafe {
+        let mut about: libc::statx = std::mem::zeroed();
+        let code = libc::statx(file.as_raw_fd(), c"".as_ptr(), how, libc::STATX_MNT_ID, &mut about);
+        (code, about)
+    };
+    if code != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if about.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(io::Error::other("the kernel does not say where it is mounted"));
+    }
+    Ok(about.stx_mnt_id)
+}
+
+pub(crate) fn sync_disk_of(file: &std::fs::File) -> io::Result<()> {
+    // SAFETY: a plain system call on a descriptor we hold.
+    if unsafe { libc::syncfs(file.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn exchange(one: &Path, other: &Path) -> io::Result<()> {
+    rename(one, other, libc::RENAME_EXCHANGE)
+}
+
+pub(crate) fn move_to_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename(from, to, libc::RENAME_NOREPLACE)
+}
+
+fn rename(one: &Path, other: &Path, how: libc::c_uint) -> io::Result<()> {
+    let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (one, other) = (name(one)?, name(other)?);
+    let here = libc::AT_FDCWD;
+    // SAFETY: both names end in NUL and live until the call returns.
+    let code = unsafe { libc::renameat2(here, one.as_ptr(), here, other.as_ptr(), how) };
+    if code != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +197,17 @@ mod tests {
     fn a_peer_is_known_by_its_user_id() {
         let (ours, _theirs) = UnixStream::pair().unwrap();
         assert_eq!(peer_uid(&ours).unwrap(), uid());
+    }
+
+    #[test]
+    fn a_folder_is_never_moved_onto_another_not_even_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let [from, there, new] = ["from", "there", "new"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&there).unwrap();
+        let refusal = move_to_new(&from, &there).unwrap_err();
+        assert_eq!(refusal.kind(), io::ErrorKind::AlreadyExists);
+        move_to_new(&from, &new).unwrap();
+        assert!(new.exists() && there.exists() && !from.exists());
     }
 }

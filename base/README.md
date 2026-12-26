@@ -752,13 +752,15 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   `SO_PEERCRED` (refusing `crowbar-shell`, root, and every other account),
   attributes callers to a Lever thread or the person via their control group,
   and serves read-only root queries (`snapshots list`, `system-copy applied`,
+  `system-files installed`,
   `status`) with no ask.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
   `services stop`, `services restart`, `services enable`, `services disable`) acts,
   `diagnostics core`, which
   copies a core to the person, `system-copy apply` and `system-copy undo`, which
-  change files under `/etc`, and a thread's explicit commands, run only on
+  change files under `/etc`, `system-files install` and `system-files remove`, which
+  change an app's folder under `/opt`, and a thread's explicit commands, run only on
   the person's yes at Fulcrum's ask, as `time-zone set` does for a thread.
   The person's own `time-zone set` on the desktop needs none. Its `services stop`,
   `services restart` and `services disable` refuse a service Base keeps up: the desktop's own and

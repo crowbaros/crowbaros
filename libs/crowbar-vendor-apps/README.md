@@ -2,7 +2,7 @@
 
 The vendor-app installer engine.
 It installs a vendor app, one that Void's repositories do not carry, from its
-vendor's own release, as the person and never as root.
+vendor's own release. It runs as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
 app an action: the ten `vendor-apps` actions' arguments and answers, the
@@ -39,7 +39,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `trash.rs` | Moves what a removed app keeps to the person's Trash, all of it or none |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, discard, next, update, check, and remove, built from the rest, `installed.rs`, which kind of app is installed whatever its recipe is for now, `web.rs`, a web app put in place and a website added, `void_app.rs`, a Void app installed, set up and removed, `next_step.rs`, the step an install leaves to the person, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
+| `install/` | Install, list, show, save, discard, next, update, check, and remove, built from the rest, `installed.rs`, whether an app is installed and as which kind, whatever its recipe is for now, `web.rs`, a web app put in place and a website added, `void_app.rs`, a Void app installed, set up and removed, `next_step.rs`, the step an install leaves to the person, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, `system.rs`, an app whose files root puts in place, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -82,8 +82,8 @@ to the caller instead of sending an ask of its own. The caller has those
 installed, has each app's noted as its step begins and all settled once that act is over, then has
 each release fetched, checked against its published checksum, and put in place, where it is checked again. A
 download the caller gives up ends at once, even while the vendor says nothing.
-An app whose recipe has a `[[root.install]]` command is not planned: its
-command needs an ask that shows it.
+An app whose recipe has a `[[root.install]]` command or `[system]` is not
+planned: its command, or its files, need an ask that shows them.
 
 `PlannedUpdates::uses` says which of the packages an update could remove an
 installed app uses, so that they stay: those its recipe or its record names, and

@@ -414,7 +414,7 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             service: name.clone(),
             exit_code: 0,
         }),
-        ResolvedAct::Snapshots(_) | ResolvedAct::Core(_) | ResolvedAct::TimeZone(_) => {
+        ResolvedAct::Snapshots(_) | ResolvedAct::Core(_) | ResolvedAct::TimeZone(_) | ResolvedAct::SystemFiles(_) => {
             Err((RootErrorCode::Internal, "This act runs no command.".into()))
         }
         ResolvedAct::Command { program, args, cwd } => Ok(

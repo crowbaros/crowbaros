@@ -29,8 +29,9 @@ pub struct Found {
 
 impl Found {
     /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
-    /// the person's own may add Void packages, and runs no command as root. It
-    /// is no app of Void's packages alone, and names no next step.
+    /// the person's own may add Void packages, runs no command as root, and has
+    /// root put no file in place. It is no app of Void's packages alone, and
+    /// names no next step.
     pub fn allowed(&self) -> Result<(), String> {
         if !self.mine {
             return Ok(());
@@ -44,7 +45,11 @@ impl Found {
         if self.entry.next.is_some() {
             return Err("only a recipe that comes with CrowbarOS names a next step (`[next]`)".into());
         }
-        match self.entry.download().and_then(|recipe| recipe.root.as_ref()) {
+        let recipe = self.entry.download();
+        if recipe.is_some_and(|recipe| recipe.system.is_some()) {
+            return Err("only a recipe that comes with CrowbarOS can add files as root (`[system]`)".into());
+        }
+        match recipe.and_then(|recipe| recipe.root.as_ref()) {
             Some(root) if !(root.install.is_empty() && root.remove.is_empty()) => Err(
                 "a recipe of your own may add Void packages (`root.packages`), and runs no other command as root"
                     .into(),
@@ -152,6 +157,12 @@ pub struct Places {
 }
 
 impl Places {
+    /// Where CrowbarOS's lists of the files root may put in place are, beside
+    /// the recipes it ships.
+    pub fn system_files(&self) -> PathBuf {
+        self.shipped.with_file_name("system-files")
+    }
+
     /// The person's folder, `person`, and the folder CrowbarOS ships its
     /// recipes in.
     pub fn new(person: PathBuf) -> Places {

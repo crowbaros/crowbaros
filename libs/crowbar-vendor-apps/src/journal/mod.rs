@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::output::Output;
-use crate::store::{BACKUP, DOWNLOAD, Home, Lock, Record};
+use crate::store::{BACKUP, DOWNLOAD, Home, Lock, Record, UNPACKED};
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::check_name;
 
@@ -607,6 +607,9 @@ fn put_right(home: &Home, out: &Output<'_>) -> Result<(), String> {
         }
         if name.starts_with(DOWNLOAD) && !is_being_downloaded(name) {
             let _ = std::fs::remove_file(apps.join(name));
+        }
+        if name.starts_with(UNPACKED) && !is_being_downloaded(name) {
+            let _ = std::fs::remove_dir_all(apps.join(name));
         }
     }
     for app in journals(&names, out) {

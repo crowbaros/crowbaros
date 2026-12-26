@@ -649,7 +649,9 @@ An app is there, and so not offered, when any of these holds:
 - the catalog says it is installed
   (`crowbar_actions::vendor_apps::catalog::is_present`): a Void app by its own
   package, any other by the record of its install;
-- an app of its name is installed in the home, whatever its recipe is for now;
+- an app of its name is installed in the home, whatever its recipe is for now, and
+  also while the [files root had in place for it](../../libs/crowbar-actions/recipes/README.md#an-app-with-system-files)
+  are missing: its own entry is still shown, and Software says what is wrong;
 - a launcher entry of the person's or the system's has its ID, `<name>.desktop`,
   or the ID its maker gives it, which the recipe's `desktop.entry` names;
 - one has its name for people, whatever its ID, as Void's package of the same

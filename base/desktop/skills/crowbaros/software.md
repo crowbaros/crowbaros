@@ -46,6 +46,10 @@ installed.
 Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
 one action, such as `save` for every recipe key.
+Where `show` gives `system`, root puts the app's files in `system.folder`, which
+only root can change. Say so before you install it. The ask names each file. Only
+a recipe that comes with CrowbarOS can do that. While `system.error` is set, a
+null `in_place` does not mean that nothing is there.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 

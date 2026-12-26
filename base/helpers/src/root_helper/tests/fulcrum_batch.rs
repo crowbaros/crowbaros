@@ -371,6 +371,7 @@ fn a_confirmed_act_whose_caller_goes_while_it_waits_for_another_never_runs() {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
+        let leaves = client_stream.try_clone().unwrap();
         let client = scope.spawn(move || {
             let deadline = patience();
             let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
@@ -379,7 +380,7 @@ fn a_confirmed_act_whose_caller_goes_while_it_waits_for_another_never_runs() {
                 .write_frame_before(&install_request("jq", None), deadline)
                 .unwrap();
             wait_until(|| backend.asked_as().len() == 2);
-            drop(framed);
+            leaves.shutdown(std::net::Shutdown::Both).unwrap();
             release.send(()).unwrap();
         });
         serve_connection(server_stream, cred(9202), PERSON_UID, backend);
@@ -682,7 +683,7 @@ fn a_stop_during_a_list_lets_the_act_under_way_finish_and_starts_no_more() {
                 .unwrap();
             while framed.read_frame_before::<RootReply>(deadline).unwrap() != RootReply::Running {}
             wait_until(|| backend.executed().len() == 1);
-            drop(framed);
+            framed.into_inner().shutdown(std::net::Shutdown::Both).unwrap();
             release.send(()).unwrap();
         });
         serve_connection(server_stream, thread_cred(), PERSON_UID, backend);

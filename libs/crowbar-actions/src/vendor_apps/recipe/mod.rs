@@ -20,7 +20,7 @@ pub use entry::{AppKind, Entry, EntryInput, Source};
 pub use model::with_version;
 pub use model::{
     Checksum, Desktop, Field, Format, InstallStep, Origin, Recipe, Removal, RootCommand, RootSteps, Start, StartAction,
-    makes_program,
+    System, makes_program,
 };
 pub use next::Next;
 pub use validate::{MAX_VERSION_ENV, check_creates, check_keeps, check_name, check_version_env, check_work};

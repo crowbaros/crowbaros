@@ -64,7 +64,12 @@ impl VendorAppsPort for Engine {
     }
 
     fn show(&self, args: &VendorAppsShowArgs) -> Result<VendorAppDetails, ActionError> {
-        install::show_app(&Context::from_env()?, args, &Output::Discard)
+        install::show_app(
+            &Context::from_env()?,
+            &root_helper::default_socket_path(),
+            args,
+            &Output::Discard,
+        )
     }
 
     fn label(&self, name: &str) -> String {
@@ -146,11 +151,17 @@ impl VendorAppsPort for Engine {
     }
 
     fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
-        install::check_apps(&Context::from_env()?, names, &Output::Discard)
+        install::check_apps(
+            &Context::from_env()?,
+            &root_helper::default_socket_path(),
+            names,
+            &Output::Discard,
+        )
     }
 
     fn plan_updates(&self, on: OnProgress<'_>) -> Result<Box<dyn PlannedUpdates + '_>, ActionError> {
-        Ok(Box::new(install::plan_updates(Context::from_env()?, on)?))
+        let socket = root_helper::default_socket_path();
+        Ok(Box::new(install::plan_updates(Context::from_env()?, &socket, on)?))
     }
 }
 
@@ -163,6 +174,9 @@ pub struct Catalog {
     /// The installed apps whose recipe is gone, refused, or for an app of
     /// another kind than is installed, without versions.
     pub with_no_recipe: Vec<VendorAppSummary>,
+    /// The names of those in `apps` and `with_no_recipe` that the home has a
+    /// record of while root has none of their files in place.
+    pub files_missing: Vec<String>,
     /// A line for each recipe that is refused.
     pub warnings: Vec<String>,
 }
@@ -176,6 +190,7 @@ pub fn catalog() -> Result<Catalog, ActionError> {
     Ok(Catalog {
         apps,
         with_no_recipe,
+        files_missing: install::with_files_missing(&cx),
         warnings,
     })
 }

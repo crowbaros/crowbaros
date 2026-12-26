@@ -146,6 +146,9 @@ impl Recipe {
         if let Some(v) = &self.origin.package {
             let _ = writeln!(out, "package = {}", toml_str(v));
         }
+        if !self.origin.packages.is_empty() {
+            let _ = writeln!(out, "packages = {}", toml_str_array(&self.origin.packages));
+        }
         if let Some(v) = &self.origin.manifests {
             let _ = writeln!(out, "manifests = {}", toml_str(v));
         }
@@ -247,6 +250,21 @@ impl Recipe {
             }
             write_commands(out, "root.install", &root.install);
             write_commands(out, "root.remove", &root.remove);
+        }
+
+        if let Some(system) = &self.system {
+            out.push_str("\n[system]\n");
+            let _ = writeln!(out, "files = {}", toml_str(&system.files));
+            let _ = writeln!(out, "from = {}", toml_str(&system.from));
+            if !system.leave.is_empty() {
+                let _ = writeln!(out, "leave = {}", toml_str_array(&system.leave));
+            }
+            if !system.also.is_empty() {
+                out.push_str("\n[system.also]\n");
+                for (k, v) in &system.also {
+                    let _ = writeln!(out, "{} = {}", toml_key(k), toml_str(v));
+                }
+            }
         }
 
         if let Some(sig) = &self.signature

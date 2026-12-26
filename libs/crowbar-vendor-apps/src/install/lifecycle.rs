@@ -1,21 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
 use super::claims::{self, For};
-use super::keeps::{for_the_trash, removal_of, running_now};
+use super::keeps::{ForTheTrash, for_the_trash, removal_of, running_now};
 use super::left_behind::{refuse_while_used, say_what_is_left};
 use super::side_by_side::side_by_side;
 use super::{
     AsRoot, Context, check_home, check_root_acts, installed, label, packages, refuse_systems_root, reported_version,
-    run_before_removal, run_root_acts, run_unmet_root_acts, void_app,
+    run_before_removal, run_root_acts, run_unmet_root_acts, system, void_app,
 };
 use crate::origin::{Asset, Release};
 use crate::output::Output;
 use crate::store::Record;
-use crate::{checksum, journal, launcher, leftovers, origin, trash, version};
+use crate::{checksum, journal, launcher, leftovers, trash, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
@@ -43,8 +43,12 @@ pub(crate) fn update_apps(
     let mut first_error: Option<ActionError> = None;
     let mut results = Vec::new();
     for (name, record) in &installed {
-        match update_one(cx, root_helper_socket, name, record, out) {
-            Ok(item) => results.push(item),
+        let updated = update_one(cx, root_helper_socket, name, record, out).and_then(|item| match item {
+            None if !names.is_empty() => Err(system::files_are_gone()),
+            item => Ok(item),
+        });
+        match updated {
+            Ok(item) => results.extend(item),
             Err(err) => {
                 out.err_line(&format!("crowbar vendor-apps: {name}: {}", err.message));
                 results.push(VendorAppUpdateItem {
@@ -100,6 +104,7 @@ pub(crate) fn update_apps(
 /// as `update` does, and installs nothing.
 pub(crate) fn check_apps(
     cx: &Context,
+    root_helper_socket: &Path,
     names: &[String],
     out: &Output<'_>,
 ) -> Result<VendorAppCheckResult, ActionError> {
@@ -108,7 +113,7 @@ pub(crate) fn check_apps(
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
         chosen(cx, cx.home.installed().map_err(ActionError::io)?, names)?
     };
-    let mut results = side_by_side(installed.iter().collect(), |(name, record)| {
+    let checked = side_by_side(installed.iter().collect(), |(name, record)| {
         let item = |status, release, version, message| VendorAppCheckItem {
             name: name.clone(),
             label: label(cx, name),
@@ -119,7 +124,14 @@ pub(crate) fn check_apps(
             running: Vec::new(),
             download: None,
         };
-        match look_up(cx, name, record) {
+        let checked = match look_up(cx, root_helper_socket, name, record) {
+            Ok(Lookup::Gone) if names.is_empty() => return None,
+            Ok(Lookup::Gone) => item(
+                VendorAppCheckStatus::Failed,
+                None,
+                None,
+                Some(system::files_are_gone().message),
+            ),
             Ok(Lookup::NothingToUpdate) => item(
                 VendorAppCheckStatus::NothingToUpdate,
                 None,
@@ -139,7 +151,7 @@ pub(crate) fn check_apps(
             }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
             Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
                 running: running_now(cx, &newer.found.name, Some(&newer.found.entry), record),
-                download: newer.asset_size(),
+                download: newer.download_size(),
                 ..item(
                     VendorAppCheckStatus::Available,
                     Some(newer.release.tag),
@@ -149,8 +161,10 @@ pub(crate) fn check_apps(
             },
             Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
             Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
-        }
+        };
+        Some(checked)
     });
+    let mut results: Vec<_> = checked.into_iter().flatten().collect();
     results.extend(with_system.iter().map(|name| VendorAppCheckItem {
         name: name.clone(),
         label: label(cx, name),
@@ -214,6 +228,7 @@ impl From<Missed> for ActionError {
 
 /// What looking up an installed app's latest release found.
 pub(super) enum Lookup {
+    Gone,
     NothingToUpdate,
     UpdatesItself {
         version: Option<String>,
@@ -240,16 +255,23 @@ impl Newer {
             .asset(&self.found.download()?.asset_of(&self.machine, &self.release.tag)?)
     }
 
-    pub(super) fn asset_size(&self) -> Option<u64> {
-        self.asset().ok()?.size
+    pub(super) fn download_size(&self) -> Option<u64> {
+        system::download_size(self.found.download().ok()?, &self.release, self.asset().ok()?)
     }
 }
 
 /// Looks up an installed app's latest release and compares it with the one
 /// installed. Only the release's metadata and published checksums are read.
-pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
+pub(super) fn look_up(cx: &Context, root_helper_socket: &Path, name: &str, record: &Record) -> Result<Lookup, Missed> {
     if record.web.is_some() {
         return Ok(Lookup::NothingToUpdate);
+    }
+    let there = match &record.system {
+        Some(_) => system::release_in_place(root_helper_socket, name)?,
+        None => None,
+    };
+    if record.system.is_some() && there.is_none() {
+        return Ok(Lookup::Gone);
     }
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
@@ -264,7 +286,7 @@ pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Looku
     recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
-    let release = origin::release(recipe, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
+    let release = system::release(cx, &found, &machine).map_err(|e| Missed::Unreached(ActionError::unavailable(e)))?;
     let reported = reported_version(cx, name, record);
     let up_to_date = |message: String, version: Option<String>, release: Release| {
         Ok(Lookup::UpToDate {
@@ -273,7 +295,12 @@ pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Looku
             message,
         })
     };
-    if recipe.format == Format::Deb {
+    if recipe.system.is_some() {
+        if system::is_up_to_date(cx, name, there.as_ref())? {
+            let msg = format!("{name} is up to date: {} is the release CrowbarOS lists.", release.tag);
+            return up_to_date(msg, reported.ok(), release);
+        }
+    } else if recipe.format == Format::Deb {
         let asset_name = recipe
             .asset_of(&machine, &release.tag)
             .map_err(ActionError::invalid_input)?;
@@ -345,31 +372,32 @@ fn update_one(
     name: &str,
     record: &Record,
     out: &Output<'_>,
-) -> Result<VendorAppUpdateItem, ActionError> {
+) -> Result<Option<VendorAppUpdateItem>, ActionError> {
     out.step(StepName::Look);
-    let (found, machine, release, reported) = match look_up(cx, name, record)? {
+    let (found, machine, release, reported) = match look_up(cx, root_helper_socket, name, record)? {
+        Lookup::Gone => return Ok(None),
         Lookup::NothingToUpdate => {
             let msg = nothing_to_update(name);
-            return Ok(VendorAppUpdateItem {
+            return Ok(Some(VendorAppUpdateItem {
                 name: name.to_string(),
                 status: "nothing_to_update".to_string(),
                 release: None,
                 version: None,
                 message: Some(msg),
                 root_acts_ran: 0,
-            });
+            }));
         }
         Lookup::UpdatesItself { version } => {
             let msg = format!("{name} updates itself, so it is left to.");
             out.out_line(&msg);
-            return Ok(VendorAppUpdateItem {
+            return Ok(Some(VendorAppUpdateItem {
                 name: name.to_string(),
                 status: "updates_itself".to_string(),
                 release: None,
                 version,
                 message: Some(msg),
                 root_acts_ran: 0,
-            });
+            }));
         }
         Lookup::UpToDate {
             release,
@@ -377,14 +405,14 @@ fn update_one(
             message,
         } => {
             out.out_line(&message);
-            return Ok(VendorAppUpdateItem {
+            return Ok(Some(VendorAppUpdateItem {
                 name: name.to_string(),
                 status: "up_to_date".to_string(),
                 release: Some(release),
                 version,
                 message: Some(message),
                 root_acts_ran: 0,
-            });
+            }));
         }
         Lookup::Newer(newer) => {
             let Newer {
@@ -412,16 +440,24 @@ fn update_one(
         Preflight::Proceed(checked) => checked,
         Preflight::Skipped(message) => {
             out.out_line(&message);
-            return Ok(skipped(name, &release, message, 0));
+            return Ok(Some(skipped(name, &release, message, 0)));
         }
     };
     let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;
-    let as_root = run_unmet_root_acts(cx, root_helper_socket, &found, For::Update, &release.tag, out)?;
+    let as_root = run_unmet_root_acts(
+        cx,
+        root_helper_socket,
+        &found,
+        For::Update,
+        &release.tag,
+        fetched.unpacked.as_ref(),
+        out,
+    )?;
     let put = put(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))?;
     if put.item.status == "updated" && !put.still_running.is_empty() {
         out.out_line(&format!("{name}{RUNS_ITS_OLD_VERSION}"));
     }
-    Ok(put.item)
+    Ok(Some(put.item))
 }
 
 fn skipped(name: &str, release: &Release, message: String, root_acts_ran: usize) -> VendorAppUpdateItem {
@@ -542,7 +578,17 @@ pub(crate) fn remove_app(
     }
     let folder = cx.home.app(name);
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
-    let expected = recorded(cx, name)?;
+    if cx.home.record(name).map_err(ActionError::io)?.is_none() && !journal::kept(&cx.home, name) {
+        let there = system::in_place(root_helper_socket, name)
+            .map_err(|e| ActionError::new(e.kind, format!("{name} is not installed in your home. {}", e.message)))?
+            .ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+        drop(lock);
+        return remove_root_s_files_alone(cx, root_helper_socket, args, there.folder, out);
+    }
+    let mut expected = recorded(cx, name)?;
+    let of_root = system::of_the_app(cx, root_helper_socket, name, &expected)?.map(|there| there.folder);
+    let has_system_files = of_root.is_some();
+    expected.system = of_root.or(expected.system);
     if args.trash {
         let to_trash = for_the_trash(cx, name, &expected, &journal::refuse_while_any_kept(&cx.home))?;
         if to_trash.removal.before.is_empty() {
@@ -566,6 +612,9 @@ pub(crate) fn remove_app(
     for command in &expected.root_remove {
         acts.push(command.to_root_act(None).map_err(ActionError::corrupt_state)?);
     }
+    if has_system_files {
+        acts.push(RootAct::system_files_remove(name));
+    }
     acts.extend(packages.chunks(MAX_PACKAGES_PER_ACT).map(RootAct::software_remove));
     if expected.root_remove.is_empty()
         && let Some(first) = packages.chunks(MAX_PACKAGES_PER_ACT).next()
@@ -588,6 +637,7 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
+    record.system = expected.system.take();
     let kept_error = match removal_of(cx, name, &record) {
         Ok(removal) => {
             record.removal = Some(removal);
@@ -597,15 +647,12 @@ pub(crate) fn remove_app(
     };
     run_before_removal(cx, name, &record, out);
     let to_trash = if args.trash {
-        let ready = || {
-            let to_trash = for_the_trash(cx, name, &record, &journal::refuse_while_any_kept(&cx.home))?;
-            refuse_while_used(cx, name, &to_trash.folders, out)?;
-            Ok(to_trash)
-        };
-        Some(ready().map_err(|e: ActionError| match root_acts_ran {
-            0 => e,
-            _ => ActionError::new(e.kind, format!("{} {ROOT_PART_IS_DONE}", e.message)),
-        })?)
+        Some(
+            ready_for_the_trash(cx, name, &record, out).map_err(|e| match root_acts_ran {
+                0 => e,
+                _ => ActionError::new(e.kind, format!("{} {ROOT_PART_IS_DONE}", e.message)),
+            })?,
+        )
     } else {
         None
     };
@@ -649,22 +696,16 @@ pub(crate) fn remove_app(
     }
     packages::forget_and_say(cx, name, going, out);
     let trashed = match &to_trash {
-        Some(to_trash) => trash::move_all(&cx.home, &to_trash.paths, &to_trash.trash).map_err(|e| {
-            ActionError::io(format!(
-                "{} is removed. Its settings and data are where they were: {e}",
-                label(cx, name)
-            ))
-        })?,
+        Some(to_trash) => move_to_the_trash(cx, name, to_trash, out)?,
         None => Vec::new(),
     };
-    for path in &trashed {
-        out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
-    }
     let removed_recipe = match &record.web {
         Some(_) => remove_own_web_recipe(cx, name, out),
         None => None,
     };
-    let left = say_what_is_left(cx, name, &record, kept_error, &[folder.clone(), real_folder], None, out);
+    let mut folders = vec![folder.clone(), real_folder];
+    folders.extend(record.system.iter().map(PathBuf::from));
+    let left = say_what_is_left(cx, name, &record, kept_error, &folders, None, out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: Some(folder.display().to_string()),
@@ -681,7 +722,100 @@ pub(crate) fn remove_app(
         removed_packages: packages,
         turned_off: Vec::new(),
         stays: None,
-        trashed: trashed.iter().map(|path| path.display().to_string()).collect(),
+        trashed,
+    })
+}
+
+fn ready_for_the_trash(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    out: &Output<'_>,
+) -> Result<ForTheTrash, ActionError> {
+    let to_trash = for_the_trash(cx, name, record, &journal::refuse_while_any_kept(&cx.home))?;
+    refuse_while_used(cx, name, &to_trash.folders, out)?;
+    Ok(to_trash)
+}
+
+fn move_to_the_trash(
+    cx: &Context,
+    name: &str,
+    to_trash: &ForTheTrash,
+    out: &Output<'_>,
+) -> Result<Vec<String>, ActionError> {
+    let trashed = trash::move_all(&cx.home, &to_trash.paths, &to_trash.trash).map_err(|e| {
+        ActionError::io(format!(
+            "{} is removed. Its settings and data are where they were: {e}",
+            label(cx, name)
+        ))
+    })?;
+    for path in &trashed {
+        out.out_line(&format!("Moved {} to the Trash.", cx.home.show(path)));
+    }
+    Ok(trashed.iter().map(|path| path.display().to_string()).collect())
+}
+
+fn remove_root_s_files_alone(
+    cx: &Context,
+    root_helper_socket: &Path,
+    args: &VendorAppsRemoveArgs,
+    folder: String,
+    out: &Output<'_>,
+) -> Result<VendorAppRemoveResult, ActionError> {
+    let name = args.name.as_str();
+    out.out_line(&format!(
+        "{} has no install in your home. Its files in {folder} are still there.",
+        label(cx, name)
+    ));
+    let mut record = Record {
+        system: Some(folder.clone()),
+        ..Record::default()
+    };
+    if args.trash {
+        let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+        ready_for_the_trash(cx, name, &record, out)?;
+    }
+    let acts = [RootAct::system_files_remove(name)];
+    let root_acts_ran = run_root_acts(root_helper_socket, "root removal", &acts, StepName::Remove, || {}, out)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let kept_error = match removal_of(cx, name, &record) {
+        Ok(removal) => {
+            record.removal = Some(removal);
+            journal::refuse_while_any_kept(&cx.home).err()
+        }
+        Err(e) => Some(e),
+    };
+    let trashed = if args.trash {
+        let ready = match cx.home.record(name).map_err(ActionError::io)? {
+            None => ready_for_the_trash(cx, name, &record, out),
+            Some(_) => Err(ActionError::conflict(format!(
+                "{name} was installed while waiting to remove it, so its settings and data stay."
+            ))),
+        };
+        let to_trash =
+            ready.map_err(|e| ActionError::new(e.kind, format!("{} {folder} is removed already.", e.message)))?;
+        move_to_the_trash(cx, name, &to_trash, out)?
+    } else {
+        Vec::new()
+    };
+    let left = say_what_is_left(cx, name, &record, kept_error, &[PathBuf::from(&folder)], None, out);
+    Ok(VendorAppRemoveResult {
+        name: name.to_string(),
+        removed_path: Some(folder),
+        removed_links: Vec::new(),
+        removed_creates: Vec::new(),
+        removed_desktop_files: 0,
+        removed_recipe: None,
+        root_acts_ran,
+        still_running: left.still_running,
+        kept: left.kept,
+        kept_error: left.kept_error,
+        holds: left.holds,
+        work: left.work,
+        removed_packages: Vec::new(),
+        turned_off: Vec::new(),
+        stays: None,
+        trashed,
     })
 }
 

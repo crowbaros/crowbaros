@@ -867,15 +867,43 @@ that takes no other program's word for who is asking.
   ([the root helper's closure](#the-root-helpers-closure)). It links
   `crowbar-ipc`'s transport and its own contract, `crowbar_ipc::root_helper`,
   and none of the desktop's contracts in `crowbar-protocol`.
-- **Nothing a vendor ships is installed as root.** The vendor-app installer
-  runs as the person, and a recipe's root acts go to the root helper behind
-  one ask. A recipe of the person's own, which the Agent may have written, can
-  add Void packages and runs no other command as root. Nor is it a
+- **Root puts a vendor's files in place only from a list CrowbarOS ships.** The
+  vendor-app installer runs as the person, and a recipe's root acts go to the
+  root helper behind one ask. A recipe of the person's own, which the Agent may
+  have written, can add Void packages. It runs no other command as root and
+  adds no file as root. Nor is it a
   [Void app](../libs/crowbar-actions/recipes/README.md#a-void-app), whose services
   and setup commands only a recipe CrowbarOS ships names, or one with a next step,
   whose program would run outside the thread that wrote it. The ask comes after the
   download is checked, so a no, a cancel or a dead network leaves no package
   behind. Only the programs that install link the installer.
+- **An app's system files are those of one release.** `system-files install`
+  puts them in a folder of root's under `/opt`, for an app that checks that
+  only root can change it ([how it
+  goes](../base/helpers/README.md#system-files)):
+  - The root helper takes nobody's word for what the files are. CrowbarOS ships
+    a rule for each such app, which holds the SHA-256 of the whole list of its
+    files. A request with another path, permission, group or content is refused
+    before any ask. The hashes are checked again on root's own copies, which are
+    never larger than the rule says.
+  - No file is setuid, and no script or program of the vendor's runs as root. A
+    rule can give a program a group of its own, which root makes for it. One that
+    is there already is used only with an ordinary ID and no members, so the
+    group opens nothing else. If someone has joined the app's own since root made
+    it, the ask says so.
+  - What the person chose is looked at before it is opened, so a file system
+    that does not answer cannot hold up the acts as root. Nothing that is
+    mounted in the app's folder is ever emptied.
+  - The ask names every file. Fulcrum's yes covers those files alone.
+  - The act leaves the app that was there or the new one, whole. One that is cut
+    short is finished or taken back when the root helper next starts. The record
+    tells the folders of the act from one that somebody made since, which is left
+    alone. If neither release is whole, the folder goes. The recovery frees
+    space before it writes, so a full disk does not stop it, and one app's
+    record that cannot be read stops no other app's.
+  - `system-files remove` takes the folder and the groups that were made for it.
+    `system-files installed` says what is there for the one app it names, with no
+    ask. What cannot be read is an error and never nothing.
 - **A removal takes what it names.** `software remove` removes the named
   packages alone, and what XBPS says is still needed stays. Removing a vendor app
   takes only the packages that were installed for it, and none that Base lists
@@ -3671,7 +3699,8 @@ the programs a crate starts is
   `crowbar-fs`), the system's themes folder and the shell's assets folder
   (named by `crowbar-theme`), the shipped recipes folder and the
   folder with the names and icons of Void's apps (named by `crowbar-actions`),
-  and the spelling dictionary folder
+  the folder of system files rules (named by `crowbar-ipc`) and the spelling
+  dictionary folder
   (named by `crowbar-spelling`) are held the same way.
 - **Words that carry a meaning between programs**: the words the root helper
   reports a no at Fulcrum's ask with, which only `crowbar-ipc` writes and
@@ -3699,7 +3728,7 @@ the programs a crate starts is
   `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
-  (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
+  (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs`, `sha256sum`, `groupadd`, and `groupdel` (`base/helpers`), `fjord` and `dbus-daemon`
   (`base/launcher`), `crowbaros-viewer` (`crowbar-actions`, `base/launcher`, and
   `lever` for stills), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,

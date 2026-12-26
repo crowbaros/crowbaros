@@ -3,16 +3,18 @@
 use super::{SMALL, app, details, labels, package, shelf, shelf_of, told};
 use crate::calls::Machine;
 use crate::model::act::{Act, Route};
+use crate::model::installed;
 use crate::model::item::{AppItem, From, ItemId, Mine, Picture, State};
 use crate::model::job::{Ended, How, JobView};
 use crate::model::page::{
-    AppPage, Button, Details, Fact, Head, Look, Missing, PackageDetails, Panel, open_button, page,
+    AppPage, Button, Details, Fact, Head, Look, Missing, PackageDetails, Panel, RowEnd, open_button, page, row_end,
 };
+use crate::model::remove::question;
 use crate::model::request;
 use crate::model::shelf::{Loaded, Part, Reading, Shelf};
 use crate::model::system::Why;
 use crate::sample::{self, scripted::Scripted};
-use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSetup};
+use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSetup, VendorAppSystem};
 use proptest::prelude::*;
 use std::path::Path;
 
@@ -692,6 +694,84 @@ fn an_installed_app_without_a_recipe_says_so_and_can_still_be_opened_and_removed
     assert_eq!(panel.title, "Its recipe can't be used");
     assert!(panel.words.starts_with(why), "{}", panel.words);
     assert_eq!((page.missing, page.recipe), (None, None));
+}
+
+#[test]
+fn an_app_whose_files_are_missing_can_be_removed_and_installed_again_where_it_has_a_recipe() {
+    let why = "the recipe slack.toml is refused: `format` is missing";
+    let gone = "/opt/Slack is gone, as after a snapshot is restored.";
+    for (revision, refused, buttons, next) in [
+        (
+            Some("1"),
+            None,
+            &["Install", "Remove…"][..],
+            "Install the app again, or remove it.",
+        ),
+        (
+            None,
+            None,
+            &["Remove…"],
+            "Its recipe is gone, so you can only remove the app.",
+        ),
+        (
+            None,
+            Some(why),
+            &["Remove…"],
+            "You can only remove the app: the recipe slack.toml is refused: `format` is missing",
+        ),
+    ] {
+        let mut shelf = shelf();
+        let id = app("slack");
+        let slack = shelf.catalog.iter_mut().find(|app| app.id == id).unwrap();
+        slack.state = State::FilesMissing;
+        slack.revision = revision.map(Into::into);
+        if revision.is_none() {
+            slack.line = "Its recipe is gone".into();
+        }
+        let mut ready = shelf.updates.clone();
+        ready.apps[0].name = "slack".into();
+        shelf.take(Reading::Updates(ready));
+        let item = shelf.item(&id).unwrap();
+        assert_eq!(item.state, State::FilesMissing);
+        assert!(installed::apps(&shelf).contains(&&item));
+        assert_eq!(installed::line(&item), "Its files are missing");
+        assert!(item.spoken().ends_with(", Its files are missing"), "{}", item.spoken());
+
+        let details = told(&id, |app| {
+            app.recipe_error = refused.map(Into::into);
+            app.system = Some(VendorAppSystem {
+                folder: Some("/opt/Slack".into()),
+                release: None,
+                files: None,
+                programs: Vec::new(),
+                groups: Vec::new(),
+                in_place: None,
+                changing: false,
+                error: None,
+            });
+            if revision.is_none() {
+                app.latest = None;
+                app.latest_error = Some("It has no recipe that can be used.".into());
+            }
+        });
+        let page = page(&item, &details, &shelf);
+        assert_eq!(labels(&page.head), buttons);
+        let [panel] = &page.panels[..] else {
+            panic!("one panel: {:?}", page.panels);
+        };
+        assert_eq!(panel.title, "Its files are missing");
+        assert_eq!(panel.words, format!("{gone} {next}"));
+        assert_eq!(page.missing, None);
+        let needs = page.facts.iter().find(|fact| fact.label == "Needs");
+        let needs = needs.map(|fact| fact.value.as_str());
+        let as_root = "Your yes once, to add files that only root can change";
+        assert_eq!(needs, revision.map(|_| as_root));
+
+        let end = row_end(&item, &shelf);
+        assert_eq!(matches!(end, RowEnd::Button(_)), revision.is_some(), "{end:?}");
+        let asked = question(&item, &details, false, &shelf);
+        assert_eq!(asked.blocked, None);
+    }
 }
 
 #[test]
