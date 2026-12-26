@@ -1,7 +1,7 @@
 use super::asking::{
     CHILDREN, FULL, ask_before, asks, by_person, fleet, offer_model, receipt, request, serve_fleet, with,
 };
-use super::copies::{copying, hold_copies, let_copies_go_on, project, repository, thread_in, working};
+use super::copies::{copying, project, repository, thread_in, working};
 use super::*;
 use std::fs;
 
@@ -234,16 +234,14 @@ fn files_of_work_whose_copies_are_being_made_count_too() {
     let parent = top.parent.clone();
     let (child, _) = top.child_of(&parent, "first", &plain());
     top.turn_to(&parent);
-    hold_copies(&top.pair);
+    top.pair.service.hold_copies_for_test(true);
     let copy = with("fake", &json!({"workspace":{"type":"copy"},"files":["notes"]}));
     top.pair.begins(request("held", &[shared(), copy]));
     top.pair.until("a copy begins", |pair| !pair.copies().is_empty());
-    let_copies_go_on(&top.pair);
 
     top.turn_to(&child);
     let files = json!({"files":["text"]});
     let give = |files: &Value| json!({"op":"delegate","thread":child,"turn":1,"key":files.to_string(),"assignments":[with("fake", files)]});
-    top.pair.service.hold_copies_for_test(true);
     let asked = top
         .pair
         .service

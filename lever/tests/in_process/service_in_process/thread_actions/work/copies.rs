@@ -156,6 +156,8 @@ pub(super) fn repository(root: &std::path::Path) -> String {
         .to_string()
 }
 
+const INDEX_LOCK: &str = ".git/index.lock";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Asked,
@@ -171,7 +173,7 @@ impl Step {
         let mut pair = project(FULL);
         repository(&pair.project);
         if self == Self::BetweenTwo {
-            hold_copies(&pair);
+            fs::write(pair.project.join(INDEX_LOCK), "").unwrap();
         }
         let idle = pair.service.wait_poll_fds().len();
         let quick = copying(&json!({"start":{"revision":"HEAD"}}));
@@ -231,7 +233,7 @@ fn ends_before_it_is_recorded(steps: &[Step]) {
             if how == "the caller goes" {
                 assert!(told.is_empty(), "{step:?} {how}: {told:?}");
                 if step == Step::BetweenTwo {
-                    let_copies_go_on(&pair);
+                    fs::remove_file(pair.project.join(INDEX_LOCK)).unwrap();
                 }
                 let again = tool(&pair, "main", "delegate", request("work", &[copying(&json!({}))]));
                 receipt(&pair.response(&again));
@@ -324,16 +326,8 @@ impl Pair {
     }
 }
 
-pub(super) fn hold_copies(pair: &Pair) {
-    fs::write(pair.project.join(".git/index.lock"), "").unwrap();
-}
-
-pub(super) fn let_copies_go_on(pair: &Pair) {
-    fs::remove_file(pair.project.join(".git/index.lock")).unwrap();
-}
-
 fn held_open(pair: &mut Pair, session: &str, key: &str, members: usize) {
-    hold_copies(pair);
+    pair.service.hold_copies_for_test(true);
     let call = tool(
         pair,
         session,
@@ -485,7 +479,7 @@ fn copies_being_made_hold_the_places_of_their_delegates_until_the_work_starts_or
 
     assert_eq!(pair.count("project_copies"), 0, "the copies were made too soon");
     pair.service.on_peer_gone(TOOL);
-    let_copies_go_on(pair);
+    pair.service.hold_copies_for_test(false);
     assert_eq!(pair.capacity(), (0, 3));
     let work = tool(pair, "main", "delegate", request("work", &vec![copying(&json!({})); 3]));
     let given = receipt(&pair.response(&work));
@@ -1146,7 +1140,7 @@ fn the_parents_turn_says_which_copies_are_being_made() {
             if ended {
                 finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1);
             }
-            hold_copies(&pair);
+            pair.service.hold_copies_for_test(true);
             if ended {
                 let give = json!({"op":"delegate","thread":thread,"turn":1,"key":"work","assignments":members});
                 let asked = pair.service.handle_request(PERSON, true, false, &give, &mut pair.log);
@@ -1172,7 +1166,6 @@ fn the_parents_turn_says_which_copies_are_being_made() {
             assert_eq!(told, expected, "{notes:?}");
             let saved = format!("notes WHERE after_turn={}", i64::from(ended));
             assert_eq!(pair.count(&saved), i64::from(said.is_some()));
-            let_copies_go_on(&pair);
         }
     }
 }
