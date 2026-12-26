@@ -368,6 +368,7 @@ class Commands(unittest.TestCase):
                                      (['cargo', 'build', '--jobs=3'], {'CARGO_BUILD_JOBS': '9'}, 3),
                                      (['cargo', 'test', '--', '-j', '3'], {}, None),
                                      (['python3', '.github/workflows/verify.py', '-j', '4'], {}, 4),
+                                     (['python3', '-u', 'verify.py', '-j', '4'], {'CARGO_BUILD_JOBS': '1'}, 4),
                                      (['make'], {'CARGO_BUILD_JOBS': '9'}, 9), (['make', '-j3'], {}, None)):
             self.assertEqual(capacity.explicit_jobs(words, environ), jobs, words)
 

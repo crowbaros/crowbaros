@@ -455,7 +455,7 @@ def infer_kind(command):
 def explicit_jobs(command, environ):
     """The job count a Cargo or `verify.py` command or `CARGO_BUILD_JOBS` already states."""
     found = environ.get("CARGO_BUILD_JOBS", "")
-    if {"cargo", "verify.py"} & {Path(word).name for word in command[:2]}:
+    if {"cargo", "verify.py"} & {Path(word).name for word in command[:4]}:
         words = command[:command.index("--")] if "--" in command else command
         for word, following in zip(words, [*words[1:], ""]):
             if word in ("-j", "--jobs"):
