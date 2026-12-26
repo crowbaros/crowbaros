@@ -571,6 +571,11 @@ pub const OWN_STILL_RUN: &str = "'s own processes still run:";
 /// runs the version before, after the app's name.
 pub const RUNS_ITS_OLD_VERSION: &str = " still runs its old version. Close it and open it again to use the new one.";
 
+/// The same line for an app with system files. Such an app ends when root puts
+/// others in their place, and what stays is a program it left in the
+/// background, which has no window to close.
+pub const A_PART_IS_OLD: &str = " has a part in the background that runs its old version until you restart.";
+
 /// What a refused removal's error ends with once root has done its part, such
 /// as removing the Void packages that were installed for the app.
 pub const ROOT_PART_IS_DONE: &str = "What it needed root for is done already.";

@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_ipc::identity_check::Action;
 use crowbar_ipc::root_helper::{MAX_ACTS_BESIDE_SYSTEM_FILES, RootAct, SYSTEM_FILES_DIR, SystemFilesRule};
 use proptest::prelude::*;
 use serde_json::json;
@@ -21,8 +22,8 @@ const OBSIDIAN: &str = include_str!("../../../recipes/obsidian.toml");
 const VSCODE: &str = include_str!("../../../recipes/vscode.toml");
 const CLAUDE_DESKTOP: &str = include_str!("../../../recipes/claude-desktop.toml");
 const CHATGPT: &str = include_str!("../../../recipes/chatgpt.toml");
-const ONE_PASSWORD: &str = include_str!("../../../tests/fixtures/system-files/1password.toml");
-const ONE_PASSWORD_FILES: &str = include_str!("../../../tests/fixtures/system-files/1password.json");
+const ONE_PASSWORD: &str = include_str!("../../../recipes/1password.toml");
+const ONE_PASSWORD_FILES: &str = include_str!("../../../system-files/1password.json");
 
 fn parse(text: &str) -> Result<Recipe, String> {
     Entry::parse("app", text).map(|entry| entry.download().unwrap().clone())
@@ -1795,6 +1796,19 @@ fn a_recipe_with_system_files_reads_with_the_list_it_names() {
     assert!(rule.special.contains_key(&recipe.links["op"]));
     let listed: Vec<&str> = rule.release.packages.keys().map(String::as_str).collect();
     assert_eq!(listed, recipe.origin.every_package());
+}
+
+#[test]
+fn each_identity_check_belongs_to_a_program_whose_release_crowbaros_lists() {
+    for action in Action::ALL {
+        assert_eq!(action.system_files(), "1password");
+        let rule: SystemFilesRule = serde_json::from_str(ONE_PASSWORD_FILES).unwrap();
+        assert_eq!(action.app(), rule.title);
+        let entry = one_password(ONE_PASSWORD).unwrap();
+        assert_eq!(entry.app.name, rule.title);
+        let recipe = entry.download().unwrap();
+        assert_eq!(recipe.links[&recipe.version[0]], action.program());
+    }
 }
 
 #[test]

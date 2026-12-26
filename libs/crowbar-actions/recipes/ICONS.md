@@ -74,6 +74,7 @@ window, so it keeps the symbol of an app.
 
 | App | Why |
 | --- | --- |
+| `1password` | [1Password's terms](https://1password.com/legal/terms-of-service) give no licence to use its trademarks. |
 | `brave-browser` | [Brave's terms](https://brave.com/terms-of-use/) allow no use of its logos without its written consent. |
 | `chatgpt` | [OpenAI's brand rules](https://openai.com/brand/) allow its logos only on its own terms or with its permission. |
 | `claude-desktop` | [Anthropic's trademark rules](https://www.anthropic.com/legal/trademark-guidelines) allow its logos only in material it approves beforehand. |

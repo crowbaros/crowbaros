@@ -228,7 +228,8 @@ fn apps_that_cannot_share_the_screen_say_so_in_the_same_words() {
         "In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet.";
     let mut said = BTreeMap::new();
     for app in shipped() {
-        let about_the_screen = |note: &&String| note.to_lowercase().contains("screen");
+        let about_the_screen =
+            |note: &&String| note.to_lowercase().contains("screen") && !note.contains("lock the screen");
         for note in app.found.entry.app.notes.iter().filter(about_the_screen) {
             said.insert(app.found.name.clone(), note.clone());
         }
@@ -350,7 +351,10 @@ fn a_program_that_looks_for_its_makers_launcher_entry_finds_it_under_the_recipe_
             _ => {}
         }
     }
-    assert_eq!(under_another_name, ["claude-desktop", "t3-code", "vscode", "zed"]);
+    assert_eq!(
+        under_another_name,
+        ["1password", "claude-desktop", "t3-code", "vscode", "zed"]
+    );
     assert_eq!(unnamed_in_the_recipe, ["ghostty", "obsidian", "zen"]);
 }
 
