@@ -363,7 +363,7 @@ fn job(scene: &str) -> JobView {
             how: How::Failed,
             why: Some(failure::why(DISK_IS_FULL, "")),
             notes: Vec::new(),
-            printed: Some(format!("Running 1 root act behind one Fulcrum ask...\n{DISK_IS_FULL}")),
+            printed: Some(format!("Asking for 1 root act...\n{DISK_IS_FULL}")),
         }),
         ..sample::installing()
     }

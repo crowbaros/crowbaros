@@ -10,6 +10,9 @@ use crowbar_actions::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, Ven
 use crowbar_protocol::settings::ControlRequest;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use crowbaros_software::model::act::Route;
+use crowbaros_software::model::job::{Doing, Ended, How, JobView};
+use crowbaros_software::model::shelf::Reading;
+use crowbaros_software::sample;
 use gpui::{Entity, TestAppContext, VisualTestContext, size};
 
 const LABEL: &str = "update-20261225-150500";
@@ -1146,10 +1149,20 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "Restart to go back");
     assert!(tree.find(Role::Heading, "A restart is waiting").is_none());
+    tree.assert_visible(Role::Label, STOPPED);
     page.set(|app, _| app.goes_back_to = None);
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "A restart is waiting");
     tree.assert_visible(Role::Alert, RESTORE_WAITS);
+    tree.assert_visible(Role::Label, STOPPED);
+    tree.assert_visible(Role::Button, "Try again");
+    assert!(tree.find(Role::Button, "Update without a snapshot").is_none());
+
+    page.set(|app, _| app.report.job.as_mut().unwrap().boot = "an earlier one".into());
+    let tree = assert_window_tree(page.win);
+    tree.assert_visible(Role::Heading, "Updates");
+    tree.assert_visible(Role::Button, "Update everything");
+    assert!(tree.find(Role::Heading, "A restart is waiting").is_none());
 
     page.set(|app, cx| {
         app.calls.snapshots = || Ok(stored(&[LABEL], None));
@@ -1259,6 +1272,57 @@ fn a_restore_is_forgotten_only_once_root_says_that_the_store_cannot_be_read(cx: 
     assert!(!says_so_after(|| Ok(None)));
     assert!(says_so_after(waits));
 }
+
+#[gpui::test]
+fn a_job_refused_for_the_restore_gives_the_reason_only_where_the_page_does_not(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| app.calls.snapshots = || Ok(stored(&[LABEL], Some(LABEL))));
+    page.set(Updates::read_snapshots);
+    let signal = ItemId::App("signal".into());
+    let refused = JobView {
+        item: signal.clone(),
+        name: "Signal".into(),
+        doing: Doing::Remove,
+        ended: Some(Ended {
+            how: How::Failed,
+            why: Some(RESTORE_WAITS.into()),
+            notes: Vec::new(),
+            printed: Some("Asking for 1 root removal act...".into()),
+        }),
+        ..sample::installing()
+    };
+    page.win.update(|_, cx| {
+        page.app.update(cx, |app, _| {
+            app.shelf.take(Reading::Job {
+                app: Some(refused),
+                updating: None,
+            })
+        })
+    });
+    let alone = "Signal wasn't removed";
+    for (route, words) in [
+        (Route::Installed, format!("{alone}.")),
+        (Route::Item(signal), format!("{alone}.")),
+        (Route::Updates, format!("{alone}. {RESTORE_WAITS}")),
+    ] {
+        let is_on_updates = route == Route::Updates;
+        page.turn_to(route.clone());
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Alert, &words);
+        let says_it = tree
+            .controls
+            .iter()
+            .filter(|control| control.name.contains(RESTORE_WAITS));
+        assert_eq!(says_it.count(), 1, "{route:?}");
+        assert_eq!(
+            tree.find(Role::Status, RESTORE_WAITS).is_none(),
+            is_on_updates,
+            "{route:?}"
+        );
+    }
+}
+
+const STOPPED: &str = "The update stopped before changing anything.";
 
 fn without_room() -> UpdateResult {
     let mut stopped = result(UpdateOutcome::NoSnapshot);

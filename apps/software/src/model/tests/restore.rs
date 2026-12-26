@@ -3,7 +3,7 @@
 use super::{app, details, package, shelf, told};
 use crate::model::item::{From, ItemId, State};
 use crate::model::page::{
-    Button, Details, Head, RowEnd, package_end, page, remove_button, remove_package_button, row_end,
+    Button, Details, Head, Panel, RowEnd, Sign, package_end, page, remove_button, remove_package_button, row_end,
 };
 use crate::model::remove::question;
 use crate::model::shelf::{InstalledPackages, Loaded, Reading, Shelf};
@@ -164,4 +164,30 @@ fn a_removal_waits_only_where_it_takes_something_from_the_system() {
     }
     let linear = app("linear");
     assert_eq!(asked(&shelf, &linear, &details(&linear)), None);
+}
+
+#[test]
+fn what_a_job_says_besides_the_restart_stays_beside_the_restore() {
+    let of = |words: &str| Panel {
+        title: "Tailscale isn't fully set up".into(),
+        words: words.into(),
+        sign: Sign::Alert,
+        facts: Vec::new(),
+        button: None,
+        printed: None,
+    };
+    for (words, left) in [
+        (RESTORE_WAITS.to_owned(), "Tailscale isn't fully set up."),
+        (
+            format!("{RESTORE_WAITS} Its service is off."),
+            "Tailscale isn't fully set up. Its service is off.",
+        ),
+        (
+            format!("Some is gone. {RESTORE_WAITS} It still runs."),
+            "Tailscale isn't fully set up. Some is gone. It still runs.",
+        ),
+        ("It failed.".into(), "Tailscale isn't fully set up. It failed."),
+    ] {
+        assert_eq!(of(&words).beside_the_restore().in_a_line(), left);
+    }
 }

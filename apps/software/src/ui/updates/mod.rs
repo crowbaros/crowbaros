@@ -161,6 +161,11 @@ impl<'a> View<'a> {
             return View::List;
         };
         match (result.outcome, &result.no_snapshot) {
+            (UpdateOutcome::NoSnapshot, Some(why))
+                if why.reason == NoSnapshotReason::RestorePending && job.is_of_an_earlier_boot() =>
+            {
+                View::List
+            }
             (UpdateOutcome::NoSnapshot, Some(why)) => View::NoSnapshot(why),
             (UpdateOutcome::Updated, _) => View::Result(result),
             (UpdateOutcome::Failed | UpdateOutcome::NoSnapshot, _) => {
@@ -735,9 +740,8 @@ impl Updates {
                 self.result(&result, shelf, w, cx)
             }
             View::NoSnapshot(why) => {
-                let is_said_above = self.goes_back_to.is_some() && why.reason == NoSnapshotReason::RestorePending;
-                let words = (!is_said_above).then(|| no_snapshot_words(why));
-                self.no_snapshot(words, w, cx)
+                let why = why.clone();
+                self.no_snapshot(&why, w, cx)
             }
             View::Failed(why) => {
                 let why = why.to_string();
@@ -1103,9 +1107,10 @@ impl Updates {
         .into_any_element()
     }
 
-    fn no_snapshot(&mut self, why: Option<(&'static str, String)>, w: &Window, cx: &mut Context<Self>) -> Shown {
+    fn no_snapshot(&mut self, why: &NoSnapshot, w: &Window, cx: &mut Context<Self>) -> Shown {
         let enabled = self.can_begin();
         let offers = self.goes_back_to.is_none();
+        let waited_for_a_restore = why.reason == NoSnapshotReason::RestorePending;
         let without = self.plain_button(
             "update-without".into(),
             "Update without a snapshot",
@@ -1124,13 +1129,15 @@ impl Updates {
         );
         let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         let p = self.palette;
-        let line = muted(
-            "update-note",
-            Role::Label,
-            "No snapshot could be taken first, so the update stopped before changing anything.",
-            p,
-        );
-        let why = why.map(|(title, words)| {
+        let line = if waited_for_a_restore {
+            "The update stopped before changing anything."
+        } else {
+            "No snapshot could be taken first, so the update stopped before changing anything."
+        };
+        let line = muted("update-note", Role::Label, line, p);
+        let is_said_already = waited_for_a_restore && !offers;
+        let why = (!is_said_already).then(|| {
+            let (title, words) = no_snapshot_words(why);
             panel(p)
                 .child(message(
                     (Icon::Info, p.warning, 24.),
@@ -1139,7 +1146,8 @@ impl Updates {
                     p,
                 ))
                 .when(offers, |card| {
-                    card.child(actions().justify_end().child(without).child(again))
+                    let without = (!waited_for_a_restore).then_some(without);
+                    card.child(actions().justify_end().children(without).child(again))
                 })
                 .into_any_element()
         });

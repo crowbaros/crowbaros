@@ -498,7 +498,7 @@ pub(super) fn run_root_acts(
     }
     out.step(StepName::Ask);
     out.out_line(&format!(
-        "Running {} {label} {} behind one Fulcrum ask...",
+        "Asking for {} {label} {}...",
         acts.len(),
         if acts.len() == 1 { "act" } else { "acts" }
     ));

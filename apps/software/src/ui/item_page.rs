@@ -251,6 +251,11 @@ pub(super) fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App
 }
 
 pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> Div {
+    let shown = if view.shelf.goes_back {
+        shown.beside_the_restore()
+    } else {
+        shown
+    };
     let pen = view.pen;
     let p = pen.p;
     let (icon, ink, role) = match shown.sign {
@@ -258,6 +263,7 @@ pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mu
         Sign::Done => (Icon::Check, p.success, Role::Status),
         Sign::Note => (Icon::FileText, p.muted, Role::Label),
     };
+    let spoken = shown.in_a_line();
     let button = shown.button.map(|button| {
         actions()
             .justify_end()
@@ -265,14 +271,15 @@ pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mu
     });
     let printed = shown.printed.map(|all| details(view, all, w, cx));
     let is_told = shown.sign != Sign::Note;
-    let spoken = format!("{}. {}", shown.title, shown.words);
+    let title = text(("panel-title", at), Role::Heading, shown.title);
+    let (title, words) = if shown.words.is_empty() {
+        (title.role(role).aria_label(spoken), None)
+    } else {
+        let words = text(("panel-words", at), role, shown.words);
+        (title, Some(words.when(is_told, |words| words.aria_label(spoken))))
+    };
     panel(p)
-        .child(message(
-            (icon, ink, 24.),
-            text(("panel-title", at), Role::Heading, shown.title),
-            text(("panel-words", at), role, shown.words).when(is_told, |words| words.aria_label(spoken)),
-            p,
-        ))
+        .child(message((icon, ink, 24.), title, words, p))
         .when(!shown.facts.is_empty(), |panel| {
             panel.child(fact_rows(view, "panel-fact", shown.facts))
         })

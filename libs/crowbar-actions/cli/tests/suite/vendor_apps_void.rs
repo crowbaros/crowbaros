@@ -1186,6 +1186,35 @@ fn a_setup_with_only_its_commands_left_waits_for_the_restart_that_goes_back_to_a
 }
 
 #[test]
+fn a_change_that_is_refused_before_any_ask_has_not_said_that_one_is_there() {
+    let void = Void::new();
+    void.tailscale();
+    let refuses = |void: &Void| {
+        void.machine.root_helper_told(|_, framed| {
+            let message = RESTORE_WAITS.into();
+            let code = RootErrorCode::Conflict;
+            says(framed, &[RootReply::Error { code, message }]);
+        })
+    };
+    let printed = |act: &str| {
+        let out = void.machine.run(&["vendor-apps", act, "tailscale"]);
+        assert_eq!(out.status.code(), Some(3), "{act}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap()
+            .to_owned()
+    };
+    let _told = refuses(&void);
+    assert_eq!(printed("install"), "Asking for 3 root acts...");
+    let _told = void.answers(Answer::Yes);
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    let _told = refuses(&void);
+    assert_eq!(printed("remove"), "Asking for 2 root removal acts...");
+}
+
+#[test]
 fn a_setup_that_fails_leaves_the_app_installed_and_the_rest_of_it_to_finish() {
     for (fails, left) in [
         (

@@ -230,7 +230,7 @@ pub(super) fn strips(
         );
         strips.push(strip);
     }
-    if view.shelf.goes_back && *route != Route::Updates {
+    if says_that_it_goes_back(view, route) {
         let act = Act::Go(Route::Updates);
         let strip = strip(
             "goes-back",
@@ -260,6 +260,10 @@ pub(super) fn strips(
     strips
 }
 
+fn says_that_it_goes_back(view: &View<'_>, route: &Route) -> bool {
+    view.shelf.goes_back && *route != Route::Updates
+}
+
 fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<AnyElement> {
     let pen = view.pen;
     let p = pen.p;
@@ -269,7 +273,11 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     if has_a_page && *route == page {
         return None;
     }
-    let panel = elsewhere(job, view.shelf)?;
+    let mut panel = elsewhere(job, view.shelf)?;
+    if says_that_it_goes_back(view, route) {
+        panel = panel.beside_the_restore();
+    }
+    let words = panel.in_a_line();
     let details = panel.printed.filter(|_| has_a_page).map(|_| {
         let name = format!("Details: {}", panel.title);
         pen.link("ended-details", "Details", name, Act::Fold(Fold::Details), w, cx)
@@ -277,7 +285,6 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     let name = format!("Dismiss {}", panel.title);
     let dismiss = pen.link("ended-dismiss", "Dismiss", name, Act::Seen, w, cx);
     let goes_on = panel.button.map(|button| pen.ask("ended-goes-on", button, w, cx));
-    let words = format!("{}. {}", panel.title, panel.words);
     let (role, sign) = match panel.sign {
         Sign::Done => (Role::Status, (Icon::Check, p.success)),
         Sign::Note => (Role::Status, (Icon::Info, p.muted)),

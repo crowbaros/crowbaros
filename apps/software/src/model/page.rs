@@ -75,6 +75,24 @@ pub struct Panel {
     pub printed: Option<String>,
 }
 
+impl Panel {
+    /// The same beside words that say already that the restart comes first.
+    #[must_use]
+    pub fn beside_the_restore(self) -> Self {
+        let parts = self.words.split(RESTORE_WAITS).map(str::trim);
+        let words: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+        Self {
+            words: words.join(" "),
+            ..self
+        }
+    }
+
+    /// The title and the words, where they stand in one line or are read out.
+    pub fn in_a_line(&self) -> String {
+        format!("{}. {}", self.title, self.words).trim_end().to_owned()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
     /// Something failed, or another app needs the person's attention.

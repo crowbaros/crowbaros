@@ -35,6 +35,11 @@ fn shelf_of(machine: &Scripted) -> Shelf {
     shelf
 }
 
+fn this_boot() -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    id.trim().to_owned()
+}
+
 fn details(id: &ItemId) -> Loaded<Details> {
     sample::details(id).ok_or_else(String::new).into()
 }

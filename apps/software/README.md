@@ -177,8 +177,9 @@ be called off. One runs at a time: until it ends, the other buttons that would
 start one are disabled. A failure is said on the app's page, or above any other
 page until it is dismissed, which works while another job runs too. So is what
 another app lacks once a removal took a package with it, and an app that still
-runs once it was updated or removed. The page of an app with an update says when
-it is running now.
+runs once it was updated or removed. After a restart none of this is said any more,
+only that a job was cut short. The page of an app with an update says when it is
+running now.
 
 A failure says in plain words what happened and what to do: that the disk is full,
 a download failed, another package would break, Void's list cannot be read,
