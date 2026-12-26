@@ -2512,7 +2512,7 @@ impl AgentSurface {
             && !tools
             && !is_child
             && state.can_stop()
-            && state.only_background_commands();
+            && state.only_multiple_background_commands();
         let stop_control = (state.can_stop() && !is_child && !move_stop).then(|| {
             let tip = if state.attached_work() {
                 "Stop all work in this thread and its attached threads"

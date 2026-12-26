@@ -607,9 +607,9 @@ impl AgentState {
         self.background_commands().next().is_some()
     }
 
-    pub(crate) fn only_background_commands(&self) -> bool {
+    pub(crate) fn only_multiple_background_commands(&self) -> bool {
         self.current_turn().is_none()
-            && self.command_runs_on()
+            && self.background_commands().nth(1).is_some()
             && !self.subagent_working()
             && !self.attached_work()
             && !self.waiting()

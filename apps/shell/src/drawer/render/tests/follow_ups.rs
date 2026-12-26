@@ -250,6 +250,32 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_command_that_will_not_stop_leaves_stop_thread_in_reach(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let mut job = json!({"event":"act","thread":"source","turn":3,
+            "act":"check","kind":"command","title":"cargo test","state":"background"});
+        receive(&view, win, job.clone());
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        click_drawer_control(&view, win, "stop-running:check");
+        job["detail"] = json!("The harness hasn’t stopped this command. Stop the thread to end all its work.");
+        receive(&view, win, job);
+        assert_eq!(shown(win, Role::Button, "Stop thread"), 1, "{width}");
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        click_drawer_control(&view, win, "stop");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::Stop {
+                thread: "source".into(),
+                turn: None
+            }]
+        );
+    }
+}
+
+#[gpui::test]
 fn the_drawer_follows_a_late_server_and_a_helpers_command_even_after_their_turn(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let (view, win) = drawer(cx, width, "source", Some(2));
