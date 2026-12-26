@@ -155,9 +155,9 @@ pub(crate) fn check_apps(
                 download: newer.release.size_told(),
                 ..item(
                     VendorAppCheckStatus::Available,
-                    Some(newer.release.tag),
-                    newer.reported.ok(),
-                    None,
+                    Some(newer.release.tag.clone()),
+                    newer.reported.clone().ok(),
+                    newer.why_alone().map(str::to_string),
                 )
             },
             Err(missed) => item(missed.status(), None, None, Some(ActionError::from(missed).message)),
@@ -258,6 +258,20 @@ pub(super) struct Newer {
     pub(super) machine: String,
     pub(super) release: Release,
     pub(super) reported: Result<String, String>,
+}
+
+const HAS_SYSTEM_FILES: &str = "Only root can change its files, so update it on its own.";
+const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root, so update it on its own.";
+
+impl Newer {
+    pub(super) fn why_alone(&self) -> Option<&'static str> {
+        let recipe = self.found.entry.download()?;
+        if recipe.system.is_some() {
+            return Some(HAS_SYSTEM_FILES);
+        }
+        let runs_a_command = recipe.root.as_ref().is_some_and(|root| !root.install.is_empty());
+        runs_a_command.then_some(RUNS_A_COMMAND_AS_ROOT)
+    }
 }
 
 /// Looks up an installed app's latest release and compares it with the one

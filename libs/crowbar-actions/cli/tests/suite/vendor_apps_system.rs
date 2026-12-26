@@ -699,6 +699,44 @@ fn an_update_comes_when_crowbaros_lists_another_release_or_root_holds_another_on
 }
 
 #[test]
+fn an_update_of_everything_leaves_an_app_with_system_files_to_an_update_of_its_own() {
+    let (person, helper, first) = ready();
+    run(&person, &helper, &["vendor-apps", "install", "example"]).unwrap();
+    helper.acts();
+    helper.has(Some(&first));
+    let second = publish(&person, "1.1");
+    let programs = person.root.join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", programs.join("xbps-query")).unwrap();
+    let path = PathBuf::from(format!("{}:/usr/bin:/bin", programs.display()));
+    let software = |args: &[&str]| {
+        let env = [("CROWBAR_ROOT_HELPER_SOCKET", helper.socket.as_path()), ("PATH", &path)];
+        let out = person.run_with(args, &env);
+        assert!(out.status.success(), "{}", Person::said(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let report: Value = serde_json::from_str(&software(&["software", "update-everything", "--json"])).unwrap();
+    let result = &report["job"]["result"];
+    assert_eq!(
+        (&result["outcome"], &result["failed"]),
+        (&json!("nothing_to_do"), &json!([]))
+    );
+    let why = "Only root can change its files, so update it on its own.";
+    let bytes: u64 = second.release.packages.values().map(|package| package.bytes).sum();
+    let alone = json!([{
+        "name": "example", "label": "Example", "status": "available", "release": "1.1",
+        "message": why, "download": bytes,
+    }]);
+    assert_eq!(result["alone"], alone);
+    assert_eq!(helper.acts(), []);
+    let told = software(&["software", "progress"]);
+    let line = format!("Not in an update of everything: Example: {why} Run: crowbar vendor-apps update example");
+    assert_eq!(told.trim(), format!("Everything else is up to date.\n{line}"));
+    run(&person, &helper, &["vendor-apps", "update", "example"]).unwrap();
+    assert_eq!(helper.acts().len(), 1);
+}
+
+#[test]
 fn an_update_says_that_what_an_app_with_system_files_left_running_ends_with_a_restart() {
     let (person, helper, first) = ready();
     run(&person, &helper, &["vendor-apps", "install", "example"]).unwrap();

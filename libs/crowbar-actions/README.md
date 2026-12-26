@@ -1344,7 +1344,9 @@ is one act for the person's button and the Agent:
    downloaded and checked. An app whose packages failed is no longer waited for.
 4. **Apps.** Each app's release goes in place, as the person. An app whose
    download or packages failed is left as it was and named in `failed`. An app
-   whose recipe runs a command as root is left out and named too. One that no
+   whose files root puts in place, or whose recipe runs a command as root, is left
+   to `vendor-apps update`, since the one ask is for packages alone. It is in
+   `alone`, with why as its `message`, and has not failed. One that no
    update takes, since it waits to be installed again or its recipe is gone or
    cannot be used, is named with the kind `held`.
 5. **Clean up.** Once Void's packages are updated and the apps are in place, the
@@ -1367,7 +1369,7 @@ ask and no snapshot: an app is in the home, which no snapshot holds.
 | How it ends | `outcome` | Exit |
 | --- | --- | --- |
 | It ran to its end, even if a part failed | `updated` | 0 |
-| Nothing waited | `nothing_to_do` | 0 |
+| Nothing waited but what is in `alone` | `nothing_to_do` | 0 |
 | The person said no | `refused` | 5 |
 | It was called off, or its starter went, before the yes | none: `state` is `cancelled` | 5 |
 | Nobody answered a thread's ask within 150 s of its start, or the look took that long. The error says which | none: `state` is `cancelled` | 4 |
@@ -1410,7 +1412,9 @@ Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
 A job whose install stopped since the system has to be updated first knows more
 than the last look, and notes that in `behind_since`. Until a look at Void that
 began later, `ReadyUpdates` is old and never up to date.
-`UpdatesWatcher` follows how many updates wait. `held` has the apps that no update
+`UpdatesWatcher` follows how many updates wait. An app that is updated alone is one
+of them, in `apps` with why as its `message`
+(`VendorAppCheckItem::is_updated_alone`). `held` has the apps that no update
 takes: until the person installs one again, or gives it a recipe that can be
 used. Each has the reason as its `message`. They count as no update.
 

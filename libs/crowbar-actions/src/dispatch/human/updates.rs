@@ -7,7 +7,7 @@ use crate::software::updates::{
     UpdatesFound, cleaned_words, listed,
 };
 use crate::text::size;
-use crate::vendor_apps::VendorAppCheckStatus;
+use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ipc::root_helper::RestartReason;
 use serde_json::Value;
 
@@ -26,6 +26,14 @@ fn from_to(name: &str, from: Option<&str>, to: Option<&str>) -> String {
         (None, Some(to)) => format!("  {name}  {to}, new"),
         (_, None) => format!("  {name}  goes"),
     }
+}
+
+fn left_alone(app: &VendorAppCheckItem) -> String {
+    let why = app.message.as_deref().unwrap_or_default();
+    format!(
+        "Not in an update of everything: {}: {why} Run: crowbar vendor-apps update {}",
+        app.label, app.name
+    )
 }
 
 fn check(found: &UpdatesFound) -> String {
@@ -51,6 +59,7 @@ fn check(found: &UpdatesFound) -> String {
                 .map(|package| from_to(&package.name, package.from.as_deref(), package.to.as_deref())),
         );
     }
+    lines.extend(found.apps.iter().filter(|app| app.is_updated_alone()).map(left_alone));
     if lines.is_empty() && found.problems.is_empty() {
         lines.push("Everything is up to date.".to_string());
     }
@@ -177,7 +186,14 @@ fn cleaned_up(cleaned: &CleanedUp, has_snapshot: bool) -> impl Iterator<Item = S
 fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
     let mut lines = Vec::new();
     match result.outcome {
-        UpdateOutcome::NothingToDo if result.failed.is_empty() => lines.push("Everything is up to date.".to_string()),
+        UpdateOutcome::NothingToDo if result.failed.is_empty() => {
+            let everything = if result.alone.is_empty() {
+                "Everything"
+            } else {
+                "Everything else"
+            };
+            lines.push(format!("{everything} is up to date."));
+        }
         UpdateOutcome::NothingToDo => lines.push("There was nothing to update.".to_string()),
         UpdateOutcome::Updated => {
             let counts: Vec<_> = [
@@ -214,6 +230,7 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
         };
         format!("{what}: {}: {}", failed.shown(), failed.message)
     }));
+    lines.extend(result.alone.iter().map(left_alone));
     lines.extend(
         result
             .reopen

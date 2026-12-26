@@ -75,6 +75,7 @@ enum Goes {
 struct Vendors {
     apps: Vec<(&'static str, Goes, Vec<&'static str>)>,
     missed: Vec<VendorAppCheckItem>,
+    alone: Vec<VendorAppCheckItem>,
     checked: Vec<VendorAppCheckItem>,
     unreadable: bool,
     up_to_date: bool,
@@ -199,6 +200,9 @@ impl PlannedUpdates for Plan {
     }
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.vendors.missed
+    }
+    fn alone(&self) -> &[VendorAppCheckItem] {
+        &self.vendors.alone
     }
     fn note_packages(&self, _: usize) -> Result<(), ActionError> {
         Ok(())
@@ -1817,6 +1821,58 @@ fn an_update_of_everything_tells_an_app_it_may_not_take_from_one_that_waits() {
     assert_eq!((failed.kind, failed.version.as_deref()), (FailedKind::Held, Some("1")));
     assert_eq!(waits(&rig.jobs), ["away"]);
     assert_eq!(ReadyUpdates::read(&rig.jobs).held, [mine]);
+}
+
+#[test]
+fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed() {
+    let vault = VendorAppCheckItem {
+        message: Some("Only root can change its files.".into()),
+        ..item("vault", VendorAppCheckStatus::Available)
+    };
+    for others in [false, true] {
+        let mut rig = Rig::new();
+        rig.vendors.alone = vec![vault.clone()];
+        rig.vendors.up_to_date = true;
+        if others {
+            rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+        } else {
+            rig.pending = Ok(Vec::new());
+        }
+        let job = rig.update(false).0.unwrap().job.unwrap();
+        let result = job.result.unwrap();
+        let outcome = if others {
+            UpdateOutcome::Updated
+        } else {
+            UpdateOutcome::NothingToDo
+        };
+        assert_eq!(result.outcome, outcome);
+        assert_eq!(
+            (result.failed.as_slice(), result.alone.as_slice()),
+            (&[][..], std::slice::from_ref(&vault))
+        );
+        let ready = ReadyUpdates::read(&rig.jobs);
+        assert_eq!(ready.apps, std::slice::from_ref(&vault));
+        assert_eq!((ready.count(), ready.count_of_everything()), (1, 0));
+
+        let updated = VendorAppUpdateItem {
+            name: "vault".into(),
+            status: "updated".into(),
+            release: Some("v2".into()),
+            version: None,
+            message: None,
+            root_acts_ran: 1,
+        };
+        updated_since(&rig.jobs, Some(&job.id), &updated).unwrap();
+        assert_eq!(ReadyUpdates::read(&rig.jobs).count(), 0);
+        let report = UpdateReport::read(&rig.jobs).unwrap();
+        let result = report.result().unwrap();
+        assert!(result.alone.is_empty());
+        let first = &result.updated[0];
+        assert_eq!(
+            (first.shown(), first.from.as_deref()),
+            (vault.label.as_str(), vault.version.as_deref())
+        );
+    }
 }
 
 #[test]

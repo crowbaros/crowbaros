@@ -93,12 +93,21 @@ pub(super) fn from_to(from: Option<&str>, to: Option<&str>) -> String {
     }
 }
 
+fn versions(app: &VendorAppCheckItem) -> String {
+    from_to(
+        app.version.as_deref().map(version_in),
+        app.release.as_deref().map(version_in),
+    )
+}
+
+pub(super) fn alone_words(app: &VendorAppCheckItem) -> String {
+    let why = app.message.as_deref().unwrap_or_default();
+    format!("{}. {why}", versions(app))
+}
+
 pub(super) fn app_words(app: &VendorAppCheckItem) -> String {
     if app.running.is_empty() {
-        from_to(
-            app.version.as_deref().map(version_in),
-            app.release.as_deref().map(version_in),
-        )
+        versions(app)
     } else {
         "Running now. Reopen it afterwards.".into()
     }

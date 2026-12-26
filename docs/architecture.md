@@ -991,7 +991,9 @@ that takes no other program's word for who is asking.
   update of everything. It writes every act and command itself too, and
   refuses a request that carries one. It alone picks the snapshots that go, by
   a label no other act gives, and shows them in the ask. No act deletes a
-  snapshot a caller names.
+  snapshot a caller names. Its ask is for packages alone. So an app whose update
+  has root change its system files, or run a command, is left to an update and an
+  ask of its own, and the result says so.
 
   The same yes covers a clean-up of old kernels, unused packages and
   downloads. The root helper alone decides what may go, from files root owns,

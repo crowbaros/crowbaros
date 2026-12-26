@@ -22,7 +22,10 @@ snapshot, and the apps are updated at once. Otherwise the update answers once
 the person says yes. It then goes on by itself, so follow it with
 `crowbar software progress --wait 150` while its state is `looking`, `asking`
 or `running`. On `finished`, tell the person what failed, which apps to open
-again and whether to restart, naming each app by its `label`. `interrupted` means that it stopped partway, or
+again and whether to restart, naming each app by its `label`. An app in `alone` has
+not failed: only root can change its files, so it was left out. Say so, and run
+`crowbar vendor-apps update <name>` for it when the person wants that. It asks them
+once more. `interrupted` means that it stopped partway, or
 only its clean-up did when the `clean_up` step had begun: say so, and name the
 snapshot in `job.update.snapshot`, if there is one, as the way back. `cancelled` means that nothing was changed. If no snapshot can be
 made, nothing is updated: say why and let the person decide. Never pass
