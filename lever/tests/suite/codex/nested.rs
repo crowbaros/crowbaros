@@ -334,7 +334,7 @@ fn stopping_a_delegate_ends_every_level_below_it_and_leaves_its_sibling_working(
 fn a_cancelled_task_ends_every_level_and_keeps_what_the_person_wrote_and_what_a_thread_waits_for() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = delegate_parent(&dir.0);
-    let wait = json!({"name":"set_wait","arguments":{"on":"time","in_minutes":20}});
+    let wait = json!({"name":"set_wait","arguments":{"on":"time","in_minutes":20,"note":"Check the build log."}});
     plan(&dir.0, "third", json!({"calls":[wait],"then":"hold"}));
     let [first, second, third] = branch(&dir.0, &mut peer, &parent, "Follow plan third");
     wait_until("the wait to be set", || dir.0.join(format!("said-{third}")).exists());

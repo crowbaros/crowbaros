@@ -2,6 +2,7 @@
 
 use super::super::waits::EventMatcher;
 use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, unix_now};
+use crate::mcp::MAX_WAIT_NOTE_BYTES;
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
@@ -188,11 +189,19 @@ pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {
             start_time: spec.get("start_time").and_then(Value::as_u64),
             command: text("command"),
         }),
-        "time" => Some(On::Time {
-            every: spec.get("every").and_then(Value::as_i64),
-        }),
+        "time" => {
+            checked_note(spec.get("note")?).ok()?;
+            Some(On::Time {
+                every: spec.get("every").and_then(Value::as_i64),
+            })
+        }
         _ => None,
     }
+}
+
+pub(in super::super) fn wait_note(record: &WaitRecord) -> Option<String> {
+    let spec: Value = serde_json::from_str(&record.spec).ok()?;
+    checked_note(spec.get("note")?).ok().map(str::to_owned)
 }
 
 /// A wait as the wire carries it.
@@ -202,6 +211,7 @@ pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
         thread: record.thread_id.clone(),
         on: record.kind.clone(),
         what: record.what.clone(),
+        note: wait_note(record),
         repeat: record.repeat,
         held: record.held.clone(),
         next: record.next_at,
@@ -339,12 +349,39 @@ pub(super) struct NewWait {
     pub(super) on: On,
 }
 
+fn checked_note(value: &Value) -> Result<&str, String> {
+    let Some(note) = value.as_str() else {
+        return Err("Write 'note' as text saying what to do when the wait comes.".into());
+    };
+    if note.len() > MAX_WAIT_NOTE_BYTES {
+        return Err(format!("Shorten 'note' to at most {MAX_WAIT_NOTE_BYTES} UTF-8 bytes."));
+    }
+    if note.trim().is_empty() || !crate::mcp::visible_wait_note(note) {
+        return Err("Write 'note' in visible text saying what to do when the wait comes.".into());
+    }
+    if crate::excerpts::is_harness_slash_command(note) {
+        return Err("Start 'note' with what to do in words. A slash command could run when the wait comes.".into());
+    }
+    Ok(note)
+}
+
+pub(in super::super) fn parse_wait_note(args: &Value) -> Result<Option<&str>, String> {
+    match args.get("note").filter(|note| !note.is_null()) {
+        Some(value) => checked_note(value).map(Some),
+        None if args.get("on").and_then(Value::as_str) == Some("time") => Err(
+            "Add 'note' saying what to do when the time comes. It should make sense without the conversation.".into(),
+        ),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
     let map = args
         .as_object()
         .ok_or_else(|| "set_wait arguments must be a JSON object.".to_string())?;
     const ALLOWED: &[&str] = &[
         "on",
+        "note",
         "id",
         "app_id",
         "title",
@@ -380,16 +417,17 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
         .get("on")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("set_wait needs 'on': {SET_WAIT_KINDS}."))?;
+    let note = parse_wait_note(args)?;
     let only = |keys: &[&str]| -> Result<(), String> {
         match map
             .keys()
-            .find(|k| *k != "on" && !keys.contains(&k.as_str()) && !map[k.as_str()].is_null())
+            .find(|k| !matches!(k.as_str(), "on" | "note") && !keys.contains(&k.as_str()) && !map[k.as_str()].is_null())
         {
             Some(k) => Err(format!("'{k}' does not go with on: \"{on}\".")),
             None => Ok(()),
         }
     };
-    match on {
+    let mut wait = match on {
         "window_opened" | "window_closed" => {
             only(&["id", "app_id", "title", "repeat"])?;
             let (id, app_id, title) = (text("id")?, text("app_id")?, text("title")?);
@@ -579,7 +617,11 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
         other => Err(format!(
             "set_wait cannot wait on \"{other}\". It waits on {SET_WAIT_KINDS}."
         )),
+    }?;
+    if let Some(note) = note {
+        wait.spec["note"] = json!(note);
     }
+    Ok(wait)
 }
 
 pub(super) fn gap_after_restart(kind: &str, fired: &[i64], now: i64) -> Duration {
@@ -666,12 +708,116 @@ mod tests {
     }
 
     #[test]
+    fn every_new_clock_wait_needs_a_note_that_explains_what_to_do() {
+        for mut args in [
+            json!({"on":"time","at":100}),
+            json!({"on":"time","at":"1970-01-01T00:02:00Z"}),
+            json!({"on":"time","in_minutes":1}),
+            json!({"on":"time","every_minutes":5}),
+            json!({"on":"time","at":100,"every_minutes":5}),
+            json!({"on":"time","in_minutes":1,"every_minutes":5}),
+        ] {
+            let error = parse_set_wait(&args, 0).unwrap_err();
+            assert!(error.contains("note") && error.contains("what to do"), "{error}");
+            args["note"] = Value::Null;
+            assert_eq!(parse_set_wait(&args, 0).unwrap_err(), error);
+            args["note"] = json!("Check the build.");
+            let wait = parse_set_wait(&args, 0).unwrap();
+            assert_eq!(wait.spec["note"], args["note"]);
+        }
+    }
+
+    #[test]
+    fn an_event_note_is_optional_and_leaves_the_trigger_unchanged() {
+        for mut args in [
+            json!({"on":"window_opened","title":"Report"}),
+            json!({"on":"window_closed","id":"0x4","repeat":true}),
+            json!({"on":"service_started","service":"dbus"}),
+            json!({"on":"service_failed","repeat":true}),
+            json!({"on":"notification_arrived","app":"Post"}),
+            json!({"on":"file_changed","path":"plan.md"}),
+            json!({"on":"process_exited","pid":42}),
+        ] {
+            let plain = parse_set_wait(&args, 0).unwrap();
+            assert!(plain.spec.get("note").is_none());
+            args["note"] = Value::Null;
+            assert_eq!(parse_set_wait(&args, 0).unwrap().spec, plain.spec);
+            args["note"] = json!("Read the report.\nSummarize its findings.");
+            let mut noted = parse_set_wait(&args, 0).unwrap();
+            assert_eq!(
+                noted.spec.as_object_mut().unwrap().remove("note"),
+                Some(args["note"].clone())
+            );
+            assert_eq!(noted.spec, plain.spec);
+            assert_eq!(noted.on, plain.on);
+            assert_eq!(noted.what, plain.what);
+            assert_eq!(noted.repeat, plain.repeat);
+        }
+    }
+
+    #[test]
+    fn malformed_wait_notes_are_refused_without_echoing_the_text() {
+        for mut args in [json!({"on":"time","in_minutes":1}), json!({"on":"file_changed"})] {
+            for note in [
+                json!(12),
+                json!(true),
+                json!([]),
+                json!({"text":"private"}),
+                json!(""),
+                json!(" \n\t\u{3000}"),
+                json!("\u{200b}"),
+                json!("private\u{202e}"),
+                json!("private\u{1b}[2J"),
+                json!(" /compact private"),
+                json!("private".repeat(147)),
+                json!(format!("{}x", "🦀".repeat(256))),
+            ] {
+                args["note"] = note;
+                let error = parse_set_wait(&args, 0).unwrap_err();
+                assert!(error.contains("note") && !error.contains("private"), "{error}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_wait_note_is_preserved_exactly_up_to_its_utf8_byte_limit(
+            prefix in "([a-zA-Z0-9 éあ日🙂]|👩‍💻|\\n|\\t){0,180}",
+            padding in 0..1100usize,
+            time in proptest::bool::ANY,
+        ) {
+            let note = format!("{prefix}Check build {}", "x".repeat(padding));
+            let args = if time {
+                json!({"on":"time","every_minutes":15,"note":note})
+            } else {
+                json!({"on":"notification_arrived","note":note})
+            };
+            let result = parse_set_wait(&args, 0);
+            if note.len() <= 1024 {
+                let wait = result.unwrap();
+                proptest::prop_assert_eq!(&wait.spec["note"], &args["note"]);
+            } else {
+                proptest::prop_assert!(result.unwrap_err().contains("1024"));
+            }
+        }
+    }
+
+    fn clock_wait(mut timing: Value, now: i64) -> Result<NewWait, String> {
+        timing["on"] = json!("time");
+        timing["note"] = json!("Check the build.");
+        parse_set_wait(&timing, now)
+    }
+
+    #[test]
     fn huge_numbers_from_the_agent_are_refused_not_overflowed() {
-        let now = 1_796_457_600;
-        assert!(parse_set_wait(&json!({ "on": "time", "every_minutes": i64::MAX }), now).is_err());
-        assert!(parse_set_wait(&json!({ "on": "time", "in_minutes": 1e300 }), now).is_err());
-        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MAX }), now).is_err());
-        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MIN }), now).is_err());
+        for timing in [
+            json!({"every_minutes":i64::MAX}),
+            json!({"in_minutes":1e300}),
+            json!({"at":i64::MAX}),
+            json!({"at":i64::MIN}),
+        ] {
+            assert!(clock_wait(timing, 1_796_457_600).is_err());
+        }
     }
 
     #[test]
@@ -698,27 +844,21 @@ mod tests {
         );
         assert!(parse_set_wait(&json!({ "on": "process_exited", "pid": 7, "repeat": true }), now).is_err());
 
-        let t = parse_set_wait(&json!({ "on": "time", "in_minutes": 10 }), now).unwrap();
+        let t = clock_wait(json!({"in_minutes":10}), now).unwrap();
         assert_eq!(t.next_at, Some(now + 600));
         assert!(!t.repeat);
         assert_eq!(t.what, "At 2026-12-05 08:10 UTC");
 
-        let s = parse_set_wait(&json!({ "on": "time", "every_minutes": 15 }), now).unwrap();
+        let s = clock_wait(json!({"every_minutes":15}), now).unwrap();
         assert!(s.repeat);
         assert_eq!(s.next_at, Some(now + 900));
         assert_eq!(s.what, "Every 15 minutes");
-        let err = parse_set_wait(&json!({ "on": "time", "every_minutes": 4 }), now).unwrap_err();
+        let err = clock_wait(json!({"every_minutes":4}), now).unwrap_err();
         assert!(err.contains("every 5 minutes"), "{err}");
-        assert!(
-            parse_set_wait(&json!({ "on": "time", "at": "2026-12-05T07:00:00Z" }), now).is_err(),
-            "passed"
-        );
-        assert!(
-            parse_set_wait(&json!({ "on": "time", "in_minutes": 60 * 24 * 400 }), now).is_err(),
-            "too far"
-        );
-        assert!(parse_set_wait(&json!({ "on": "time", "at": now + 60, "in_minutes": 1 }), now).is_err());
-        assert!(parse_set_wait(&json!({ "on": "time", "app_id": "foot", "in_minutes": 1 }), now).is_err());
+        assert!(clock_wait(json!({"at":"2026-12-05T07:00:00Z"}), now).is_err(), "passed");
+        assert!(clock_wait(json!({"in_minutes":60 * 24 * 400}), now).is_err(), "too far");
+        assert!(clock_wait(json!({"at":now + 60,"in_minutes":1}), now).is_err());
+        assert!(clock_wait(json!({"app_id":"foot","in_minutes":1}), now).is_err());
         assert!(parse_set_wait(&json!({ "on": "window_drawn", "id": "0x1" }), now).is_err());
     }
 }

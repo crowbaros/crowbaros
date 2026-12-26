@@ -396,7 +396,7 @@ impl Rig {
             .unwrap()
             .execute(
                 "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-                 VALUES ('w-clock',?1,'time','{\"at\":1}','Look again',0,1,1)",
+                 VALUES ('w-clock',?1,'time','{\"every\":null,\"note\":\"Check the build log.\"}','Look again',0,1,1)",
                 [&self.thread],
             )
             .unwrap();
@@ -478,7 +478,7 @@ impl Rig {
                 self.harness
                     .take_calls()
                     .iter()
-                    .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.contains("Look again")))
+                    .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.starts_with("Check the build log.\n\n[A wait you set came: Look again.]")))
             }
             Operation::Retry => {
                 self.accepts(&json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}}))

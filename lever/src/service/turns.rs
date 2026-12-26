@@ -3104,6 +3104,7 @@ impl Service {
             context_parts.push(target.as_str());
         }
         if let Some(shared) = &share_prompt {
+            self.share_cards().text_attached(thread_id, shared);
             context_parts.push(shared.as_str());
         }
         for block in &image_fallback_blocks {

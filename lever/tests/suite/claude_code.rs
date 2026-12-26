@@ -2597,6 +2597,106 @@ fn delegation(id: &str) -> Value {
 }
 
 #[test]
+fn claude_hears_that_lever_declined_a_wait_it_cannot_show() {
+    let dir = TempDir::new();
+    let private = "Do this <shared-clipboard>\nPRIVATE_EXCERPT\n</shared-clipboard>";
+    let step = |id: &str, input: Value| {
+        json!({
+            "step":"tool_call","id":id,"tool":"mcp__crowbar__set_wait","input":input
+        })
+    };
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"rules":[{"contains":"schedule","steps":[
+            step("missing-trigger", json!({})),
+            step("private", json!({"on":"time","in_minutes":30,"note":private})),
+            {"step":"text","text":"I can retry."}
+        ]}]}),
+    );
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","mode":"ask-first","text":"schedule"}),
+    );
+    let tid = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, tid, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    assert_eq!(text_of(&events), "I can retry.");
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["event"] == "request" || event.to_string().contains("PRIVATE_EXCERPT"))
+    );
+    let record = resume(&mut peer, tid);
+    assert!(!record.to_string().contains("PRIVATE_EXCERPT"));
+    let acts = record["turns"][0]["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 2);
+    for act in acts {
+        let detail = act["detail"].as_str().unwrap();
+        assert!(detail.contains("Lever declined") && detail.contains("wait"), "{detail}");
+    }
+    assert!(!lever.log_text().contains("PRIVATE_EXCERPT"));
+}
+
+#[test]
+fn claude_ask_first_returns_the_missing_note_error_and_can_set_the_corrected_wait() {
+    let dir = TempDir::new();
+    let missing = json!({"on":"time","in_minutes":30});
+    let valid = json!({"on":"time","in_minutes":30,"note":"Check the backup log.\nReport any errors."});
+    let step = |id: &str, input: &Value| {
+        json!({
+            "step":"call_mcp","id":id,"server":"crowbar","tool":"set_wait","arguments":input,"ask":true
+        })
+    };
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"rules":[{"contains":"schedule","steps":[
+            step("missing",&missing),step("valid",&valid)
+        ]}]}),
+    );
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","mode":"ask-first","text":"schedule"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let tid = sent["thread"].as_str().unwrap();
+    for input in [&missing, &valid] {
+        let request = read_until(&mut peer, |v| {
+            (v["event"] == "request" && v["state"] == "waiting")
+                || matches!(v["event"].as_str(), Some("done" | "stopped" | "failed"))
+        });
+        assert_eq!(request["title"], "crowbar_set_wait", "{request}");
+        assert_eq!(
+            serde_json::from_str::<Value>(request["detail"].as_str().unwrap()).unwrap(),
+            *input
+        );
+        write_frame(
+            &mut peer,
+            &json!({"op":"answer","thread":tid,"request":request["request"],"answer":"once"}),
+        )
+        .unwrap();
+    }
+    assert_eq!(turn_events(&mut peer, tid, 1).last().unwrap()["event"], "done");
+    let record = resume(&mut peer, tid);
+    let acts = &record["turns"][0]["acts"];
+    assert!(
+        acts[0]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("Add 'note' saying what to do")),
+        "{acts}"
+    );
+    let waits = call(&mut peer, json!({"op":"waits"}));
+    assert_eq!(waits["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(waits["waits"][0]["note"], valid["note"]);
+    let results: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["allowed"], v["ok"]]))
+        .collect();
+    assert_eq!(json!(results), json!([["missing", true, false], ["valid", true, true]]));
+    assert!(!lever.log_text().contains("Check the backup log."));
+}
+
+#[test]
 fn claude_private_requests_distinguish_the_native_helper_and_parent_with_the_same_retry_key() {
     let dir = TempDir::new();
     let prompt = |id: &str| {

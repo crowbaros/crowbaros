@@ -276,6 +276,7 @@ impl Service {
         }
         let mut prompt_parts: Vec<&str> = Vec::new();
         if let Some(p) = combined_prompt.as_deref() {
+            self.share_cards().text_attached(thread_id, p);
             prompt_parts.push(p);
         }
         for block in &image_fallback_blocks {

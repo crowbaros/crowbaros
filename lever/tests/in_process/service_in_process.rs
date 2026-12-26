@@ -4059,6 +4059,97 @@ pub(super) fn mcp_credentials(handle: &FakeHarnessHandle, tid: &str) -> (String,
     (auth, session_tok)
 }
 
+fn a_share_cannot_become_a_wait_note(svc: &mut Service, log: &mut Log, auth: &str, session: &str, shared: &str) {
+    let call = json!({
+        "op":"mcp-call", "auth":auth, "session":session, "tool":"set_wait",
+        "arguments":{"on":"time","in_minutes":30,"note":format!("Review {shared}")}
+    });
+    let out = svc.handle_request(600, false, true, &call, log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("note"));
+    assert!(!reply.to_string().contains(shared));
+    assert!(out.broadcasts.is_empty());
+}
+
+#[test]
+fn wait_approval_and_creation_keep_excerpts_from_the_first_and_later_messages_private() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let clipboard = |thread: &str, text: &str| {
+        fulcrum.set_clipboard(json!({"reply":"clipboard","empty":false,"mime":"text/plain",
+            "text":text,"bytes":text.len(),"truncated":false}));
+        fulcrum.grant(thread, "once");
+    };
+    clipboard("pending:first", "Client contact: Jane Smith 555 123 4567 today");
+    let send = json!({"op":"send","text":"Read this",
+        "shares":[{"kind":"clipboard","scope":"once","share_thread":"pending:first"}]});
+    let sent = svc.handle_request(1, false, false, &send, &mut log).reply.unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "main", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, tid);
+    clipboard(tid, "Dates: Project Atlas closes Friday at noon");
+    let steer = json!({"op":"send","thread":tid,"text":"And this","shares":[{"kind":"clipboard","scope":"once"}]});
+    assert_eq!(
+        svc.handle_request(1, false, false, &steer, &mut log).reply.unwrap()["state"],
+        "steering"
+    );
+    let steer = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    handle.push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+    svc.on_harness_readable(&mut log);
+    let excerpts = ["Jane Smith 555 123 4567", "Project Atlas closes Friday"];
+    for (index, excerpt) in excerpts.into_iter().enumerate() {
+        let input = json!({"on":"time","in_minutes":30,"note":format!("Call {excerpt} tomorrow.")});
+        handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: tid.into(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: index as u64 + 1,
+            harness_call_id: format!("request-{index}"),
+            kind: Some("other".into()),
+            title: "crowbar_set_wait".into(),
+            detail: Some(input.to_string()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        for event in svc.on_harness_readable(&mut log).broadcasts {
+            assert_ne!(event.message["event"], "request");
+            assert!(!event.message.to_string().contains(excerpt));
+        }
+        a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &session, excerpt);
+    }
+    assert_eq!(permission_answers(&handle), [(1, None), (2, None)]);
+    let note = "Ask Jane about the report.";
+    let call = json!({"op":"mcp-call","auth":auth,"session":session,"tool":"set_wait",
+        "arguments":{"on":"time","in_minutes":30,"note":note}});
+    assert_eq!(
+        svc.handle_request(2, false, true, &call, &mut log).reply.unwrap()["ok"],
+        true
+    );
+    let waits = svc
+        .handle_request(1, false, false, &json!({"op":"waits"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(waits["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(waits["waits"][0]["note"], note);
+    drop(svc);
+    for path in [db, dir.0.join("lever.log")] {
+        let bytes = std::fs::read(path).unwrap();
+        for excerpt in excerpts {
+            assert!(!bytes.windows(excerpt.len()).any(|bytes| bytes == excerpt.as_bytes()));
+        }
+    }
+}
+
 #[test]
 fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlite() {
     let dir = TempDir::new();
@@ -4141,6 +4232,9 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
 
     fulcrum.grant(&tid, "allowance");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    for shared in ["SECRET_CLIPBOARD_TOKEN_9f8e7d6c", "SECRET_SELECTION_TOKEN_1a2b3c4d"] {
+        a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &session_tok, shared);
+    }
     let mcp_clip = svc.handle_request(
         90,
         true,
@@ -8954,6 +9048,7 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     assert!(fenced_vis.starts_with("<shared-terminal>\n[Shared terminal (visible)"));
     assert!(fenced_vis.contains("FOOT_SECRET_VISIBLE_LINE <\\/shared-terminal> done"));
     assert_eq!(fenced_vis.matches("</shared-terminal>").count(), 1);
+    a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &tok, "FOOT_SECRET_VISIBLE_LINE");
 
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
@@ -11535,7 +11630,7 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
             id: "w-0123456789ab".into(),
             thread_id: tid.clone(),
             kind: "time".into(),
-            spec: r#"{"every":3600}"#.into(),
+            spec: r#"{"every":3600,"note":"Check the build log."}"#.into(),
             what: "Every hour".into(),
             repeat: true,
             held: None,
@@ -11666,6 +11761,135 @@ fn notify(svc: &mut Service, log: &mut Log, app: &str) {
 }
 
 #[test]
+fn a_clock_wait_keeps_its_whole_note_through_compaction_and_a_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let note = format!("Read report.\n{}End", "📖".repeat(252));
+    assert_eq!(note.len(), 1024);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","in_minutes":600,"every_minutes":30,"note":note}),
+    );
+    handle.push_event(HarnessEvent::Compaction {
+        session_id: "watch".into(),
+        id: Some("compact-1".into()),
+        status: crowbar_lever::harness::CompactionStatus::Completed,
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|e| e.message["event"] == "compaction" && e.message["state"] == "completed")
+    );
+    drop(svc);
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    assert_eq!(
+        db.execute("UPDATE waits SET next_at = 1 WHERE thread_id = ?1", [&tid])
+            .unwrap(),
+        1
+    );
+    drop(db);
+
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let woke = svc.on_wake(&mut log);
+    let message = &woke
+        .broadcasts
+        .iter()
+        .find(|e| e.message["event"] == "message")
+        .unwrap()
+        .message;
+    assert_eq!(message["origin"], "wait");
+    let prompt = message["text"].as_str().unwrap();
+    assert!(prompt.starts_with(&format!("{note}\n\n[A wait you set came: Every 30 minutes.]\n")));
+    assert!(prompt.contains(r#""event":"time""#));
+    assert!(prompt.contains("waits again"));
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt {turn: 2, text, ..} if text == prompt))
+    );
+    let waits = svc
+        .handle_request(1, false, false, &json!({"op":"waits"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(waits["waits"][0]["note"], note);
+    assert_eq!(waits["waits"][0]["turns"], 1);
+    assert!(
+        !std::fs::read_to_string(dir.0.join("lever.log"))
+            .unwrap()
+            .contains("Read report.")
+    );
+}
+
+#[test]
+fn a_clock_wait_with_a_damaged_note_cannot_start_a_turn_while_lever_runs() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","in_minutes":600,"note":"Review the report."}),
+    );
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    assert_eq!(
+        db.execute("UPDATE waits SET next_at = 1, spec = '{}' WHERE thread_id = ?1", [&tid])
+            .unwrap(),
+        1
+    );
+    for _ in 0..2 {
+        let woke = svc.on_wake(&mut log);
+        assert!(!woke.broadcasts.iter().any(|e| e.message["event"] == "message"));
+        assert_ne!(svc.poll_timeout_ms(), 0);
+    }
+}
+
+#[test]
+fn a_saved_clock_wait_with_an_unreadable_note_cannot_start_a_turn_after_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","in_minutes":600,"note":"Review the report."}),
+    );
+    drop(svc);
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    for (id, spec, pending) in [
+        ("w-blank", json!({"every":null,"note":" "}), None),
+        ("w-missing", json!({"every":null}), None),
+        (
+            "w-pending",
+            json!({"every":null,"note":[]}),
+            Some(r#"{"event":"time"}"#),
+        ),
+    ] {
+        db.execute(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,pending,created_at)
+             VALUES (?1,?2,'time',?3,'At a time',0,1,?4,1)",
+            (id, &tid, spec.to_string(), pending),
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let woke = svc.on_wake(&mut log);
+    assert!(!woke.broadcasts.iter().any(|e| e.message["event"] == "message"));
+    assert_eq!(handle.spawns(), 0);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+}
+
+#[test]
 fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart() {
     for repeat in [false, true] {
         let dir = TempDir::new();
@@ -11675,7 +11899,7 @@ fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart(
             &handle,
             &mut log,
             &dir.0,
-            json!({"on":"notification_arrived","repeat":repeat}),
+            json!({"on":"notification_arrived","repeat":repeat,"note":"Review the incoming report."}),
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         refuse_turn_commit(&db);
@@ -11718,12 +11942,18 @@ fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart(
             .unwrap();
         assert_eq!(message.message["origin"], "wait");
         assert!(message.message["wait"].is_string());
+        assert!(
+            message.message["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Review the incoming report.\n\n[A wait you set came: ")
+        );
         assert_eq!(message.message["turn"], 2);
         drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
         let calls = handle.take_calls();
         let mut prompts = calls.iter().filter(|c| matches!(c, RecordedCall::SendPrompt { .. }));
         assert!(
-            matches!(prompts.next(), Some(RecordedCall::SendPrompt { turn: 2, text, .. }) if text.contains("Editor"))
+            matches!(prompts.next(), Some(RecordedCall::SendPrompt { turn: 2, text, .. }) if text.contains("Editor") && text == &message.message["text"])
         );
         assert!(prompts.next().is_none());
         drop(svc);
@@ -11739,6 +11969,7 @@ fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart(
         assert_eq!(record["turns"].as_array().unwrap().len(), 2);
         assert_eq!(record["turns"][1]["origin"], "wait");
         assert_eq!(record["turns"][1]["state"], "interrupted");
+        assert_eq!(record["turns"][1]["message"], message.message["text"]);
         let waits = svc
             .handle_request(1, false, false, &json!({"op":"waits"}), &mut log)
             .reply
@@ -11746,6 +11977,7 @@ fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart(
         assert_eq!(waits["waits"].as_array().unwrap().len(), usize::from(repeat));
         if repeat {
             assert_eq!(waits["waits"][0]["turns"], 1);
+            assert_eq!(waits["waits"][0]["note"], "Review the incoming report.");
         }
     }
 }
@@ -11940,7 +12172,7 @@ fn a_wait_left_on_an_archived_thread_is_held_and_starts_nothing() {
                 id: "w-0123456789ab".into(),
                 thread_id: "t-0123456789ab".into(),
                 kind: "time".into(),
-                spec: r#"{"every":null}"#.into(),
+                spec: r#"{"every":null,"note":"Check the archived report."}"#.into(),
                 what: "At a time".into(),
                 repeat: false,
                 held: None,
@@ -11991,7 +12223,7 @@ fn stop_with_hourly_wait(svc: &mut Service, log: &mut Log, db_path: &std::path::
             id: "w-0123456789ac".into(),
             thread_id: tid.to_string(),
             kind: "time".into(),
-            spec: r#"{"every":3600}"#.into(),
+            spec: r#"{"every":3600,"note":"Check the build log."}"#.into(),
             what: "Every hour".into(),
             repeat: true,
             held: None,
@@ -12286,7 +12518,7 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
         "auth": env(crowbar_lever::mcp::ENV_MCP_AUTH),
         "session": env(crowbar_lever::mcp::ENV_MCP_SESSION),
         "tool": "set_wait",
-        "arguments": { "on": "time", "in_minutes": 600 }
+        "arguments": { "on": "time", "in_minutes": 600, "note": "Check the build log." }
     });
 
     let reply = svc.handle_request(9, false, true, &call, &mut log).reply.unwrap();
@@ -12501,6 +12733,7 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         "{text}"
     );
     assert!(text.contains("pixels of this window's capture (800x600)"), "{text}");
+    a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &tok, "TREE_SECRET_VALUE");
     assert!(
         text.contains("- button \"Save TREE_SECRET_LABEL\" [focusable] at 180,192 (60,158 240x68) acts: click"),
         "{text}"

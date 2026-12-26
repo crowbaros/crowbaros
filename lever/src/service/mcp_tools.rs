@@ -281,6 +281,23 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
+    pub(super) fn check_wait_request(&mut self, thread: &str, arguments: &Value) -> Result<(), String> {
+        if !mcp::has_wait_trigger(arguments) {
+            return Err("Set 'on' to 'time' or the event to wait for.".into());
+        }
+        let public = super::requests::task_scope(self.secret_files(), thread, arguments)
+            && arguments.get("note").is_none_or(|note| {
+                let shares = self.share_cards();
+                super::requests::public_fields(note, &|text| {
+                    mcp::visible_wait_note(text) && !shares.note_contains_share(thread, text)
+                })
+            });
+        if !public {
+            return Err("Leave secrets, private files and shared content out of the wait's note.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn next_confirmation_expiry(&self) -> Option<Duration> {
         let deadlines = self.mcp.confirmations.values().filter_map(Confirmation::deadline);
         deadlines.min().map(|at| at.saturating_sub(boottime()))
@@ -666,6 +683,14 @@ impl Service {
             }
             if meta_session.is_none() {
                 return mcp_error("Could not identify the calling thread for this tool call.");
+            }
+        }
+        if tool == mcp::TOOL_SET_WAIT {
+            if let Err(message) = super::later::parse_wait_note(arguments) {
+                return mcp_error(&message);
+            }
+            if let Err(message) = self.check_wait_request(&thread_id, arguments) {
+                return mcp_error(&message);
             }
         }
         if tool == mcp::TOOL_GENERATE_IMAGE {

@@ -188,7 +188,12 @@ fn a_child_reaches_the_person_only_from_work_given_in_a_turn_they_started() {
     for by in ["person", "person, then the parent ends", "report", "wait"] {
         let mut working = if by == "wait" {
             let mut pair = parent("full-access");
-            let wait = tool(&pair, "main", "set_wait", json!({"on":"time","in_minutes":0.01}));
+            let wait = tool(
+                &pair,
+                "main",
+                "set_wait",
+                json!({"on":"time","in_minutes":0.01,"note":"Review the project notes."}),
+            );
             assert_eq!(pair.response(&wait)["ok"], true);
             finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &pair.caller, 1);
             let mut early = Working {

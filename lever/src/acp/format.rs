@@ -198,6 +198,7 @@ pub(super) fn lever_request_detail(call: &LeverCall<'_>, home: &Path) -> Option<
         return mcp::thread_action_request(tool, arguments);
     }
     match tool {
+        mcp::TOOL_SET_WAIT => mcp::wait_request_detail(arguments),
         mcp::TOOL_LAUNCH_THREAD => Some(mcp::launch_request_detail(arguments)),
         mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT => Some(mcp::project_request_detail(tool, arguments)),
         mcp::TOOL_MAKE_PROJECT => {
@@ -233,6 +234,9 @@ pub(super) fn request_detail(
     fields: &ToolCallUpdateFields,
     home: &Path,
 ) -> (Option<String>, Option<String>) {
+    if fields.title.as_deref().is_some_and(mcp::wait_tool_title) {
+        return (fields.raw_input.as_ref().and_then(mcp::wait_request_detail), None);
+    }
     if let Some(tool) = fields.title.as_deref().and_then(mcp::thread_action_name) {
         return (
             fields
@@ -686,6 +690,7 @@ mod share_tests {
         for tool in names.chain(["theme_edit", mcp::TOOL_GENERATE_IMAGE]) {
             if mcp::thread_action_name(tool).is_some()
                 || [
+                    mcp::TOOL_SET_WAIT,
                     mcp::TOOL_LAUNCH_THREAD,
                     mcp::TOOL_UPDATE_PROJECT,
                     mcp::TOOL_RUN_PROJECT_SCRIPT,
@@ -718,12 +723,42 @@ mod share_tests {
             assert!(detail.lines().count() <= 401);
         }
         let private = "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>";
-        let detail = shown("set_wait", &serde_json::json!({"prompt":private, "when":"later"})).unwrap();
-        assert!(!detail.contains("PRIVATE") && detail.contains("later"), "{detail}");
+        let detail = shown(
+            "theme_edit",
+            &serde_json::json!({"note":private, "on":"time", "in_minutes":30}),
+        )
+        .unwrap();
+        assert!(!detail.contains("PRIVATE") && detail.contains("time"), "{detail}");
         assert_eq!(
             shown(mcp::TOOL_MAKE_PROJECT, &serde_json::json!({"name":"atlas"})).as_deref(),
             Some("~/Projects/atlas")
         );
+    }
+
+    #[test]
+    fn a_set_wait_detail_keeps_the_original_note_for_permission_validation() {
+        let arguments = serde_json::json!({
+            "note": "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>",
+            "on": "time",
+            "in_minutes": 30
+        });
+        let shown = |arguments: &Value| {
+            lever_request_detail(
+                &LeverCall {
+                    tool: mcp::TOOL_SET_WAIT,
+                    arguments,
+                    guarded: false,
+                },
+                Path::new("/home/person"),
+            )
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&shown(&arguments).unwrap()).unwrap(),
+            arguments
+        );
+        for text in ["é".repeat(40_000), "a\n".repeat(20_000)] {
+            assert!(shown(&serde_json::json!({"on":"time","in_minutes":30,"note":text})).is_none());
+        }
     }
 
     #[test]

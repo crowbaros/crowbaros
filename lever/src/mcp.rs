@@ -308,11 +308,13 @@ pub(crate) fn unsafe_launch_character(ch: char) -> bool {
     crowbar_protocol::lever::UpdateProject::unsafe_character(ch)
 }
 
+fn has_unsafe_characters(text: &str) -> bool {
+    text.chars()
+        .any(|ch| !matches!(ch, '\n' | '\t') && unsafe_launch_character(ch))
+}
+
 pub(crate) fn safe_launch_message(text: &str) -> bool {
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|ch| !matches!(ch, '\n' | '\t') && unsafe_launch_character(ch))
+    !text.trim().is_empty() && !has_unsafe_characters(text)
 }
 
 pub(crate) fn launch_request_detail(input: &Value) -> String {
@@ -476,6 +478,18 @@ pub(crate) const LIMITED_TASK_TOOLS: &[&str] = &[
     TOOL_CANCEL_TASK,
 ];
 pub(crate) const MAX_TASK_MESSAGE_BYTES: usize = 1024;
+pub(crate) const MAX_WAIT_NOTE_BYTES: usize = 1024;
+pub(crate) const MAX_WAIT_DETAIL_BYTES: usize = 16 * 1024;
+const WAIT_TRIGGERS: [&str; 8] = [
+    "window_opened",
+    "window_closed",
+    "process_exited",
+    "service_started",
+    "service_failed",
+    "notification_arrived",
+    "file_changed",
+    "time",
+];
 pub(crate) const MAX_DISCUSSION_WAIT_MS: u64 = 30_000;
 pub(crate) const SEND_APPROVAL_TITLE: &str = "Send a message to another thread";
 pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
@@ -587,6 +601,29 @@ impl ThreadAction {
         }
         Ok(args)
     }
+}
+
+pub(crate) fn wait_tool_title(title: &str) -> bool {
+    tool_title(title, TOOL_SET_WAIT)
+}
+
+pub(crate) fn visible_wait_note(text: &str) -> bool {
+    !has_unsafe_characters(text) && !crowbar_protocol::lever::note_hides_text(text)
+}
+
+pub(crate) fn has_wait_trigger(input: &Value) -> bool {
+    input
+        .get("on")
+        .and_then(Value::as_str)
+        .is_some_and(|on| WAIT_TRIGGERS.contains(&on))
+}
+
+pub(crate) fn wait_request_detail(input: &Value) -> Option<String> {
+    if !has_wait_trigger(input) {
+        return None;
+    }
+    let detail = serde_json::to_string_pretty(input).ok()?;
+    (detail.len() <= MAX_WAIT_DETAIL_BYTES).then_some(detail)
 }
 
 pub(crate) fn thread_action_name(title: &str) -> Option<&'static str> {
@@ -888,6 +925,51 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
     let mut tools = tool_definitions().as_array().cloned().unwrap_or_default();
     tools.extend(extra.iter().cloned());
     Value::Array(tools)
+}
+
+fn set_wait_definition() -> Value {
+    json!({
+        "name": TOOL_SET_WAIT,
+        "description": "Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "on": {
+                    "type": "string",
+                    "enum": WAIT_TRIGGERS,
+                    "description": "What to wait for."
+                },
+                "note": {
+                    "type": "string", "minLength": 1, "maxLength": MAX_WAIT_NOTE_BYTES,
+                    "description": format!("Required for 'time'. Write a standalone instruction of at most {MAX_WAIT_NOTE_BYTES} UTF-8 bytes. Leave out secrets and shared content.")
+                },
+                "service": { "type": "string", "description": "Service name (as in 'sv status'), for a wait on a service." },
+                "app": { "type": "string", "description": "Name of the app that sends it (case-insensitive), for 'notification_arrived'." },
+                "path": { "type": "string", "description": "File or folder in this thread's project folder, relative to it, for 'file_changed'." },
+                "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, for a window wait." },
+                "app_id": { "type": "string", "description": "App ID of the window (exact, case-insensitive), for a window wait." },
+                "title": { "type": "string", "description": "Part of the window's title (case-insensitive), for a window wait." },
+                "repeat": { "type": "boolean", "description": "Keep waiting for a window, service, notification or file event after the first turn (default false)." },
+                "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
+                "at": {
+                    "type": ["string", "integer"],
+                    "description": "For 'time': when, as an RFC 3339 time with its offset (e.g. '2026-12-05T09:00:00+01:00') or seconds since 1970."
+                },
+                "in_minutes": { "type": "number", "exclusiveMinimum": 0, "description": "For 'time': this many minutes from now." },
+                "every_minutes": { "type": "integer", "minimum": 5, "description": "For 'time': again and again, this many minutes apart (at least 5)." }
+            },
+            "required": ["on"],
+            "if": { "properties": { "on": { "const": "time" } } },
+            "then": { "required": ["note"] },
+            "additionalProperties": false
+        },
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+        }
+    })
 }
 
 /// Returns the MCP `tools/list` tool definitions served by Lever.
@@ -1405,45 +1487,10 @@ pub fn tool_definitions() -> Value {
                 "openWorldHint": false
             }
         },
-        {
-            "name": TOOL_SET_WAIT,
-            "description": "Start a future turn on an event or schedule. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "on": {
-                        "type": "string",
-                        "enum": ["window_opened", "window_closed", "process_exited", "service_started", "service_failed", "notification_arrived", "file_changed", "time"],
-                        "description": "What to wait for."
-                    },
-                    "service": { "type": "string", "description": "Service name (as in 'sv status'), for a wait on a service." },
-                    "app": { "type": "string", "description": "Name of the app that sends it (case-insensitive), for 'notification_arrived'." },
-                    "path": { "type": "string", "description": "File or folder in this thread's project folder, relative to it, for 'file_changed'." },
-                    "id": { "type": "string", "description": "Window ID (e.g. '0x5') from desktop_context, for a window wait." },
-                    "app_id": { "type": "string", "description": "App ID of the window (exact, case-insensitive), for a window wait." },
-                    "title": { "type": "string", "description": "Part of the window's title (case-insensitive), for a window wait." },
-                    "repeat": { "type": "boolean", "description": "Keep waiting for a window, service, notification or file event after the first turn (default false)." },
-                    "pid": { "type": "integer", "minimum": 1, "description": "Process ID in this thread's control group, for 'process_exited'." },
-                    "at": {
-                        "type": ["string", "integer"],
-                        "description": "For 'time': when, as an RFC 3339 time with its offset (e.g. '2026-12-05T09:00:00+01:00') or seconds since 1970."
-                    },
-                    "in_minutes": { "type": "number", "exclusiveMinimum": 0, "description": "For 'time': this many minutes from now." },
-                    "every_minutes": { "type": "integer", "minimum": 5, "description": "For 'time': again and again, this many minutes apart (at least 5)." }
-                },
-                "required": ["on"],
-                "additionalProperties": false
-            },
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            }
-        },
+        set_wait_definition(),
         {
             "name": TOOL_LIST_WAITS,
-            "description": "List this thread's saved waits, including their IDs, conditions, schedules and whether they repeat or are held.",
+            "description": "List this thread's saved waits, including their IDs, notes, conditions, schedules and whether they repeat or are held.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1923,6 +1970,50 @@ fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_time_waits_require_a_note_in_the_tool_schema() {
+        let tools = tool_definitions();
+        let tool = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == TOOL_SET_WAIT)
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(schema["required"], json!(["on"]));
+        assert_eq!(schema["if"]["properties"]["on"]["const"], "time");
+        assert_eq!(schema["then"]["required"], json!(["note"]));
+        let note = &schema["properties"]["note"];
+        assert_eq!(note["type"], "string");
+        assert_eq!(note["minLength"], 1);
+        assert_eq!(note["maxLength"], MAX_WAIT_NOTE_BYTES);
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("without the conversation")
+        );
+    }
+
+    #[test]
+    fn wait_request_detail_rejects_empty_arguments_and_unknown_triggers() {
+        for input in [
+            json!({}),
+            json!({"in_minutes":30}),
+            json!({"on":""}),
+            json!({"on":false}),
+            json!({"on":"unknown"}),
+            json!(null),
+        ] {
+            assert_eq!(wait_request_detail(&input), None);
+        }
+        for trigger in WAIT_TRIGGERS {
+            let input = json!({"on":trigger});
+            let detail = wait_request_detail(&input).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), input);
+        }
+    }
 
     #[test]
     fn the_launch_tool_explains_what_a_no_project_receipt_confirms() {

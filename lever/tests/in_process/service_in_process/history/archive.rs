@@ -125,8 +125,8 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     assert_eq!(h.listed(&thread)["project"], id);
     h.db.execute(
         "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-         VALUES ('w-clock',?1,'time','{\"every\":3600}','Hourly',1,?2,1),
-                ('w-news',?1,'notification_arrived','{}','News',1,NULL,2)",
+         VALUES ('w-clock',?1,'time','{\"every\":3600,\"note\":\"Check the report.\\nFlag errors.\"}','Hourly',1,?2,1),
+                ('w-news',?1,'notification_arrived','{\"note\":\"Summarize the news.\"}','News',1,NULL,2)",
         rusqlite::params![thread, unix_now() + 3600],
     )
     .unwrap();
@@ -143,8 +143,11 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     assert_eq!(preview["queued"], 1);
     assert_eq!(h.preview(&id), preview);
     assert!(h.handle.take_calls().is_empty());
-    assert_eq!(preview["wait_names"], json!(["News"]));
-    assert_eq!(preview["schedule_names"], json!(["Hourly"]));
+    assert_eq!(preview["wait_names"], json!(["Summarize the news. · News"]));
+    assert_eq!(
+        preview["schedule_names"],
+        json!(["Check the report. Flag errors. · Hourly"])
+    );
     h.person(json!({"op":"rename","thread":thread,"title":"Review route"}));
     assert_eq!(h.confirm_archive(&preview)["code"], "project-error");
     let preview = h.preview(&id);
@@ -189,6 +192,8 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     let waits = json!({"op":"waits","thread":thread});
     let held = h.person(waits.clone());
     assert_eq!(held["waits"].as_array().unwrap().len(), 2);
+    assert_eq!(held["waits"][0]["note"], "Check the report.\nFlag errors.");
+    assert_eq!(held["waits"][1]["note"], "Summarize the news.");
     assert!(held["waits"].as_array().unwrap().iter().all(|w| w["held"] == "stop"));
     h.svc.shutdown(&mut h.log).unwrap();
     (h.svc, h.handle, h.log, _) = build_service(&h.dir, full_capabilities(), None);
@@ -223,7 +228,7 @@ fn archiving_one_thread_keeps_its_schedule_on_hold_until_the_person_writes_again
     let thread = h.target.clone();
     h.db.execute(
         "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-         VALUES ('w-clock',?1,'time','{\"every\":3600}','Hourly',1,?2,1)",
+         VALUES ('w-clock',?1,'time','{\"every\":3600,\"note\":\"Check the build log.\"}','Hourly',1,?2,1)",
         rusqlite::params![thread, unix_now() + 3600],
     )
     .unwrap();
@@ -402,6 +407,44 @@ fn project_archive_cancels_permissions_and_holds_real_waits_until_a_person_sends
 }
 
 #[test]
+fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() {
+    let mut h = History::start();
+    let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    let note = "Check the last run in backup.log and report any failed uploads in this thread.";
+    for (wait, every, what, tail) in [
+        ("w-a", 86400, "Every day", ""),
+        ("w-b", 1800, "Every 30 minutes", " Then compare sizes."),
+        ("w-c", 1800, "Every 30 minutes", " Then compare dates."),
+        ("w-d", 1800, "Every 30 minutes", " Then compare dates."),
+    ] {
+        h.db.execute(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
+             VALUES (?1,?2,'time',?3,?4,1,?5,1)",
+            rusqlite::params![
+                wait,
+                h.target,
+                json!({"every":every,"note":format!("{note}{tail}")}).to_string(),
+                what,
+                unix_now() + every
+            ],
+        )
+        .unwrap();
+    }
+    let preview = h.preview(&id);
+    assert_eq!(preview["schedules"], 4);
+    let names = preview["schedule_names"].as_array().unwrap();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for (name, what) in names.iter().zip(["Every day", "Every 30 minutes", "Every 30 minutes"]) {
+        let name = name.as_str().unwrap();
+        assert!(name.contains("Check the last run") && name.contains(what), "{name}");
+        assert!(name.chars().count() <= 61);
+    }
+    assert_ne!(names[1], names[2]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn archive_reviews_count_all_waits_and_recheck_even_the_names_outside_the_summary() {
     let mut h = History::start();
     let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
@@ -437,7 +480,7 @@ fn a_wait_replaced_by_another_wait_with_the_same_count_needs_a_new_preview() {
     h.matched("project_id IS NOT NULL");
     h.db.execute(
         "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-         VALUES ('w-first',?1,'time','{}','First',0,?2,1)",
+         VALUES ('w-first',?1,'time','{\"every\":null,\"note\":\"Read the report.\"}','First',0,?2,1)",
         rusqlite::params![h.target, unix_now() + 3600],
     )
     .unwrap();

@@ -157,6 +157,38 @@ fn assert_erased(path: &Path, mut reader: File) {
 }
 
 #[test]
+fn a_wait_cannot_keep_private_fields_files_or_shares_in_its_note() {
+    for mode in ["full-access", "ask-first"] {
+        let mut s = Session::new(mode);
+        let path = s.supply();
+        s.call["tool"] = json!("set_wait");
+        for note in [
+            format!("Review {SAMPLE}"),
+            format!("Review {}", path.display()),
+            "Review <shared-clipboard>\nprivate data\n</shared-clipboard>".into(),
+            format!("Review data:image/png;base64,iVBORw0KGgo{}", "A".repeat(64)),
+        ] {
+            s.call["arguments"] = json!({"on":"time","in_minutes":30,"note":note});
+            let out = s.service.handle_request(2, false, true, &s.call, &mut s.log);
+            let reply = out.reply.unwrap();
+            assert_eq!(reply["ok"], false);
+            assert!(reply["text"].as_str().unwrap().contains("note"));
+            assert_private(&reply);
+            assert!(!reply.to_string().contains(path.to_str().unwrap()));
+            assert!(!reply.to_string().contains("private data"));
+            assert!(!reply.to_string().contains("iVBORw0KGgo"));
+            assert!(out.broadcasts.is_empty());
+        }
+        s.call["arguments"] = json!({"on":"window_opened","title":SAMPLE});
+        let out = s.service.handle_request(2, false, true, &s.call, &mut s.log);
+        assert_eq!(out.reply.unwrap()["ok"], false);
+        assert!(out.broadcasts.is_empty());
+        assert_eq!(s.send(json!({"op":"waits"}))["waits"], json!([]));
+        s.check_storage();
+    }
+}
+
+#[test]
 fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_wins() {
     let mut s = Session::new("ask-first");
     s.call["arguments"]["fields"] = json!([
@@ -273,6 +305,33 @@ fn storage_failure_withdraws_the_prompt_instead_of_asking_for_the_same_input_aga
     let receipt = &s.resume()["turns"][0]["requests"][0];
     assert_eq!(receipt["state"], "withdrawn");
     assert!(receipt.get("secret").is_none() && receipt.get("answer").is_none());
+    s.check_storage();
+}
+
+#[test]
+fn a_wait_request_cannot_record_a_private_file_before_the_bridge_checks_the_note() {
+    let mut s = Session::new("ask-first");
+    let path = s.supply();
+    for (handle, title) in ["crowbar_set_wait", "mcp__crowbar__set_wait"].into_iter().enumerate() {
+        let detail = json!({"on":"time","in_minutes":30,"note":format!("Review {}",path.display())});
+        s.handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: s.thread.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 19 + handle as u64,
+            harness_call_id: format!("wait-{handle}"),
+            kind: Some("other".into()),
+            title: title.into(),
+            detail: Some(detail.to_string()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+            assert!(!event.message.to_string().contains(path.to_str().unwrap()));
+        }
+        assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
+    }
     s.check_storage();
 }
 

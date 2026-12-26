@@ -231,7 +231,10 @@ fn only_a_wait_its_windows_may_end_keeps_them() {
     for (wait, keeps) in [
         (json!({ "on": "file_changed", "path": "result" }), true),
         (json!({ "on": "notification_arrived", "app": "browser" }), true),
-        (json!({ "on": "time", "in_minutes": 600 }), false),
+        (
+            json!({ "on": "time", "in_minutes": 600, "note": "Check the build log." }),
+            false,
+        ),
     ] {
         let mut desk = Desk::start(NOW);
         desk.tool(&desk.thread.clone(), "set_wait", wait.clone());
