@@ -297,7 +297,7 @@ fn a_stop_beside_an_earlier_command_never_selects_the_new_turn(cx: &mut TestAppC
                 .any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Stop { .. })))
         );
         view.read_with(win, |v, cx| {
-            assert_eq!(v.model.read(cx).agent.state().current_turn(), Some(4))
+            assert_eq!(v.model.read(cx).agent.state().current_turn(), Some(4));
         });
     }
 }
