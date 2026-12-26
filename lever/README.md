@@ -1927,8 +1927,8 @@ ACP today:
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
     turn a file wait started still works adds nothing to that wait: the turn
-    is already looking, and its own edits would start the next, and hold the
-    wait as coming too often. It comes again for what changes after.
+    is already looking, and its own edits would start the next. It comes
+    again for what changes after.
   - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
     since 1970) or `in_minutes` for once; `every_minutes` for again and
     again, from `at`, or one interval from now. A time that passed while Lever
@@ -1952,19 +1952,24 @@ ACP today:
   The bounds:
   - A thread has at most **8** waits, and the machine at most **64**
     outside archived threads.
-  - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
-    wait that comes more often is held (`"held":"too-often"`) and starts no
-    turn, and the record says so, until the person's next message to the
-    thread or until they end it. A Stop and that message do not reset how
-    often it has started turns; lifting a `too-often` hold does.
+  - A repeating event wait starts turns **at least a minute apart**. When
+    more matches come within that minute, Lever keeps the latest one and
+    starts a single turn when the minute is up. The pending match survives
+    a restart. Lever saves whole seconds, so after a restart it can wait
+    an extra second. If the clock moved back past the last start, Lever
+    waits one minute from the restart. Stop discards the pending match.
+  - Each event wait can start **12 turns an hour**. If the next turn would
+    be the 13th in the past hour, Lever holds the wait
+    (`"held":"too-often"`) until the person's next message in the thread.
+    Lifting that hold clears the count. A Stop and a message leave it intact.
   - A schedule comes no more often than **every 5 minutes**, and is set at
     most a year ahead. That bounds it: its times stay on their grid, so a
     turn of it that started late, behind another turn, does not count
     against the next.
   - When a wait's event comes while its thread works, it waits for the
-    thread to be free, after any queued message. What else comes for that
-    wait meanwhile adds nothing to it. Two waits of one thread start their
-    turns one after the other.
+    thread to be free, after any queued message. A repeating event wait
+    keeps the latest match. A one-time wait keeps the first. Two waits
+    of one thread start their turns one after the other.
 
   **A Stop holds every wait.** A `stop` holds the waits of the thread it
   stops, whether or not a turn works, and `stop-all` holds every thread's.
@@ -8136,7 +8141,8 @@ Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
 waits on in words, whether it waits again after its turn (`repeat`), when it
 was `set` and how many `turns` it has started, and when present: why it is
 `held` (`stop`, `moved`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
-when its event came and its turn starts once the thread is free. Times are in
+when its event came and its turn has yet to start. The thread may be busy
+or a repeating wait may be inside the minute between turns. Times are in
 seconds since 1970.
 
 Errors: `invalid-request`, `storage-error`.

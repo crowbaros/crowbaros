@@ -1620,7 +1620,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert_eq!(reply_steering["state"], "steering");
     let mut reply_queued = reply_steering.clone();
     reply_queued["state"] = json!("queued");
-    let reply_waits = find_reply("waits");
+    let mut reply_waits = find_reply("waits");
+    reply_waits["waits"].as_array_mut().unwrap().push(json!({
+        "wait":"w-2","thread":"t-2","on":"notification_arrived","what":"A notification arrives",
+        "turns":1,"repeat":true,"came":true,"set":1
+    }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
 
@@ -2033,6 +2037,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         waits
             .out
             .starts_with("w-01a2b3c4d5e6  t-01a2b3c4d5e6  Every 30 minutes  (next "),
+        "{waits:?}"
+    );
+    assert!(
+        waits
+            .out
+            .contains("A notification arrives  (came, waiting to start a turn)"),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
