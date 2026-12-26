@@ -10,7 +10,7 @@ dies, and a command that outlives its owner keeps it until the command ends.
 """
 import argparse
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import json
 import os
@@ -38,6 +38,7 @@ REPEAT_NOTICE = 60
 POLL = 0.5
 GAVE_UP = 75
 FROM_KERNEL = 0x80
+SAME_CHECKOUT = "this checkout already runs a guest"
 REQUEST = re.compile(r"[0-9]{12,}-[0-9]+\.request")
 
 
@@ -176,7 +177,7 @@ def decide(kind, place, explicit, limits, active, memory=None):
         need = NEEDS[kind].fixed if memory is None else memory
         same = [entry for entry in guests if entry["place"] == place]
         if same:
-            return Answer(None, need, "this checkout already runs a guest")
+            return Answer(None, need, SAME_CHECKOUT)
         if free is not None and free < need:
             return Answer(None, need, f"a guest needs {_gib(need)} and {_gib(free)} is free", not active)
         return Answer(0, need)
@@ -371,8 +372,9 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
 
     `jobs` and `memory` are used as given. `wait` is the longest wait in
     seconds, after which `GaveUp` is raised. Work inside a reservation shares
-    it. Nothing is reserved on a hosted CI runner, which has one job, or with
-    `CROWBAR_CAPACITY=off`."""
+    it, and a guest inside one waits a minute at most for memory, since its
+    parent cannot end first. Nothing is reserved on a hosted CI runner, which
+    has one job, or with `CROWBAR_CAPACITY=off`."""
     off = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CROWBAR_CAPACITY") == "off"
     if off and folder is None:
         return Reservation(jobs)
@@ -404,6 +406,8 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                 reading = limits()
                 others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
                 answer = decide(kind, place, jobs, reading, others, memory)
+                if held and answer.reason != SAME_CHECKOUT:
+                    answer = replace(answer, outside=answer.jobs is None)
                 now = clock()
                 if earlier:
                     answer = Answer(None, answer.memory, f"{_holders(earlier)} asked first")
@@ -417,7 +421,7 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                     needs = NEEDS[kind].fixed + NEEDS[kind].each * count
                     answer = Answer(count, needs if memory is None else memory, answer.reason)
                 entry.update(active=answer.jobs is not None, jobs=answer.jobs or 0, memory=answer.memory,
-                             reason=answer.reason, blocks=answer.reason != "this checkout already runs a guest")
+                             reason=answer.reason, blocks=answer.reason != SAME_CHECKOUT)
                 ledger.write(file, entry)
             if answer.jobs is not None:
                 if forced:
@@ -449,9 +453,9 @@ def infer_kind(command):
 
 
 def explicit_jobs(command, environ):
-    """The job count a Cargo command or `CARGO_BUILD_JOBS` already states."""
+    """The job count a Cargo or `verify.py` command or `CARGO_BUILD_JOBS` already states."""
     found = environ.get("CARGO_BUILD_JOBS", "")
-    if command and Path(command[0]).name == "cargo":
+    if {"cargo", "verify.py"} & {Path(word).name for word in command[:2]}:
         words = command[:command.index("--")] if "--" in command else command
         for word, following in zip(words, [*words[1:], ""]):
             if word in ("-j", "--jobs"):

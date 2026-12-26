@@ -235,6 +235,14 @@ class Shared(unittest.TestCase):
             self.reserve('guest', limits=Limits(8, GUEST_MEMORY, 0.0), wait=0).release()
             path.unlink()
 
+    def test_guests_inside_two_reservations_do_not_wait_for_each_other_for_ever(self):
+        now = [0]
+        with self.reserve(jobs=1, memory=50 * GIB), self.reserve(jobs=1, memory=50 * GIB) as space:
+            os.environ[capacity.HELD] = space.id
+            self.reserve('guest', limits=Limits(8, 9 * GIB, 0.0), clock=lambda: now[0],
+                         sleep=lambda _: now.__setitem__(0, now[0] + 10)).release()
+        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+
     def test_other_files_in_the_folder_are_left_alone(self):
         notes = [self.folder / name for name in ('results.json', '2026-12-notes.request')]
         for note in notes:
@@ -359,6 +367,7 @@ class Commands(unittest.TestCase):
         for words, environ, jobs in ((['cargo', 'build', '-j', '3'], {}, 3), (['cargo', 'build', '-j3'], {}, 3),
                                      (['cargo', 'build', '--jobs=3'], {'CARGO_BUILD_JOBS': '9'}, 3),
                                      (['cargo', 'test', '--', '-j', '3'], {}, None),
+                                     (['python3', '.github/workflows/verify.py', '-j', '4'], {}, 4),
                                      (['make'], {'CARGO_BUILD_JOBS': '9'}, 9), (['make', '-j3'], {}, None)):
             self.assertEqual(capacity.explicit_jobs(words, environ), jobs, words)
 
