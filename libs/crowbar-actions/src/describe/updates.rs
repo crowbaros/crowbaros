@@ -121,6 +121,11 @@ fn result_schema() -> Value {
                     "required": ["kind", "name", "message"]
                 }
             },
+            "alone": {
+                "type": "array",
+                "description": "The apps with a newer release that the update left out, each with why as its message. None of them failed, and 'vendor-apps update' updates one. Left out when there is none.",
+                "items": vendor_check_item_schema()
+            },
             "reopen": {
                 "type": "array",
                 "items": { "type": "string" },
@@ -187,7 +192,7 @@ pub(super) fn check(id: ActionId) -> ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
         summary: "Check what an update of everything would change, installing nothing.".to_string(),
-        description: "List the Void packages and the installed vendor apps that have an update, reading Void's index in memory and each vendor's latest release. Needs no root and no ask, and installs nothing. 'packages' is null when Void was not reached. To install them use 'software update-everything'.".to_string(),
+        description: "List the Void packages and the installed vendor apps that have an update, reading Void's index in memory and each vendor's latest release. Needs no root and no ask, and installs nothing. 'packages' is null when Void was not reached. To install them use 'software update-everything'. It leaves out an app whose files only root can change, or whose recipe runs a command as root: such an app has why as its message, and 'vendor-apps update' updates it.".to_string(),
         mutates: false,
         needs_root: false,
         input_schema: empty_input_schema(),
@@ -236,7 +241,7 @@ pub(super) fn update_everything(id: ActionId) -> ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
         summary: "Bring the machine up to date: Void packages and vendor apps, after a snapshot, behind one ask.".to_string(),
-        description: "Bring the whole machine up to date: Void packages and vendor apps, after a snapshot, behind one ask. When no snapshot can be made, nothing is updated. Once the system is up to date, it removes old kernels, packages nothing uses and downloaded package files. When only vendor apps have updates and none needs a Void package, there is no ask and no snapshot, since no snapshot holds the home, and the apps are updated at once. From a thread it answers once the person said yes, or at once when there is no ask, and then goes on by itself, also after a Stop. Follow it with 'software progress' and wait while its state is looking, asking or running. Pass without_snapshot only when the person chose to go on without one.".to_string(),
+        description: "Bring the whole machine up to date: Void packages and vendor apps, after a snapshot, behind one ask. It leaves out an app whose files only root can change, or whose recipe runs a command as root. One that has a newer release is in 'alone' of the result, also when the outcome is nothing_to_do: say so, and update it with 'vendor-apps update', which asks for it, when the person wants that. When no snapshot can be made, nothing is updated. Once the system is up to date, it removes old kernels, packages nothing uses and downloaded package files. When only vendor apps have updates and none needs a Void package, there is no ask and no snapshot, since no snapshot holds the home, and the apps are updated at once. From a thread it answers once the person said yes, or at once when there is no ask, and then goes on by itself, also after a Stop. Follow it with 'software progress' and wait while its state is looking, asking or running. Pass without_snapshot only when the person chose to go on without one.".to_string(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -262,7 +267,7 @@ pub(super) fn progress(id: ActionId) -> ActionDescriptor {
         thing: id.thing().to_string(),
         act: id.act().to_string(),
         summary: "Say where the current or last update of everything is.".to_string(),
-        description: "Read where the current or last 'software update-everything' is, and how it went once it is finished: what was updated, what failed and why, which apps to open again, whether the machine should restart, and what was cleaned up. With 'wait', answer when its state changes or after that many seconds.".to_string(),
+        description: "Read where the current or last 'software update-everything' is, and how it went once it is finished: what was updated, what failed and why, which apps it left out ('alone', whose files only root can change or whose recipe runs a command as root, each for 'vendor-apps update'), which apps to open again, whether the machine should restart, and what was cleaned up. With 'wait', answer when its state changes or after that many seconds.".to_string(),
         mutates: false,
         needs_root: false,
         input_schema: json!({

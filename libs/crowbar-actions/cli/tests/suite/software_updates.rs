@@ -863,6 +863,52 @@ fn a_cancel_tells_of_a_yes_the_update_had_no_time_to_note() {
 }
 
 #[test]
+fn an_app_updated_from_the_terminal_leaves_the_last_result_whatever_becomes_of_the_others() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    let spoiled = |name: &str| {
+        let release = format!("/download/v2.0/{name}.tar.gz");
+        let mut routes = machine.vendor.routes.lock().unwrap();
+        routes.insert(release, b"not what was published".to_vec());
+    };
+    for name in ["broken", "good", "late"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+        spoiled(name);
+    }
+    let names = |list: &str| -> Vec<Value> {
+        let report = machine.json(&["software", "progress", "--json"]);
+        let entries = report["job"]["result"][list].as_array().unwrap().clone();
+        entries.iter().map(|entry| entry["name"].clone()).collect()
+    };
+    machine.json(&["software", "update-everything", "--json"]);
+    assert_eq!(names("failed"), ["broken", "good", "late"]);
+
+    machine.publish("good", "2.0");
+    let out = machine.run(&["vendor-apps", "update"]);
+    assert!(!out.status.success());
+    assert_eq!(names("failed"), ["broken", "late"]);
+    let report = machine.json(&["software", "progress", "--json"]);
+    let good = json!({"kind": "app", "name": "good", "label": "Good", "from": "1.0", "to": "v2.0"});
+    assert_eq!(report["job"]["result"]["updated"], json!([good]));
+
+    machine.publish("late", "2.0");
+    let held = machine.jobs().hold().unwrap();
+    let out = machine.run(&["vendor-apps", "update", "late"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("The result of the last update may still name late as not updated."),
+        "{said}"
+    );
+    assert_eq!(names("failed"), ["broken", "late"]);
+    drop(held);
+    machine.json(&["vendor-apps", "update", "late", "--json"]);
+    assert_eq!(names("failed"), ["broken"]);
+    assert_eq!(names("updated"), ["good"]);
+}
+
+#[test]
 fn an_app_updated_by_itself_waits_no_more_while_void_is_out_of_reach() {
     let machine = Machine::new();
     for name in ["good", "away"] {

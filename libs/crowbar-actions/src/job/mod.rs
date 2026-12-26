@@ -270,6 +270,9 @@ pub enum Progress<'a> {
     },
     /// What that act changes when it installs Void packages.
     Plan(&'a [PendingPackage]),
+    /// An app is at its latest release. `updated_to` is that release when this
+    /// update put it in place.
+    UpToDate { app: &'a str, updated_to: Option<&'a str> },
 }
 
 /// Where a change reports its [`Progress`], from any thread.
