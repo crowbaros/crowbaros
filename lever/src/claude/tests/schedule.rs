@@ -199,6 +199,72 @@ fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
 }
 
 #[test]
+fn the_last_turn_can_include_a_notice_that_the_job_ended() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Timestamp::now().as_millisecond();
+    let mut data = job("a", now + 60_000);
+    data["recurring"] = json!(true);
+    data["maxAgeMs"] = json!(45_000);
+    heard(&mut h, creating("c", "Draft"));
+    heard(&mut h, result("c", data.clone()));
+    let first = h.session_wait().unwrap();
+    let prompt = "Draft\nRecurring job \"a\" (cron \"0 7 * * *\") has had its last run, just now, and is deleted.";
+    let at = now + 61_000;
+    let mut report = |id: &str, jobs: Value, time: i64| {
+        let mut start = lifecycle(id, "started");
+        start["wakeup_source"] = json!("schedule_wakeup");
+        heard(&mut h, start);
+        h.schedule
+            .hook("t", &hook(id, "UserPromptSubmit", prompt, Value::Null)["request"], time);
+        h.schedule
+            .hook("t", &hook("unrelated", "Stop", "", json!([]))["request"], time);
+        assert_eq!(h.session_wait().as_ref().map(|w| &w.wait), Some(&first.wait));
+        h.schedule.hook("t", &hook(id, "Stop", "", jobs)["request"], time);
+        h.session_wait()
+    };
+    assert!(report("early", json!([]), now + 50_000).is_some());
+    assert!(report("missing", Value::Null, at).is_some());
+    assert!(report("invalid", json!([{}, {}]), at).is_some());
+    assert!(report("listed", json!([data]), at).is_some());
+    assert!(report("last", json!([]), at).is_none());
+    assert!(h.scheduled_session().is_none());
+}
+
+#[test]
+fn the_end_of_a_job_keeps_other_jobs_and_invalidates_the_old_stop() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Timestamp::now().as_millisecond();
+    for (id, next, age) in [
+        ("last", 60_000, 45_000),
+        ("future", 90_000, 45_000),
+        ("active", 60_000, 100_000),
+        ("once", 60_000, 0),
+    ] {
+        let mut data = job(id, now + next);
+        data["recurring"] = json!(age != 0);
+        data["maxAgeMs"] = json!(age);
+        heard(&mut h, creating(id, id));
+        heard(&mut h, result(id, data));
+    }
+    let original = h.session_wait().unwrap();
+    assert_eq!(original.jobs.len(), 4);
+    let at = now + 61_000;
+    h.schedule.hook(
+        "t",
+        &hook("final", "UserPromptSubmit", "last with notice", Value::Null)["request"],
+        at,
+    );
+    h.schedule
+        .hook("t", &hook("final", "Stop", "", json!([]))["request"], at);
+    let rest = h.session_wait().unwrap();
+    assert_ne!(rest.wait, original.wait);
+    assert_eq!(rest.jobs.len(), 3);
+    assert_eq!(h.scheduled_session(), Some("s"));
+}
+
+#[test]
 fn the_self_paced_loop_consumes_its_expanded_wakeup() {
     let mut h = idle_claude();
     send(&mut h, 1);

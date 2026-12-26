@@ -41,6 +41,10 @@ struct Job {
 }
 
 impl Job {
+    fn last_run_due(&self, now: i64) -> bool {
+        self.repeat.as_ref().is_some_and(|repeat| now >= repeat.expires) && self.next.is_some_and(|next| now >= next)
+    }
+
     fn expires_before_delivery(&self) -> Option<i64> {
         let end = self.repeat.as_ref()?.expires;
         self.next.is_none_or(|next| next < end).then_some(end)
@@ -380,6 +384,14 @@ impl Schedule {
         {
             return;
         }
+        let before = self.jobs.len();
+        if field == "next_fire_at" {
+            self.jobs.retain(|id, job| match id {
+                JobId::Cron(name) => ids.contains(name.as_str()) || !job.last_run_due(now),
+                JobId::Wakeup => true,
+            });
+        }
+        let ended = before != self.jobs.len();
         let mut changed = false;
         for item in list {
             if field == "nextFireAt" && item["durable"] != false {
@@ -398,8 +410,8 @@ impl Schedule {
                 changed = true;
             }
         }
-        if changed {
-            self.show(thread, false);
+        if changed || ended {
+            self.show(thread, ended);
         }
     }
 
