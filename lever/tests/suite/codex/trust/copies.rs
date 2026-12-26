@@ -501,7 +501,9 @@ fn delegates_in_their_own_copies_follow_the_projects_rules(dir: &Path, tried: &T
     let home = PathBuf::from(instance["config_dir"].as_str().unwrap());
     let folder = fresh_repository(dir, "trusted");
     with_settings(&folder);
-    git(&folder, &["commit", "--allow-empty", "-m", "first"]);
+    fs::write(folder.join(".gitignore"), "/.codex/\n").unwrap();
+    git(&folder, &["add", "."]);
+    git(&folder, &["commit", "-m", "first"]);
     list(&home, &folder, "trusted");
     let settings = person_settings(&home);
     let lever = start_with_instances(dir, vec![instance]);
