@@ -1,6 +1,6 @@
 use super::{configured_dir, given_dir};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
-use crate::project::checkouts::places_of;
+use crate::project::checkouts::{places_of, shared_places_of};
 use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -41,7 +41,10 @@ fn state_files(config: &HarnessConfig) -> [PathBuf; 2] {
 }
 
 pub(super) fn servers_off(config: &HarnessConfig, folders: &[&Path]) -> Result<BTreeSet<String>, String> {
-    let places: Vec<_> = folders.iter().flat_map(|folder| places_of(folder)).collect();
+    let places: Vec<_> = folders
+        .iter()
+        .flat_map(|folder| places_of(folder).chain(shared_places_of(folder)))
+        .collect();
     let mut off = BTreeSet::new();
     if places.is_empty() {
         return Ok(off);
@@ -170,7 +173,10 @@ mod tests {
     fn a_server_is_off_when_it_is_off_for_the_project_or_a_folder_the_work_was_given_from() {
         let root = std::env::temp_dir().join(format!("lever-servers-{}", crate::sys::random_hex(8)));
         let [main, beside, plain, home] = ["main", "beside", "plain", "home"].map(|name| root.join(name));
+        let (bare, tree) = (root.join("repo.git"), root.join("tree"));
         for folder in [
+            &bare.join("worktrees/tree"),
+            &tree,
             &main.join(".git/worktrees/beside"),
             &main.join("part"),
             &beside,
@@ -179,11 +185,12 @@ mod tests {
         ] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        std::fs::write(
-            beside.join(".git"),
-            format!("gitdir: {}\n", main.join(".git/worktrees/beside").display()),
-        )
-        .unwrap();
+        for (tree, own) in [
+            (&beside, main.join(".git/worktrees/beside")),
+            (&tree, bare.join("worktrees/tree")),
+        ] {
+            std::fs::write(tree.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        }
         let mut config = crate::settings::to_harness_config(&super::super::builtin_instance());
         config.env.push(("HOME".into(), home.to_str().unwrap().into()));
         let off = |folders: &[&PathBuf]| {
@@ -193,6 +200,7 @@ mod tests {
         assert_eq!(off(&[&main]), Ok(Vec::new()));
         let state = json!({"projects":{
             main.to_str().unwrap():{"disabledMcpServers":["one"],"disabledMcpjsonServers":["two"],"enabledMcpjsonServers":["three"]},
+            bare.to_str().unwrap():{"disabledMcpServers":["five"]},
             plain.to_str().unwrap():{"disabledMcpServers":["four"]}}});
         for file in [".claude.json", ".claude/.config.json"] {
             let file = home.join(file);
@@ -200,6 +208,7 @@ mod tests {
             for folder in [&main, &main.join("part"), &beside] {
                 assert_eq!(off(&[folder]), Ok(vec!["one".into(), "two".into()]), "{folder:?}");
             }
+            assert_eq!(off(&[&tree]), Ok(vec!["five".into()]));
             assert_eq!(off(&[&plain.join("part")]), Ok(Vec::new()));
             assert_eq!(
                 off(&[&beside, &plain]),

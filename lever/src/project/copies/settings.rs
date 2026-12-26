@@ -1,3 +1,4 @@
+use super::super::checkouts::without_dots;
 use super::super::entries::{READ_FILE, changed, open_entry};
 use super::files::{copy_file, is_executable};
 use super::guards::{Taken, names_in, paths_in, taken};
@@ -264,25 +265,11 @@ pub(super) fn found(root: &File, source: &CopySource, copies: &Path, progress: &
     Ok(settings)
 }
 
-fn staying_inside(path: &Path) -> Option<PathBuf> {
-    let mut inside = PathBuf::new();
-    for part in path {
-        if part != ".." {
-            inside.push(part);
-        } else if !inside.pop() {
-            return None;
-        }
-    }
-    Some(inside)
-}
-
 fn climbing(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let from = root.join(path);
     from.symlink_metadata()?;
-    match (from.parent(), from.file_name()) {
-        (Some(folder), Some(name)) => Ok(folder.canonicalize()?.join(name)),
-        _ => from.canonicalize(),
-    }
+    let folder = from.parent().unwrap_or(root).canonicalize()?;
+    Ok(folder.join(from.file_name().unwrap_or_default()))
 }
 
 fn find_guards(
@@ -312,14 +299,14 @@ fn find_guards(
         }
     }
     let folder = Path::new(&source.read().path);
-    for mut path in named {
+    for mut path in named.into_iter().filter(|path| !path.ends_with("..")) {
         progress.check()?;
         if path.iter().any(|part| part == "..") {
             let real = match climbing(folder, &path) {
                 Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
                 real => real.ok(),
             };
-            let inside = staying_inside(&path).filter(|inside| real == Some(folder.join(inside)));
+            let inside = without_dots(&path).filter(|inside| real == Some(folder.join(inside)));
             path = inside.ok_or_else(|| refused(&path, task))?;
         }
         let is_git = path.starts_with(".git") && !path.starts_with(".git/hooks");

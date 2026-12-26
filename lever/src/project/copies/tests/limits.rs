@@ -465,7 +465,6 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_le
         (ClaudeCode, ".claude/settings.json", "linked/../guard.sh", None),
         (Antigravity, ".agents/plugins.json", "../../own rules", None),
         (ClaudeCode, ".claude/settings.json", "../own rules/guard.sh", None),
-        (ClaudeCode, ".claude/settings.json", "..", None),
         (Codex, ".codex/hooks.json", "../guard.sh", None),
         (
             Antigravity,
@@ -508,7 +507,7 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_le
             from.task.as_mut().unwrap().acts_freely = true;
             fixture.made(&request(), from)
         };
-        if !used.ends_with("..") && !used.ends_with("own rules") {
+        if !used.ends_with("own rules") {
             made().unwrap();
         }
         put(source, ".gitignore", "guard.sh\n");
@@ -534,6 +533,48 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_le
                 used.contains(named.split_once(", which").unwrap().0.trim_start_matches(".claude/")),
                 "{settings} {used} {said}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_to_refuse_a_copy() {
+    for command in [
+        "python3 -c \"import sys; sys.exit(2 if '..' in sys.stdin.read() else 0)\"",
+        "python3 -c \"import sys; sys.exit(2 if '../' in sys.stdin.read() else 0)\"",
+        r"jq -r .tool_input.file_path | grep -q '\.\./' && exit 2",
+        r"grep -qE '(^|/)\.\.(/|$)' && exit 2",
+        "case \"$(cat)\" in *../../*|*/..*) exit 2;; esac",
+        "ls .. ../ ../.. \"$CLAUDE_PROJECT_DIR\"/.. scripts/..",
+        "python3 -c \"import sys; t = sys.stdin.read(); sys.exit(2 if any(p in t for p in ['.env', 'package-lock.json', '.git/']) else 0)\"",
+    ] {
+        for (kind, settings) in [
+            (ClaudeCode, ".claude/settings.json"),
+            (Codex, ".codex/hooks.json"),
+            (Antigravity, ".agents/hooks.json"),
+        ] {
+            let fixture = Fixture::repository();
+            let source = &fixture.source;
+            let hook = serde_json::json!({"hooks":[{"type":"command","command":command}]});
+            let hooks = serde_json::json!({"hooks":{"PreToolUse":[hook]}}).to_string();
+            put(source, settings, &hooks);
+            put(source, "scripts/note", "note");
+            put(source, "package-lock.json", "{}");
+            put(source, ".env", "MODE=test");
+            fixture.commit("first");
+            let copy = fixture.made(&request(), limited(source, kind)).unwrap();
+            assert_eq!(
+                fs::read(at(&copy).join(settings)).unwrap(),
+                hooks.as_bytes(),
+                "{command}"
+            );
+            put(source, ".env", "MODE=own");
+            let made = fixture.made(&request(), limited(source, kind));
+            if command.contains(".env") {
+                assert_eq!(message(made), cannot_take(".env"));
+            } else {
+                made.unwrap();
+            }
         }
     }
 }
