@@ -1067,7 +1067,7 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
         (desktop, pixels, entry.version())
     };
     for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
-        let before = theme.clone();
+        let mut before = theme.clone();
         match act {
             Act::Select(index) => {
                 let _ = theme.select(index);
@@ -1108,7 +1108,10 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
                 let desktop = home.store().display_appearance().unwrap();
                 followed = desktop.revision();
                 if theme.pictures().is_empty() {
-                    steps.iter_mut().for_each(|step| step.follow_wallpaper(&desktop));
+                    steps
+                        .iter_mut()
+                        .chain([&mut before])
+                        .for_each(|step| step.follow_wallpaper(&desktop));
                 }
             }
             Act::Undo => {
@@ -1554,13 +1557,12 @@ fn a_theme_whose_new_wallpaper_waited_for_a_kept_one_is_not_applied_once_that_is
 
 #[test]
 fn wallpapers_of_an_earlier_opening_follow_the_desktop_of_a_theme_that_saved_none() {
-    let acts = [
-        Act::Plain(Plain::Solid),
-        Act::Arrive,
-        Act::Reopen,
-        Act::Release,
-        Act::Reopen,
-        Act::Undo,
-    ];
-    counts_as_applied_exactly_when_applying_changes_nothing(true, acts.into()).unwrap();
+    let arrived = [Act::Plain(Plain::Solid), Act::Arrive];
+    for then in [
+        vec![Act::Reopen, Act::Release, Act::Reopen, Act::Undo],
+        vec![Act::Release, Act::Reopen, Act::Undo],
+    ] {
+        let acts = arrived.into_iter().chain(then).collect();
+        counts_as_applied_exactly_when_applying_changes_nothing(true, acts).unwrap();
+    }
 }
