@@ -366,12 +366,16 @@ exercise the choices and verify which prompts reach the harness.
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
-- Type the name of an app in Software's catalog that is not installed, and
-  the last rows offer it: **Install Spotify**, with **Not installed** and what
-  the app is below. Typed by its whole name, it comes first unless a word of
-  another title starts with what you typed. Typed by a whole word of its name,
-  such as `chrome`, it comes after real matches and before titles that only
-  have those letters in order.
+- Some words choose a command that has another name: `zoom` selects **Display
+  Scale →**. Once an app with exactly that name is installed, it comes first
+  and the command stays below it, however often you chose the command. A
+  command whose own name you typed, such as **Restart**, keeps its place.
+- Type the name of an app in Software's catalog that is not installed, and the
+  last rows offer it: **Install Spotify**, with **Not installed** and what the
+  app is below. Typed by its whole name, it comes first unless a word of
+  another title starts with what you typed, or a command answers to it. Typed
+  by a whole word of its name, such as `chrome`, it comes after real matches
+  and before titles that only have those letters in order.
   Enter opens the app's page in Software, where you decide. The launcher
   installs nothing itself. Up to three such rows show, from two letters on,
   and only for a match in an app's name or its search words. They stay out of
