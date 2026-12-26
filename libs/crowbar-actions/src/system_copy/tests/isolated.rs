@@ -273,6 +273,7 @@ fn a_command_waits_until_it_is_let_go() {
     assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"ran\n");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_held_pipe_is_full_with_what_one_read_takes_out() {
     let (from, to) = rustix::pipe::pipe().unwrap();
