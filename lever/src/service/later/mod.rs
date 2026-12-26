@@ -55,17 +55,19 @@ fn matching_event(repeat: bool, mut matches: impl DoubleEndedIterator<Item = Val
     if repeat { matches.next_back() } else { matches.next() }
 }
 
-impl Service {
-    pub(super) fn session_wait_event(&self, wait: &WaitWire, state: &str) -> Broadcast {
-        schedule::wire_event(
-            self.later.clock.session_wait(wait),
-            state,
-            (state == "ended").then_some("ended"),
-        )
-    }
+#[derive(Default)]
+pub(super) struct SessionClock(clock::Clock);
 
+impl SessionClock {
+    pub(super) fn event(&self, wait: &WaitWire, state: &str) -> Broadcast {
+        schedule::wire_event(self.0.session_wait(wait), state, (state == "ended").then_some("ended"))
+    }
+}
+
+impl Service {
     pub(crate) fn set_wait_home(&mut self, home: &std::path::Path) {
         self.later.clock.set_home(home);
+        self.set_session_clock(SessionClock(self.later.clock.clone()));
     }
 
     /// Reads the waits from the record once, after Lever starts.

@@ -11,8 +11,10 @@ use crate::harness::{
     LimitedSession, OffProtocol, OffProtocolTail,
 };
 use crate::log::{Event, Log};
+use crowbar_protocol::lever::WaitWire;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -149,6 +151,7 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
+    session_clock: super::later::SessionClock,
     departures: Vec<Departure>,
     held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
@@ -201,7 +204,7 @@ impl HarnessSlots {
         self.slots.get(key).map(|s| s.harness.as_ref())
     }
 
-    pub(super) fn session_wait(&self, key: &HarnessKey) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
+    pub(super) fn session_wait(&self, key: &HarnessKey) -> Option<Arc<WaitWire>> {
         let thread = key.thread_id()?;
         self.harness(key)?.session_wait().filter(|wait| wait.thread == thread)
     }
@@ -645,6 +648,14 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn set_session_clock(&mut self, clock: super::later::SessionClock) {
+        self.harnesses.session_clock = clock;
+    }
+
+    pub(super) fn session_wait_event(&self, wait: &WaitWire, state: &str) -> super::wire::Broadcast {
+        self.harnesses.session_clock.event(wait, state)
+    }
+
     pub(super) fn end_session_wait(&mut self, thread: &str) {
         if let Some(wait) = self.session_wait(thread) {
             self.defer_broadcast(self.session_wait_event(&wait, "ended"));
@@ -773,11 +784,11 @@ impl Service {
         self.recorded().history_turn(thread, session, is_subagent)
     }
 
-    pub(super) fn session_wait(&self, thread: &str) -> Option<std::sync::Arc<crowbar_protocol::lever::WaitWire>> {
+    pub(super) fn session_wait(&self, thread: &str) -> Option<Arc<WaitWire>> {
         self.harnesses.session_wait(&HarnessKey::Thread(thread.into()))
     }
 
-    pub(super) fn session_waits(&self) -> impl Iterator<Item = std::sync::Arc<crowbar_protocol::lever::WaitWire>> + '_ {
+    pub(super) fn session_waits(&self) -> impl Iterator<Item = Arc<WaitWire>> + '_ {
         self.harnesses
             .slots
             .keys()
