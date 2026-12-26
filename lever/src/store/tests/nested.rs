@@ -1,4 +1,4 @@
-use super::branches::{Tree, check_nothing_is_lost, folder};
+use super::branches::{Tree, check_every_wait_is_shown, check_nothing_is_lost, folder};
 use super::*;
 use crate::observation::Observation;
 use crate::store::threads::ANY_WAITING;
@@ -557,6 +557,35 @@ fn a_child_made_independent_while_it_waits_still_returns_once() {
     assert!(tree.deliver("top").is_none());
     assert_eq!(tree.child(&task).turn, 2);
     tree.close();
+}
+
+#[test]
+fn a_wait_for_the_person_in_an_independent_thread_shows_there_and_on_no_task_above_it() {
+    for chosen in 0..3 {
+        let tree = Tree::new("nested-independent-waits");
+        tree.limits.set(BranchLimits { levels: 4, active: 8 });
+        let chain = ["top", "a", "b", "c", "d"];
+        let tasks: Vec<_> = chain
+            .windows(2)
+            .map(|pair| tree.give(pair[0], &[pair[1]]).remove(0))
+            .collect();
+        for waits in &chain[1..4] {
+            answer(&tree, waits, "Waiting.");
+        }
+        assert!(
+            !tree
+                .store
+                .promote(chain[chosen + 1], &tasks[chosen])
+                .unwrap()
+                .is_empty()
+        );
+        tree.end("d", &TurnState::Interrupted);
+        assert_eq!(tree.store.answers_on_hold().unwrap(), ["c".to_owned()].into());
+        let shown: Vec<_> = tasks[..3].iter().map(|task| tree.summary(task).waiting).collect();
+        assert_eq!(shown, [0, 1, 2].map(|level| level >= chosen), "{chosen}");
+        check_every_wait_is_shown(&tree);
+        tree.close();
+    }
 }
 
 #[test]

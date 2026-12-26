@@ -1568,7 +1568,7 @@ fn run_until_quiet(tree: &Tree) {
     panic!("work never comes to rest\n{:#?}", tree.rows());
 }
 
-fn check_every_wait_is_shown(tree: &Tree) {
+pub(super) fn check_every_wait_is_shown(tree: &Tree) {
     let rows = tree.rows();
     let independent = tree.independent();
     let on_hold = tree.store.answers_on_hold().unwrap();
@@ -1580,11 +1580,17 @@ fn check_every_wait_is_shown(tree: &Tree) {
             || below
                 .iter()
                 .any(|task| on_hold.contains(&rows[task].child) || undecided.contains(task));
-        let on_its_own = rows
-            .values()
-            .any(|given| given.within.as_ref() == Some(id) && given.open() && independent.contains(&given.child));
-        assert!(needs_the_person || on_its_own, "{id} waits in silence\n{rows:#?}");
-        if on_hold.contains(&row.child) || !on_its_own {
+        let waits_for_an_independent_thread = rows.values().any(|given| {
+            let giver = given.within.as_ref();
+            giver.is_some_and(|giver| giver == id || below.contains(giver))
+                && given.open()
+                && independent.contains(&given.child)
+        });
+        assert!(
+            needs_the_person || waits_for_an_independent_thread,
+            "{id} waits in silence\n{rows:#?}"
+        );
+        if needs_the_person {
             assert!(tree.summary(id).waiting, "{id} does not say that it waits\n{rows:#?}");
         }
     }
