@@ -2758,7 +2758,7 @@ impl Service {
             }
         }
         if let Some(harness) = self.thread_harness_mut(thread_id)
-            && let now = harness.session_switches(&session_id)
+            && let Some(now) = harness.session_switches(&session_id)
             && let wanted = crate::harness::with_switches(now.clone(), &switches)
             && wanted != now
         {

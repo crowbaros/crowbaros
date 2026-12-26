@@ -139,6 +139,12 @@ enum Step {
         /// A message sent while the command still runs, after the turn ends.
         #[serde(default)]
         meanwhile: Option<Value>,
+        /// A file the command waits for as well.
+        #[serde(default)]
+        until: Option<PathBuf>,
+        /// How long after the report the turn starts.
+        #[serde(default = "default_begins_ms")]
+        begins_ms: u64,
     },
     #[serde(rename = "command")]
     Command {
@@ -200,6 +206,9 @@ fn default_steer_timeout() -> u64 {
 }
 fn default_steer_prefix() -> String {
     "Steered: ".to_string()
+}
+fn default_begins_ms() -> u64 {
+    10
 }
 fn default_exit_code() -> i32 {
     1
@@ -452,6 +461,8 @@ struct BackgroundWork {
     after_ms: u64,
     steps: Vec<Step>,
     meanwhile: Option<Value>,
+    until: Option<PathBuf>,
+    begins_ms: u64,
 }
 
 struct Foreground {
@@ -1211,6 +1222,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 after_ms,
                 steps,
                 meanwhile,
+                until,
+                begins_ms,
             } => {
                 let mut guard = lock.lock().unwrap();
                 guard.background.push_back(BackgroundWork {
@@ -1218,6 +1231,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     after_ms: *after_ms,
                     steps: steps.clone(),
                     meanwhile: meanwhile.clone(),
+                    until: until.clone(),
+                    begins_ms: *begins_ms,
                 });
                 emit(out, &guard.background_tasks());
                 emit(
@@ -1493,14 +1508,17 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
 fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
     let (lock, cv) = &**ctx.shared;
     loop {
-        let (after_ms, meanwhile) = match lock.lock().unwrap().background.front_mut() {
-            Some(work) => (work.after_ms, work.meanwhile.take()),
+        let (after_ms, meanwhile, until) = match lock.lock().unwrap().background.front_mut() {
+            Some(work) => (work.after_ms, work.meanwhile.take(), work.until.take()),
             None => return,
         };
         if let Some(message) = meanwhile {
             emit(ctx.out, &message);
         }
         thread::sleep(Duration::from_millis(after_ms));
+        while until.as_ref().is_some_and(|file| !file.exists()) {
+            thread::sleep(Duration::from_millis(10));
+        }
         let mut guard = lock.lock().unwrap();
         while guard.turn_running {
             guard = cv.wait(guard).unwrap();
@@ -1516,6 +1534,7 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         );
         emit(ctx.out, &guard.background_tasks());
         drop(guard);
+        thread::sleep(Duration::from_millis(work.begins_ms));
         run_unprompted(ctx, init, &work.steps, &json!({"kind":"task-notification"}));
         let mut guard = lock.lock().unwrap();
         while let Some(message) = guard.steers.pop_front() {
@@ -1962,6 +1981,9 @@ fn main() -> ExitCode {
                         );
                     }
                     "get_settings" => {
+                        while config_dir_path().is_some_and(|dir| dir.join("hold-settings").exists()) {
+                            thread::sleep(Duration::from_millis(10));
+                        }
                         let applied = json!({"model":guard.full_id(&guard.model),"effort":guard.effort,
                             "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
                         emit(

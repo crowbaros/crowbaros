@@ -1105,7 +1105,11 @@ ACP today:
   turn. Quiet never does, and each report is a turn of its own. The harness is
   not idle while such a turn works or while `background_tasks_changed` lists
   work that is not ambient. A settings change waits for both, until the
-  person's next message.
+  person's next message. Claude Code clears that list a moment before it sends
+  `init`, so the change also waits until the harness has been idle for
+  `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
+  `set-free-models` does not wait for that, because Lever refuses the whole
+  instance's requests until its harnesses restart.
 
   A message sent meanwhile takes the turn over. Claude Code can take that
   message into the run and send one `result` marked `task-notification` for

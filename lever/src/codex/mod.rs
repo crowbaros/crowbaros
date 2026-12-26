@@ -820,9 +820,8 @@ impl Harness for Codex {
     fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
         self.thread_for_session(sid).and(self.protocol.effort.as_ref())
     }
-    fn session_switches(&self, sid: &str) -> Switches {
-        self.thread_for_session(sid)
-            .map_or_default(|_| self.protocol.extras.switches())
+    fn session_switches(&self, sid: &str) -> Option<Switches> {
+        self.thread_for_session(sid).map(|_| self.protocol.extras.switches())
     }
     fn prepare_access(&mut self, mode: &str, launch: Option<LaunchSession>) {
         self.protocol.requested = if launch.as_ref().is_some_and(|s| s.configured_access) {

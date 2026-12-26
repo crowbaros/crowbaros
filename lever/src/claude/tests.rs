@@ -2709,6 +2709,7 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
     };
     let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
     harness.thread_to_session.insert("t".into(), "s".into());
+    assert!(!harness.had_background_work());
     for (tasks, holds) in [
         (json!([{"task_id":"a"},{"task_id":"b"}]), true),
         (json!([{"task_id":"b"}]), true),
@@ -2721,6 +2722,7 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
             &mut Vec::new(),
         );
         assert_eq!(harness.has_background_work(), holds, "{tasks}");
+        assert!(harness.had_background_work(), "{tasks}");
     }
 }
 

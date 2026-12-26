@@ -1323,6 +1323,7 @@ impl ClaudeHarness {
             "background_tasks_changed" => {
                 if let Some(tasks) = value["tasks"].as_array() {
                     self.background_work = tasks.iter().any(|task| task["ambient"] != true);
+                    self.had_background_work |= self.background_work;
                 }
             }
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
@@ -1851,6 +1852,7 @@ impl ClaudeHarness {
         self.step_work = background::StepWork::default();
         self.own_turn = OwnTurn::None;
         self.background_work = false;
+        self.had_background_work = false;
         self.deferred_turn_finish = None;
         self.stop_requested = false;
         self.main_stream_saw_text = false;

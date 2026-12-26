@@ -398,6 +398,7 @@ pub(crate) struct ClaudeHarness {
     prompt_hurried: bool,
     own_turn: OwnTurn,
     background_work: bool,
+    had_background_work: bool,
     suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
@@ -503,6 +504,7 @@ impl ClaudeHarness {
             prompt_hurried: false,
             own_turn: OwnTurn::None,
             background_work: false,
+            had_background_work: false,
             suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
@@ -811,6 +813,10 @@ impl Harness for ClaudeHarness {
         self.background_work || self.own_turn != OwnTurn::None
     }
 
+    fn had_background_work(&self) -> bool {
+        self.had_background_work
+    }
+
     fn is_subagent_session(&self, session_id: &str) -> bool {
         self.task_to_thread.contains_key(session_id)
     }
@@ -839,7 +845,7 @@ impl Harness for ClaudeHarness {
         self.session_efforts.get(session_id)
     }
 
-    fn session_switches(&self, session_id: &str) -> Switches {
+    fn session_switches(&self, session_id: &str) -> Option<Switches> {
         self.switches_in(session_id)
     }
 
