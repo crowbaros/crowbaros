@@ -496,6 +496,14 @@ mod tests {
         sender
     }
 
+    fn wait_for_exit(fd: &PidFd) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !fd.has_exited() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn an_exit_during_ownership_verification_keeps_the_verified_exit_code() {
         use std::process::{Command, Stdio};
@@ -514,11 +522,7 @@ mod tests {
                 let sender = checking(&mut processes);
                 let found = children(vec![pid], &[]);
                 drop(command.stdin.take());
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while !found[0].process.fd.has_exited() {
-                    assert!(Instant::now() < deadline);
-                    std::thread::yield_now();
-                }
+                wait_for_exit(&found[0].process.fd);
                 if !ready {
                     assert!(processes.changes().is_empty());
                 }
@@ -627,11 +631,13 @@ mod tests {
         assert_eq!(closed[0].start, began[0].start);
         assert_eq!(closed[0].state, ActState::Background);
         drop(leader.stdin.take());
-        assert!(leader.wait().unwrap().success());
+        wait_for_exit(&processes.running[call].members[0].fd);
         let ended = processes.changes();
+        assert!(leader.wait().unwrap().success());
         assert_eq!(ended.len(), 1);
         assert_eq!(&ended[0].call, call);
         assert_eq!(ended[0].state, ActState::Done);
+        assert_eq!(ended[0].detail.as_deref(), Some("Ended with exit code 0."));
     }
 
     #[test]
