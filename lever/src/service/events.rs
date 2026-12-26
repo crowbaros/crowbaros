@@ -1825,7 +1825,7 @@ impl Service {
                     continue;
                 }
                 (owner.turn, owner.helper, Some(title))
-            } else if let Some((turn, sub)) = self.turns.command_owner(&thread, &change.call) {
+            } else if let Some((turn, sub)) = self.recorded().command_owner(&thread, &change.call) {
                 (turn, sub, None)
             } else {
                 continue;

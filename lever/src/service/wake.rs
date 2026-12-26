@@ -496,7 +496,7 @@ impl Service {
                 log,
             ));
         }
-        for (thread, call) in self.turns.overdue_commands(self.stop_timeout) {
+        for (thread, call) in self.commands_overdue_to_stop() {
             if let Some(call) = call {
                 effects
                     .broadcasts

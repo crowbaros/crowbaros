@@ -1983,6 +1983,10 @@ impl Service {
         overdue_subagent_threads
     }
 
+    fn commands_overdue_to_stop(&mut self) -> Vec<(String, Option<String>)> {
+        self.turns.overdue_commands(self.stop_timeout)
+    }
+
     /// Whether a harness, or a title's run, has read what Lever has yet to
     /// apply.
     fn harness_events_pending(&self) -> bool {

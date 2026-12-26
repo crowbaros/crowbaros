@@ -1622,7 +1622,7 @@ impl Service {
     }
 
     pub(super) fn watch_command(&mut self, thread: &str, call: String, pid: u32) {
-        if let Some((turn, helper)) = self.turns.command_owner(thread, &call)
+        if let Some((turn, helper)) = self.recorded().command_owner(thread, &call)
             && let Some(processes) = self.thread_processes(thread)
         {
             processes.reported(call, pid, processes::Owner { turn, helper });
@@ -1637,8 +1637,9 @@ impl Service {
     }
 
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
-        let commands = self.turns.has_moved_command(thread);
-        let working = self.turns.works(thread);
+        let record = self.recorded();
+        let commands = record.has_moved_command(thread);
+        let working = record.works(thread);
         self.thread_processes(thread)
             .is_some_and(|processes| processes.stop_group(commands, working))
     }

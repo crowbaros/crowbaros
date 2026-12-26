@@ -584,7 +584,8 @@ running above the message box. **Stop** beside a command stops just that
 command. Open **Details** to choose one when several are running. The
 terminal shows [`crowbar-agent stop-command THREAD ACT`](#stop-command)
 beside each one. The result stays on the original turn, under the helper
-when it ran the command. Resuming the thread also shows that result. See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
+when it ran the command. Resuming the thread also shows that result.
+See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
 
 - Codex gives a running command a process ID of its own. Lever matches
   the session, turn, item and process on completion. A Stop can name the
@@ -594,6 +595,17 @@ when it ran the command. Resuming the thread also shows that result. See the [co
 - OpenCode can report a completed shell call with a process still running.
   Lever checks the reported process against the thread's processes and
   follows it by its Linux process descriptor.
+
+To check Stop with the three installed harnesses, set `CROWBAR_CODEX`,
+`CROWBAR_CLAUDE` and `CROWBAR_OPENCODE` to their executables. From the
+repository root, build the terminal example and run the scripted checks.
+Each starts two commands, stops one through the terminal and checks the
+other command's exit code and the harness's idle stop.
+
+```sh
+cargo build --locked -p crowbar-lever --examples
+cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
+```
 
 A command can also leave a server behind. A worker checks the thread's
 control group, or its recorded process group and descendants on the

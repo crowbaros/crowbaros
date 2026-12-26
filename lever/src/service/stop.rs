@@ -138,7 +138,7 @@ impl Service {
         if self.force_stop_process(thread, call) {
             return None;
         }
-        let (turn, helper) = self.turns.command_owner(thread, call)?;
+        let (turn, helper) = self.recorded().command_owner(thread, call)?;
         let patch = crate::store::ActPatch {
             thread_id: thread,
             turn_number: turn,
@@ -154,10 +154,9 @@ impl Service {
     }
 
     pub(super) fn handle_stop_command(&mut self, thread: &str, act: &str) -> RequestOutcome {
-        let Some(call) = self.turns.ask_command_to_stop(thread, act) else {
+        if !self.stop_running_command(thread, act) {
             return error_outcome(ErrorCode::Refused, "That command has stopped or is already stopping.");
-        };
-        self.stop_command(thread, &call);
+        }
         RequestOutcome {
             reply: Some(ok_reply()),
             ..Default::default()

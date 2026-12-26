@@ -136,7 +136,7 @@ pub fn run() -> ExitCode {
         Command::Copies(request) => places::copies(&mut lever, request),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
-        Command::StopCommand { thread, act } => commands::stop_command(&mut lever, thread, act),
+        Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),

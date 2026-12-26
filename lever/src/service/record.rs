@@ -832,6 +832,18 @@ impl<'a> Recorded<'a> {
         self.turns.has_work_beside_a_turn(thread_id)
     }
 
+    pub(super) fn works(&self, thread: &str) -> bool {
+        self.turns.works(thread)
+    }
+
+    pub(super) fn has_moved_command(&self, thread: &str) -> bool {
+        self.turns.has_moved_command(thread)
+    }
+
+    pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
+        self.turns.command_owner(thread, call)
+    }
+
     /// A subagent that works, by Lever's ID for it.
     pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&'a WorkingSubagent> {
         self.turns.working_subagent(subagent_id)

@@ -190,7 +190,7 @@ pub(crate) enum Command {
     Stop {
         thread: String,
     },
-    StopCommand {
+    StopRunning {
         thread: String,
         act: String,
     },
@@ -931,7 +931,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if matches!(first, "stop-command" | "stop-group") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
-                [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopCommand {
+                [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopRunning {
                     thread: thread.clone(),
                     act: act.clone(),
                 }),
@@ -1987,7 +1987,7 @@ mod tests {
         );
         assert_eq!(
             read(&["stop-command", "parent", "act-1"]),
-            Ok(Command::StopCommand {
+            Ok(Command::StopRunning {
                 thread: "parent".into(),
                 act: "act-1".into(),
             })

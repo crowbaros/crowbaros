@@ -955,7 +955,7 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn ask_command_to_stop(&mut self, thread: &str, act: &str) -> Option<String> {
+    fn ask_command_to_stop(&mut self, thread: &str, act: &str) -> Option<String> {
         let (call, command) = self
             .moved_commands
             .get_mut(thread)?
@@ -2401,7 +2401,15 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn stop_command(&mut self, thread: &str, call: &str) {
+    pub(super) fn stop_running_command(&mut self, thread: &str, act: &str) -> bool {
+        let Some(call) = self.turns.ask_command_to_stop(thread, act) else {
+            return false;
+        };
+        self.stop_command(thread, &call);
+        true
+    }
+
+    fn stop_command(&mut self, thread: &str, call: &str) {
         if !self.stop_process(thread, call)
             && let Some(harness) = self.thread_harness_mut(thread)
         {
