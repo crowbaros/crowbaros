@@ -33,6 +33,8 @@ keeps = [
     ".t3/runtime",
     ".t3/ssh-launch",
     ".t3/tools",
+    ".cache/t3code",
+    ".cache/t3code-updater",
 ]
 work = [".t3/worktrees", ".t3/scratch", ".t3/projects"]
 holds = "settings, sign-in, themes, workflows, website data, and threads with their pictures and other files"

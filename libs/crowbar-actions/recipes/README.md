@@ -425,6 +425,13 @@ be put back: what it keeps is not known.
 | `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
 | `vscode` | `~/.copilot/chats` | A folder for each agent chat with no project |
 
+Look in `~/.cache` as well as beside the settings. A browser built on Chromium
+keeps its cache there, under the name its profile has in `~/.config`. Name only
+the app's own folder: `~/.cache/typescript` and `~/.cache/Microsoft/DeveloperTools`
+belong to every program that uses them. The
+[record of the cache folders](../../../docs/development/catalog-caches-2026-12-26.md)
+says which apps were checked and how.
+
 An app may have a new folder in its next version, so list what is known to be
 the app's and leave out what is not known. A path left out stays, and nothing
 is said of it.
