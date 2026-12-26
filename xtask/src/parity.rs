@@ -947,6 +947,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::software::update_at",
                 "\"update.json\"",
                 "\"ready.json\"",
+                "\"seen.json\"",
                 "\"-Suy\"",
             ],
         )],

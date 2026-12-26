@@ -75,7 +75,7 @@ impl Held {
 
     /// Begins the job, which any program can follow from here on.
     pub fn begin<R: Serialize>(self, kind: JobKind, new: NewJob) -> Result<Writer<R>, ActionError> {
-        let started_at = now();
+        let began = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let steps = new.steps.into_iter().map(|step| Step {
             step,
             state: StepState::Waiting,
@@ -85,9 +85,9 @@ impl Held {
             now: None,
         });
         let job = Job {
-            id: format!("{started_at}-{}", std::process::id()),
+            id: format!("{}.{:09}-{}", began.as_secs(), began.subsec_nanos(), std::process::id()),
             boot: this_boot().unwrap_or_default(),
-            started_at,
+            started_at: began.as_secs(),
             thread: root_helper::own_thread(),
             request: new.request,
             title: new.title,

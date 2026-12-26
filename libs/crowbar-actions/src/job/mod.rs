@@ -6,10 +6,12 @@
 //! whole machine for this person, and what it does is a small file any program
 //! of theirs reads ([`Jobs::read`]) or follows ([`JobWatcher`]):
 //! `~/.local/state/crowbaros/software/update.json` for an update, with its
-//! raw output beside it. The process holds the folder's `lock` for as long as
-//! it lives. The kernel lets that go with the process, so a file with no
-//! result whose lock is free is a job that was cut short.
+//! raw output beside it. What the person has put away is in a file of its own,
+//! `seen.json`, which no job writes. The process holds the folder's `lock` for
+//! as long as it lives. The kernel lets that go with the process, so a file
+//! with no result whose lock is free is a job that was cut short.
 
+mod seen;
 mod start;
 #[cfg(test)]
 mod tests;
@@ -26,6 +28,7 @@ use crowbar_fs::ReadError;
 use crowbar_ipc::root_helper::{OutputStream, RestartReason};
 use rustix::fs::OFlags;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use seen::Seen;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -154,7 +157,8 @@ pub struct Step {
 /// A job as its file holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job<R> {
-    /// When it began, in Unix seconds, and its process: `1766700000-4242`.
+    /// When it began, in Unix time, and its process:
+    /// `1766700000.123456789-4242`. No two jobs have the same.
     pub id: String,
     /// The boot it began in, so that a result is told from one before a
     /// restart.
@@ -172,7 +176,9 @@ pub struct Job<R> {
     pub can_stop: bool,
     #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
     pub result: Option<R>,
-    /// Whether the person has been shown its result and moved on.
+    /// Whether the person has been shown its result and moved on. Only
+    /// [`Jobs::read`] knows it, and what writes a job leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateNotes>,
@@ -441,6 +447,14 @@ impl Jobs {
     /// is none. One written in a form this version does not read counts as
     /// none.
     pub fn read<R: DeserializeOwned>(&self, kind: JobKind) -> Result<Option<(Job<R>, JobState)>, ActionError> {
+        let mut read = self.as_written(kind)?;
+        if let Some((job, state)) = &mut read {
+            job.seen = !state.is_under_way() && Seen::read(&self.folder).last(kind).as_ref() == Some(&job.id);
+        }
+        Ok(read)
+    }
+
+    fn as_written<R: DeserializeOwned>(&self, kind: JobKind) -> Result<Option<(Job<R>, JobState)>, ActionError> {
         while let Some(job) = self.parsed::<R>(kind)? {
             if job.result.is_some() || self.lives(&job.id)? {
                 let state = job.state(true);
@@ -508,12 +522,18 @@ impl Jobs {
             .find_map(|kind| Some((kind, self.parsed(kind).ok()?.filter(|job: &Job<_>| job.id == id)?)))
     }
 
-    /// Notes that the person has been shown the result of the job `id`.
+    /// Notes that the person has been shown how the job `id` ended and moved
+    /// on, whatever else runs. One still under way is left as it is.
     pub fn seen(&self, id: &str) -> Result<(), ActionError> {
-        for kind in [JobKind::Update, JobKind::App] {
-            self.amend(kind, id, |job: &mut Job<serde_json::Value>| job.seen = true)?;
-        }
-        Ok(())
+        Seen::change(&self.folder, |seen| {
+            for kind in [JobKind::Update, JobKind::App] {
+                let last = self.as_written::<serde_json::Value>(kind)?;
+                if last.is_some_and(|(job, state)| job.id == id && !state.is_under_way()) {
+                    *seen.last(kind) = Some(id.to_owned());
+                }
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn amend<R: Serialize + DeserializeOwned>(
@@ -526,6 +546,7 @@ impl Jobs {
         match self.parsed::<R>(kind)?.filter(|job| job.id == id) {
             Some(mut job) => {
                 amend(&mut job);
+                job.seen = false;
                 held.write(kind, &job)
             }
             None => Ok(()),

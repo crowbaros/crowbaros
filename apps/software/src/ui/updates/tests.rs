@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::Software;
 use crate::ui::tests::window;
-use crowbar_actions::job::{Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
+use crowbar_actions::job::{AppResult, Job, JobRequest, NewJob, PastUpdate, UpdateNotes, Writer};
 use crowbar_actions::snapshots::Snapshot;
 use crowbar_actions::software::PendingPackage;
 use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
@@ -620,6 +620,74 @@ fn a_restart_left_unanswered_is_offered_wherever_the_next_update_stops(cx: &mut 
 }
 
 #[gpui::test]
+fn a_result_left_while_an_app_is_tried_again_stays_left_when_that_is_done(cx: &mut TestAppContext) {
+    let leaves: [fn(&mut Screen<'_>); 2] = [
+        |page| page.click("Later"),
+        |page| {
+            page.app
+                .update_in(page.win, |app, w, cx| app.go(Route::Installed, w, cx));
+            page.win.run_until_parked();
+            page.turn_to(Route::Updates);
+        },
+    ];
+    for leave in leaves {
+        let mut page = Screen::open(cx);
+        let jobs = Jobs::at(page.folder.path().to_path_buf());
+        let writer = begun(&jobs);
+        writer.change(|job| {
+            job.can_stop = false;
+            let mut done = result(UpdateOutcome::Updated);
+            done.restart = vec![RestartReason::Kernel];
+            done.failed = vec![NotUpdated {
+                kind: FailedKind::App,
+                name: "ghostty".into(),
+                label: None,
+                version: None,
+                message: "The vendor hung up.".into(),
+            }];
+            job.result = Some(done);
+        });
+        let id = writer.id();
+        drop(writer);
+        page.set(Updates::read_again);
+        let of_the_app = NewJob {
+            request: JobRequest::Update { name: "ghostty".into() },
+            title: "Ghostty".into(),
+            steps: vec![StepName::Install],
+            update: None,
+        };
+        let running = jobs
+            .hold()
+            .unwrap()
+            .begin::<AppResult>(JobKind::App, of_the_app)
+            .unwrap();
+        assert_window_tree(page.win).assert_visible(Role::Button, "Restart now");
+        leave(&mut page);
+        assert!(was_seen(&jobs));
+        drop(running);
+        updates::updated_since(&jobs, Some(&id), &ghostty_updated()).unwrap();
+        page.set(Updates::read_again);
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, "Updates");
+        assert!(tree.find(Role::Button, "Restart now").is_none());
+        let after = UpdateReport::read(&jobs).unwrap();
+        assert!(after.result().unwrap().failed.is_empty());
+        assert!(!has_news(&jobs), "the next window opens on it");
+    }
+}
+
+fn ghostty_updated() -> VendorAppUpdateItem {
+    VendorAppUpdateItem {
+        name: "ghostty".into(),
+        status: "updated".into(),
+        release: Some("v1.4".into()),
+        version: Some("1.4".into()),
+        message: None,
+        root_acts_ran: 0,
+    }
+}
+
+#[gpui::test]
 fn a_cancel_that_came_too_late_says_so(cx: &mut TestAppContext) {
     let mut page = Screen::open(cx);
     let mut asking = job(None);
@@ -983,16 +1051,8 @@ fn trying_one_app_again_keeps_the_restart_and_the_other_failures(cx: &mut TestAp
     assert_eq!(*heard.borrow(), [UpdatesEvent::UpdateApp("ghostty".into())]);
     assert!(!UpdateReport::read(&jobs).unwrap().job.unwrap().seen);
     drop(alone);
-    let went = VendorAppUpdateItem {
-        name: "ghostty".into(),
-        status: "updated".into(),
-        release: Some("v1.4".into()),
-        version: Some("1.4".into()),
-        message: None,
-        root_acts_ran: 0,
-    };
     let id = UpdateReport::read(&jobs).unwrap().job.unwrap().id;
-    updates::updated_since(&jobs, Some(&id), &went).unwrap();
+    updates::updated_since(&jobs, Some(&id), &ghostty_updated()).unwrap();
     page.set(Updates::read_again);
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Button, "Restart now");
