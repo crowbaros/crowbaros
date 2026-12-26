@@ -178,36 +178,36 @@ fn command_without_a_socket(kind: &str) {
     fs::create_dir(&work).unwrap();
     fs::write(
         work.join("probe.py"),
-        r#"import time
+        r#"import os, sys, time
 from pathlib import Path
 
-Path("ready").touch()
-deadline = time.monotonic() + 40
+name = sys.argv[1]
+Path(name).write_text(str(os.getpid()))
+deadline = time.monotonic() + 60
 while not Path("finish").exists() and time.monotonic() < deadline:
     time.sleep(0.05)
-Path("finished").touch()
+Path(name + "-finished").touch()
 raise SystemExit(7)
 "#,
     )
     .unwrap();
-    let command = "python3 probe.py";
+    let calls = ["keep", "stop"].map(|name| {
+        let command = format!("python3 probe.py {name}");
+        match kind {
+            "codex" => json!({"native":true,"name":"exec_command",
+                "arguments":{"cmd":command,"yield_time_ms":500,"login":false}}),
+            "claude" => json!({"name":"Bash",
+                "arguments":{"command":command,"description":name,"run_in_background":true}}),
+            "opencode" => json!({"name":"shell",
+                "arguments":{"command":command,"background":true}}),
+            _ => unreachable!(),
+        }
+    });
+    let calls = json!(calls);
     let (_model, instance) = match kind {
-        "codex" => real_codex(
-            &dir.0,
-            PLAIN_CALLS,
-            &json!([{"native":true,"name":"exec_command",
-                "arguments":{"cmd":command,"yield_time_ms":500,"login":false}}]),
-        ),
-        "claude" => real_claude::real_claude(
-            &dir.0,
-            &json!([{"name":"Bash",
-                "arguments":{"command":command,"description":"Run the probe","run_in_background":true}}]),
-        ),
-        "opencode" => real_opencode::real_opencode(
-            &dir.0,
-            &json!([{"name":"shell",
-                "arguments":{"command":command,"background":true}}]),
-        ),
+        "codex" => real_codex(&dir.0, PLAIN_CALLS, &calls),
+        "claude" => real_claude::real_claude(&dir.0, &calls),
+        "opencode" => real_opencode::real_opencode(&dir.0, &calls),
         _ => unreachable!(),
     };
     let lever = quick_idle(&dir.0, instance);
@@ -232,15 +232,31 @@ raise SystemExit(7)
     let thread = sent["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);
     assert_eq!(events.last().unwrap()["event"], "done");
-    wait_until("the command to run", || work.join("ready").exists());
+    let keep = read_pid_file(&work.join("keep"));
+    let stop = read_pid_file(&work.join("stop"));
+    assert!(alive(keep) && alive(stop));
+    let jobs = resume(&mut peer, thread);
+    let acts = &jobs["turns"][0]["acts"];
+    assert_eq!(acts.as_array().unwrap().len(), 2);
+    assert_eq!(acts[0]["state"], "background");
+    assert_eq!(acts[1]["state"], "background");
+    let terminal = promotion::terminal(&dir.0, &lever);
+    assert!(terminal(&["stop-command", thread, acts[1]["act"].as_str().unwrap()], "").0);
+    wait_within(Duration::from_secs(9), "only the selected command to stop", || {
+        !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "failed"
+    });
+    assert!(!work.join("stop-finished").exists());
+    assert!(alive(keep));
     let retired = || lever.log_text().contains(&format!("for {thread} after idle timeout"));
     std::thread::sleep(Duration::from_secs(3));
     let saved = resume(&mut peer, thread);
     let act = &saved["turns"][0]["acts"][0];
+    assert_eq!(act["act"], acts[0]["act"]);
+    assert_eq!(saved["working"], true);
     fs::write(work.join("finish"), "").unwrap();
     assert_eq!(act["state"], "background");
     assert!(!retired());
-    wait_until("the command to exit", || work.join("finished").exists());
+    wait_until("the command to exit", || work.join("keep-finished").exists());
     wait_until("the original act to carry the exit code", || {
         let saved = resume(&mut peer, thread);
         let ended = &saved["turns"][0]["acts"][0];
