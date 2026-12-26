@@ -194,7 +194,7 @@ def decide(kind, place, explicit, limits, active, memory=None):
         return needs.fixed + needs.each * count if memory is None else memory
 
     if free is not None and memory is None and not explicit:
-        fewest = least if active else 1
+        fewest = least if work else 1
         jobs = min(jobs, max(fewest, (free - needs.fixed) // needs.each))
     if stalled:
         return Answer(None, takes(least), "the machine is stalling for memory", not active)
@@ -403,10 +403,15 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
                 now = clock()
                 if earlier:
                     answer = Answer(None, answer.memory, f"{_holders(earlier)} asked first")
-                outside_since = (outside_since or now) if answer.outside else None
+                if not answer.outside:
+                    outside_since = None
+                elif outside_since is None:
+                    outside_since = now
                 forced = answer.outside and now - outside_since >= OUTSIDE_GRACE
                 if forced:
-                    answer = Answer(jobs or (0 if kind == "guest" else 1), answer.memory, answer.reason)
+                    count = jobs or (0 if kind == "guest" else 1)
+                    needs = NEEDS[kind].fixed + NEEDS[kind].each * count
+                    answer = Answer(count, needs if memory is None else memory, answer.reason)
                 entry.update(active=answer.jobs is not None, jobs=answer.jobs or 0, memory=answer.memory,
                              reason=answer.reason, blocks=answer.reason != "this checkout already runs a guest")
                 ledger.write(file, entry)

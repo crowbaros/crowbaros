@@ -47,6 +47,10 @@ class Decide(unittest.TestCase):
         answer = decide('proof', '/a', None, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
         self.assertEqual(answer.jobs, 2)
 
+    def test_a_running_guest_does_not_stop_a_build_from_using_fewer_jobs(self):
+        guest = active('guest', 0, GUEST_MEMORY, GUEST_MEMORY)
+        self.assertEqual(decide('proof', '/a', None, Limits(32, 10 * GIB, 0.0), [guest]).jobs, 6)
+
     def test_missing_readings_leave_only_processors_shared(self):
         self.assertEqual(decide('build', '/a', None, Limits(8, None, None), []).jobs, 8)
         self.assertIsNone(decide('build', '/a', None, Limits(8, None, None), [active(jobs=9)]).jobs)
@@ -181,7 +185,8 @@ class Shared(unittest.TestCase):
         with self.reserve(limits=Limits(8, 0, 0.0), clock=lambda: now[0],
                           sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
             self.assertEqual(space.jobs, 1)
-        self.assertGreaterEqual(now[0], capacity.OUTSIDE_GRACE)
+            self.assertEqual(self.live()[0]['memory'], capacity.NEEDS['build'].fixed + capacity.NEEDS['build'].each)
+        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
         self.assertIn('starting anyway', self.said.getvalue())
 
     def test_work_inside_a_reservation_shares_it(self):
