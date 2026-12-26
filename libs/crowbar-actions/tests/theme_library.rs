@@ -1384,3 +1384,39 @@ fn applying_a_theme_under_a_pinned_wallpaper_leaves_nothing_to_save() {
     result.unwrap();
     assert!(saved.unchanged());
 }
+
+#[test]
+fn a_wallpaper_chosen_again_and_pinned_over_leaves_the_theme_applied() {
+    let acts = [
+        Act::Select(1),
+        Act::Save,
+        Act::Reopen,
+        Act::Add,
+        Act::Reopen,
+        Act::Elsewhere(0),
+        Act::Pin,
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
+
+#[test]
+fn wallpapers_that_arrive_after_the_desktop_changed_leave_the_earlier_ones_nobodys_choice() {
+    for elsewhere in [Act::Plain(Plain::Solid), Act::Elsewhere(1)] {
+        let acts = [Act::Reopen, Act::Remove(0), Act::Remove(0), elsewhere, Act::Arrive];
+        counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+    }
+}
+
+#[test]
+fn going_back_past_an_apply_to_no_selected_wallpaper_selects_the_one_on_the_desktop() {
+    let acts = [
+        Act::Plain(Plain::Solid),
+        Act::Reopen,
+        Act::Select(0),
+        Act::Apply,
+        Act::Reopen,
+        Act::Undo,
+        Act::Remove(0),
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
