@@ -485,6 +485,7 @@ fn full_state() -> AgentState {
         thread_commands: Some(wire(json!([{ "name": "compact" }]))),
         working_threads: vec!["t-1".into()],
         waiting_threads: vec!["t-2".into()],
+        wait_refusal: Some(("w-1".into(), "not exposed".into())),
         waits: wire(json!([{
             "wait": "w-1",
             "thread": "t-1",

@@ -11303,6 +11303,31 @@ fn a_scheduled_stop_names_its_scope_even_on_a_narrow_drawer(cx: &mut gpui::TestA
             assert!(visible.iter().any(|c| c.id == control), "{control}");
         }
     });
+    model.update(win, |m, _| {
+        let message = "Other work is using this session. Wait for it to finish or stop the whole thread.";
+        let refusal = json!({"reply":"error","code":"working","request":"w-group","message":message});
+        let command = |state: &str| {
+            json!({"event":"act","thread":"parent","turn":1,"act":"build",
+            "kind":"command","title":"Build the book","state":state})
+        };
+        m.agent.handle_event(parse_agent_event(&command("background")).unwrap());
+        for ended in [
+            command("done"),
+            json!({"event":"wait","state":"ended","wait":jobs}),
+            json!({"reply":"waits","waits":[]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&refusal).unwrap());
+            assert_eq!(
+                super::thread_notice(&m.agent.render_snapshot()).as_deref(),
+                Some(message)
+            );
+            m.agent.handle_event(parse_agent_event(&ended).unwrap());
+            assert_eq!(super::thread_notice(&m.agent.render_snapshot()), None);
+            m.agent
+                .handle_event(parse_agent_event(&json!({"reply":"waits","waits":[jobs]})).unwrap());
+            assert_eq!(super::thread_notice(&m.agent.render_snapshot()), None);
+        }
+    });
 }
 
 #[gpui::test]

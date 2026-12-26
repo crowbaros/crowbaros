@@ -4,7 +4,8 @@
 
 use super::journal::PendingStop;
 use super::wire::{
-    Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
+    Broadcast, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request, error_reply, ok_reply,
+    store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::harness::Harness;
@@ -27,9 +28,10 @@ impl Service {
                 .is_some_and(|h| h.has_background_work() || h.has_background_archive())
             || self.threads_with_processes().any(|thread| thread == wait.thread)
         {
-            return error_outcome(
+            return error_outcome_for_request(
                 ErrorCode::Working,
                 "Other work is using this session. Wait for it to finish or stop the whole thread.",
+                id,
             );
         }
         if let Some(session) = self
@@ -39,7 +41,7 @@ impl Service {
             && let Err(error) = self.record().retire_scheduled_session(&wait.thread, &session)
         {
             store_failed(log, &error);
-            return error_outcome(ErrorCode::StorageError, "Lever could not save the Stop. Try again.");
+            return error_outcome_for_request(ErrorCode::StorageError, "Lever could not save the Stop. Try again.", id);
         }
         let ended = self.kill_harness_slot(&key, "to end its scheduled jobs", log);
         self.reply_later_all(ended.replies);

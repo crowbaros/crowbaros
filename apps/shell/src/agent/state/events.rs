@@ -88,8 +88,13 @@ impl AgentState {
     /// Applies an event from Lever. Returns true if visible state changed.
     pub(crate) fn apply(&mut self, event: AgentEvent, drawer_up: bool) -> bool {
         let before = self.mark;
+        let refused_while_working = self.wait_refusal.is_some() && self.working();
         let changed = self.apply_event(event, drawer_up);
         self.refresh_mark();
+        if refused_while_working && !self.working() {
+            self.wait_refusal = None;
+            return true;
+        }
         changed || self.mark != before
     }
 
@@ -417,6 +422,7 @@ impl AgentState {
                 self.working_threads.clear();
                 self.waiting_threads.clear();
                 self.waits.clear();
+                self.wait_refusal = None;
                 self.modes_loading = false;
                 self.modes_error = None;
                 self.offer_known = false;
@@ -1554,7 +1560,7 @@ impl AgentState {
                 true
             }
             AgentEvent::Waits(waits) => {
-                let changed = self.waits != waits;
+                let changed = self.wait_refusal.take().is_some() || self.waits != waits;
                 self.waits = waits;
                 changed
             }
@@ -1563,6 +1569,9 @@ impl AgentState {
                 match (ended, at) {
                     (true, Some(at)) => {
                         self.waits.remove(at);
+                        if self.wait_refusal.as_ref().is_some_and(|(id, _)| *id == wait.wait) {
+                            self.wait_refusal = None;
+                        }
                         true
                     }
                     (true, None) => false,
@@ -1813,6 +1822,14 @@ impl AgentState {
             AgentEvent::EndRefused { .. } => {
                 let placed = self.placed(event);
                 self.apply(placed, drawer_up)
+            }
+            AgentEvent::Error {
+                code: ErrorCode::Working | ErrorCode::StorageError,
+                message,
+                request: Some(id),
+            } if self.waits.iter().any(|wait| wait.wait == id && wait.on == "session") => {
+                self.wait_refusal = Some((id, calm_turn_error(&message)));
+                true
             }
             AgentEvent::Error { code, message, request } => {
                 let refused = request

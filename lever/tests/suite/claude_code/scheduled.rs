@@ -267,6 +267,7 @@ fn only_the_current_group_of_jobs_can_be_stopped_and_only_when_its_process_is_fr
     assert_eq!(call(&mut person, end(&before))["code"], "no-wait");
     let busy = call(&mut person, end(&jobs));
     assert_eq!(busy["code"], "working", "{busy}");
+    assert_eq!(busy["request"], jobs["wait"]);
     assert_eq!(group(waits(&mut person, &thread)), jobs);
     ask(&mut person, &dir.0, Some(&thread), "finished");
     assert_eq!(call(&mut person, end(&jobs))["reply"], "ok");
@@ -343,6 +344,7 @@ fn stop_does_not_report_success_if_the_session_cannot_be_retired() {
     let end = json!({"op":"end-wait","wait":jobs[0]["wait"]});
     let failed = call(&mut person, end.clone());
     assert_eq!(failed["code"], "storage-error", "{failed}");
+    assert_eq!(failed["request"], jobs[0]["wait"]);
     assert_eq!(waits(&mut person, &thread), jobs);
     db.execute_batch("DROP TRIGGER refuse_retirement").unwrap();
     assert_eq!(call(&mut person, end)["reply"], "ok");

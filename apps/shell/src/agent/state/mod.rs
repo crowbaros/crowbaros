@@ -483,6 +483,8 @@ pub(crate) struct AgentState {
     /// were set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waits: Vec<WaitWire>,
+    #[serde(skip)]
+    wait_refusal: Option<(String, String)>,
     /// The threads whose asks to act as root wait over the Agent's surface,
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1442,6 +1444,7 @@ impl AgentState {
     }
 
     fn clear_thread(&mut self) {
+        self.wait_refusal = None;
         self.thread = None;
         self.title = None;
         self.set_cwd(None);
@@ -1771,6 +1774,15 @@ impl AgentState {
         self.error.as_deref()
     }
 
+    pub(crate) fn wait_refusal(&self) -> Option<&str> {
+        let (id, message) = self.wait_refusal.as_ref()?;
+        let thread = self.thread()?;
+        self.waits
+            .iter()
+            .any(|wait| wait.thread == thread && wait.wait == *id)
+            .then_some(message)
+    }
+
     pub(crate) fn configured(&self) -> bool {
         self.configured
     }
@@ -2044,6 +2056,7 @@ impl AgentState {
     }
 
     pub(crate) fn clear_error(&mut self) {
+        self.wait_refusal = None;
         self.error = self.draft_folder_error().map(str::to_owned);
     }
 

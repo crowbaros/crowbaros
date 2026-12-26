@@ -297,6 +297,7 @@ fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
     controller
         .destination_warning()
         .or_else(|| state.error())
+        .or_else(|| state.wait_refusal())
         .map(str::to_string)
         .or_else(|| state.draft_problem().filter(|_| !state.no_harness()))
         .or_else(|| {

@@ -8403,8 +8403,9 @@ Ends a saved wait or a Claude Code group. Either socket may end one.
 
 Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
 An old group ID gives `no-wait`. A group that shares its process with
-other work gives `working`. Other errors include `invalid-request` and
-`storage-error`.
+other work gives `working`. If Lever cannot save the Stop, it gives
+`storage-error`. Both refusals carry the group ID in `request`. A malformed
+request gives `invalid-request`.
 
 #### `notified`
 
