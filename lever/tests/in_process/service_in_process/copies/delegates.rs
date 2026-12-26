@@ -233,9 +233,17 @@ impl CopyDelegateEnv {
     }
 
     fn open_session(&mut self, child: &str, session_id: &str, mode: &str) {
+        self.start_harness(child);
+        self.session_ready(child, session_id, mode);
+    }
+
+    fn start_harness(&mut self, child: &str) {
         drive_harness_start(&mut self.svc, &mut self.log, child);
         self.handle.push_event(HarnessEvent::Initialized);
         self.svc.on_harness_readable(&mut self.log);
+    }
+
+    fn session_ready(&mut self, child: &str, session_id: &str, mode: &str) {
         self.handle.set_session_mode(session_id, mode);
         self.handle.set_session_model(session_id, "org/neon-8");
         self.handle.set_session_effort(
@@ -1260,17 +1268,23 @@ impl CopyDelegateEnv {
     }
 
     fn gives(&mut self, giver: &str, mode: &str) -> String {
+        let child = self.gives_unopened(giver);
+        self.start_harness(&child);
+        self.opens(&child, mode);
+        child
+    }
+
+    fn gives_unopened(&mut self, giver: &str) -> String {
         let request = json!({"op":"delegate","thread":giver,"turn":1,"key":"work","assignments":[
             {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy.","access":"parent"}]});
         let given = reply_for(&mut self.svc, &mut self.log, 1, &request);
         assert_eq!(given["reply"], "delegated", "{given}");
         let child = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
-        self.opens(child, mode);
         child.to_owned()
     }
 
     fn opens(&mut self, child: &str, mode: &str) {
-        self.open_session(child, child, mode);
+        self.session_ready(child, child, mode);
         self.handle.push_event(HarnessEvent::AccessChanged {
             thread_id: child.into(),
             session_id: Some(child.into()),
@@ -1385,6 +1399,7 @@ fn a_task_that_waited_and_a_continued_child_work_in_the_shared_copy() {
     let both = request("two", &[json!({}), json!({"after":[1]})]);
     let given = reply_for(&mut env.svc, &mut env.log, 1, &both);
     let first = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    env.start_harness(&first);
     env.opens(&first, mode);
     assert_eq!(env.briefs(&first), 1);
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &first, 1);
@@ -1396,6 +1411,7 @@ fn a_task_that_waited_and_a_continued_child_work_in_the_shared_copy() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let second = env.text(started, &first);
+    env.start_harness(&second);
     env.opens(&second, mode);
     assert_eq!(env.briefs(&second), 1);
     env.handle.take_calls();
@@ -1436,10 +1452,12 @@ fn a_change_of_the_copy_its_branch_its_source_or_the_rules_right_before_a_brief_
                 giver = env.gives(&giver, "unrestricted");
                 assert_eq!(env.briefs(&giver), 1);
             }
-            let child = env.gives(&giver, "unrestricted");
+            let child = env.gives_unopened(&giver);
+            env.start_harness(&child);
             let moved = TempDir(aside.0.join(format!("{at}-{level}")));
             fs::create_dir(&moved.0).unwrap();
             change(&mut env, &moved);
+            env.opens(&child, "unrestricted");
             assert_eq!(env.briefs(&child), 0, "change {at}, level {level}");
             let ended = env.text("SELECT state||' '||error FROM turns WHERE thread_id=?1", &child);
             assert!(
