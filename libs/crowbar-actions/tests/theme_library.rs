@@ -1420,3 +1420,69 @@ fn going_back_past_an_apply_to_no_selected_wallpaper_selects_the_one_on_the_desk
     ];
     counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
 }
+
+#[test]
+fn wallpapers_that_arrive_under_a_plain_background_leave_it_until_one_is_chosen() {
+    let home = Home::new();
+    let mut opened = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut opened,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&opened);
+    apply(&home, "bay");
+    opened = home.open("bay");
+    let plain = AppearanceChange {
+        wallpaper: Some(WallpaperChange::Plain(Plain::Solid)),
+        ..Default::default()
+    };
+    appearance::apply(&home.paths, &plain).unwrap();
+    let mut theme = opened.clone();
+    theme.remove(0).unwrap();
+    theme.remove(0).unwrap();
+    theme.add_pictures(&home.paths, arriving(&home, 1).into()).unwrap();
+    assert_eq!(theme.selected(), None);
+
+    let mut chosen = theme.clone();
+    chosen.select(0).unwrap();
+    chosen.remove(0).unwrap();
+    assert_eq!((chosen.selected(), chosen.chose_wallpaper()), (None, false));
+
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    for theme in [theme, saved] {
+        let back = theme.returned_to(&opened);
+        assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+        assert_eq!(back.pictures().len(), 2);
+    }
+    let desktop = home.store().display_appearance().unwrap();
+    assert!(desktop.wallpaper().plain.is_some());
+}
+
+#[test]
+fn a_wallpaper_applied_before_the_desktop_went_plain_is_no_longer_a_choice_to_go_back_to() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    theme = home.open("bay");
+    theme.select(1).unwrap();
+    let (applied, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    let plain = AppearanceChange {
+        wallpaper: Some(WallpaperChange::Plain(Plain::Solid)),
+        ..Default::default()
+    };
+    appearance::apply(&home.paths, &plain).unwrap();
+    let back = home.open("bay").returned_to(&applied);
+    assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+}

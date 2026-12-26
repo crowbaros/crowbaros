@@ -235,14 +235,15 @@ impl WorkingTheme {
     /// Go to another state of this theme, such as an earlier one. What is saved now stays saved, so
     /// the next save still expects the latest version, and a picture keeps the name it was saved under.
     /// Going back past a save that gave the desktop another wallpaper chooses the earlier one. If none
-    /// was selected then, the one the desktop has now is selected, which nobody chose.
+    /// was selected then, or the desktop now has a wallpaper that stays, this follows the desktop.
     pub fn returned_to(&self, other: &Self) -> Self {
         let known = |picture: &Picture| {
             let same = self.pictures.iter().find(|saved| saved.digest() == picture.digest());
             same.unwrap_or(picture).clone()
         };
         let (kept, chosen) = if self.illustrated().is_some() {
-            (&self.kept, other.chosen || other.kept != self.kept)
+            let another = self.kept.is_some() && other.selected.is_some() && other.kept != self.kept;
+            (&self.kept, other.chose_wallpaper() || another)
         } else {
             (&other.kept, other.chosen)
         };
@@ -256,9 +257,8 @@ impl WorkingTheme {
             left: self.left.clone(),
             ..other.clone()
         };
-        if back.selected.is_none() && back.kept.is_some() && back.kept != other.kept {
-            back.selected = back.kept_or_first();
-            back.chosen = false;
+        if !back.chosen && back.kept != other.kept {
+            back.selected = back.kept.as_ref().and_then(|_| back.kept_or_first());
         }
         back
     }
