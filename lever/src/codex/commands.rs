@@ -83,16 +83,16 @@ impl Commands {
             if command.background || command.session != sid || command.turn != turn {
                 return true;
             }
-            let detail = match outcome {
+            let (state, detail) = match outcome {
                 TurnOutcome::Done => {
                     command.background = true;
                     events.push(command.update(thread, call, "background", None));
                     return true;
                 }
-                TurnOutcome::Stopped => "Stopped.",
-                TurnOutcome::Failed(_) => "The turn failed before Codex reported the command’s result.",
+                TurnOutcome::Stopped => ("stopped", "Stopped."),
+                TurnOutcome::Failed(_) => ("failed", "The turn failed before Codex reported the command’s result."),
             };
-            events.push(command.update(thread, call, "failed", Some(detail.into())));
+            events.push(command.update(thread, call, state, Some(detail.into())));
             terminate.push(command.terminate());
             false
         });
@@ -112,7 +112,13 @@ impl Commands {
         let code = item["exitCode"].as_i64();
         let success = item["status"] == "completed" && code.is_none_or(|code| code == 0);
         let stopped = command.stopping || matches!(item["status"].as_str(), Some("cancelled" | "interrupted"));
-        let state = if success && !stopped { "done" } else { "failed" };
+        let state = if stopped {
+            "stopped"
+        } else if success {
+            "done"
+        } else {
+            "failed"
+        };
         let mut detail = if stopped {
             "Stopped.".to_owned()
         } else if let Some(code) = code {

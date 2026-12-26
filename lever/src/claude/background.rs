@@ -1,6 +1,7 @@
 //! The commands and subagents a step waits on, and those Lever had Claude Code
 //! move to the background so that the person's message is read sooner.
 
+use crowbar_protocol::lever::ActState;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -30,7 +31,7 @@ struct Moved {
 
 pub(super) struct EndedCommand {
     pub(super) call_id: String,
-    pub(super) done: bool,
+    pub(super) state: ActState,
     pub(super) detail: String,
 }
 
@@ -135,10 +136,13 @@ impl StepWork {
             .filter(|path| !path.is_empty())
             .and_then(|path| end_of_output(Path::new(path)));
         let status = notification["status"].as_str().unwrap_or("completed");
-        let why = match status {
-            "completed" => None,
-            "stopped" => Some("Stopped."),
-            _ => Some(notification["summary"].as_str().unwrap_or("The command failed.").trim()),
+        let (state, why) = match status {
+            "completed" => (ActState::Done, None),
+            "stopped" => (ActState::Stopped, Some("Stopped.")),
+            _ => (
+                ActState::Failed,
+                Some(notification["summary"].as_str().unwrap_or("The command failed.").trim()),
+            ),
         };
         let detail = [output.as_deref(), why]
             .into_iter()
@@ -147,7 +151,7 @@ impl StepWork {
             .join("\n");
         Some(EndedCommand {
             call_id,
-            done: status == "completed",
+            state,
             detail: if detail.is_empty() {
                 "It ended with no output.".to_owned()
             } else {
@@ -215,17 +219,22 @@ mod tests {
     fn a_moved_command_ends_once_with_its_output_and_why_it_ended() {
         let file = scratch();
         std::fs::write(&file, "one\ntwo\n").unwrap();
-        for (status, output, done, detail) in [
-            ("completed", file.to_str(), true, "one\ntwo"),
-            ("completed", None, true, "It ended with no output."),
+        for (status, output, state, detail) in [
+            ("completed", file.to_str(), ActState::Done, "one\ntwo"),
+            ("completed", None, ActState::Done, "It ended with no output."),
             (
                 "completed",
                 Some("/nonexistent/output"),
-                true,
+                ActState::Done,
                 "It ended with no output.",
             ),
-            ("failed", file.to_str(), false, "one\ntwo\nfailed with exit code 3"),
-            ("stopped", None, false, "Stopped."),
+            (
+                "failed",
+                file.to_str(),
+                ActState::Failed,
+                "one\ntwo\nfailed with exit code 3",
+            ),
+            ("stopped", None, ActState::Stopped, "Stopped."),
         ] {
             let mut work = StepWork::default();
             work.moved("call".into(), "task".into());
@@ -234,8 +243,8 @@ mod tests {
             assert!(work.ended(&json!({"task_id":"other"})).is_none());
             let ended = work.ended(&told).unwrap();
             assert_eq!(
-                (ended.call_id.as_str(), ended.done, ended.detail.as_str()),
-                ("call", done, detail)
+                (ended.call_id.as_str(), ended.state, ended.detail.as_str()),
+                ("call", state, detail)
             );
             assert!(work.ended(&told).is_none());
             assert!(work.reason("call").is_none());

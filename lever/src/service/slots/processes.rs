@@ -486,7 +486,7 @@ impl Running {
             .filter(|fd| !matches!(self.source, Source::Checking) && fd.has_exited())
             .and_then(PidFd::read_exit_status);
         let (state, detail) = if self.stop != Stop::None && fd.is_some() && !matches!(self.source, Source::Checking) {
-            (ActState::Failed, "Stopped.".into())
+            (ActState::Stopped, "Stopped.".into())
         } else if let Some(ProcessExitStatus {
             exit_code: Some(code), ..
         }) = status
@@ -643,6 +643,7 @@ mod tests {
                 assert_eq!(server.wait().unwrap().success(), !stopped);
                 assert_eq!(ended.len(), 1);
                 assert_eq!(ended[0].call, "command");
+                assert_eq!(ended[0].state, if stopped { ActState::Stopped } else { ActState::Done });
                 assert_eq!(
                     ended[0].detail.as_deref(),
                     Some(if stopped { "Stopped." } else { "Ended with exit code 0." })

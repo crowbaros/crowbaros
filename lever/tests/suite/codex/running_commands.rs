@@ -107,7 +107,7 @@ fn late_command_exits_and_stop_belong_to_the_original_turn_and_process() {
     wait_until("the command's end", || {
         let record = resume(&mut peer, &thread);
         let stopped = &record["turns"][0]["acts"][1];
-        stopped["state"] == "failed" && stopped["detail"] == "Stopped." && record["working"] != true
+        stopped["state"] == "stopped" && stopped["detail"] == "Stopped." && record["working"] != true
     });
 }
 
@@ -284,7 +284,7 @@ raise SystemExit(7)
     let stop_command = json!({"op":"stop-command","thread":thread,"act":acts[1]["act"]});
     assert_eq!(call(&mut peer, stop_command)["reply"], "ok");
     wait_within(Duration::from_secs(9), "only the selected command to stop", || {
-        !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "failed"
+        !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "stopped"
     });
     assert!(!work.join("stop-finished").exists());
     assert!(alive(keep));
@@ -509,7 +509,7 @@ fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
     });
     let (ok, stopped) = terminal(&["--resume", &thread], "");
     assert!(
-        ok && stopped.contains("Stopped.") && !stopped.contains(&stop),
+        ok && stopped.contains("(stopped)") && stopped.contains("Stopped.") && !stopped.contains(&stop),
         "{stopped}"
     );
 

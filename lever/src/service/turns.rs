@@ -925,7 +925,7 @@ impl TurnTracker {
             }
             return false;
         }
-        if !matches!(state, ActState::Done | ActState::Failed) {
+        if !matches!(state, ActState::Done | ActState::Failed | ActState::Stopped) {
             return false;
         }
         let Some(commands) = self.moved_commands.get_mut(thread_id) else {

@@ -365,7 +365,7 @@ fn stop_beside_the_latest_command_leaves_a_wait_and_an_earlier_server_alone() {
     let stop = json!({"op":"stop-command","thread":thread,"act":act});
     assert_eq!(call(&mut peer, stop.clone())["reply"], "ok");
     wait_until("the latest server to end", || {
-        !alive(last) && resume(&mut peer, &thread)["turns"][2]["acts"][0]["state"] == "failed"
+        !alive(last) && resume(&mut peer, &thread)["turns"][2]["acts"][0]["state"] == "stopped"
     });
     let saved = resume(&mut peer, &thread);
     assert_eq!(call(&mut peer, stop)["reply"], "error");

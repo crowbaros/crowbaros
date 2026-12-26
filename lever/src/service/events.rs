@@ -1722,7 +1722,10 @@ impl Service {
         {
             self.command_ran(thread_id, turn, Some(&sub.id));
         }
-        if matches!(state, Some(ActState::Done | ActState::Failed | ActState::Background)) {
+        if matches!(
+            state,
+            Some(ActState::Done | ActState::Failed | ActState::Stopped | ActState::Background)
+        ) {
             self.check_thread_processes(thread_id);
         }
         let target = super::shares::ShareActTarget {
@@ -1944,7 +1947,7 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        let finishing = matches!(state, Some(ActState::Done | ActState::Failed));
+        let finishing = matches!(state, Some(ActState::Done | ActState::Failed | ActState::Stopped));
         let live_tail = if finishing {
             self.record()
                 .take_live_act_output_for_call(thread_id, turn, harness_call_id)

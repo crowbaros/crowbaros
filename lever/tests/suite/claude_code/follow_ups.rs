@@ -219,7 +219,7 @@ fn stop_ends_the_command_lever_moved() {
     );
     let events = turn_events(&mut work.person, &thread, turn);
     assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
-    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    common::wait_until("the moved command to end", || work.act()["state"] == "stopped");
     assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
     assert_eq!(work.record()["turns"].as_array().unwrap().len(), 1);
 }
@@ -244,7 +244,7 @@ fn stop_and_stop_all_end_a_moved_command_after_its_turn() {
             let stopped = call(&mut work.person, json!({"op":"stop","thread":thread}));
             assert_eq!(stopped["reply"], "ok", "{stopped}");
         }
-        common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+        common::wait_until("the moved command to end", || work.act()["state"] == "stopped");
         assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
         let record = work.record();
         assert_eq!(record["working"], false, "{record}");
@@ -276,7 +276,7 @@ fn stop_ends_a_moved_command_once_while_the_next_turn_is_still_being_set_up() {
         let stopped = call(&mut work.person, json!({"op":"stop","thread":thread}));
         assert_eq!(stopped["reply"], "ok", "{stopped}");
     }
-    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    common::wait_until("the moved command to end", || work.act()["state"] == "stopped");
     assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
     assert_eq!(work.log("stop_task").len(), 1);
     let record = work.record();
@@ -292,7 +292,7 @@ fn stop_of_an_earlier_turn_ends_its_moved_command_and_leaves_the_working_turn() 
     read_until(&mut work.person, |f| f["event"] == "text" && f["text"] == "Busy.");
     let stop = json!({"op":"stop","thread":thread,"turn":work.turn});
     assert_eq!(call(&mut work.person, stop)["reply"], "ok");
-    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    common::wait_until("the moved command to end", || work.act()["state"] == "stopped");
     assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
     assert_eq!(work.log("stop_task").len(), 1);
     assert_eq!(work.log("interrupt"), [] as [Value; 0]);
@@ -318,7 +318,7 @@ fn a_moved_command_outlives_a_settings_change_and_holds_back_delete_until_it_is_
         call(&mut work.person, json!({"op":"stop","thread":thread}))["reply"],
         "ok"
     );
-    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    common::wait_until("the moved command to end", || work.act()["state"] == "stopped");
     assert_eq!(call(&mut work.person, delete)["reply"], "deleted");
 }
 
@@ -386,7 +386,7 @@ fn stop_beside_a_command_of_the_working_turn_leaves_the_answer_running() {
     let stop = json!({"op":"stop-command","thread":thread,"act":work.act()["act"]});
     assert_eq!(call(&mut work.person, stop)["reply"], "ok");
     common::wait_within(Duration::from_secs(7), "the command to end", || {
-        work.act()["state"] == "failed"
+        work.act()["state"] == "stopped"
     });
     assert_eq!(work.log("interrupt"), [] as [Value; 0]);
     assert_eq!(work.log("stop_task").len(), 1);

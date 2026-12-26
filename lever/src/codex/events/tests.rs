@@ -2397,7 +2397,12 @@ fn unfinished_commands_on_failed_or_interrupted_turns_do_not_run_on_as_backgroun
                     _ => None,
                 })
                 .collect();
-            assert_eq!(states, ["failed"], "{sid} {status} {stopping}");
+            let expected = if stopping || status == "interrupted" {
+                "stopped"
+            } else {
+                "failed"
+            };
+            assert_eq!(states, [expected], "{sid} {status} {stopping}");
             assert!(
                 codex
                     .protocol

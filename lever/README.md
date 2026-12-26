@@ -589,7 +589,9 @@ running above the message box. **Stop** beside a command stops just that
 command. Open **Details** to choose one when several are running. The
 terminal shows [`crowbar-agent stop-command THREAD ACT`](#stop-command)
 beside each one. The result stays on the original turn, under the helper
-when it ran the command. Resuming the thread also shows that result.
+when it ran the command. A command that ends on Stop is `stopped`. A
+nonzero exit is `failed` and shows the exit code when available. Resuming
+the thread also shows that result.
 See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
 
 - Codex gives a running command a process ID of its own. Lever matches
@@ -8381,7 +8383,7 @@ in a resumed thread. The person's messages omit it.
 
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
-  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `failed`,
+  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `stopped`, `failed`,
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across

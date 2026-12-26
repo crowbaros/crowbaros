@@ -200,6 +200,31 @@ fn a_command_that_moved_no_longer_holds_the_message_back(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn background_commands_show_new_output_and_distinguish_stop_from_failure(cx: &mut TestAppContext) {
+    for (state, expected) in [("stopped", "Stopped"), ("failed", "Failed")] {
+        let (view, win) = drawer(cx, 360., "source", Some(2));
+        let act = |state: &str, detail: &str| {
+            json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"python3 build.py",
+                "state":state,"detail":detail,"order":1,"at":13})
+        };
+        receive(&view, win, act("background", "python3 build.py"));
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        let current = |win: &mut VisualTestContext| {
+            view.read_with(win, |v, cx| {
+                v.model.read(cx).agent.state().turns().last().unwrap().acts[0].clone()
+            })
+        };
+        assert!(!current(win).shows_live_tail());
+        receive(&view, win, act("background", "Built 12 pages."));
+        assert!(current(win).shows_live_tail());
+        receive(&view, win, act(state, "Stopped."));
+        let status = crate::agent::types::act_display_status(&crate::agent::TurnState::Done, &current(win));
+        assert_eq!(status.label, expected);
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0);
+    }
+}
+
+#[gpui::test]
 fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let (view, win) = drawer(cx, width, "source", Some(2));

@@ -1597,7 +1597,7 @@ impl ClaudeHarness {
             "task_notification" => {
                 if let Some(ended) = self.step_work.ended(value) {
                     let detail = self.redact_for_thread(Some(&thread_id), &ended.detail);
-                    self.command_ended(&thread_id, ended.call_id, ended.done, detail, events);
+                    self.command_ended(&thread_id, ended.call_id, ended.state, detail, events);
                 }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let task_id = value
@@ -1757,14 +1757,14 @@ impl ClaudeHarness {
         &self,
         thread_id: &str,
         call_id: String,
-        done: bool,
+        state: crowbar_protocol::lever::ActState,
         detail: String,
         events: &mut Vec<HarnessEvent>,
     ) {
         if !self.emitted_tool_ids.contains(&call_id) {
             return;
         }
-        let state = Some(if done { "done" } else { "failed" }.to_owned());
+        let state = Some(state.into());
         events.push(if let Some(owner) = self.tool_owner_subagent.get(&call_id) {
             HarnessEvent::SubagentAct {
                 thread_id: thread_id.to_owned(),
