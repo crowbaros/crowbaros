@@ -173,7 +173,9 @@ impl Service {
         results: &[TaskResult],
     ) -> Result<String, String> {
         let mut roots = Vec::new();
-        let worked = results.iter().filter(|result| result.prompt_sent != Some(false));
+        let worked = results
+            .iter()
+            .filter(|result| result.prompt_sent != Some(false) && result.task.prompt_may_have_been_sent != Some(false));
         for made in worked.filter_map(|result| result.task.copy.as_ref()?.made.as_ref()) {
             roots.push(self.recorded().root_that_was_copied(&made.copy_source, folder)?);
         }

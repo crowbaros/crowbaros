@@ -138,7 +138,8 @@ impl Service {
         };
         let after = self.work_before(&task.id)?;
         let writes = !limited && mode_can_write(&task.mode);
-        let own_copy = self.told_of_its_copy(child, turn == 1, writes)?;
+        let first = !record.briefed_before(child, turn)?;
+        let own_copy = self.told_of_its_copy(child, first, writes)?;
         Ok(Some(
             DelegateGuide {
                 parent: &parent,

@@ -1394,6 +1394,10 @@ impl<'a> Recorded<'a> {
         self.store.edited_its_folder_since(thread, turn)
     }
 
+    pub(super) fn briefed_before(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.briefed_before(child, turn)
+    }
+
     pub(super) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
         self.store.folder_beside_copy(child)
     }

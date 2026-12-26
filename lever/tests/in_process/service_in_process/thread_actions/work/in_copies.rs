@@ -1,5 +1,8 @@
+use super::after_start::recheck;
 use super::asking::{FULL, by_person, receipt, request, with};
 use super::copies::{copying, project, repository, thread_in, working};
+use super::groups::open_on;
+use super::starts::fail_folder_check;
 use super::*;
 use std::fs;
 
@@ -148,4 +151,81 @@ fn a_parent_below_the_root_and_its_delegate_are_told_where_names_start() {
         report.contains(&format!("It holds all of \"{root}\", so names in files")),
         "{report}"
     );
+}
+
+#[test]
+fn a_copy_is_told_as_new_until_a_brief_has_reached_the_delegate_in_it() {
+    let pause = Duration::from_secs(600);
+    for rechecked in [false, true] {
+        let mut working = working(project(FULL));
+        working.pair.service.set_start_again_after(pause);
+        let parent = working.parent.clone();
+        let id = working.text("SELECT project_id FROM threads WHERE id=?1", &parent);
+        let scripts = json!([{"id":"install","name":"Install","command":"npm ci","run_on_copy_create":true}]);
+        let set = "UPDATE projects SET scripts=?2 WHERE id=?1";
+        assert_eq!(working.pair.db.execute(set, (&id, scripts.to_string())).unwrap(), 1);
+        let child = accepted(&working.passes_on(&parent, "first", &copying(&json!({}))));
+        working.child.clone_from(&child);
+        for start in 1..=3 {
+            let pair = &mut working.pair;
+            pair.service.start_again_after(pause * 4, &mut pair.log);
+            offer_high(pair, &child);
+            drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &child, &child, FULL);
+            working = fail_folder_check(working, start);
+        }
+        working.settle(&child);
+        assert_eq!(working.row_of(&parent, &child)["state"], "failed");
+        let mut turn = 2;
+        if rechecked {
+            assert_eq!(recheck(&mut working)["reply"], "sent");
+            assert!(!working.opens(&child, turn, MODEL).contains("your own copy"));
+            working.finishes(&child, turn);
+            turn += 1;
+        }
+        for (key, told) in [("again", true), ("and again", false)] {
+            let again = request(key, &[with("fake", &json!({"continue_child":child}))]);
+            receipt(&working.calls_tool(&parent, "delegate", again));
+            let brief = working.opens(&child, turn, MODEL);
+            assert!(brief.contains("your own copy"), "{brief}");
+            for part in ["the first build takes longer", "They have not run here.", "npm ci"] {
+                assert_eq!(brief.contains(part), told, "{rechecked} {key} {part}: {brief}");
+            }
+            working.done(&child, turn);
+            turn += 1;
+        }
+    }
+}
+
+#[test]
+fn a_parent_is_told_of_work_in_a_copy_after_a_restart_only_when_its_brief_may_have_gone() {
+    for briefed in [false, true] {
+        let mut working = working(project(FULL));
+        let parent = working.parent.clone();
+        let child = accepted(&working.passes_on(&parent, "first", &copying(&json!({}))));
+        if briefed {
+            working.opens(&child, 1, MODEL);
+        }
+        working.finishes(&parent, 1);
+        let mut working = working.restart();
+        let task = working.row_of(&parent, &child);
+        assert_eq!(
+            (&task["state"], &task["prompt_may_have_been_sent"]),
+            (&json!("interrupted"), &json!(briefed)),
+            "{task}"
+        );
+        assert!(task["copy"]["copy_path"].is_string(), "{task}");
+        let recover = json!({"op":"recover-tasks","thread":parent,"group":task["group"],
+            "revision":task["recovery"]["revision"],"action":{"kind":"return-results"}});
+        let reply = person(&mut working.pair, &recover);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        open_on(&mut working, &parent, "main", FULL, MODEL);
+        let report = working.prompt_in(&parent, 2).unwrap();
+        assert!(report.contains(&child), "{report}");
+        assert_eq!(report.contains(BRING_OVER), briefed, "{report}");
+        working.turn_to(&parent);
+        working.child.clone_from(&child);
+        let result = working.result();
+        let note = result["note"].as_str().unwrap_or_default();
+        assert_eq!(note.contains(BRING_OVER), briefed, "{result}");
+    }
 }

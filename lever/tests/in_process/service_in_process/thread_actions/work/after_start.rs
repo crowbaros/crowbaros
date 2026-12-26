@@ -203,6 +203,31 @@ fn work_that_goes_on_in_a_copy_still_starts_from_what_the_copy_was_made_from() {
 }
 
 #[test]
+fn work_that_edited_in_an_earlier_turn_of_its_copy_has_nothing_to_compare_later() {
+    for (edited, open) in [("elsewhere", true), ("copy", false), ("project", false)] {
+        let mut working = working(project(FULL));
+        let parent = working.parent.clone();
+        let (child, _) = working.child_of(&parent, "first", &copying(&json!({})));
+        let folder = match edited {
+            "project" => working.pair.project.clone(),
+            "copy" => working.copy_of(&child).1.into(),
+            _ => working.pair.project.with_extension("notes"),
+        };
+        working.child.clone_from(&child);
+        edits(&mut working, folder.join("chapter.md"));
+        working.done(&child, 1);
+        let again = request("again", &[with("fake", &json!({"continue_child":child}))]);
+        receipt(&working.calls_tool(&parent, "delegate", again));
+        working.opens(&child, 2, MODEL);
+        working.done(&child, 2);
+        working.child.clone_from(&child);
+        assert_eq!(evidence(&mut working).is_object(), open, "{edited}");
+        let reply = recheck(&mut working);
+        assert_eq!(reply["reply"] == "sent", open, "{edited}: {reply}");
+    }
+}
+
+#[test]
 fn a_brief_that_never_reached_its_copy_counts_as_unsent_and_starts_again() {
     let pause = Duration::from_secs(600);
     let mut working = working(project(FULL));

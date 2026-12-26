@@ -582,6 +582,16 @@ impl Store {
         }))
     }
 
+    pub(crate) fn briefed_before(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number<?2
+                     AND assignment_start IS NOT NULL AND started_from IS NOT NULL)",
+            )
+            .and_then(|mut q| q.query_row(params![child, turn as i64], |row| row.get(0)))
+            .map_err(|e| format!("could not check which work this thread was given before: {e}"))
+    }
+
     pub(crate) fn folder_beside_copy(&self, child: &str) -> Result<Option<String>, String> {
         self.conn
             .prepare_cached(&format!(
