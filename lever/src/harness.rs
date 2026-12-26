@@ -939,6 +939,11 @@ pub enum HarnessEvent {
         state: Option<String>,
         detail: Option<String>,
     },
+    CommandProcess {
+        thread_id: String,
+        harness_call_id: String,
+        pid: u32,
+    },
     /// The pictures of an act already reported, sent after its `Act` or
     /// `SubagentAct`. It can come before the act is done, and a later one
     /// takes its place. A picture with a path alone counts only on an act
@@ -1082,6 +1087,14 @@ pub trait Harness {
     fn request_suggestion(&mut self, _turn: u64) {}
 
     fn cancel_suggestion(&mut self) {}
+
+    fn terminal_command<'a>(&self, _call: &str, _title: Option<&'a str>, _detail: Option<&'a str>) -> Option<&'a str> {
+        None
+    }
+
+    fn terminal_helper(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;

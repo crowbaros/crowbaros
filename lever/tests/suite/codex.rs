@@ -12,6 +12,7 @@ mod real_client;
 mod real_copies;
 mod real_opencode;
 mod research;
+mod running_commands;
 mod side;
 mod trust;
 mod unanswered;

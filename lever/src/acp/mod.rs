@@ -820,6 +820,10 @@ impl AcpHarness {
 }
 
 impl Harness for AcpHarness {
+    fn terminal_helper(&self) -> &'static [&'static str] {
+        self.dialect.terminal_helper()
+    }
+
     fn pid(&self) -> Option<u32> {
         Some(self.transport.process.pid())
     }

@@ -50,6 +50,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopCommand { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -147,6 +148,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::AskSide(_)
         | ClientRequest::TaskParent { .. }
         | ClientRequest::TaskEvidence { .. }
+        | ClientRequest::DrawerThread { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
@@ -324,6 +326,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             turn: None,
         },
+        ClientRequest::StopCommand {
+            thread: thread(),
+            act: "a-1".into(),
+        },
         ClientRequest::StopGroup {
             thread: thread(),
             group: "g-missing".into(),
@@ -371,6 +377,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::RegenerateTitle { thread: thread() },
         ClientRequest::MarkUnread { thread: thread() },
         ClientRequest::Seen { thread: thread() },
+        ClientRequest::DrawerThread { thread: Some(thread()) },
         ClientRequest::Transcript { thread: thread() },
         ClientRequest::ListProjects(Default::default()),
         ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {

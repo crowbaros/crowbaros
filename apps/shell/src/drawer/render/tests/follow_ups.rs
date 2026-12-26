@@ -200,6 +200,31 @@ fn a_command_that_moved_no_longer_holds_the_message_back(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn background_commands_show_new_output_and_distinguish_stop_from_failure(cx: &mut TestAppContext) {
+    for (state, expected) in [("stopped", "Stopped"), ("failed", "Failed")] {
+        let (view, win) = drawer(cx, 360., "source", Some(2));
+        let act = |state: &str, detail: &str| {
+            json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"python3 build.py",
+                "state":state,"detail":detail,"order":1,"at":13})
+        };
+        receive(&view, win, act("background", "python3 build.py"));
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        let current = |win: &mut VisualTestContext| {
+            view.read_with(win, |v, cx| {
+                v.model.read(cx).agent.state().turns().last().unwrap().acts[0].clone()
+            })
+        };
+        assert!(!current(win).shows_live_tail());
+        receive(&view, win, act("background", "Built 12 pages."));
+        assert!(current(win).shows_live_tail());
+        receive(&view, win, act(state, "Stopped."));
+        let status = crate::agent::types::act_display_status(&crate::agent::TurnState::Done, &current(win));
+        assert_eq!(status.label, expected);
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0);
+    }
+}
+
+#[gpui::test]
 fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let (view, win) = drawer(cx, width, "source", Some(2));
@@ -210,7 +235,8 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         receive(&view, win, act("working"));
         receive(&view, win, act("background"));
         receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
-        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
         let burst = view.read_with(win, |v, cx| {
             let state = v.model.read(cx).agent.state();
             assert!(state.working() && state.can_send(), "{width}");
@@ -219,6 +245,186 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         let shows = crate::agent::types::act_display_status(&crate::agent::TurnState::Done, &burst);
         assert_eq!(shows.label, "In the background");
         receive(&view, win, act("failed"));
-        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_command_that_will_not_stop_leaves_stop_thread_in_reach(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let mut job = json!({"event":"act","thread":"source","turn":3,
+            "act":"check","kind":"command","title":"cargo test","state":"background"});
+        receive(&view, win, job.clone());
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        click_drawer_control(&view, win, "stop-running:check");
+        job["detail"] = json!("The harness hasn’t stopped this command. Stop the thread to end all its work.");
+        receive(&view, win, job);
+        assert_eq!(shown(win, Role::Button, "Stop thread"), 1, "{width}");
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        click_drawer_control(&view, win, "stop");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::Stop {
+                thread: "source".into(),
+                turn: None
+            }]
+        );
+    }
+}
+
+#[gpui::test]
+fn the_drawer_follows_a_late_server_and_a_helpers_command_even_after_their_turn(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"event":"subagent","thread":"source","turn":3,"subagent":"helper","title":"Tests","state":"done"}),
+        );
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        let job = |child: bool, state: &str| {
+            let mut event = json!({"event":"act","thread":"source","turn":3,"act":"server","kind":"command","title":"Server on port 8000","state":state});
+            if child {
+                event["event"] = json!("subagent-act");
+                event["subagent"] = json!("helper");
+                event["act"] = json!("helper-test");
+                event["title"] = json!("cargo test");
+            }
+            if state == "failed" {
+                event["detail"] = json!("Ended with exit code 7.");
+            }
+            event
+        };
+        receive(&view, win, job(true, "background"));
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
+        receive(&view, win, job(false, "background"));
+        assert_eq!(shown(win, Role::Status, "2 running"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop all work in this thread"), 1);
+        click_drawer_control(&view, win, "waits");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 2);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        click_drawer_control(&view, win, "stop-running:helper-test");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::StopCommand {
+                thread: "source".into(),
+                act: "helper-test".into()
+            },]
+        );
+        receive(&view, win, job(true, "failed"));
+        assert_eq!(shown(win, Role::Status, "Running · Server on port 8000"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
+        receive(&view, win, job(false, "done"));
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
+        view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            let helper = &state.turns().last().unwrap().subagents[0];
+            assert_eq!(helper.acts[0].detail.as_deref(), Some("Ended with exit code 7."));
+            assert!(!state.working());
+        });
+    }
+}
+
+#[gpui::test]
+fn running_commands_and_waits_stay_distinct_with_keyboard_access_to_both_stops(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"event":"act","thread":"source","turn":3,"act":"check",
+            "kind":"command","title":"cargo test","state":"background"}),
+        );
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        receive(
+            &view,
+            win,
+            json!({"reply":"waits","waits":[{
+                "wait":"time","thread":"source","on":"time","what":"Check again",
+                "repeat":true,"next":4_000_000_000_u64,"set":1,"turns":1,"came":false
+            }]}),
+        );
+        assert_eq!(shown(win, Role::Status, "1 running · 1 waiting"), 1, "{width}");
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        super::focus_button(win, "Show work details");
+        super::press_and_hold(win, "space");
+        assert_eq!(shown(win, Role::Button, "Hide work details"), 1);
+        let command_stop = "Stop command";
+        assert_eq!(shown(win, Role::Button, command_stop), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop wait"), 1, "{width}");
+        view.read_with(win, |v, _| {
+            let visible = crate::drawer::controls_on_display(&v.frame.borrow(), 0.);
+            for control in ["waits", "end-wait:time", "stop-running:check"] {
+                assert!(visible.iter().any(|c| c.id == control), "{control} at {width}px");
+            }
+        });
+        super::forks::tab_to(win, command_stop);
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let (sender, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(win, |m, _| m.agent_tx = Some(sender));
+        super::press_and_hold(win, "space");
+        assert_eq!(
+            commands.try_iter().collect::<Vec<_>>(),
+            [crate::agent::types::AgentCommand::StopCommand {
+                thread: "source".into(),
+                act: "check".into()
+            }],
+        );
+        assert_eq!(shown(win, Role::Button, "Stop wait"), 1);
+        super::focus_button(win, "Stop wait");
+        receive(&view, win, json!({"reply":"waits","waits":[]}));
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1, "{width}");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
+        super::focus_button(win, "Stop command");
+        receive(
+            &view,
+            win,
+            json!({"event":"act","thread":"source","turn":3,"act":"check",
+            "kind":"command","title":"cargo test","state":"done"}),
+        );
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
+        assert_eq!(shown(win, Role::Button, "Stop command"), 0, "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_stop_beside_an_earlier_command_never_selects_the_new_turn(cx: &mut TestAppContext) {
+    use crate::agent::controller::{AgentEffect, AgentIntent, ThreadAction};
+    use crate::agent::types::AgentCommand;
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let job = |state| json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"cargo test","state":state});
+        receive(&view, win, job("background"));
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        receive(
+            &view,
+            win,
+            json!({"event":"message","thread":"source","turn":4,"text":"What changed?"}),
+        );
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let stop = |win: &mut VisualTestContext| {
+            model.update(win, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::StopRunning("check".into())))
+            })
+        };
+        assert_eq!(shown(win, Role::Button, "Stop command"), 1);
+        let effects = stop(win);
+        assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::StopCommand {thread, act}) if thread == "source" && act == "check")));
+        receive(&view, win, job("done"));
+        assert!(!stop(win).iter().any(|effect| matches!(
+            effect,
+            AgentEffect::SendLeverCommand(AgentCommand::StopCommand { .. } | AgentCommand::Stop { .. })
+        )));
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().current_turn(), Some(4));
+        });
     }
 }

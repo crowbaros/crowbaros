@@ -37,7 +37,7 @@ use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
 use crate::sys::{self, PidFd, ProcEvents, ProcessExitStatus, ReapedOrphan};
 use crate::wayland::ThreadContextWatcher;
-use coordinator::{ActiveWait, WatchedPid, is_mcp_bridge_process};
+use coordinator::{ActiveWait, WatchedPid};
 use crowbar_protocol::lever::ErrorCode;
 use serde_json::Value;
 use spec::{
@@ -580,7 +580,7 @@ impl Service {
                 continue;
             }
             let cmd = sys::process_command(pid);
-            if is_mcp_bridge_process(pid, cmd.as_deref()) {
+            if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                 continue;
             }
             let proc_start = sys::start_time(pid);
@@ -608,12 +608,13 @@ impl Service {
     }
 
     fn record_reaped_orphan(&mut self, orphan: ReapedOrphan) {
-        if is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
+        if sys::is_mcp_bridge_process(orphan.pid, orphan.command.as_deref()) {
             return;
         }
         if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
             self.waits
                 .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+            self.retired_child_exited(&tid);
         }
     }
 
@@ -768,7 +769,7 @@ impl Service {
                     continue;
                 }
                 let cmd = sys::process_command(pid);
-                if is_mcp_bridge_process(pid, cmd.as_deref()) {
+                if sys::is_mcp_bridge_process(pid, cmd.as_deref()) {
                     continue;
                 }
                 let proc_start = sys::start_time(pid);

@@ -38,7 +38,7 @@ fn compare(ctrl: &mut AgentController, destination: Option<&str>, excerpt: Optio
     let opened = act(ctrl, ThreadAction::AskMove(excerpt.map(Into::into)));
     assert!(opened.contains(&AgentEffect::ProjectFormOpened));
     assert!(ctrl.project().picking_destination());
-    assert!(!has_command(&opened, |_| true));
+    only_view_change(&opened, None);
     let review = act(ctrl, ThreadAction::SetDestination(destination.map(str::to_owned)));
     assert!(matches!(ctrl.project().panel, ProjectPanel::ReviewMove { .. }));
     assert!(!has_command(&review, |_| true));

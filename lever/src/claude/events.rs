@@ -1331,8 +1331,8 @@ impl ClaudeHarness {
             if !self.emitted_tool_ids.contains(call_id) {
                 continue;
             }
-            let runs_on = self.step_work.runs_on(call_id);
-            let state = match (runs_on, is_error) {
+            let reason = self.step_work.reason(call_id);
+            let state = match (reason.is_some(), is_error) {
                 (true, _) => "background",
                 (_, true) => "failed",
                 _ => "done",
@@ -1341,8 +1341,8 @@ impl ClaudeHarness {
                 .tool_titles
                 .get(call_id)
                 .map_or(("", false), |(title, from_lever)| (title.as_str(), *from_lever));
-            let detail = if runs_on {
-                Some(background::RUNS_ON.to_owned())
+            let detail = if let Some(reason) = reason {
+                Some(reason.to_owned())
             } else {
                 format_tool_result_detail(title, from_lever, block.get("content"), is_error)
                     .map(|d| self.redact_for_thread(Some(&thread_id), &d))
@@ -1472,7 +1472,13 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
-                self.step_work.started(value);
+                if value["is_backgrounded"] != true
+                    || value["tool_use_id"]
+                        .as_str()
+                        .is_some_and(|id| self.emitted_tool_ids.contains(id))
+                {
+                    self.step_work.started(value);
+                }
                 self.free_step();
                 if value.get("task_type").and_then(Value::as_str).is_some_and(|task_type| {
                     !matches!(
@@ -1554,6 +1560,7 @@ impl ClaudeHarness {
                 }
             }
             "task_progress" | "task_updated" => {
+                self.step_work.updated(value);
                 let raw_task_id = value.get("task_id").and_then(Value::as_str).unwrap_or("");
                 if raw_task_id.is_empty() {
                     return;
@@ -1590,7 +1597,7 @@ impl ClaudeHarness {
             "task_notification" => {
                 if let Some(ended) = self.step_work.ended(value) {
                     let detail = self.redact_for_thread(Some(&thread_id), &ended.detail);
-                    self.command_ended(&thread_id, ended.call_id, ended.done, detail, events);
+                    self.command_ended(&thread_id, ended.call_id, ended.state, detail, events);
                 }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let task_id = value
@@ -1750,21 +1757,35 @@ impl ClaudeHarness {
         &self,
         thread_id: &str,
         call_id: String,
-        done: bool,
+        state: crowbar_protocol::lever::ActState,
         detail: String,
         events: &mut Vec<HarnessEvent>,
     ) {
         if !self.emitted_tool_ids.contains(&call_id) {
             return;
         }
-        events.push(HarnessEvent::Act {
-            thread_id: thread_id.to_owned(),
-            harness_call_id: call_id,
-            is_new: false,
-            kind: None,
-            title: None,
-            state: Some(if done { "done" } else { "failed" }.to_owned()),
-            detail: Some(detail),
+        let state = Some(state.into());
+        events.push(if let Some(owner) = self.tool_owner_subagent.get(&call_id) {
+            HarnessEvent::SubagentAct {
+                thread_id: thread_id.to_owned(),
+                harness_subagent_id: owner.clone(),
+                subagent_title: None,
+                harness_call_id: call_id,
+                kind: None,
+                title: None,
+                state,
+                detail: Some(detail),
+            }
+        } else {
+            HarnessEvent::Act {
+                thread_id: thread_id.to_owned(),
+                harness_call_id: call_id,
+                is_new: false,
+                kind: None,
+                title: None,
+                state,
+                detail: Some(detail),
+            }
         });
     }
 

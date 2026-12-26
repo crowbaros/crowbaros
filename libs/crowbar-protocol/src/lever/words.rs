@@ -284,6 +284,7 @@ wire_word! {
         /// The command moved to the background. It runs on after its step, and
         /// after its turn.
         Background => "background",
+        Stopped => "stopped",
         Done => "done",
         Failed => "failed",
     }

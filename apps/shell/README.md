@@ -2257,6 +2257,16 @@ exercise the choices and verify which prompts reach the harness.
   wait when it connects, and follows each change. A turn a wait started shows
   what came, with a clock, where the person's message would be, and offers no
   **Retry**.
+- **Running** above the message box identifies a command or server still
+  running after an answer. **Details** lists each one alongside any waits.
+  **Stop** beside a command (`stop-running:<act>`) stops just that command.
+  Other commands and waits continue. When several commands are the only
+  work left, the folded row offers **Stop all**. The result stays with
+  the turn or helper that started the command.
+  [Lever](../../lever/README.md#harness-instances-and-settings-file) keeps the harness open for
+  that work. An idle harness stays open for eight minutes while the drawer
+  shows its thread. Closing the drawer or switching threads restores the
+  two-minute limit without restarting the clock.
 - A failed or interrupted turn says **Not answered**, or **Not finished**
   under a partial reply, and why when [Lever knows the
   cause](../../lever/README.md#the-harness). Otherwise it shows what the

@@ -448,6 +448,7 @@ pub(crate) enum ThreadAction {
     StopWaitingChild(String),
     /// Interrupt the active turn from an in-turn waiting command in the unified `Waiting` row.
     StopWaitingTurn,
+    StopRunning(String),
     /// Open or close the menu of a thread's further actions, in its header.
     HeaderMenu,
     /// Take back a message that waits behind a turn.

@@ -369,6 +369,10 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    StopCommand {
+        thread: String,
+        act: String,
+    },
     StopGroup {
         thread: String,
         group: String,
@@ -433,6 +437,9 @@ pub enum ClientRequest {
     /// turn ended.
     MarkUnread {
         thread: String,
+    },
+    DrawerThread {
+        thread: Option<String>,
     },
     /// The person looked at the thread.
     Seen {

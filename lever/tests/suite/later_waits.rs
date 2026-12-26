@@ -691,13 +691,25 @@ fn a_message_from_inside_the_thread_lifts_no_hold() {
     let answer = dir.0.join("answer.json");
     let pid_file = dir.0.join("sender.pid");
     let sender = dir.0.join("sender.py");
+    let inside_port = dir.0.join("port");
+    let listener = dir.0.join("listener.py");
+    std::fs::write(
+        &listener,
+        r#"import socket, sys, time
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    with open(sys.argv[1], "w") as port:
+        port.write(str(server.getsockname()[1]))
+    time.sleep(90)
+"#,
+    )
+    .unwrap();
     let person_socket = dir.0.join("person-dir").join("person");
     std::fs::write(
         &sender,
         format!(
-            r#"import json, os, socket, struct, time
-while not os.path.exists({go:?}):
-    time.sleep(0.02)
+            r#"import json, os, socket, struct
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect({sock:?})
 def send(msg):
@@ -716,7 +728,6 @@ while True:
 open({answer:?} + ".part", "w").write(json.dumps(msg))
 os.rename({answer:?} + ".part", {answer:?})
 "#,
-            go = go.to_str().unwrap(),
             sock = person_socket.to_str().unwrap(),
             answer = answer.to_str().unwrap(),
         ),
@@ -729,9 +740,17 @@ os.rename({answer:?} + ".part", {answer:?})
             "turns": [
                 came_turn(),
                 { "match": "set", "steps": [
-                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true,
-                      "command": format!("python3 {}", sender.to_str().unwrap()) },
                     set_wait_step("c1", json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), "WIN")
+                ], "after": [
+                    { "kind": "await_file", "path": go },
+                    { "kind": "spawn", "pid_file": pid_file.to_str().unwrap(), "detach": true,
+                      "command": format!("python3 {}", sender.to_str().unwrap()) }
+                ] },
+                { "match": "hello from inside", "steps": [
+                    { "kind":"spawn", "pid_file":dir.0.join("listener.pid"), "detach":true,
+                      "command":format!("exec python3 {} {}", listener.display(), inside_port.display()) },
+                    { "kind":"await_file", "path":inside_port },
+                    { "kind":"text", "text":"Listening." }
                 ] },
                 { "match": "hello", "steps": [ { "kind": "text", "text": "Hello." } ] }
             ]
@@ -750,6 +769,7 @@ os.rename({answer:?} + ".part", {answer:?})
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], win["wait"]);
 
+    assert!(!pid_file.exists());
     std::fs::write(&go, "").unwrap();
     wait_until("the thread's process to be answered", || answer.exists());
     let reply: Value = serde_json::from_str(&std::fs::read_to_string(&answer).unwrap()).unwrap();
@@ -760,10 +780,22 @@ os.rename({answer:?} + ".part", {answer:?})
     fulcrum.open_window("0x4", "foot", "held", 1);
     assert!(a_turn_begins_within(&mut peer, &tid, 600).is_none());
 
+    let port: u16 = std::fs::read_to_string(inside_port).unwrap().parse().unwrap();
+    let server = read_pid_file(&dir.0.join("listener.pid"));
+    let mut reader = handshake(&lever.person);
+    wait_until("the accepted turn to own its server", || {
+        assert!(alive(server), "the accepted turn lost its server");
+        let saved = resume(&mut reader, &tid);
+        let act = &saved["turns"][1]["acts"][0];
+        act["state"] == "background" && act["title"] == format!("Server on port {port}")
+    });
     let (_, turn) = send_in(&mut peer, Some(&tid), "hello", "full-access");
     turn_events(&mut peer, &tid, turn);
     assert!(list_waits(&lever.person)[0].get("held").is_none());
 
+    write_frame(&mut peer, &json!({"op":"stop","thread":tid})).unwrap();
+    read_until(&mut peer, |f| f.get("reply").is_some());
+    wait_until("the next Stop to end the listener", || !alive(server));
     lever.kill_and_wait();
 }
 
@@ -854,9 +886,8 @@ fn a_process_that_ends_while_its_wait_is_held_does_not_spin_lever() {
     read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(next_wait_event(&mut watcher, "held")["wait"]["wait"], proc_wait["wait"]);
 
-    let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
-    unsafe { libc::kill(pid, libc::SIGTERM) };
-    std::thread::sleep(Duration::from_millis(300));
+    let pid = read_pid_file(&pid_file);
+    wait_until("Stop to end the process its thread was waiting for", || !alive(pid));
     let before = cpu_ticks(lever.pid());
     std::thread::sleep(Duration::from_millis(1000));
     let used = cpu_ticks(lever.pid()) - before;

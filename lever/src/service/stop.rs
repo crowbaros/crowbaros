@@ -8,6 +8,7 @@ use super::wire::{
     Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
 };
 use crate::log::Log;
+use crate::service::harness_gone::ProcessEnd;
 use crate::store::{GroupStop, TaskStop};
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
@@ -131,6 +132,35 @@ impl Service {
             reply: Some(reply),
             subscribe: None,
             broadcasts,
+        }
+    }
+
+    pub(super) fn escalate_command_stop(&mut self, thread: &str, call: &str, log: &mut Log) -> Option<Broadcast> {
+        if self.force_stop_process(thread, call) {
+            return None;
+        }
+        let (turn, helper) = self.recorded().command_owner(thread, call)?;
+        let patch = crate::store::ActPatch {
+            thread_id: thread,
+            turn_number: turn,
+            harness_call_id: call,
+            is_new: true,
+            kind: None,
+            title: None,
+            state: Some(&crowbar_protocol::lever::ActState::Background),
+            detail: Some("The harness hasn’t stopped this command. Stop the thread to end all its work."),
+            replace_detail: true,
+        };
+        self.record().command_state(&patch, helper.as_deref(), log)
+    }
+
+    pub(super) fn handle_stop_command(&mut self, thread: &str, act: &str) -> RequestOutcome {
+        if !self.stop_running_command(thread, act) {
+            return error_outcome(ErrorCode::Refused, "That command has stopped or is already stopping.");
+        }
+        RequestOutcome {
+            reply: Some(ok_reply()),
+            ..Default::default()
         }
     }
 
@@ -331,6 +361,11 @@ impl Service {
         let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
+        if self.stop_process_group(thread_id) {
+            let ended = self.end_thread_processes(thread_id, ProcessEnd::Stop, log);
+            self.reply_later_all(ended.replies);
+            broadcasts.extend(ended.broadcasts);
+        }
         if requested_turn.is_none() && self.recorded().working_turn_number(thread_id).is_none() {
             broadcasts.extend(self.record().settle_thread_compactions(
                 thread_id,

@@ -1128,6 +1128,16 @@ fn a_threads_title_and_unread_messages_keep_their_wire_names() {
             json!({ "op": "mark-unread", "thread": "t-1" }),
         ),
         (
+            ClientRequest::DrawerThread {
+                thread: Some("t-1".into()),
+            },
+            json!({ "op": "drawer-thread", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::DrawerThread { thread: None },
+            json!({ "op": "drawer-thread", "thread": null }),
+        ),
+        (
             ClientRequest::Seen { thread: "t-1".into() },
             json!({ "op": "seen", "thread": "t-1" }),
         ),
@@ -1923,7 +1933,7 @@ fn every_subagent_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_act_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    let words = ["pending", "working", "background", "done", "failed"];
+    let words = ["pending", "working", "background", "stopped", "done", "failed"];
     words_keep_their_wire_form(ActState::KNOWN, &words);
     for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
         frame_is_written_as_it_was_read::<ActWire>(&format!(

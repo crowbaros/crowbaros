@@ -543,8 +543,8 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-struct DelegatedCgroupGuard {
-    root: PathBuf,
+pub(super) struct DelegatedCgroupGuard {
+    pub(super) root: PathBuf,
     lever_leaf: PathBuf,
 }
 
@@ -553,7 +553,7 @@ impl DelegatedCgroupGuard {
     /// leaf when the environment delegates cgroup v2 to the current account
     /// (e.g. systemd session or Base). Returns `None` in environments without
     /// writable delegated cgroup v2.
-    fn try_create() -> Option<Self> {
+    pub(super) fn try_create() -> Option<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let rel = proc_cgroup_path(std::process::id())?;
         let trimmed = rel.trim_start_matches('/');
@@ -883,6 +883,59 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_detached_listener_in_the_thread_cgroup_is_visible_and_stop_ends_the_whole_group() {
+    let Some(cg) = DelegatedCgroupGuard::try_create() else {
+        let _ = writeln!(std::io::stderr(), "skipping listener check without delegated cgroup v2");
+        return;
+    };
+    let dir = TempDir::new();
+    let child = dir.0.join("child");
+    let server = dir.0.join("server");
+    let listen = r#"exec python3 -c 'import os, socket, time
+os.setsid()
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen()
+time.sleep(60)'"#;
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{"match":"serve","steps":[
+            {"kind":"spawn","pid_file":child,"detach":true},
+            {"kind":"spawn","pid_file":server,"detach":true,"command":listen},
+            {"kind":"text","text":"Serving."}
+        ]}]}),
+    );
+    let lever = start_lever_in_cgroup(&dir.0, &cg, &script);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "serve");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Serving.");
+    let child = read_pid_file(&child);
+    let server = read_pid_file(&server);
+    let group = cg.root.join("threads").join(&thread);
+    wait_until("the detached server to appear on the turn", || {
+        let saved = resume(&mut peer, &thread);
+        let act = &saved["turns"][0]["acts"][0];
+        saved["working"] == true
+            && act["state"] == "background"
+            && act["title"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Server on port "))
+    });
+    assert!(group.is_dir() && alive(child) && alive(server));
+    assert!(proc_cgroup_path(server).is_some_and(|path| path.ends_with(&format!("/threads/{thread}"))));
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"stop","thread":thread})),
+        json!({"reply":"ok"})
+    );
+    wait_until("Stop to end the server, sibling and control group", || {
+        !alive(child) && !alive(server) && !group.exists()
+    });
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["working"], false);
+    assert_eq!(saved["turns"][0]["acts"][0]["detail"], "Stopped.");
 }
 
 #[test]

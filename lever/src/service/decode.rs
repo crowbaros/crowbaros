@@ -307,6 +307,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenViewedImage(_)
         | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopCommand { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -321,6 +322,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::RegenerateTitle { .. }
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
+        | ClientRequest::DrawerThread { .. }
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
@@ -726,6 +728,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
         "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
+        "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
@@ -976,6 +979,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
             request
         }
+        "stop-command" => {
+            let Some(act) = filled(value, "act").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one running command and its thread.");
+            };
+            ClientRequest::StopCommand {
+                thread: thread(value)?,
+                act: act.into(),
+            }
+        }
         "stop-group" => {
             let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
                 return refused("Choose one group ID and its parent thread.");
@@ -1098,6 +1110,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "mark-unread" => ClientRequest::MarkUnread {
             thread: listed_thread(value)?,
+        },
+        "drawer-thread" => ClientRequest::DrawerThread {
+            thread: if value.get("thread") == Some(&Value::Null) {
+                None
+            } else {
+                Some(listed_thread(value)?)
+            },
         },
         "seen" => ClientRequest::Seen {
             thread: listed_thread(value)?,
@@ -2172,6 +2191,10 @@ mod tests {
                 thread: thread(),
                 turn: None,
             },
+            ClientRequest::StopCommand {
+                thread: thread(),
+                act: "a-1".into(),
+            },
             ClientRequest::StopGroup {
                 thread: thread(),
                 group: "g-1".into(),
@@ -2224,6 +2247,8 @@ mod tests {
             ClientRequest::RegenerateTitle { thread: thread() },
             ClientRequest::MarkUnread { thread: thread() },
             ClientRequest::Seen { thread: thread() },
+            ClientRequest::DrawerThread { thread: Some(thread()) },
+            ClientRequest::DrawerThread { thread: None },
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
             ClientRequest::RemoveProject {

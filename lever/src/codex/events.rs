@@ -683,6 +683,13 @@ impl Codex {
             }
             return;
         }
+        if method == "item/completed"
+            && let Some(turn) = turn_id
+            && let Some(event) = p.commands.finish(&p.thread, sid, turn, &params["item"])
+        {
+            p.events.push(event);
+            return;
+        }
         let (offline, stopping) = if child {
             match p.child_turns.get_mut(sid) {
                 Some(helper) if turn_id == Some(helper.id.as_str()) => (&mut helper.offline, helper.stopping),
@@ -698,6 +705,11 @@ impl Codex {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
                 let outcome = offline.outcome(&params["turn"], stopping);
+                let terminate = turn_id.map_or_else(Vec::new, |turn| {
+                    let command_outcome = if stopping { &TurnOutcome::Stopped } else { &outcome };
+                    p.commands
+                        .turn_ended(&p.thread, sid, turn, command_outcome, &mut p.events)
+                });
                 if child {
                     let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
@@ -706,6 +718,9 @@ impl Codex {
                     p.child(sid, "", None, Some(state), error);
                 } else {
                     p.finish(outcome);
+                }
+                for params in terminate {
+                    self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);
                 }
             }
             "turn/plan/updated" => {
@@ -727,6 +742,19 @@ impl Codex {
 }
 
 impl Protocol {
+    pub(super) fn command_id(&self, sid: &str, item: &str) -> String {
+        self.command_turn(sid)
+            .map_or_else(|| item.into(), |turn| commands::call_id(sid, turn, item))
+    }
+
+    fn command_turn(&self, sid: &str) -> Option<&str> {
+        if self.session.as_deref() == Some(sid) {
+            self.turn_id.as_deref()
+        } else {
+            self.child_turns.get(sid).map(|helper| helper.id.as_str())
+        }
+    }
+
     pub(super) fn item_notification(&mut self, sid: &str, child: bool, method: &str, params: &Value) {
         match method {
             "item/agentMessage/delta" | "item/plan/delta" => {
@@ -772,7 +800,7 @@ impl Protocol {
                     if !delta.is_empty() && !self.completed.contains(&key) {
                         self.events.push(Event::ActOutput {
                             thread_id: self.thread.clone(),
-                            harness_call_id: id.into(),
+                            harness_call_id: self.command_id(sid, id),
                             text: delta.into(),
                         });
                     }
@@ -977,12 +1005,19 @@ impl Protocol {
             Vec::new()
         };
         let thread_id = self.thread.clone();
+        let harness_call_id = if ty == "commandExecution"
+            && let Some(turn) = self.command_turn(sid).map(str::to_owned)
+        {
+            self.commands.observe(sid, &turn, child, item, done)
+        } else {
+            id.into()
+        };
         self.events.push(if child {
             Event::SubagentAct {
                 thread_id,
                 harness_subagent_id: sid.into(),
                 subagent_title: None,
-                harness_call_id: id.into(),
+                harness_call_id,
                 kind: Some(kind.into()),
                 title: Some(title),
                 state: Some(state.into()),
@@ -991,7 +1026,7 @@ impl Protocol {
         } else {
             Event::Act {
                 thread_id,
-                harness_call_id: id.into(),
+                harness_call_id,
                 is_new: !done,
                 kind: Some(kind.into()),
                 title: Some(title),

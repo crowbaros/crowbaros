@@ -16,9 +16,9 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    ActState, Attachments, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart,
-    Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn,
-    TurnState, WaitWire, request_view, share_request_view,
+    Act, ActState, Attachments, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo,
+    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire,
+    ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 use crowbar_protocol::lever::DelegateTarget;
@@ -593,10 +593,27 @@ impl AgentState {
             .find(|s| s.id == subagent)
     }
 
+    pub(crate) fn background_commands(&self) -> impl Iterator<Item = (u64, &Act)> {
+        self.turns.iter().flat_map(|turn| {
+            turn.acts
+                .iter()
+                .chain(turn.subagents.iter().flat_map(|helper| &helper.acts))
+                .filter(|act| act.state == ActState::Background)
+                .map(move |act| (turn.turn, act))
+        })
+    }
+
     fn command_runs_on(&self) -> bool {
-        self.turns
-            .iter()
-            .any(|t| t.acts.iter().any(|act| act.state == ActState::Background))
+        self.background_commands().next().is_some()
+    }
+
+    pub(crate) fn only_multiple_background_commands(&self) -> bool {
+        self.current_turn().is_none()
+            && self.background_commands().nth(1).is_some()
+            && !self.subagent_working()
+            && !self.attached_work()
+            && !self.waiting()
+            && self.thread().is_some_and(|thread| self.waits_of(thread).is_empty())
     }
 
     fn mark_after_turn_ends(&self, drawer_up: bool, finished_done: bool) -> Mark {
@@ -697,7 +714,7 @@ impl AgentState {
             .turns
             .last()
             .is_some_and(|turn| !turn.waiting_commands().is_empty());
-        lever_wait || command_wait
+        lever_wait || command_wait || self.command_runs_on()
     }
 
     pub(crate) fn has_active_turn_shimmer(&self, collapsed_live_footers: &std::collections::HashSet<u64>) -> bool {

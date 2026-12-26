@@ -133,3 +133,50 @@ fn real_claude_runs_long_commands_and_reads_for_a_read_only_delegate_and_leaves_
     }
     assert!(writer.wait().unwrap().success());
 }
+
+#[test]
+#[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
+fn a_limited_command_session_tracks_its_own_listener() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
+    let work = dir.0.join("work");
+    std::fs::write(
+        work.join("listen.py"),
+        r#"import os, socket, time
+from pathlib import Path
+with socket.socket(socket.AF_UNIX) as s:
+    s.bind(str(Path(os.environ["TMPDIR"]) / "local.sock"))
+    s.listen()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and Path("listen.py").exists() and not Path("finish").exists():
+        time.sleep(.02)
+"#,
+    )
+    .unwrap();
+    common::write_script(
+        &dir.0.join("account"),
+        &json!({"version":"2.1.353","rules":[
+        {"contains":"Review fixture","steps":[{"step":"shell","run":r#"python3 listen.py </dev/null >/dev/null 2>&1 &
+for i in $(seq 1 200); do if test -S "$TMPDIR/local.sock"; then echo Listening; break; fi; sleep .02; done"#},{"step":"text","text":"Reviewed"}]}]}),
+    );
+    let receipt = give_with_access(&mut peer, &parent, "command", "commands-with-scratch");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    wait_until("the command to confirm its socket inside scratch", || {
+        resume(&mut peer, child)["turns"][0]["answer"]
+            .as_str()
+            .is_some_and(|s| s.contains("Listening"))
+    });
+    common::wait_within(
+        Duration::from_secs(6),
+        "the listener to appear under the limited command session",
+        || {
+            let saved = resume(&mut peer, child);
+            saved["turns"][0]["acts"][0]["state"] == "background"
+                && saved["turns"][0]["acts"][0]["title"] == "Server on a local socket"
+        },
+    );
+    std::fs::write(work.join("finish"), "").unwrap();
+    wait_until("the limited listener to end", || {
+        resume(&mut peer, child)["working"] == false
+    });
+}

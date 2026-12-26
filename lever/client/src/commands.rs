@@ -1604,6 +1604,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
     }
 }
 
+pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::StopCommand {
+        thread: thread.into(),
+        act: act.into(),
+    })?;
+    if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
+    eprintln!("Asked the Agent to stop the command.");
+    Ok(Ended::Done)
+}
+
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
 pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
     let request = match group {

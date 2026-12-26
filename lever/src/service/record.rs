@@ -832,6 +832,22 @@ impl<'a> Recorded<'a> {
         self.turns.has_work_beside_a_turn(thread_id)
     }
 
+    pub(super) fn works(&self, thread: &str) -> bool {
+        self.turns.works(thread)
+    }
+
+    pub(super) fn has_moved_command(&self, thread: &str) -> bool {
+        self.turns.has_moved_command(thread)
+    }
+
+    pub(super) fn moved_command_calls(&self, thread: &str) -> Vec<String> {
+        self.turns.moved_command_calls(thread)
+    }
+
+    pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
+        self.turns.command_owner(thread, call)
+    }
+
     /// A subagent that works, by Lever's ID for it.
     pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&'a WorkingSubagent> {
         self.turns.working_subagent(subagent_id)
@@ -1437,6 +1453,7 @@ impl<'a> Recorded<'a> {
             .filter(|s| s.thread_id == thread)
             .map(|s| s.turn)
             .chain(live)
+            .chain(self.turns.first_command_turn(thread))
             .fold(recent, u64::min);
         Ok((recent, first))
     }
@@ -3689,6 +3706,10 @@ impl<'a> Recorder<'a> {
                 if crate::mcp::private_tool_detail(&act.kind, &act.title) {
                     self.discard_live_act_output_for_call(patch.thread_id, turn, patch.harness_call_id);
                 }
+                if act.state == ActState::Background {
+                    self.turns
+                        .bind_command(patch.thread_id, turn, None, patch.harness_call_id, &act.id);
+                }
                 self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
@@ -3703,26 +3724,50 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn command_state(
+        &mut self,
+        patch: &ActPatch<'_>,
+        subagent: Option<&str>,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        let (_, event) = if let Some(subagent_id) = subagent {
+            let sub = SubagentActPatch {
+                subagent_id,
+                thread_id: patch.thread_id,
+                harness_call_id: patch.harness_call_id,
+                kind: patch.kind,
+                title: patch.title,
+                state: patch.state,
+                detail: patch.detail,
+                replace_detail: patch.replace_detail,
+            };
+            self.subagent_harness_act(&sub, patch.turn_number, log)?
+        } else {
+            self.harness_act(patch, log)?
+        };
+        Some(event)
+    }
+
     pub(super) fn end_moved_commands(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (call_id, turn, stop_asked) in self.turns.take_moved_commands(thread_id) {
-            let why = if stop_asked {
-                "Stopped."
+        for (call_id, turn, subagent, stop_asked) in self.turns.take_moved_commands(thread_id) {
+            let (state, why) = if stop_asked {
+                (ActState::Stopped, "Stopped.")
             } else {
-                "The harness ended before the command did."
+                (ActState::Failed, "The harness ended before the command did.")
             };
             let ended = ActPatch {
                 thread_id,
                 turn_number: turn,
                 harness_call_id: &call_id,
-                is_new: false,
+                is_new: true,
                 kind: None,
                 title: None,
-                state: Some(&ActState::Failed),
+                state: Some(&state),
                 detail: Some(why),
                 replace_detail: true,
             };
-            broadcasts.extend(self.harness_act(&ended, log).map(|(_, event)| event));
+            broadcasts.extend(self.command_state(&ended, subagent.as_deref(), log));
         }
         if !broadcasts.is_empty() {
             broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
@@ -3752,6 +3797,15 @@ impl<'a> Recorder<'a> {
         };
         match self.store.upsert_subagent_act(&patch, unix_now()) {
             Ok(act) => {
+                if act.state == ActState::Background {
+                    self.turns.bind_command(
+                        patch.thread_id,
+                        turn,
+                        Some(patch.subagent_id),
+                        patch.harness_call_id,
+                        &act.id,
+                    );
+                }
                 let event = Broadcast {
                     thread_id: patch.thread_id.to_string(),
                     message: subagent_act_event(patch.thread_id, turn, patch.subagent_id, &act),

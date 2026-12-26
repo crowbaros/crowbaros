@@ -379,7 +379,25 @@ impl PendingDelete {
 
 struct MovedCommand {
     turn: u64,
-    stop_asked: Option<Instant>,
+    subagent: Option<String>,
+    act: Option<String>,
+    stop_asked: Option<CommandStop>,
+}
+
+#[derive(Clone, Copy)]
+enum CommandStop {
+    Scoped(Instant),
+    Thread(Instant),
+    TimedOut,
+}
+
+impl CommandStop {
+    fn asked(self) -> Option<Instant> {
+        match self {
+            Self::Scoped(asked) | Self::Thread(asked) => Some(asked),
+            Self::TimedOut => None,
+        }
+    }
 }
 
 enum StopUntil {
@@ -872,28 +890,103 @@ impl TurnTracker {
         self.working_subagents.remove(subagent_id)
     }
 
-    pub(super) fn note_moved_command(&mut self, thread_id: &str, turn: u64, call_id: &str, state: &ActState) -> bool {
+    pub(super) fn command_owner(&self, thread: &str, call: &str) -> Option<(u64, Option<String>)> {
+        let command = self.moved_commands.get(thread)?.get(call)?;
+        Some((command.turn, command.subagent.clone()))
+    }
+
+    pub(super) fn command_turn(&self, thread_id: &str, call_id: &str, subagent: Option<&str>) -> Option<u64> {
+        let command = self.moved_commands.get(thread_id)?.get(call_id)?;
+        (command.subagent.as_deref() == subagent).then_some(command.turn)
+    }
+
+    pub(super) fn note_moved_command(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent: Option<&str>,
+        call_id: &str,
+        state: &ActState,
+    ) -> bool {
         if *state == ActState::Background {
-            let stop_asked = self.working_turn(thread_id).and_then(|active| active.stop_asked);
+            let stop_asked = self
+                .working_turn(thread_id)
+                .filter(|active| active.turn == turn)
+                .and_then(|active| active.stop_asked);
             let commands = self.moved_commands.entry(thread_id.to_owned()).or_default();
-            let known = commands.contains_key(call_id);
-            commands
-                .entry(call_id.to_owned())
-                .or_insert(MovedCommand { turn, stop_asked });
-            return !known;
+            if let hash_map::Entry::Vacant(slot) = commands.entry(call_id.to_owned()) {
+                slot.insert(MovedCommand {
+                    turn,
+                    subagent: subagent.map(str::to_owned),
+                    act: None,
+                    stop_asked: stop_asked.map(CommandStop::Thread),
+                });
+                return true;
+            }
+            return false;
+        }
+        if !matches!(state, ActState::Done | ActState::Failed | ActState::Stopped) {
+            return false;
         }
         let Some(commands) = self.moved_commands.get_mut(thread_id) else {
             return false;
         };
-        let ended = commands.remove(call_id).is_some();
+        let ended = commands
+            .get(call_id)
+            .is_some_and(|command| command.turn == turn && command.subagent.as_deref() == subagent);
+        if ended {
+            commands.remove(call_id);
+        }
         if commands.is_empty() {
             self.moved_commands.remove(thread_id);
         }
         ended
     }
 
-    fn has_moved_command(&self, thread_id: &str) -> bool {
+    pub(super) fn bind_command(&mut self, thread: &str, turn: u64, helper: Option<&str>, call: &str, act: &str) {
+        if let Some(command) = self
+            .moved_commands
+            .get_mut(thread)
+            .and_then(|calls| calls.get_mut(call))
+            && command.turn == turn
+            && command.subagent.as_deref() == helper
+        {
+            command.act = Some(act.into());
+        }
+    }
+
+    pub(super) fn transfer_command_stop(&mut self, thread: &str, server: &str, command: &str) {
+        if let Some(commands) = self.moved_commands.get_mut(thread)
+            && let Some(stop) = commands.get(server).and_then(|cmd| cmd.stop_asked)
+            && let Some(job) = commands.get_mut(command)
+        {
+            job.stop_asked.get_or_insert(stop);
+        }
+    }
+
+    fn ask_command_to_stop(&mut self, thread: &str, act: &str) -> Option<String> {
+        let (call, command) = self
+            .moved_commands
+            .get_mut(thread)?
+            .iter_mut()
+            .find(|(_, command)| command.act.as_deref() == Some(act))?;
+        if command.stop_asked.is_some() {
+            return None;
+        }
+        command.stop_asked = Some(CommandStop::Scoped(Instant::now()));
+        Some(call.clone())
+    }
+
+    pub(super) fn has_moved_command(&self, thread_id: &str) -> bool {
         self.moved_commands.contains_key(thread_id)
+    }
+
+    pub(super) fn first_command_turn(&self, thread: &str) -> Option<u64> {
+        self.moved_commands
+            .get(thread)?
+            .values()
+            .map(|command| command.turn)
+            .min()
     }
 
     pub(super) fn moved_command_calls(&self, thread_id: &str) -> Vec<String> {
@@ -903,21 +996,28 @@ impl TurnTracker {
         calls
     }
 
-    pub(super) fn take_moved_commands(&mut self, thread_id: &str) -> Vec<(String, u64, bool)> {
+    pub(super) fn take_moved_commands(
+        &mut self,
+        thread_id: &str,
+    ) -> impl Iterator<Item = (String, u64, Option<String>, bool)> + use<> {
         let commands = self.moved_commands.remove(thread_id).unwrap_or_default();
         commands
             .into_iter()
-            .map(|(call_id, command)| (call_id, command.turn, command.stop_asked.is_some()))
-            .collect()
+            .map(|(call_id, command)| (call_id, command.turn, command.subagent, command.stop_asked.is_some()))
     }
 
     fn ask_moved_commands_to_stop(&mut self, thread_id: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
         let commands = self.moved_commands.get_mut(thread_id).into_iter().flatten();
         commands
-            .filter(|(_, command)| turn.is_none_or(|turn| command.turn == turn) && command.stop_asked.is_none())
-            .map(|(call_id, command)| {
-                command.stop_asked = Some(now);
-                call_id.clone()
+            .filter(|(_, command)| turn.is_none_or(|turn| command.turn == turn))
+            .filter_map(|(call_id, command)| {
+                let previous = command.stop_asked;
+                if turn.is_none() && !matches!(previous, Some(CommandStop::Thread(_))) {
+                    command.stop_asked = Some(CommandStop::Thread(now));
+                } else if previous.is_none() {
+                    command.stop_asked = Some(CommandStop::Scoped(now));
+                }
+                previous.is_none().then(|| call_id.clone())
             })
             .collect()
     }
@@ -927,11 +1027,28 @@ impl TurnTracker {
         commands.all(|(_, command)| command.stop_asked.is_some())
     }
 
-    pub(super) fn moved_command_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
-        self.moved_commands.iter().filter_map(|(thread, commands)| {
-            let first = commands.values().filter_map(|command| command.stop_asked).min()?;
-            Some((thread, first))
-        })
+    pub(super) fn moved_command_stops(&self) -> impl Iterator<Item = Instant> {
+        self.moved_commands
+            .values()
+            .flat_map(|commands| commands.values().filter_map(|command| command.stop_asked?.asked()))
+    }
+
+    pub(super) fn overdue_commands(&mut self, timeout: Duration) -> Vec<(String, Option<String>)> {
+        let mut overdue = Vec::new();
+        for (thread, commands) in &mut self.moved_commands {
+            for (call, command) in commands {
+                let Some(stop) = command.stop_asked else { continue };
+                if stop.asked().is_some_and(|asked| asked.elapsed() >= timeout) {
+                    command.stop_asked = Some(CommandStop::TimedOut);
+                    let scoped = matches!(stop, CommandStop::Scoped(_));
+                    overdue.push((thread.clone(), scoped.then(|| call.clone())));
+                    if !scoped {
+                        break;
+                    }
+                }
+            }
+        }
+        overdue
     }
 
     pub(super) fn works(&self, thread_id: &str) -> bool {
@@ -2115,6 +2232,7 @@ impl Service {
             .turns
             .threads_at_work()
             .cloned()
+            .chain(self.threads_with_processes())
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
             .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
             .chain(self.terminal_reads.thread_ids())
@@ -2295,12 +2413,26 @@ impl Service {
 
         self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
-        if let Some(harness) = self.thread_harness_mut(thread_id) {
-            for call_id in commands_to_stop {
-                harness.stop_moved_command(&call_id);
-            }
+        for call_id in commands_to_stop {
+            self.stop_command(thread_id, &call_id);
         }
         broadcasts
+    }
+
+    pub(super) fn stop_running_command(&mut self, thread: &str, act: &str) -> bool {
+        let Some(call) = self.turns.ask_command_to_stop(thread, act) else {
+            return false;
+        };
+        self.stop_command(thread, &call);
+        true
+    }
+
+    fn stop_command(&mut self, thread: &str, call: &str) {
+        if !self.stop_process(thread, call)
+            && let Some(harness) = self.thread_harness_mut(thread)
+        {
+            harness.stop_moved_command(call);
+        }
     }
 
     /// Stops a turn the harness began that goes on behind a message Lever has
@@ -3113,6 +3245,7 @@ impl Service {
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
+        self.begin_process_tracking(thread_id, turn);
         if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
             suggestion.start(&session_id, turn, &message, from_person);
         }
@@ -3270,6 +3403,7 @@ impl Service {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.finish_foreground_commands(thread_id, turn, None);
         let mut broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         broadcasts.extend(self.take_image_broadcasts());
         let compaction_end = match state {
@@ -3483,6 +3617,9 @@ impl Service {
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         active.stop_asked = held.then(Instant::now);
+        if !held {
+            self.begin_process_tracking(thread_id, turn);
+        }
         self.turns.begin_working_turn(thread_id.to_string(), active);
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
@@ -3701,6 +3838,47 @@ mod tests {
 
         db.execute_batch("DROP TABLE ignored_sessions;").unwrap();
         assert!(service.native_fork_for_turn("child", 2, "fixture", None).is_none());
+    }
+
+    #[test]
+    fn a_server_attached_to_its_command_keeps_the_same_stop_deadline() {
+        let mut turns = TurnTracker::default();
+        for call in ["server", "command", "another"] {
+            assert!(turns.note_moved_command("thread", 1, None, call, &ActState::Background));
+            turns.bind_command("thread", 1, None, call, call);
+        }
+        assert_eq!(turns.ask_command_to_stop("thread", "server").as_deref(), Some("server"));
+        let deadline = turns.moved_command_stops().next().unwrap();
+        turns.transfer_command_stop("thread", "server", "command");
+        assert!(turns.note_moved_command("thread", 1, None, "server", &ActState::Done));
+        assert_eq!(turns.moved_command_stops().collect::<Vec<_>>(), [deadline]);
+        assert_eq!(turns.ask_command_to_stop("thread", "command"), None);
+        assert_eq!(
+            turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), Some("command".into()))]
+        );
+        assert!(turns.overdue_commands(Duration::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_command_stop_has_one_deadline_and_only_a_thread_stop_can_widen_it() {
+        let mut turns = TurnTracker::default();
+        assert!(turns.note_moved_command("thread", 1, None, "command", &ActState::Background));
+        turns.bind_command("thread", 1, None, "command", "act");
+        assert_eq!(turns.ask_command_to_stop("thread", "act").as_deref(), Some("command"));
+        assert_eq!(turns.ask_command_to_stop("thread", "act"), None);
+        assert_eq!(
+            turns.overdue_commands(Duration::ZERO),
+            [("thread".into(), Some("command".into()))]
+        );
+        assert_eq!(turns.ask_command_to_stop("thread", "act"), None);
+        assert!(turns.overdue_commands(Duration::ZERO).is_empty());
+        assert!(
+            turns
+                .ask_moved_commands_to_stop("thread", None, Instant::now())
+                .is_empty()
+        );
+        assert_eq!(turns.overdue_commands(Duration::ZERO), [("thread".into(), None)]);
     }
 
     #[test]

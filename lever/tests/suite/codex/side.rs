@@ -159,6 +159,8 @@ fn a_side_tells_its_parent_only_from_a_process_in_its_own_control_group() {
         let mut drawer = handshake(&lever.surface);
         let (parent, turn) = send(&mut drawer, None, "Write the plan");
         assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+        let renamed = call(&mut drawer, json!({"op":"rename","thread":parent,"title":"Plan"}));
+        assert_eq!(renamed["reply"], "ok", "{renamed}");
         let tell = json!({"name":"send_thread","arguments":{"thread_id":parent,"message":"Wait for the dates."}});
         std::fs::write(dir.0.join("tool-calls"), json!([tell, tell]).to_string()).unwrap();
         std::fs::write(dir.0.join("bridge-apart"), "").unwrap();

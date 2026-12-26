@@ -470,7 +470,8 @@ impl Store {
             let writers = self.writers(
                 "w.thread_id=?1 AND (w.state='working'
                     OR EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=w.thread_id
-                        AND s.turn_number=w.turn_number AND s.state='working')
+                        AND s.turn_number=w.turn_number AND (s.state='working' OR EXISTS
+                            (SELECT 1 FROM subagent_acts a WHERE a.subagent_id=s.id AND a.state='background')))
                     OR EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=w.thread_id
                         AND a.turn_number=w.turn_number AND a.state='background'))
                  ORDER BY w.id",

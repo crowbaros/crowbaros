@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Default)]
 pub(super) struct CallFacts {
     pub(super) share: bool,
+    pub(super) tool_name: Option<String>,
     named: bool,
     ours: bool,
     read: bool,

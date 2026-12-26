@@ -74,7 +74,8 @@ impl Service {
             {
                 let inst_id = inst_id.clone();
                 self.refresh_models_after_sign_in(&key, &inst_id, log);
-            } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) {
+            } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) && !self.check_before_idle(&key)
+            {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after idle timeout", log);
                 if let Some(thread_id) = thread_id {
@@ -196,6 +197,7 @@ impl Service {
         if self.harnesses.has_exited(key) {
             effects.extend(self.on_harness_exited_for(key, log));
         }
+        effects.extend(self.finish_stopped_groups(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));
