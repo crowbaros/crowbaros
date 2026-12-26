@@ -163,7 +163,7 @@ struct Protocol {
     children: HashMap<String, String>,
     streamed: HashSet<(String, String)>,
     items: HashMap<(String, String), Value>,
-    commands: HashMap<String, commands::Command>,
+    commands: commands::Commands,
     completed: HashSet<(String, String)>,
     history: SessionHistory,
     cursors: HashSet<String>,
@@ -1137,7 +1137,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.unclaimed_turns.clear();
         self.protocol.ended_helpers.clear();
-        self.protocol.commands.clear();
+        self.protocol.commands = Default::default();
         self.protocol.withdraw(None);
         self.protocol.work = None;
         self.protocol.launch = None;
@@ -1250,7 +1250,7 @@ impl Harness for Codex {
         );
     }
     fn stop_moved_command(&mut self, harness_call_id: &str) {
-        if let Some(params) = self.protocol.stop_command(harness_call_id) {
+        if let Some(params) = self.protocol.commands.stop(harness_call_id) {
             self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);
         }
     }

@@ -685,8 +685,9 @@ impl Codex {
         }
         if method == "item/completed"
             && let Some(turn) = turn_id
-            && p.command_finished(sid, turn, &params["item"])
+            && let Some(event) = p.commands.finish(&p.thread, sid, turn, &params["item"])
         {
+            p.events.push(event);
             return;
         }
         let (offline, stopping) = if child {
@@ -705,7 +706,7 @@ impl Codex {
             "turn/completed" => {
                 let outcome = offline.outcome(&params["turn"], stopping);
                 if let Some(turn) = turn_id {
-                    p.leave_commands_running(sid, turn);
+                    p.commands.leave_running(&p.thread, sid, turn, &mut p.events);
                 }
                 if child {
                     let (state, error) = super::helper_end(outcome);
@@ -736,6 +737,19 @@ impl Codex {
 }
 
 impl Protocol {
+    pub(super) fn command_id(&self, sid: &str, item: &str) -> String {
+        self.command_turn(sid)
+            .map_or_else(|| item.into(), |turn| commands::call_id(sid, turn, item))
+    }
+
+    fn command_turn(&self, sid: &str) -> Option<&str> {
+        if self.session.as_deref() == Some(sid) {
+            self.turn_id.as_deref()
+        } else {
+            self.child_turns.get(sid).map(|helper| helper.id.as_str())
+        }
+    }
+
     pub(super) fn item_notification(&mut self, sid: &str, child: bool, method: &str, params: &Value) {
         match method {
             "item/agentMessage/delta" | "item/plan/delta" => {
@@ -986,8 +1000,10 @@ impl Protocol {
             Vec::new()
         };
         let thread_id = self.thread.clone();
-        let harness_call_id = if ty == "commandExecution" {
-            self.note_command(sid, child, item, done)
+        let harness_call_id = if ty == "commandExecution"
+            && let Some(turn) = self.command_turn(sid).map(str::to_owned)
+        {
+            self.commands.observe(sid, &turn, child, item, done)
         } else {
             id.into()
         };

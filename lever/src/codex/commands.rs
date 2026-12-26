@@ -1,7 +1,7 @@
-use super::{Event, Protocol};
+use super::Event;
 use serde_json::{Value, json};
 
-pub(super) struct Command {
+struct Command {
     session: String,
     turn: String,
     process: String,
@@ -37,36 +37,26 @@ impl Command {
     }
 }
 
-fn call_id(session: &str, turn: &str, item: &str) -> String {
+pub(super) fn call_id(session: &str, turn: &str, item: &str) -> String {
     json!([session, turn, item]).to_string()
 }
 
-impl Protocol {
-    pub(super) fn command_id(&self, sid: &str, item: &str) -> String {
-        self.command_turn(sid)
-            .map_or_else(|| item.into(), |turn| call_id(sid, turn, item))
-    }
+#[derive(Default)]
+pub(super) struct Commands {
+    live: std::collections::HashMap<String, Command>,
+}
 
-    fn command_turn(&self, sid: &str) -> Option<&str> {
-        if self.session.as_deref() == Some(sid) {
-            self.turn_id.as_deref()
-        } else {
-            self.child_turns.get(sid).map(|helper| helper.id.as_str())
-        }
-    }
-
-    pub(super) fn note_command(&mut self, sid: &str, child: bool, item: &Value, done: bool) -> String {
-        let id = item["id"].as_str().unwrap_or_default();
-        let call = self.command_id(sid, id);
+impl Commands {
+    pub(super) fn observe(&mut self, sid: &str, turn: &str, child: bool, item: &Value, done: bool) -> String {
+        let call = call_id(sid, turn, item["id"].as_str().unwrap_or_default());
         if done {
-            self.commands.remove(&call);
+            self.live.remove(&call);
         } else if item["source"] != "unifiedExecInteraction"
             && let Some(process) = item["processId"].as_str().filter(|s| !s.is_empty())
-            && let Some(turn) = self.command_turn(sid).map(str::to_owned)
         {
-            self.commands.entry(call.clone()).or_insert_with(|| Command {
+            self.live.entry(call.clone()).or_insert_with(|| Command {
                 session: sid.to_owned(),
-                turn,
+                turn: turn.to_owned(),
                 process: process.to_owned(),
                 child,
                 background: false,
@@ -76,26 +66,24 @@ impl Protocol {
         call
     }
 
-    pub(super) fn leave_commands_running(&mut self, sid: &str, turn: &str) {
-        for (call, command) in &mut self.commands {
+    pub(super) fn leave_running(&mut self, thread: &str, sid: &str, turn: &str, events: &mut Vec<Event>) {
+        for (call, command) in &mut self.live {
             if !command.background && command.session == sid && command.turn == turn {
                 command.background = true;
-                self.events.push(command.update(&self.thread, call, "background", None));
+                events.push(command.update(thread, call, "background", None));
             }
         }
     }
 
-    pub(super) fn command_finished(&mut self, sid: &str, turn: &str, item: &Value) -> bool {
+    pub(super) fn finish(&mut self, thread: &str, sid: &str, turn: &str, item: &Value) -> Option<Event> {
         if item["type"] != "commandExecution" {
-            return false;
+            return None;
         }
-        let Some(id) = item["id"].as_str() else { return false };
+        let id = item["id"].as_str()?;
         let call = call_id(sid, turn, id);
-        let Some(command) = self.commands.get(&call).filter(|command| command.background) else {
-            return false;
-        };
+        let command = self.live.get(&call).filter(|command| command.background)?;
         if item["processId"].as_str() != Some(&command.process) {
-            return false;
+            return None;
         }
         let code = item["exitCode"].as_i64();
         let success = item["status"] == "completed" && code.is_none_or(|code| code == 0);
@@ -114,14 +102,13 @@ impl Protocol {
             detail.push('\n');
             detail.extend(output.chars().take(16384));
         }
-        self.events
-            .push(command.update(&self.thread, &call, state, Some(detail)));
-        self.commands.remove(&call);
-        true
+        let event = command.update(thread, &call, state, Some(detail));
+        self.live.remove(&call);
+        Some(event)
     }
 
-    pub(super) fn stop_command(&mut self, call: &str) -> Option<Value> {
-        let command = self.commands.get_mut(call)?;
+    pub(super) fn stop(&mut self, call: &str) -> Option<Value> {
+        let command = self.live.get_mut(call)?;
         if !command.background || std::mem::replace(&mut command.stopping, true) {
             return None;
         }
