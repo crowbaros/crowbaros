@@ -376,3 +376,44 @@ fn a_quoted_file_link_uses_the_source_thread_or_offers_to_copy_the_address(cx: &
     assert!(has(win, Role::Button, "Copy address of Guide, guide.md"));
     assert!(!has(win, Role::Link, "Open Guide, /work/Side/guide.md"));
 }
+
+#[gpui::test]
+fn an_archived_recipient_resolves_a_quote_in_its_source_and_other_links_in_its_own_folder(cx: &mut TestAppContext) {
+    use crate::agent::quote_place::QuotePlace;
+    use crowbar_protocol::lever::{ForkMessage, ForkPoint};
+
+    let point = ForkPoint {
+        turn: 1,
+        message: ForkMessage::Reply,
+    };
+    let place = QuotePlace::record("Guide", 0..5, "t-abc", Some(point), "*Books*").unwrap();
+    let transcript = format!(
+        "# Footnotes\n\n**You**\n\n{}\n> [Guide](guide.md)\n\nRead it.\n\n**Agent**\n\n> [Other](other.md)\n",
+        place.header().unwrap()
+    );
+    let (view, win) = archived_transcript(cx, true, &transcript);
+    let folders = |win: &mut VisualTestContext| {
+        let links = names(win, Role::Link);
+        assert!(
+            !links.contains(&"Open Guide, /work/Archive/guide.md".into()),
+            "{links:?}"
+        );
+        assert!(
+            links.contains(&"Open Other, /work/Archive/other.md".into()),
+            "{links:?}"
+        );
+    };
+    folders(win);
+    assert!(has(win, Role::Button, "Copy address of Guide, guide.md"));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Research","turns":1},
+            {"thread":"past","title":"Footnotes","archived":true,"turns":1,"cwd":"/work/Archive"},
+            {"thread":"t-abc","title":"Books","archived":true,"turns":1,"cwd":"/work/Books"}
+        ]}),
+    );
+    folders(win);
+    assert!(has(win, Role::Link, "Open Guide, /work/Books/guide.md"));
+}

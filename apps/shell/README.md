@@ -1327,12 +1327,13 @@ exercise the choices and verify which prompts reach the harness.
   `[Readme](file:README:42)`. A bare `README:42` looks like an address
   scheme, so clicking that link copies its address.
   Plain paths, code and excerpts from other apps stay literal.
-  Clicking a relative link without a known working folder, a path
-  starting with `~/`, a remote `file:` address or another scheme such
-  as `mailto:` copies its address
-  and shows **Copied**. So does a web address the launcher refuses, such
-  as one with a user name or password, a host outside ASCII (its `xn--` form
-  opens) or a malformed escape like `50%`.
+  Clicking a link to a named section such as `README.md#setup` copies
+  the address and shows **Copied**. The same applies to a relative link
+  without a known working folder, a path starting with `~/`, a remote
+  `file:` address or another scheme such as `mailto:`. The drawer also copies a web
+  address the launcher refuses, such as one with a user name or password,
+  a host outside ASCII (its `xn--` form opens) or a malformed escape like
+  `50%`.
   Links in an archived thread's messages work the same way, and the notice
   shows in that panel. Characters that reverse the direction of text are left
   out of a line with a link, so the host always reads as it is.

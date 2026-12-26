@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 
 use super::super::links::Link;
-use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
+use super::super::selection::{ARCHIVED_SCOPE, BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_label, message_name};
 use crowbar_protocol::launcher::web_url_host;
@@ -427,15 +427,16 @@ pub(super) fn inline_code_colors(p: Palette, ink: u32) -> (u32, u32) {
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
-    styled_selectable_with_padding(spec, sel, px(0.))
+    styled_in_folder(spec, sel, sel.folder, px(0.))
 }
 
-fn styled_selectable_with_padding(
+fn styled_in_folder(
     spec: StyledLineSpec<'_>,
     sel: &SelectionRenderCtx<'_>,
+    folder: Option<&str>,
     padding: Pixels,
 ) -> AnyElement {
-    styled_segment(spec, sel, sel.folder).map_or_else(
+    styled_segment(spec, sel, folder).map_or_else(
         || div().into_any_element(),
         |(segment, _)| sel.selectable_with_padding(segment, padding),
     )
@@ -1239,7 +1240,7 @@ pub(super) fn message_bubble_with(
                         };
                         had_segment = true;
                         pending_blanks = 0;
-                        col = col.child(styled_selectable_with_padding(
+                        col = col.child(styled_in_folder(
                             StyledLineSpec {
                                 scope,
                                 line: &markdown::code_spans(line),
@@ -1250,6 +1251,7 @@ pub(super) fn message_bubble_with(
                                 join_markdown: join,
                             },
                             sel,
+                            sel.folder,
                             padding,
                         ));
                     }
@@ -1614,24 +1616,35 @@ pub(super) fn answer_blocks_at(
                 }
                 list
             }
-            markdown::Block::Quote(line) => div()
-                .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::mix(p.canvas, p.muted, 0.46)))
-                .text_color(rgb(p.muted))
-                .child(styled_selectable(
-                    StyledLineSpec {
-                        scope: prefix,
-                        line: &line,
-                        palette: p,
-                        weight: FontWeight::NORMAL,
-                        block_kind: BlockKind::Quote,
-                        join_plain: Cow::Borrowed(join),
-                        join_markdown: Cow::Borrowed(join),
-                    },
-                    sel,
-                )),
+            markdown::Block::Quote { line, lead_in } => {
+                let source = lead_in
+                    .as_deref()
+                    .filter(|_| prefix.starts_with(ARCHIVED_SCOPE))
+                    .and_then(QuotePlace::parse_header);
+                let folder = source
+                    .as_ref()
+                    .map_or(sel.folder, |place| sel.quote_folder(&place.thread));
+                div()
+                    .w_full()
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(rgb(style::mix(p.canvas, p.muted, 0.46)))
+                    .text_color(rgb(p.muted))
+                    .child(styled_in_folder(
+                        StyledLineSpec {
+                            scope: prefix,
+                            line: &line,
+                            palette: p,
+                            weight: FontWeight::NORMAL,
+                            block_kind: BlockKind::Quote,
+                            join_plain: Cow::Borrowed(join),
+                            join_markdown: Cow::Borrowed(join),
+                        },
+                        sel,
+                        folder,
+                        px(0.),
+                    ))
+            }
             markdown::Block::Table(rows) => {
                 let (headed, rows) = markdown::table_cells(&rows);
                 let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);

@@ -26,7 +26,10 @@ pub(crate) enum Block {
         text: String,
     },
     List(Vec<Item>),
-    Quote(Line),
+    Quote {
+        line: Line,
+        lead_in: Option<String>,
+    },
     /// A table's rows, each as it was written.
     Table(Vec<String>),
     Rule,
@@ -270,13 +273,20 @@ fn finish_destination(source: &str, end: usize) -> Option<(&str, usize)> {
         b'(' => ')',
         _ => return None,
     };
-    let (words, rest) = title[1..].split_once(close)?;
-    if close == ')' && words.contains('(') {
-        return None;
+    let mut chars = title[1..].chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            chars.next()?;
+        } else if close == ')' && c == '(' {
+            return None;
+        } else if c == close {
+            let rest = chars.as_str().trim_start();
+            return rest
+                .starts_with(')')
+                .then(|| (&source[..end], source.len() - rest.len()));
+        }
     }
-    let rest = rest.trim_start();
-    rest.starts_with(')')
-        .then(|| (&source[..end], source.len() - rest.len()))
+    None
 }
 
 pub(crate) fn destination_needs_brackets(target: &str) -> bool {
@@ -717,6 +727,7 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
                 _ => out.push(Block::List(vec![item])),
             }
         } else if let Some(quoted) = trimmed.strip_prefix('>') {
+            let lead_in = paragraph.last().map(|line| (*line).to_owned());
             end_paragraph(&mut paragraph, &mut out);
             let mut said = quoted.trim().to_string();
             while let Some(next) = lines.peek().and_then(|l| l.trim().strip_prefix('>')) {
@@ -724,7 +735,10 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
                 said.push_str(next.trim());
                 lines.next();
             }
-            out.push(Block::Quote(line(said.trim())));
+            out.push(Block::Quote {
+                line: line(said.trim()),
+                lead_in,
+            });
         } else if trimmed.starts_with('|') && trimmed.len() > 1 {
             end_paragraph(&mut paragraph, &mut out);
             let mut rows = vec![trimmed.to_string()];
@@ -814,7 +828,7 @@ mod tests {
 
     fn plain_lines(block: Block) -> Vec<Line> {
         match block {
-            Block::Paragraph(line) | Block::Heading { line, .. } | Block::Quote(line) => vec![line],
+            Block::Paragraph(line) | Block::Heading { line, .. } | Block::Quote { line, .. } => vec![line],
             Block::List(items) => items.into_iter().map(|item| item.line).collect(),
             Block::Table(rows) => rows.iter().map(|row| line(row)).collect(),
             Block::Code { .. } | Block::Rule | Block::Video { .. } => Vec::new(),
@@ -1062,6 +1076,9 @@ mod tests {
     fn the_title_is_not_part_of_a_link_destination() {
         for (source, target) in [
             (r#"[Plan](docs/plan.md "The plan")"#, "docs/plan.md"),
+            (r#"[Plan](docs/plan.md "The \"big\" plan")"#, "docs/plan.md"),
+            (r#"[Plan](docs/plan.md 'Author\'s plan')"#, "docs/plan.md"),
+            (r#"[Plan](docs/plan.md (The \(big\) plan))"#, "docs/plan.md"),
             ("[Plan](docs/plan.md 'The plan')", "docs/plan.md"),
             (r#"[Plan](<docs/The plan.md> "Plan")"#, "docs/The plan.md"),
             ("[Plan](docs/plan.md (The plan))", "docs/plan.md"),
@@ -1174,7 +1191,7 @@ mod tests {
                         .collect::<Vec<_>>()
                         .join("/")
                 ),
-                Block::Quote(l) => format!("q:{}", l.text),
+                Block::Quote { line, .. } => format!("q:{}", line.text),
                 Block::Table(rows) => format!("table:{}", rows.len()),
                 Block::Rule => "rule".into(),
                 Block::Video { index, .. } => format!("video {index}"),

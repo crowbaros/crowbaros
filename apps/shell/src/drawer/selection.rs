@@ -1566,7 +1566,7 @@ pub(crate) fn reconstruct_inline_markdown(
                     marks: [false; 3],
                     is_atom: false,
                 });
-            } else if label == url.as_str() && crowbar_protocol::launcher::web_url_host(url).is_some() {
+            } else if label == url.as_str() && (url.starts_with("http://") || url.starts_with("https://")) {
                 pieces.push(InlinePiece {
                     text: url.clone(),
                     marks,
@@ -2331,6 +2331,9 @@ mod tests {
             "[Plan](<docs/First draft.md:12>)"
         );
         assert_eq!(roundtrip("[notes.md](notes.md)"), "[notes.md](notes.md)");
+        for text in ["See https://example.org/50% now", "Visit http://reader@example.org/doc"] {
+            assert_eq!(roundtrip(text), text);
+        }
         assert_eq!(roundtrip("[Plan](<docs/plan).md>)"), "[Plan](<docs/plan).md>)");
 
         let overlap_text = "bold-italic just-italic";
