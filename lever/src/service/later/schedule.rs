@@ -61,6 +61,7 @@ pub(super) enum On {
 pub(super) struct Live {
     pub(super) thread_id: String,
     pub(super) on: On,
+    pub(super) repeat: bool,
     /// Window events up to this sequence number have been looked at.
     pub(super) seen_seq: u64,
     /// For a wait on a process, the process.
@@ -124,6 +125,10 @@ impl LaterWaits {
             .iter()
             .map(|record| {
                 self.pending.remove(&record.id);
+                self.start_retry.remove(&record.id);
+                if let Some(live) = self.live.get_mut(&record.id) {
+                    live.unsaved = None;
+                }
                 wait_event(record, "held", None)
             })
             .collect())
@@ -576,16 +581,31 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
     }
 }
 
-/// Whether a wait whose turns started at `fired` (within the last hour)
-/// would start one too many now. A wait on the clock is bounded where it is
-/// set, at every five minutes, and its times stay on their grid: one turn
-/// that started late does not make the next too soon.
-pub(super) fn comes_too_often(kind: &str, fired: &[i64], now: i64) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TurnTiming {
+    Ready,
+    Delay(Duration),
+    Hold,
+}
+
+pub(super) fn turn_timing(kind: &str, fired: &[i64], now: i64) -> TurnTiming {
     const {
         assert!(MIN_EVERY_SECS >= MIN_TURN_GAP_SECS && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR);
     }
-    kind != "time"
-        && (fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR)
+    if kind == "time" {
+        return TurnTiming::Ready;
+    }
+    if let Some(last) = fired.last() {
+        let elapsed = now.saturating_sub(*last).max(0);
+        if elapsed < MIN_TURN_GAP_SECS {
+            return TurnTiming::Delay(Duration::from_secs((MIN_TURN_GAP_SECS - elapsed) as u64));
+        }
+    }
+    if fired.iter().filter(|&&at| at > now.saturating_sub(3600)).count() >= MAX_TURNS_PER_HOUR {
+        TurnTiming::Hold
+    } else {
+        TurnTiming::Ready
+    }
 }
 
 /// The next time of a schedule after `now`, from the one that came at `at`.
@@ -612,27 +632,39 @@ mod tests {
         assert_eq!(format_utc(1_796_457_600), "2026-12-05 08:00 UTC");
     }
 
+    proptest::proptest! {
+        #[test]
+        fn event_turns_wait_out_the_minute_then_count_only_starts_in_the_last_hour(
+            now in 10_000_i64..4_000_000_000,
+            age in -60_i64..=120,
+            gap in 60_i64..=600,
+            count in 1_i64..=12,
+        ) {
+            let starts = (0..count).rev().map(|n| now - age - n * gap).collect::<Vec<_>>();
+            let kind = "window_opened";
+            let timing = turn_timing(kind, &starts, now);
+            let due = now.max(starts.last().unwrap() + 60);
+            if due > now {
+                let left = (due - now).min(60) as u64;
+                proptest::prop_assert_eq!(timing, TurnTiming::Delay(Duration::from_secs(left)));
+            }
+            let allowed = count < 12 || starts[0] <= due - 3600;
+            let expected = if allowed { TurnTiming::Ready } else { TurnTiming::Hold };
+            proptest::prop_assert_eq!(turn_timing(kind, &starts, due), expected);
+            proptest::prop_assert_eq!(turn_timing("time", &starts, now), TurnTiming::Ready);
+        }
+    }
+
     #[test]
-    fn a_schedule_is_bounded_where_it_is_set_and_other_waits_by_how_often_they_start_turns() {
-        let now = 10_000;
-        assert!(!comes_too_often("time", &[now - 30], now));
-        assert!(!comes_too_often(
-            "time",
-            &(0..12).map(|n| now - 3000 + n * 240).collect::<Vec<_>>(),
-            now
-        ));
-        assert!(comes_too_often("window_opened", &[now - 30], now));
-        assert!(!comes_too_often("window_opened", &[now - 61], now));
-        assert!(comes_too_often(
-            "window_opened",
-            &(0..12).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
-            now
-        ));
-        assert!(!comes_too_often(
-            "window_opened",
-            &(0..11).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
-            now
-        ));
+    fn the_hour_is_counted_when_a_delayed_turn_can_start() {
+        let starts = (0..12).map(|n| n * 320).collect::<Vec<_>>();
+        assert_eq!(turn_timing("file_changed", &[], 0), TurnTiming::Ready);
+        assert_eq!(
+            turn_timing("file_changed", &starts, 3550),
+            TurnTiming::Delay(Duration::from_secs(30))
+        );
+        assert_eq!(turn_timing("file_changed", &starts, 3580), TurnTiming::Hold);
+        assert_eq!(turn_timing("file_changed", &starts, 3600), TurnTiming::Ready);
     }
 
     #[test]
