@@ -3977,7 +3977,9 @@ starts a delegate in the folder in place of a copy.**
 
 **What the child has.** It starts at the root of the copy and is told which
 folder the parent works in below that. It is also told what the copy was made
-from, what it lacks and how to see its own changes. A copy has no ignored files
+from, what it lacks and how to see its own changes. Like a child in a shared
+folder, it is told to read a file again before editing it, since the person and
+its own delegates may change the copy too. A copy has no ignored files
 and no build output, so a first build takes longer. The project's [setup
 actions](#setup-during-launch) don't run. The child gets their names and
 commands with its first brief and can run one if the work needs it.

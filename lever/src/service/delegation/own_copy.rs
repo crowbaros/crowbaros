@@ -42,7 +42,7 @@ impl OwnCopy<'_> {
         let folder = quoted(root);
         let original = (copy.source.path != *root).then(|| quoted(&copy.source.path));
         let mut lines = vec![format!(
-            "This session’s folder is your own copy of {folder}{}, made from {}. Nobody else works in it, and no edit you make here \
+            "This session’s folder is your own copy of {folder}{}, made from {}. No edit you make here \
              reaches the project until the parent or the person brings it over.",
             original
                 .as_ref()
@@ -50,6 +50,11 @@ impl OwnCopy<'_> {
             escape_prompt_json(&made_from(&copy.start)),
         )];
         if self.writes {
+            lines.push(
+                "The person and threads you give work to may change this copy too. \
+                 Read a file again before you edit it, and keep changes you did not make."
+                    .into(),
+            );
             let (they, are) = original.map_or_else(
                 || (folder.clone(), "it is"),
                 |original| (format!("{folder} and {original}"), "they are"),
@@ -289,7 +294,7 @@ mod tests {
         ];
         let text = told(&copy);
         for line in [
-            "made from branch draft. Nobody else",
+            "made from branch draft. No edit you make here reaches the project until",
             "\nThe copy doesn’t have 1 item with a sensitive name (.env).\n",
             "\nThe parent left out [\"media\"].\n",
             "\nThe copy lacks 1 edit to a committed file with a sensitive name (secrets/tests.rs). It has those files as they were committed.\n",
@@ -322,7 +327,7 @@ mod tests {
         own.writes = false;
         let text = own.text();
         assert!(
-            !text.contains("what you changed") && !text.contains("as they are"),
+            !text.contains("what you changed") && !text.contains("as they are") && !text.contains("before you edit"),
             "{text}"
         );
         assert!(text.contains("Stay on its branch"), "{text}");

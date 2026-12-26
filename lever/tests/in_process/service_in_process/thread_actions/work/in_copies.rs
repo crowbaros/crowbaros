@@ -7,6 +7,8 @@ use super::*;
 use std::fs;
 
 const SHARED: &str = "may be changing the same folder";
+const BESIDE_ITS_OWN: &str = "The person and threads you give work to may change this copy too. \
+     Read a file again before you edit it, and keep changes you did not make.";
 const HERE: &str = "Name the files you changed and say that they are in this copy.";
 const BRING_OVER: &str = "Bring over only what the request covers.";
 const COMMANDS: [&str; 3] = ["read-tree lever-start", "add -A", "diff --cached lever-start"];
@@ -32,6 +34,7 @@ fn a_delegate_in_a_copy_is_told_so_and_not_of_a_shared_folder() {
             format!("Leave \"{folder}\" as it is"),
             "The copy doesn’t have 1 item with a sensitive name (.env).".into(),
             "the first build takes longer".into(),
+            BESIDE_ITS_OWN.into(),
             HERE.into(),
         ] {
             assert!(brief.contains(&part), "{part}: {brief}");
@@ -54,9 +57,10 @@ fn a_delegate_in_a_copy_is_told_so_and_not_of_a_shared_folder() {
         receipt(&working.calls_tool(&parent, "delegate", again));
         let brief = working.opens(&child, 3, MODEL);
         assert!(
-            brief.contains("your own copy") && !brief.contains("first build"),
+            brief.contains("your own copy") && brief.contains(BESIDE_ITS_OWN) && !brief.contains("first build"),
             "{brief}"
         );
+        assert!(!brief.contains("Nobody else"), "{brief}");
     }
 }
 
