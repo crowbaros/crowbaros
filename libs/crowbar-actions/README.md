@@ -210,7 +210,8 @@ conventions:
      - `software update-everything` (`mutates: true`, `needs_root: false`) —
        brings Void packages and vendor apps up to date after a snapshot,
        behind one ask (`crowbar software update-everything
-       [--without-snapshot] [--background]`). See
+       [--without-snapshot] [--background]`), and names the apps it leaves to
+       `vendor-apps update`. See
        [Updating everything](#updating-everything).
      - `software progress` (`mutates: false`, `needs_root: false`) — where the
        current or last of those is, and how it went (`crowbar software
@@ -1428,6 +1429,13 @@ since the look or whose own recipe was saved since. An app in `held` stays when
 its recipe is saved, since only the next look tells whether an update takes it.
 For an app that Software updates, either may come first, so the app's old
 version is kept with it in `failed`.
+
+An app that is updated by itself also leaves `failed` or `alone` in the last
+result and is named in `updated` there. Software does that when its job ends, and
+`vendor-apps update` after each app, whatever becomes of the next one. If another job
+keeps it from doing so, it says that the result may still name the app, and the app's
+next update takes it out. An update of everything under way names what its own look
+found.
 
 ### Jobs
 

@@ -49,7 +49,12 @@ pub(crate) fn update_apps(
             item => Ok(item),
         });
         match updated {
-            Ok(item) => results.extend(item),
+            Ok(item) => {
+                if let Some(item) = &item {
+                    out.updated(item);
+                }
+                results.extend(item);
+            }
             Err(err) => {
                 out.err_line(&format!("crowbar vendor-apps: {name}: {}", err.message));
                 results.push(VendorAppUpdateItem {

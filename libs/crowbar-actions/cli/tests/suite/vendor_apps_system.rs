@@ -734,6 +734,12 @@ fn an_update_of_everything_leaves_an_app_with_system_files_to_an_update_of_its_o
     assert_eq!(told.trim(), format!("Everything else is up to date.\n{line}"));
     run(&person, &helper, &["vendor-apps", "update", "example"]).unwrap();
     assert_eq!(helper.acts().len(), 1);
+    let report: Value = serde_json::from_str(&software(&["software", "progress", "--json"])).unwrap();
+    let result = &report["job"]["result"];
+    let updated = json!([{"kind": "app", "name": "example", "label": "Example", "to": "1.1"}]);
+    assert_eq!((&result["alone"], &result["updated"]), (&Value::Null, &updated));
+    let told = software(&["software", "progress"]);
+    assert!(!told.contains("vendor-apps update"), "{told}");
 }
 
 #[test]

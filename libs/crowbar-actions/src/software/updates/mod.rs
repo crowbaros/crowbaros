@@ -561,38 +561,53 @@ pub fn progress(jobs: &Jobs, args: SoftwareProgressArgs) -> Result<UpdateReport,
 /// no more, and the update `id`, when there was one, no longer names it among
 /// those that failed or that it left out.
 pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
-    if !matches!(app.status.as_str(), "updated" | "up_to_date") {
-        return Ok(());
-    }
-    let noted = id.map_or(Ok(()), |id| no_longer_left(jobs, id, app));
+    let updated_to = match app.status.as_str() {
+        "updated" => Some(app.release.as_deref().unwrap_or_default()),
+        "up_to_date" => None,
+        _ => return Ok(()),
+    };
+    let noted = id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to));
     ReadyUpdates::settle(jobs, None, std::slice::from_ref(&app.name), now()).and(noted)
 }
 
-fn no_longer_left(jobs: &Jobs, id: &str, app: &VendorAppUpdateItem) -> Result<(), ActionError> {
+pub(crate) fn leave_the_last_result(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
+    let names_it = |result: &UpdateResult| {
+        let failed = result.failed.iter().any(|failed| is_the_app(failed, app));
+        failed || result.alone.iter().any(|alone| alone.name == app)
+    };
+    match jobs.read::<UpdateResult>(JobKind::Update)? {
+        Some((job, _)) if job.result.as_ref().is_some_and(names_it) => no_longer_left(jobs, &job.id, app, updated_to),
+        _ => Ok(()),
+    }
+}
+
+fn is_the_app(failed: &NotUpdated, app: &str) -> bool {
+    matches!(failed.kind, FailedKind::App | FailedKind::Held) && failed.name == app
+}
+
+fn no_longer_left(jobs: &Jobs, id: &str, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
     jobs.amend(JobKind::Update, id, |job: &mut Job<UpdateResult>| {
         let Some(result) = &mut job.result else {
             return;
         };
-        let is_the_app =
-            |failed: &NotUpdated| matches!(failed.kind, FailedKind::App | FailedKind::Held) && failed.name == app.name;
-        let (label, from) = if let Some(at) = result.failed.iter().position(is_the_app) {
+        let (label, from) = if let Some(at) = result.failed.iter().position(|failed| is_the_app(failed, app)) {
             let failed = result.failed.remove(at);
             (failed.label, failed.version)
-        } else if let Some(at) = result.alone.iter().position(|alone| alone.name == app.name) {
+        } else if let Some(at) = result.alone.iter().position(|alone| alone.name == app) {
             let alone = result.alone.remove(at);
             (Some(alone.label), alone.version)
         } else {
             return;
         };
-        if app.status == "updated" {
+        if let Some(release) = updated_to {
             result.updated.insert(
                 0,
                 Updated {
                     kind: UpdatedKind::App,
-                    name: app.name.clone(),
+                    name: app.to_string(),
                     label,
                     from,
-                    to: app.release.clone().unwrap_or_default(),
+                    to: release.to_string(),
                 },
             );
         }

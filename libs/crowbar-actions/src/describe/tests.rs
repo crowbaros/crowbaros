@@ -633,3 +633,99 @@ fn font_icon_and_cursor_settings_are_sparse_in_edits_and_complete_in_saved_choic
         }
     }
 }
+
+fn fields_no_schema_has(value: &Value, schema: &Value, at: &str) -> Vec<String> {
+    if let (Some(entries), Some(entry)) = (value.as_array(), schema.get("items")) {
+        let fields = entries.iter().flat_map(|value| fields_no_schema_has(value, entry, at));
+        return fields.collect();
+    }
+    let (Some(fields), Some(known)) = (value.as_object(), schema["properties"].as_object()) else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .flat_map(|(name, value)| {
+            let at = format!("{at}.{name}");
+            match known.get(name) {
+                Some(schema) => fields_no_schema_has(value, schema, &at),
+                None => vec![at],
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_field_of_an_update_s_result_is_in_what_its_actions_say_of_themselves() {
+    use crate::software::updates::{
+        FailedKind, NoSnapshot, NoSnapshotReason, NotUpdated, UpdateOutcome, UpdateResult, Updated, UpdatedKind,
+    };
+    use crate::vendor_apps::{VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess};
+    use crowbar_ipc::root_helper::{CleanedUp, RestartReason};
+
+    let some = || Some("example".to_string());
+    let result = json!(UpdateResult {
+        finished_at: 1,
+        outcome: UpdateOutcome::Updated,
+        message: some(),
+        no_snapshot: Some(NoSnapshot {
+            reason: NoSnapshotReason::RestorePending,
+            message: "example".into(),
+            free: Some(1),
+            needed: Some(2),
+        }),
+        updated: vec![Updated {
+            kind: UpdatedKind::App,
+            name: "example".into(),
+            label: some(),
+            from: some(),
+            to: "example".into(),
+        }],
+        failed: vec![NotUpdated {
+            kind: FailedKind::App,
+            name: "example".into(),
+            label: some(),
+            version: some(),
+            message: "example".into(),
+        }],
+        alone: vec![VendorAppCheckItem {
+            name: "example".into(),
+            label: "Example".into(),
+            status: VendorAppCheckStatus::Available,
+            release: some(),
+            version: some(),
+            message: some(),
+            running: vec![VendorAppProcess {
+                pid: 1,
+                command: "example".into(),
+            }],
+            download: Some(1),
+        }],
+        reopen: vec!["Example".into()],
+        restart: vec![RestartReason::Kernel],
+        cleaned: Some(CleanedUp {
+            kernels: vec!["example".into()],
+            packages: vec!["example".into()],
+            downloads: 1,
+            bytes: 1,
+            problems: vec!["example".into()],
+        }),
+    });
+    for id in [ActionId::SoftwareUpdateEverything, ActionId::SoftwareProgress] {
+        let schema = &descriptor_for(id).output_schema["properties"]["job"]["properties"]["result"];
+        assert_eq!(fields_no_schema_has(&result, schema, "result"), [""; 0], "{id:?}");
+    }
+}
+
+#[test]
+fn an_update_of_everything_says_which_apps_it_leaves_and_what_updates_them() {
+    for id in [
+        ActionId::SoftwareCheck,
+        ActionId::SoftwareUpdateEverything,
+        ActionId::SoftwareProgress,
+    ] {
+        let told = descriptor_for(id).description;
+        for part in ["only root can change", "'vendor-apps update'"] {
+            assert!(told.contains(part), "{id:?}: {part}: {told}");
+        }
+    }
+}

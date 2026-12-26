@@ -273,7 +273,7 @@ impl Teller<'_> {
                     fetch.done = done;
                     fetch.total = total.unwrap_or(fetch.total).max(done);
                 }),
-                Progress::Step(_) | Progress::Packages { .. } | Progress::Plan(_) => {}
+                Progress::Step(_) | Progress::Packages { .. } | Progress::Plan(_) | Progress::UpToDate { .. } => {}
             },
             &|| !lock(downloads).apps.contains_key(&app),
         );

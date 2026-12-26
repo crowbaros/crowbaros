@@ -353,6 +353,7 @@ impl Teller<'_> {
                 self.writer.keep(|job| job.app = Some(asked));
             }
             Progress::Plan(pending) => self.follow(pending),
+            Progress::UpToDate { .. } => {}
         }
     }
 
