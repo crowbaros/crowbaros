@@ -756,6 +756,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
     {
+        service.set_wait_home(&home);
         service.set_person_home(home);
     }
     if let Some(skills_sync) = crate::skills::SkillsSync::from_env() {

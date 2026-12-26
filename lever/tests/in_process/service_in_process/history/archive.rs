@@ -413,7 +413,7 @@ fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() 
     h.matched("project_id IS NOT NULL");
     let note = "Check the last run in backup.log and report any failed uploads in this thread.";
     for (wait, every, what, tail) in [
-        ("w-a", 86400, "Every day", ""),
+        ("w-a", 86400, "Every 24 hours", ""),
         ("w-b", 1800, "Every 30 minutes", " Then compare sizes."),
         ("w-c", 1800, "Every 30 minutes", " Then compare dates."),
         ("w-d", 1800, "Every 30 minutes", " Then compare dates."),
@@ -435,7 +435,10 @@ fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() 
     assert_eq!(preview["schedules"], 4);
     let names = preview["schedule_names"].as_array().unwrap();
     assert_eq!(names.len(), 3, "{names:?}");
-    for (name, what) in names.iter().zip(["Every day", "Every 30 minutes", "Every 30 minutes"]) {
+    for (name, what) in names
+        .iter()
+        .zip(["Every 24 hours", "Every 30 minutes", "Every 30 minutes"])
+    {
         let name = name.as_str().unwrap();
         assert!(name.contains("Check the last run") && name.contains(what), "{name}");
         assert!(name.chars().count() <= 61);

@@ -2749,8 +2749,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps when a wait on the clock next comes.
-    pub(super) fn wait_comes_next(&mut self, wait_id: &str, next_at: Option<i64>) -> Result<(), String> {
-        self.store.set_wait_next_at(wait_id, next_at)
+    pub(super) fn wait_comes_next(&mut self, wait: &WaitRecord) -> Result<(), String> {
+        self.store.set_wait_schedule(wait)
     }
 
     pub(super) fn queued_waits_again(&mut self, thread_id: &str, retry: bool, log: &mut Log) {

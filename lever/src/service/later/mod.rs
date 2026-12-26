@@ -8,8 +8,7 @@
 //! - **Bounds.** A thread has at most [`MAX_WAITS_PER_THREAD`] waits, and the
 //!   machine [`MAX_WAITS`]. A repeating event wait keeps the newest match
 //!   during the minute between turns. A 13th turn in an hour holds the
-//!   wait as `too-often`. A schedule comes no more often than every
-//!   `MIN_EVERY_SECS`, and its times stay on their grid.
+//!   wait as `too-often`.
 //! - **A Stop holds every wait** of the threads it stops (`stop`), until the
 //!   person's next message to that thread. A message from inside a thread's
 //!   control group lifts no hold. A held wait starts no turn, and what came
@@ -20,13 +19,14 @@
 //! - **The person sees every wait.** The `waits` op lists them, with a `wait`
 //!   event on each change, and `end-wait` ends one.
 
+mod clock;
 mod schedule;
 #[cfg(test)]
 mod tests;
 
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, MIN_TURN_GAP, On,
-    START_RETRY, WATCHER_RETRY, file_what, format_utc, gap_after_restart, hour_full, next_after, parse_on,
+    START_RETRY, WATCHER_RETRY, advance_time, calendar, file_what, gap_after_restart, hour_full, parse_on,
     parse_set_wait, state_of, wait_event, wait_wire,
 };
 pub(super) use schedule::{LaterWaits, parse_wait_note, wait_note};
@@ -56,6 +56,10 @@ fn matching_event(repeat: bool, mut matches: impl DoubleEndedIterator<Item = Val
 }
 
 impl Service {
+    pub(crate) fn set_wait_home(&mut self, home: &std::path::Path) {
+        self.later.clock.set_home(home);
+    }
+
     /// Reads the waits from the record once, after Lever starts.
     pub(super) fn load_later_waits(&mut self, log: &mut Log) {
         if self.later.loaded {
@@ -164,7 +168,7 @@ impl Service {
                     live.unsaved = None;
                     live.seen_seq = self.waits.current_seq();
                 }
-                wait_event(record, "held", None)
+                wait_event(record, "held", None, &self.later.clock)
             })
             .collect()
     }
@@ -301,7 +305,7 @@ impl Service {
             {
                 return Some(Duration::ZERO);
             }
-            if let On::Time { .. } = live.on
+            if let On::Time = live.on
                 && !self.later.stopped.contains(&live.thread_id)
                 && !self.later.pending.contains(id)
                 && let Ok(Some(record)) = self.store.wait(id)
@@ -309,7 +313,11 @@ impl Service {
                 && let Some(next) = record.next_at
             {
                 // Re-check at least every minute in case the system clock jumps forward.
-                take(Duration::from_secs((next - now).max(0) as u64).min(CLOCK_LOOK));
+                take(if self.later.schedule_pending(&record) {
+                    START_RETRY
+                } else {
+                    Duration::from_secs(next.saturating_sub(now).max(0) as u64).min(CLOCK_LOOK)
+                });
             }
             if let On::Event(m) = &live.on
                 && m.is_window()
@@ -352,6 +360,70 @@ impl Service {
         earliest
     }
 
+    fn refresh_wait_schedule(&mut self, record: &mut WaitRecord, now: i64) -> Result<bool, String> {
+        if let Some(mut calendar) = calendar(record) {
+            if self.later.clock.zone().is_err() || !calendar.refresh_schedule(record, now, &self.later.clock)? {
+                return Ok(false);
+            }
+        } else if let Some(lifted) = schedule::pending_release(record) {
+            advance_time(record, lifted, &self.later.clock)?;
+        } else {
+            return Ok(false);
+        }
+        self.record().wait_comes_next(record)?;
+        Ok(true)
+    }
+
+    fn refresh_wait_clock(&mut self, now: i64, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        if !self.later.live.values().any(|live| matches!(live.on, On::Time)) {
+            return broadcasts;
+        }
+        self.later.refresh_zone(log);
+        if self.later.schedules_current {
+            return broadcasts;
+        }
+        let waits = match self.store.waits(None) {
+            Ok(waits) => waits,
+            Err(err) => {
+                store_failed(log, &err);
+                return broadcasts;
+            }
+        };
+        let mut retry = false;
+        for mut record in waits {
+            if self
+                .later
+                .live
+                .get(&record.id)
+                .is_some_and(|live| live.unsaved.is_some())
+            {
+                continue;
+            }
+            match self.refresh_wait_schedule(&mut record, now) {
+                Ok(true) => broadcasts.push(wait_event(&record, state_of(&record), None, &self.later.clock)),
+                Ok(false) => {}
+                Err(err) => {
+                    store_failed(log, &err);
+                    retry = true;
+                }
+            }
+        }
+        self.later.schedules_current = !retry;
+        broadcasts
+    }
+
+    fn skip_held_time(&mut self, record: &mut WaitRecord, now: i64) -> Result<(), String> {
+        if self.later.schedule_pending(record) {
+            return Ok(());
+        }
+        if record.kind == "time" && record.repeat && record.next_at.is_some_and(|at| at <= now) {
+            advance_time(record, now, &self.later.clock)?;
+            self.record().wait_comes_next(record)?;
+        }
+        Ok(())
+    }
+
     /// Looks at what every wait waits on, and keeps the event of each that
     /// came. Gives what to tell who watches, and the waits whose turns are
     /// to start, in the order they are tried.
@@ -361,10 +433,10 @@ impl Service {
             self.sync_machine_sources();
             return (Vec::new(), Vec::new());
         }
-        let mut broadcasts = Vec::new();
         self.watch_later_windows();
         self.watch_later_machine();
         let now = unix_now();
+        let mut broadcasts = self.refresh_wait_clock(now, log);
         let ids: Vec<String> = self.later.live.keys().cloned().collect();
         for id in ids {
             let Some(event) = self.later_wait_came(&id, now) else {
@@ -491,13 +563,23 @@ impl Service {
                 }
                 Some(event)
             }
-            On::Time { .. } => {
+            On::Time => {
                 if pending {
                     return None;
                 }
                 let record = self.store.wait(id).ok().flatten()?;
+                if self.later.schedule_pending(&record) {
+                    return None;
+                }
                 let next = record.next_at?;
-                (next <= now).then(|| json!({ "matched": true, "event": "time", "at": next, "time": format_utc(next) }))
+                (next <= now).then(|| {
+                    json!({
+                        "matched": true,
+                        "event": "time",
+                        "at": next,
+                        "date": self.later.clock.local(next).map(jiff::civil::DateTime::date),
+                    })
+                })
             }
         }
     }
@@ -505,7 +587,7 @@ impl Service {
     /// A held wait drops its match. Other waits keep it until the thread
     /// is free and the gap between turns has elapsed.
     fn later_wait_has_event(&mut self, id: &str, event: Value, log: &mut Log) -> Vec<Broadcast> {
-        let record = match self.store.wait(id) {
+        let mut record = match self.store.wait(id) {
             Ok(Some(record)) => record,
             Ok(None) => {
                 self.later.live.remove(id);
@@ -523,13 +605,8 @@ impl Service {
         };
         if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
             // Held/stopped waits drop events, except repeating schedules still advance next_at.
-            if let (Some(On::Time { every: Some(every) }), Some(at)) =
-                (self.later.live.get(id).map(|l| &l.on), record.next_at)
-            {
-                let next = next_after(at, *every, unix_now());
-                if let Err(err) = self.record().wait_comes_next(id, Some(next)) {
-                    store_failed(log, &err);
-                }
+            if let Err(err) = self.skip_held_time(&mut record, unix_now()) {
+                store_failed(log, &err);
             }
             return Vec::new();
         }
@@ -550,7 +627,7 @@ impl Service {
         }
         let mut came = record;
         came.pending = Some(data);
-        vec![wait_event(&came, state_of(&came), None)]
+        vec![wait_event(&came, state_of(&came), None, &self.later.clock)]
     }
 
     fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
@@ -686,7 +763,7 @@ impl Service {
         if hour_full(&record.kind, &record.fired, now) {
             self.later.pending.remove(id);
             match self.record().wait_held(id, HELD_FOR_TOO_OFTEN, now) {
-                Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
+                Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None, &self.later.clock)),
                 Ok(None) => {}
                 Err(err) => store_failed(log, &err),
             }
@@ -706,9 +783,22 @@ impl Service {
             }
             None => String::new(),
         };
+        let timing;
+        let event = if record.kind == "time" {
+            if self.later.schedule_pending(&record) {
+                self.later
+                    .start_retry
+                    .insert(id.to_string(), Instant::now() + START_RETRY);
+                return None;
+            }
+            timing = self.later.clock.event(event, record.next_at?, now);
+            &timing
+        } else {
+            event
+        };
         let text = format!(
             "{note}[A wait you set came: {}.]\n{}\n{}",
-            record.what,
+            self.later.label(&record),
             event,
             if ends {
                 format!("The wait {id} has ended.")
@@ -718,10 +808,15 @@ impl Service {
         );
         record.fired.retain(|t| *t > now - 3600);
         record.fired.push(now);
-        if let (Some(On::Time { every: Some(every) }), Some(at)) =
-            (self.later.live.get(id).map(|l| &l.on), record.next_at)
+        if record.kind == "time"
+            && record.repeat
+            && let Err(err) = advance_time(&mut record, now, &self.later.clock)
         {
-            record.next_at = Some(next_after(at, *every, now));
+            store_failed(log, &err);
+            self.later
+                .start_retry
+                .insert(id.to_string(), Instant::now() + START_RETRY);
+            return None;
         }
         Some(LaterTurn { record, text })
     }
@@ -748,10 +843,10 @@ impl Service {
                     live.event_ready_at = Instant::now() + MIN_TURN_GAP;
                 }
             }
-            broadcasts.push(wait_event(&record, "waiting", None));
+            broadcasts.push(wait_event(&record, "waiting", None, &self.later.clock));
         } else {
             self.later.live.remove(&record.id);
-            broadcasts.push(wait_event(&record, "ended", Some("came")));
+            broadcasts.push(wait_event(&record, "ended", Some("came"), &self.later.clock));
         }
         Some(record.thread_id)
     }
@@ -768,7 +863,10 @@ impl Service {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());
         }
         let now = unix_now();
-        let new = match parse_set_wait(arguments, now) {
+        if arguments["on"] == "time" {
+            self.later.refresh_zone(log);
+        }
+        let new = match parse_set_wait(arguments, now, &self.later.clock) {
             Ok(new) => new,
             Err(msg) => return fail(msg),
         };
@@ -870,7 +968,7 @@ impl Service {
             self.later.live.remove(&record.id);
             return fail("Lever could not watch that process. It may have ended already.".to_string());
         }
-        let mut reply = serde_json::to_value(wait_wire(&record)).unwrap_or_default();
+        let mut reply = serde_json::to_value(wait_wire(&record, &self.later.clock)).unwrap_or_default();
         reply["instructions"] = json!(if record.repeat && matches!(on, On::Event(_)) {
             "The latest match starts a turn at least a minute after the last. End the wait with end_wait."
         } else if record.repeat {
@@ -881,16 +979,17 @@ impl Service {
         RequestOutcome {
             reply: Some(mcp_result(true, reply.to_string(), None)),
             subscribe: None,
-            broadcasts: vec![wait_event(&record, "waiting", None)],
+            broadcasts: vec![wait_event(&record, "waiting", None, &self.later.clock)],
         }
     }
 
     /// `list_waits`: the calling thread's waits.
     pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
+        let broadcasts = self.refresh_wait_clock(unix_now(), log);
         let reply = match self.store.waits(Some(thread_id)) {
             Ok(waits) => {
-                let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
+                let list: Vec<WaitWire> = waits.iter().map(|w| wait_wire(w, &self.later.clock)).collect();
                 mcp_result(true, json!({ "waits": list }).to_string(), None)
             }
             Err(err) => mcp_result(false, format!("Lever could not read the waits: {err}"), None),
@@ -898,7 +997,7 @@ impl Service {
         RequestOutcome {
             reply: Some(reply),
             subscribe: None,
-            broadcasts: Vec::new(),
+            broadcasts,
         }
     }
 
@@ -953,7 +1052,7 @@ impl Service {
         self.later.pending.remove(&record.id);
         self.later.start_retry.remove(&record.id);
         Ok(if ended {
-            vec![wait_event(&record, "ended", Some(why))]
+            vec![wait_event(&record, "ended", Some(why), &self.later.clock)]
         } else {
             Vec::new()
         })
@@ -963,13 +1062,14 @@ impl Service {
     /// each change after.
     pub(super) fn handle_waits(&mut self, thread: Option<&str>, watch: bool, log: &mut Log) -> RequestOutcome {
         self.load_later_waits(log);
+        let broadcasts = self.refresh_wait_clock(unix_now(), log);
         match self.store.waits(thread) {
             Ok(waits) => {
-                let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
+                let list: Vec<WaitWire> = waits.iter().map(|w| wait_wire(w, &self.later.clock)).collect();
                 RequestOutcome {
                     reply: Some(WireReply::Waits { waits: list }.into()),
                     subscribe: watch.then(|| WAITS_SUBSCRIPTION.to_string()),
-                    broadcasts: Vec::new(),
+                    broadcasts,
                 }
             }
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
@@ -998,22 +1098,15 @@ impl Service {
     /// was held stays held as `passed`: what came then starts no turn.
     pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
-        self.later.stopped.remove(thread_id);
-        if let Err(err) = self.store.set_waits_stopped(Some(thread_id), false) {
-            store_failed(log, &err);
-        }
         let now = unix_now();
+        let mut broadcasts = self.refresh_wait_clock(now, log);
         let held = match self.store.waits(Some(thread_id)) {
             Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),
             Err(err) => {
                 store_failed(log, &err);
-                return Vec::new();
+                return broadcasts;
             }
         };
-        if held.is_empty() {
-            return Vec::new();
-        }
-        let mut broadcasts = Vec::new();
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
             let Some(live) = self.later.live.get_mut(&record.id) else {
@@ -1021,32 +1114,26 @@ impl Service {
             };
             live.unsaved = None;
             let gone = match live.on {
-                On::Time { every: None } => record.next_at.is_none_or(|at| at <= now),
+                On::Time if !record.repeat => record.next_at.is_none_or(|at| at <= now),
                 On::Process { .. } => live.came || live.pidfd.as_ref().is_none_or(PidFd::has_exited),
                 _ => false,
             };
-            if gone {
-                if record.held.as_deref() != Some(HELD_PASSED) {
-                    match self.record().wait_held(&record.id, HELD_PASSED, now) {
-                        Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None)),
-                        Ok(None) => {}
-                        Err(err) => store_failed(log, &err),
+            if gone && record.held.as_deref() != Some(HELD_PASSED) {
+                match self.record().wait_held(&record.id, HELD_PASSED, now) {
+                    Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None, &self.later.clock)),
+                    Ok(None) => {}
+                    Err(err) => {
+                        store_failed(log, &err);
+                        return broadcasts;
                     }
-                }
-                continue;
-            }
-            if let (On::Time { every: Some(every) }, Some(at)) = (&live.on, record.next_at)
-                && at <= now
-            {
-                let next = next_after(at, *every, now);
-                if let Err(err) = self.record().wait_comes_next(&record.id, Some(next)) {
-                    store_failed(log, &err);
                 }
             }
         }
         // Drain events emitted while held before advancing seen_seq so held waits ignore them.
-        self.drain_thread_watchers();
-        self.drain_machine_sources_fully();
+        if !held.is_empty() {
+            self.drain_thread_watchers();
+            self.drain_machine_sources_fully();
+        }
         let seq = self.waits.current_seq();
         let lifted = match self.store.lift_waits(thread_id, now) {
             Ok(lifted) => lifted,
@@ -1055,14 +1142,26 @@ impl Service {
                 return broadcasts;
             }
         };
-        for record in lifted {
+        self.later.stopped.remove(thread_id);
+        for mut record in lifted {
+            if record.kind == "time" && record.repeat {
+                let mut next = record.clone();
+                match self.refresh_wait_schedule(&mut next, now) {
+                    Ok(true) => record = next,
+                    Ok(false) => {}
+                    Err(err) => {
+                        self.later.schedules_current = false;
+                        store_failed(log, &err);
+                    }
+                }
+            }
             if let Some(live) = self.later.live.get_mut(&record.id) {
                 live.seen_seq = live.seen_seq.max(seq);
                 if record.fired.is_empty() {
                     live.event_ready_at = Instant::now();
                 }
             }
-            broadcasts.push(wait_event(&record, "waiting", None));
+            broadcasts.push(wait_event(&record, "waiting", None, &self.later.clock));
         }
         broadcasts
     }
@@ -1079,7 +1178,7 @@ impl Service {
                     self.later.live.remove(&record.id);
                     self.later.pending.remove(&record.id);
                     self.later.start_retry.remove(&record.id);
-                    wait_event(&record, "ended", Some("thread"))
+                    wait_event(&record, "ended", Some("thread"), &self.later.clock)
                 })
                 .collect(),
             Err(err) => {

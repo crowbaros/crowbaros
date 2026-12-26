@@ -2128,7 +2128,7 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.muted))
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
-                    .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
+                    .child(wait_heading(turn, crowbar_ui::time_format::current(cx))),
             );
         } else if is_brief {
             let scope = format!("assignment-{}", turn.turn);

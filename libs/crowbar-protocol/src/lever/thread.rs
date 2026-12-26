@@ -1887,6 +1887,63 @@ pub struct DirListing {
     pub entries: Vec<DirEntry>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitDay {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
+}
+
+impl WaitDay {
+    pub const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    fn short(self) -> &'static str {
+        match self {
+            Self::Monday => "Mon",
+            Self::Tuesday => "Tue",
+            Self::Wednesday => "Wed",
+            Self::Thursday => "Thu",
+            Self::Friday => "Fri",
+            Self::Saturday => "Sat",
+            Self::Sunday => "Sun",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitCalendar {
+    pub hour: u8,
+    pub minute: u8,
+    pub weekdays: Vec<WaitDay>,
+}
+
+impl WaitCalendar {
+    pub fn label(&self, format: crate::time_format::TimeFormat) -> String {
+        let time = format.clock(self.hour.into(), self.minute.into(), None);
+        if self.weekdays == WaitDay::ALL {
+            format!("{time} every day")
+        } else if self.weekdays == WaitDay::ALL[..5] {
+            format!("{time} on weekdays")
+        } else {
+            let days = self.weekdays.iter().map(|day| day.short()).collect::<Vec<_>>();
+            format!("{time} on {}", days.join(", "))
+        }
+    }
+}
+
 /// One wait that outlasts its turn, in a `waits` reply
 /// or a `wait` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1899,6 +1956,8 @@ pub struct WaitWire {
     pub on: String,
     /// What it waits on, in words the person reads.
     pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<WaitCalendar>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Whether it waits again after its turn starts.

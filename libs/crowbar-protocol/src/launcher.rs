@@ -44,6 +44,7 @@ pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros
 pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
 pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
+pub use crate::time_format::TimeFormat;
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -281,28 +282,6 @@ impl fmt::Debug for SpellingEdit {
 pub struct SpellingSnapshot {
     pub enabled: bool,
     pub words: Vec<String>,
-}
-
-/// How the person reads a time of day: `3:05 PM` or `15:05`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum TimeFormat {
-    #[default]
-    #[serde(rename = "12-hour")]
-    TwelveHour,
-    #[serde(rename = "24-hour")]
-    TwentyFourHour,
-}
-
-impl TimeFormat {
-    pub const ALL: [Self; 2] = [Self::TwelveHour, Self::TwentyFourHour];
-
-    /// The name on the wire, in the settings file and on the command line.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TwelveHour => "12-hour",
-            Self::TwentyFourHour => "24-hour",
-        }
-    }
 }
 
 /// The person's saved time format, sent whole on connection and after each change.

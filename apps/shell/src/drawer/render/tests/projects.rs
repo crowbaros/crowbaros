@@ -1664,6 +1664,8 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         .unwrap()
         .timestamp();
     let wait = |id: &str, repeat: bool, what: &str, note: &str| json!({"wait":id,"thread":"notes","on":"time","what":what,"note":note,"repeat":repeat,"next":next,"set":1,"turns":0});
+    let mut daily = wait("w-daily", true, "3:05 PM every day", "Check the backup log.");
+    daily["calendar"] = json!({"hour":15,"minute":5,"weekdays":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]});
     deliver(
         &view,
         win,
@@ -1674,20 +1676,20 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         win,
         json!({"reply":"waits","waits":[
             wait("w-once", false, "At 2099-12-05 15:05 UTC", "Read the report.\nSummarize the findings."),
-            wait("w-daily", true, "Every day", "Check the backup log.")
+            daily
         ]}),
     );
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.simulate_keystrokes("ctrl-l");
     click_drawer_control(&view, win, "thread-details:notes");
-    for (format, shown) in [
-        (TimeFormat::TwelveHour, "On Sat, Dec 5 at 3:05 PM"),
-        (TimeFormat::TwentyFourHour, "On Sat, Dec 5 at 15:05"),
+    for (format, shown, recurring) in [
+        (TimeFormat::TwelveHour, "On Sat, Dec 5 at 3:05 PM", "3:05 PM every day"),
+        (TimeFormat::TwentyFourHour, "On Sat, Dec 5 at 15:05", "15:05 every day"),
     ] {
         updates.force_send(format).unwrap();
         win.run_until_parked();
         assert!(has(win, Role::Label, shown), "{shown}");
-        assert!(has(win, Role::Label, "Every day"));
+        assert!(has(win, Role::Label, recurring));
         assert!(has(win, Role::Label, "Read the report.\nSummarize the findings."));
         assert!(has(win, Role::Label, "Check the backup log."));
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -1702,7 +1704,7 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         };
         let one = bounds(shown);
         let note = bounds("Read the report.\nSummarize the findings.");
-        let other = bounds("Every day");
+        let other = bounds(recurring);
         assert!(one.y1 <= note.y0 && note.y1 < other.y0);
         assert!(other.y0 - note.y1 >= 2. * (note.y0 - one.y1));
 
