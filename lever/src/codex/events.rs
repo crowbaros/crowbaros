@@ -706,7 +706,9 @@ impl Codex {
             "turn/completed" => {
                 let outcome = offline.outcome(&params["turn"], stopping);
                 let terminate = turn_id.map_or_else(Vec::new, |turn| {
-                    p.commands.turn_ended(&p.thread, sid, turn, &outcome, &mut p.events)
+                    let command_outcome = if stopping { &TurnOutcome::Stopped } else { &outcome };
+                    p.commands
+                        .turn_ended(&p.thread, sid, turn, command_outcome, &mut p.events)
                 });
                 if child {
                     let (state, error) = super::helper_end(outcome);

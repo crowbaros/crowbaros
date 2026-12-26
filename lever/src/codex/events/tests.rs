@@ -2355,9 +2355,17 @@ fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
 
 #[test]
 fn unfinished_commands_on_failed_or_interrupted_turns_do_not_run_on_as_background_work() {
-    for (status, stopping) in [("failed", false), ("interrupted", false), ("interrupted", true)] {
+    let dir = TempDir::new("unfinished");
+    for (status, stopping) in [
+        ("failed", false),
+        ("failed", true),
+        ("interrupted", false),
+        ("interrupted", true),
+        ("completed", true),
+    ] {
         for helper in [false, true] {
-            let mut codex = test_codex("cat >/dev/null", None);
+            let capture = dir.join(&format!("{status}-{stopping}-{helper}.jsonl"));
+            let mut codex = test_codex(r#"cat > "$1""#, Some(&capture));
             codex.protocol.session = Some("main".into());
             codex.protocol.turn = Some(1);
             codex.protocol.turn_id = Some("turn".into());
@@ -2397,6 +2405,16 @@ fn unfinished_commands_on_failed_or_interrupted_turns_do_not_run_on_as_backgroun
                     .stop(&super::super::commands::call_id(sid, "turn", "cmd"))
                     .is_none()
             );
+            flush_writes(&mut codex);
+            finish_departing(Box::new(codex).stop());
+            let stops: Vec<_> = std::fs::read_to_string(capture)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|call| call["method"] == "thread/backgroundTerminals/terminate")
+                .map(|call| call["params"].clone())
+                .collect();
+            assert_eq!(stops, [json!({"threadId":sid,"processId":"100"})]);
         }
     }
 }
