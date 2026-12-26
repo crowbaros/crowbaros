@@ -597,46 +597,49 @@ fn setting_fixed_times_does_not_require_a_zone() {
 
 #[test]
 fn a_stop_lifted_before_a_missed_reminder_cannot_erase_it_when_moving_east() {
-    with_wait(|service, log, _| {
-        use_zone(service, "Etc/GMT+5");
-        let wait = tool_wait(service.handle_mcp_set_wait(
-            "thread",
-            &json!({"on":"time", "at":"09:00", "note":"Read the report."}),
-            log,
-        ));
-        let id = wait["wait"].as_str().unwrap();
-        let yesterday = (unix_now().div_euclid(86_400) - 1) * 86_400;
-        let utc = |hour: i64| yesterday + hour * 3600;
-        rusqlite::Connection::open(service.store.path())
-            .unwrap()
-            .execute(
-                "UPDATE waits SET created_at=?1, next_at=?2 WHERE id=?3",
-                rusqlite::params![utc(11), utc(14), id],
-            )
-            .unwrap();
-        service
-            .store
-            .hold_wait(id, schedule::HELD_FOR_STOP, utc(11) + 30 * 60)
-            .unwrap();
-        service.store.lift_waits("thread", utc(12)).unwrap();
-        service.later = LaterWaits::default();
-        use_zone(service, "UTC");
-        service.load_later_waits(log);
-        let now = utc(14) + 35 * 60;
-        service.refresh_wait_clock(now, log);
-        assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(utc(9)));
-        service.later = LaterWaits::default();
-        use_zone(service, "UTC");
-        service.load_later_waits(log);
-        service.refresh_wait_clock(now, log);
-        let mut record = service.store.wait(id).unwrap().unwrap();
-        assert_eq!(record.next_at, Some(utc(9)));
-        let event = service.later_wait_came(id, now).unwrap();
-        assert_eq!(event["at"], utc(9));
-        record.pending = Some(event.to_string());
-        advance_time(&mut record, now, &service.later.clock).unwrap();
-        assert_eq!(record.next_at, Some(utc(9) + 86_400));
-    });
+    for held_days in [0, 1, 7] {
+        with_wait(|service, log, _| {
+            use_zone(service, "Etc/GMT+5");
+            let wait = tool_wait(service.handle_mcp_set_wait(
+                "thread",
+                &json!({"on":"time", "at":"09:00", "note":"Read the report."}),
+                log,
+            ));
+            let id = wait["wait"].as_str().unwrap();
+            let yesterday = (unix_now().div_euclid(86_400) - 1) * 86_400;
+            let utc = |hour: i64| yesterday + hour * 3600;
+            let held = held_days * 86_400;
+            rusqlite::Connection::open(service.store.path())
+                .unwrap()
+                .execute(
+                    "UPDATE waits SET created_at=?1, next_at=?2 WHERE id=?3",
+                    rusqlite::params![utc(11) - held, utc(14) - held, id],
+                )
+                .unwrap();
+            service
+                .store
+                .hold_wait(id, schedule::HELD_FOR_STOP, utc(11) - held + 30 * 60)
+                .unwrap();
+            service.store.lift_waits("thread", utc(12)).unwrap();
+            service.later = LaterWaits::default();
+            use_zone(service, "UTC");
+            service.load_later_waits(log);
+            let now = utc(14) + 35 * 60;
+            service.refresh_wait_clock(now, log);
+            assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(utc(9)));
+            service.later = LaterWaits::default();
+            use_zone(service, "UTC");
+            service.load_later_waits(log);
+            service.refresh_wait_clock(now, log);
+            let mut record = service.store.wait(id).unwrap().unwrap();
+            assert_eq!(record.next_at, Some(utc(9)));
+            let event = service.later_wait_came(id, now).unwrap();
+            assert_eq!(event["at"], utc(9));
+            record.pending = Some(event.to_string());
+            advance_time(&mut record, now, &service.later.clock).unwrap();
+            assert_eq!(record.next_at, Some(utc(9) + 86_400));
+        });
+    }
 }
 
 #[test]
@@ -662,5 +665,113 @@ fn a_new_local_time_that_passes_under_stop_stays_skipped_even_if_the_zone_was_un
         assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(due + 86_400));
         assert!(service.later_wait_came(id, due + 60).is_none());
         assert_eq!(service.later_wait_came(id, due + 86_400).unwrap()["at"], due + 86_400);
+    });
+}
+
+#[test]
+fn a_schedule_write_error_cannot_leave_the_thread_held_or_deliver_a_time_that_passed_under_stop() {
+    for calendar in [true, false] {
+        for restart in [false, true] {
+            with_wait(|service, log, event_id| {
+                use_zone(service, "UTC");
+                let now = unix_now();
+                let future = (now.div_euclid(60) + 12) * 60;
+                let time = format!("{:02}:{:02}", future / 3600 % 24, future / 60 % 60);
+                let args = if calendar {
+                    json!({"on":"time","at":time,"note":"Check the log."})
+                } else {
+                    json!({"on":"time","at":future,"every_minutes":30,"note":"Check the log."})
+                };
+                let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+                let timer = wait["wait"].as_str().unwrap();
+                assert_eq!(wait["next"], future);
+                service.refresh_wait_clock(now, log);
+                service.store.set_waits_stopped(Some("thread"), true).unwrap();
+                service.hold_waits_for_stop(Some("thread"), log).unwrap();
+                let mut saved = service.store.wait(timer).unwrap().unwrap();
+                saved.next_at = Some(future - if calendar { 86_400 } else { 1800 });
+                service.store.set_wait_schedule(&saved).unwrap();
+                let db = rusqlite::Connection::open(service.store.path()).unwrap();
+                db.execute_batch(
+                    "CREATE TRIGGER refuse_next BEFORE UPDATE OF next_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
+                ).unwrap();
+                service.lift_waits("thread", log);
+                assert!(service.store.waits_allowed("thread").unwrap());
+                if restart {
+                    service.later = LaterWaits::default();
+                    use_zone(service, "UTC");
+                }
+                assert!(service.look_at_later_waits(log).1.is_empty());
+                assert!(service.store.wait(timer).unwrap().unwrap().pending.is_none());
+                assert_eq!(service.later_next_timeout(|_| false), Some(START_RETRY));
+                db.execute_batch("DROP TRIGGER refuse_next").unwrap();
+                assert!(service.look_at_later_waits(log).1.is_empty());
+                let event = service.store.wait(event_id).unwrap().unwrap();
+                let saved = service.store.wait(timer).unwrap().unwrap();
+                assert_eq!((&event.held, &saved.held), (&None, &None));
+                assert_eq!(saved.next_at, Some(future));
+                let change = json!({"event":"notification_arrived","title":"After release"});
+                assert_eq!(service.later_wait_has_event(event_id, change, log).len(), 1);
+                assert_eq!(service.later_wait_came(timer, future).unwrap()["at"], future);
+            });
+        }
+    }
+}
+
+#[test]
+fn a_failed_release_keeps_the_thread_and_its_waits_stopped_together() {
+    with_wait(|service, log, id| {
+        service.store.set_waits_stopped(Some("thread"), true).unwrap();
+        service.hold_waits_for_stop(Some("thread"), log).unwrap();
+        let db = rusqlite::Connection::open(service.store.path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_release BEFORE UPDATE OF lifted_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        assert!(service.lift_waits("thread", log).is_empty());
+        assert_eq!(
+            service.store.wait(id).unwrap().unwrap().held.as_deref(),
+            Some(schedule::HELD_FOR_STOP)
+        );
+        assert!(!service.store.waits_allowed("thread").unwrap());
+        assert!(service.later.stopped.contains("thread"));
+        db.execute_batch("DROP TRIGGER refuse_release").unwrap();
+        assert_eq!(service.lift_waits("thread", log).len(), 1);
+        assert!(service.store.waits_allowed("thread").unwrap());
+        assert!(service.store.wait(id).unwrap().unwrap().held.is_none());
+        assert!(!service.later.stopped.contains("thread"));
+    });
+}
+
+#[test]
+fn an_interrupted_release_does_not_delay_an_independent_calendar_match() {
+    with_wait(|service, log, _| {
+        use_zone(service, "UTC");
+        let now = unix_now();
+        let [interval, calendar] = [
+            json!({"on":"time","every_minutes":30,"note":"Check the log."}),
+            json!({"on":"time","at":"09:00","note":"Check the report."}),
+        ]
+        .map(|args| {
+            let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+            let id = wait["wait"].as_str().unwrap().to_owned();
+            let mut record = service.store.wait(&id).unwrap().unwrap();
+            record.next_at = Some(now - 60);
+            service.store.set_wait_schedule(&record).unwrap();
+            id
+        });
+        service
+            .store
+            .hold_wait(&interval, HELD_FOR_TOO_OFTEN, now - 120)
+            .unwrap();
+        let db = rusqlite::Connection::open(service.store.path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER refuse_next BEFORE UPDATE OF next_at ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        service.lift_waits("thread", log);
+        let (_, due) = service.look_at_later_waits(log);
+        assert_eq!(due, [calendar]);
+        assert!(service.store.wait(&interval).unwrap().unwrap().pending.is_none());
     });
 }

@@ -179,6 +179,7 @@ impl Store {
     /// Returns the waits it lifted.
     pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
         self.all_or_none("lift waits", || {
+            self.set_waits_stopped(Some(thread_id), false)?;
             let held: Vec<WaitRecord> = self
                 .waits(Some(thread_id))?
                 .into_iter()

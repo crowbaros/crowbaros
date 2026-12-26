@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Calendar {
     pub(super) rule: WaitCalendar,
-    zone: String,
+    pub(super) zone: String,
     through: Option<Date>,
 }
 
@@ -119,12 +119,23 @@ impl Calendar {
         let changed = self.zone != clock.zone_name()?;
         if changed {
             let mut from = clock.zone_since(record.created_at, now);
-            record.lifted_at = record
-                .lifted_at
-                .filter(|&lifted| from <= lifted || record.next_at.is_some_and(|due| due <= lifted));
+            let previous = zone_named(&self.zone);
+            if let Some(lifted) = record.lifted_at
+                && lifted < from
+                && let Some(zone) = &previous
+            {
+                if record.next_at.is_some_and(|due| due <= lifted) {
+                    let old = Clock {
+                        zone: Some(zone.clone()),
+                        ..clock.clone()
+                    };
+                    self.advance(record, lifted, &old)?;
+                }
+                record.lifted_at = None;
+            }
             if let Some(at) = record.next_at.filter(|at| *at <= now)
                 && let Ok(instant) = Timestamp::from_second(at)
-                && let Some(previous) = zone_named(&self.zone)
+                && let Some(previous) = previous
                 && let Some(due) = self.next_from(previous.to_datetime(instant).date(), clock.zone()?, None)
             {
                 from = from.min(due);
@@ -215,11 +226,14 @@ impl Clock {
             .map_or(now, |link| link.mtime().max(created.saturating_add(1)).min(now))
     }
 
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) -> bool {
         let name = linked_zone(&self.localtime);
-        if self.zone_name().ok() != name.as_deref() {
-            self.zone = name.as_deref().and_then(zone_named);
+        if self.zone_name().ok() == name.as_deref() {
+            return false;
         }
+        let available = self.zone.is_some();
+        self.zone = name.as_deref().and_then(zone_named);
+        available || self.zone.is_some()
     }
 
     pub(super) fn local(&self, at: i64) -> Option<DateTime> {
@@ -270,16 +284,18 @@ impl Clock {
         details.insert("now".into(), json!(local));
         details.insert("late_by_seconds".into(), json!(late));
         let event = Value::Object(details);
-        let status = if late == 0 {
-            "on time".into()
+        let status = if now < at {
+            "The clock moved back after this reminder came.".into()
+        } else if late == 0 {
+            "This reminder is on time.".into()
         } else {
-            format!("{} late", lateness(late))
+            format!("This reminder is {} late.", lateness(late))
         };
         let clock = local.map_or_else(
             || "Local time is unavailable.".into(),
             |time| format!("The local time is {time}."),
         );
-        format!("{event}\n{clock} This reminder is {status}.")
+        format!("{event}\n{clock} {status}")
     }
 }
 

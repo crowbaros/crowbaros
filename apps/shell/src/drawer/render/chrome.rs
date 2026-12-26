@@ -13,7 +13,7 @@ use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
-pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Option<String>) {
+pub(super) fn wait_came_line(message: &str, started: Option<i64>, format: TimeFormat) -> (String, Option<String>) {
     use chrono::TimeZone;
     let (note, details) = message
         .rsplit_once("\n\n")
@@ -37,7 +37,7 @@ pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Opti
     {
         let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
         let arrived = chrono::Local
-            .timestamp_opt(at.timestamp().saturating_add(late), 0)
+            .timestamp_opt(started.unwrap_or_else(|| at.timestamp().saturating_add(late)), 0)
             .single()
             .unwrap_or(at);
         let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
@@ -64,7 +64,7 @@ pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Opti
 }
 
 pub(super) fn wait_heading(turn: &agent::Turn, format: TimeFormat) -> Div {
-    let (title, note) = wait_came_line(&turn.message, format);
+    let (title, note) = wait_came_line(&turn.message, turn.started, format);
     let Some(note) = note else {
         return div().min_w_0().text_ellipsis().child(title);
     };

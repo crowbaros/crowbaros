@@ -83,7 +83,7 @@ pub(super) struct Live {
 pub(in super::super) struct LaterWaits {
     pub(super) loaded: bool,
     pub(super) clock: Clock,
-    pub(super) calendar_zone: Option<String>,
+    pub(super) schedules_current: bool,
     pub(super) live: HashMap<String, Live>,
     /// When Lever last tried to watch a thread's windows for its waits.
     pub(super) watcher_tried: HashMap<String, Instant>,
@@ -100,19 +100,24 @@ pub(in super::super) struct LaterWaits {
 
 impl LaterWaits {
     pub(super) fn refresh_zone(&mut self, log: &mut crate::log::Log) {
-        let available = self.clock.zone().is_ok();
-        self.clock.refresh();
-        let zone = self.clock.zone_name();
-        if available && let Err(error) = zone {
-            let _ = log.write(crate::log::Event::Waits, error);
-        }
-        if self.calendar_zone.as_deref() != zone.ok() {
-            self.calendar_zone = None;
+        if self.clock.refresh() {
+            self.schedules_current = false;
+            if let Err(error) = self.clock.zone() {
+                let _ = log.write(crate::log::Event::Waits, error);
+            }
         }
     }
 
-    pub(super) fn needs_zone(&self, record: &WaitRecord) -> bool {
-        self.calendar_zone.is_none() && calendar(record).is_some()
+    pub(super) fn schedule_pending(&self, record: &WaitRecord) -> bool {
+        if pending_release(record).is_some() {
+            return true;
+        }
+        match self.clock.zone_name() {
+            Err(_) => calendar(record).is_some(),
+            Ok(zone) => {
+                !self.schedules_current && record.pending.is_none() && calendar(record).is_some_and(|c| c.zone != zone)
+            }
+        }
     }
 
     pub(in super::super) fn label(&self, record: &WaitRecord) -> String {
@@ -256,6 +261,11 @@ pub(super) fn calendar(record: &WaitRecord) -> Option<Calendar> {
         Timing::Calendar(calendar) => Some(calendar),
         _ => None,
     }
+}
+
+pub(super) fn pending_release(record: &WaitRecord) -> Option<i64> {
+    let lifted = record.lifted_at?;
+    (record.kind == "time" && record.repeat && record.pending.is_none() && record.next_at? <= lifted).then_some(lifted)
 }
 
 pub(super) fn advance_time(record: &mut WaitRecord, now: i64, clock: &Clock) -> Result<(), String> {

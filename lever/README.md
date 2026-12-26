@@ -2061,8 +2061,11 @@ ACP today:
     seconds since 1970), the due time (`time`) and the current time
     (`now`) in the person's local clock format, and the elapsed delay
     (`late_by_seconds`). The delay includes time waiting for a busy thread.
-    For a delay of a minute or more, the drawer shows when the reminder
-    was due and how late it came. It includes the date for a different day.
+    If the clock moves back between a match and its turn, the prompt
+    reports that correction and the delay is zero. The drawer shows the
+    local time the turn started. For a delay of a minute or more it shows
+    when the reminder was due and how late it came, with the date if the
+    reminder was due on a different day.
 
   A shared window drawing is not one: Fulcrum waits for a draw only under a
   use or capture share, which lasts a turn or is an allowance of its own, so
