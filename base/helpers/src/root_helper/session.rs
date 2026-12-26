@@ -89,27 +89,27 @@ struct CallerLink<'a> {
     take_turn: TakeTurn<'a>,
 }
 
-/// Answers a read-only query that takes no arguments, with no ask.
-fn answer_query(
-    thing: &str,
-    act: &str,
-    args: &Value,
-    answer: &dyn Fn() -> Result<Value, (RootErrorCode, String)>,
-) -> (RootReply, String, String) {
-    let op = format!("act:{thing}.{act}");
+fn takes_no_arguments(thing: &str, act: &str, args: &Value) -> Result<(), (RootErrorCode, String)> {
     let takes_none = match args {
         Value::Null => true,
         Value::Object(map) => map.is_empty(),
         _ => false,
     };
-    let answered = if takes_none {
-        answer()
-    } else {
-        Err((
-            RootErrorCode::InvalidInput,
-            format!("Action '{thing} {act}' takes no arguments."),
-        ))
-    };
+    if takes_none {
+        return Ok(());
+    }
+    Err((
+        RootErrorCode::InvalidInput,
+        format!("Action '{thing} {act}' takes no arguments."),
+    ))
+}
+
+fn answer_query(
+    thing: &str,
+    act: &str,
+    answered: Result<Value, (RootErrorCode, String)>,
+) -> (RootReply, String, String) {
+    let op = format!("act:{thing}.{act}");
     match answered {
         Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
         Err((code, message)) => (
@@ -166,16 +166,20 @@ fn handle_request(
             RootAct::Action { thing, act, args }
                 if RootAction::named(&thing, &act) == Some(RootAction::SnapshotsList) =>
             {
-                answer_query(&thing, &act, &args, &|| {
-                    backend.list_snapshots().and_then(|inventory| result_value(&inventory))
-                })
+                let listed = takes_no_arguments(&thing, &act, &args).and_then(|()| backend.list_snapshots());
+                answer_query(&thing, &act, listed.and_then(|inventory| result_value(&inventory)))
             }
             RootAct::Action { thing, act, args }
                 if RootAction::named(&thing, &act) == Some(RootAction::SystemCopyApplied) =>
             {
-                answer_query(&thing, &act, &args, &|| {
-                    backend.files().applied().and_then(|records| result_value(&records))
-                })
+                let applied = takes_no_arguments(&thing, &act, &args).and_then(|()| backend.files().applied());
+                answer_query(&thing, &act, applied.and_then(|records| result_value(&records)))
+            }
+            RootAct::Action { thing, act, args }
+                if RootAction::named(&thing, &act) == Some(RootAction::SystemFilesInstalled) =>
+            {
+                let installed = backend.system_files().installed(&args);
+                answer_query(&thing, &act, installed.and_then(|installed| result_value(&installed)))
             }
             other => {
                 let label = match &other {
@@ -327,7 +331,15 @@ fn execute_plan_behind_ask(
     let act = plan.ask_act();
     let act_bytes = act.words_bytes();
     let frame_bytes = longest_ask_frame(&act, caller);
-    let too_long = if act_bytes > MAX_FULCRUM_ACT_BYTES {
+    let parts = match &act {
+        AskAct::One(_) => 1,
+        AskAct::Batch(batch) => batch.acts.len(),
+    };
+    let too_long = if parts > MAX_BATCH_ACTS {
+        Some(format!(
+            "The act has {parts} parts to show, more than the {MAX_BATCH_ACTS} one ask holds."
+        ))
+    } else if act_bytes > MAX_FULCRUM_ACT_BYTES {
         Some(format!(
             "The act's words ({act_bytes} bytes) exceed the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."
         ))

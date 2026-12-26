@@ -21,6 +21,9 @@ pub enum SoftwareLink {
     Installed,
     Updates,
     System,
+    /// The empty form that adds a website as an app. The link carries no
+    /// address: the person types it.
+    AddWebsite,
     /// The page of the catalog's app of this name.
     App(String),
     /// The question that removes that app.
@@ -44,6 +47,7 @@ impl SoftwareLink {
             ["installed"] => Some(Self::Installed),
             ["updates" | "vendor-apps"] => Some(Self::Updates),
             ["system"] => Some(Self::System),
+            ["website"] => Some(Self::AddWebsite),
             ["app", name] if check_name(name).is_ok() => Some(Self::App(name.into())),
             ["app", name, "remove"] if check_name(name).is_ok() => Some(Self::RemoveApp(name.into())),
             ["package", name] if is_valid_xbps_package_name(name) => Some(Self::Package(name.into())),
@@ -62,6 +66,7 @@ impl fmt::Display for SoftwareLink {
             Self::Installed => f.write_str("installed"),
             Self::Updates => f.write_str("updates"),
             Self::System => f.write_str("system"),
+            Self::AddWebsite => f.write_str("website"),
             Self::App(name) => write!(f, "app/{}", part(name)),
             Self::RemoveApp(name) => write!(f, "app/{}/remove", part(name)),
             Self::Package(name) => write!(f, "package/{}", part(name)),
@@ -86,6 +91,7 @@ mod tests {
             Just(SoftwareLink::Installed),
             Just(SoftwareLink::Updates),
             Just(SoftwareLink::System),
+            Just(SoftwareLink::AddWebsite),
             app().prop_map(SoftwareLink::App),
             app().prop_map(SoftwareLink::RemoveApp),
             package.prop_map(SoftwareLink::Package),
@@ -124,6 +130,8 @@ mod tests {
             "crowbar-packages://app/../remove",
             "crowbar-packages://app/%2e%2e",
             "crowbar-packages://app/spotify/install",
+            "crowbar-packages://website/example.org",
+            "crowbar-packages://website?address=example.org",
             "crowbar-packages://package/--repository",
             "crowbar-packages://package/a%2Fb",
             "crowbar-packages://entry/a%2Fb.desktop/remove",

@@ -367,17 +367,24 @@ fn claude_asks_in_a_turn_of_its_own_after_a_message_that_could_not_be_sent() {
 #[test]
 fn a_settings_change_waits_for_claude_background_work() {
     let dir = TempDir::new();
-    let steps = background(1200, &json!([{"step":"text","text":"Built."}]));
-    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
+    let built = dir.0.join("built");
+    let none_left = json!({"type":"system","subtype":"background_tasks_changed","tasks":[]});
+    let steps = json!([
+        {"step":"background","task_id":"build","after_ms":0,"until":built,"begins_ms":300,"steps":[
+            {"step":"text","text":"Built."},
+            {"step":"emit","message":none_left}
+        ]},
+        {"step":"background","task_id":"tests","after_ms":0,"begins_ms":300,"steps":[{"step":"text","text":"Tested."}]},
+        {"step":"text","text":"Waiting."}
+    ]);
+    let (lever, mut person, thread, first) = started(&dir.0, &steps, &["--wake-quiet-ms", "3000"]);
     turn_events(&mut person, &thread, first);
-    let path = dir.0.join("lever-settings.json");
-    let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    settings["instances"][0]["env"]["TAG"] = json!("changed");
-    let next = dir.0.join("next-settings.json");
-    std::fs::write(&next, serde_json::to_vec(&settings).unwrap()).unwrap();
-    std::fs::rename(&next, &path).unwrap();
-    let own = own_turn(&mut person);
-    assert_eq!(text_of(&turn_events(&mut person, &thread, own)), "Built.");
+    common::change_harness_settings(&dir.0, &lever);
+    std::fs::write(built, "").unwrap();
+    for said in ["Built.", "Tested."] {
+        let own = own_turn(&mut person);
+        assert_eq!(text_of(&turn_events(&mut person, &thread, own)), said);
+    }
     common::wait_until("the harness with the old settings to stop", || {
         !harness_runs(&mut person)
     });

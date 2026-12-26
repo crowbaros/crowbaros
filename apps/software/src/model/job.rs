@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::address::{host, label};
 use super::failure::{DISK_IS_FULL, of_the_system, printed, said};
 use super::item::{AppItem, ItemId};
 use crowbar_actions::error::ActionError;
@@ -29,12 +30,22 @@ impl JobView {
     /// The removal of `item` before its job is there, which nothing can stop
     /// yet.
     pub fn of_a_removal(item: &AppItem) -> Self {
+        Self::before_it_is_there(item.id.clone(), item.label(), Doing::Remove)
+    }
+
+    /// The website at `address` before the job that adds it is there.
+    pub fn of_a_website(address: &str, name: &str) -> Self {
+        let item = ItemId::Website(address.to_owned());
+        Self::before_it_is_there(item, label(name, address), Doing::Add)
+    }
+
+    fn before_it_is_there(item: ItemId, name: String, doing: Doing) -> Self {
         let Underway { stage, percent } = Underway::of(&[]);
         Self {
             job: String::new(),
-            item: item.id.clone(),
-            name: item.label(),
-            doing: Doing::Remove,
+            item,
+            name,
+            doing,
             stage,
             percent,
             can_stop: false,
@@ -45,6 +56,17 @@ impl JobView {
     /// What it does, as a screen reader names it: `Installing Spotify`.
     pub fn title(&self) -> String {
         format!("{} {}", self.doing.words(), self.name)
+    }
+
+    /// The name of the website it adds, and apart from it the host, which no
+    /// name can pass for.
+    pub fn website(&self) -> Option<(&str, String)> {
+        let ItemId::Website(address) = &self.item else {
+            return None;
+        };
+        let host = host(address);
+        let name = self.name.strip_suffix(&format!(" ({host})")).unwrap_or(&self.name);
+        Some((name, host))
     }
 
     /// The same job where it was cut short on a disk that is full, which keeps
@@ -81,6 +103,8 @@ impl Underway {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Doing {
+    /// The install of a website by its address.
+    Add,
     Install,
     Update,
     Remove,
@@ -89,6 +113,7 @@ pub enum Doing {
 impl Doing {
     pub const fn words(self) -> &'static str {
         match self {
+            Self::Add => "Adding",
             Self::Install => "Installing",
             Self::Update => "Updating",
             Self::Remove => "Removing",
@@ -148,8 +173,11 @@ pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView>
     let notes = notes(item.name(), &job.title, log);
     Some(JobView {
         job: job.id.clone(),
+        name: match &item {
+            ItemId::Website(address) => label(&job.title, address),
+            ItemId::App(_) | ItemId::Package(_) => job.title.clone(),
+        },
         item,
-        name: job.title.clone(),
         doing,
         stage,
         percent,
@@ -219,7 +247,8 @@ fn subject(request: &JobRequest) -> Option<(ItemId, Doing)> {
         JobRequest::Remove { name, .. } => (ItemId::App(name.clone()), Doing::Remove),
         JobRequest::InstallPackages { packages } => (package(packages)?, Doing::Install),
         JobRequest::RemovePackages { packages } => (package(packages)?, Doing::Remove),
-        JobRequest::UpdateEverything { .. } | JobRequest::AddWebsite { .. } => return None,
+        JobRequest::AddWebsite { address, .. } => (ItemId::Website(address.clone()), Doing::Add),
+        JobRequest::UpdateEverything { .. } => return None,
     })
 }
 

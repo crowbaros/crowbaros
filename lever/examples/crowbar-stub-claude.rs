@@ -141,6 +141,12 @@ enum Step {
         /// A message sent while the command still runs, after the turn ends.
         #[serde(default)]
         meanwhile: Option<Value>,
+        /// A file the command waits for as well.
+        #[serde(default)]
+        until: Option<PathBuf>,
+        /// How long after the report the turn starts.
+        #[serde(default = "default_begins_ms")]
+        begins_ms: u64,
     },
     #[serde(rename = "command")]
     Command {
@@ -169,6 +175,11 @@ enum Step {
     },
     #[serde(rename = "report_switches")]
     ReportSwitches,
+    #[serde(rename = "answer_switches")]
+    AnswerSwitches {
+        changes: VecDeque<Answer>,
+        reads: VecDeque<Answer>,
+    },
     #[serde(rename = "report_state")]
     ReportState {
         #[serde(default)]
@@ -203,12 +214,58 @@ fn default_steer_timeout() -> u64 {
 fn default_steer_prefix() -> String {
     "Steered: ".to_string()
 }
+fn default_begins_ms() -> u64 {
+    10
+}
 fn default_exit_code() -> i32 {
     1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Answer {
+    Yes,
+    No,
+    LateYes,
+    LateNo,
+    Never,
+    Bare,
+}
+
+impl Answer {
+    fn takes(self) -> bool {
+        matches!(self, Self::Yes | Self::LateYes | Self::Bare)
+    }
+
+    fn give(self, out: &Arc<Mutex<io::BufWriter<io::Stdout>>>, req_id: &str, response: &Value) {
+        let mut answer = json!({"subtype":"success","request_id":req_id,"response":response});
+        if self == Self::Bare {
+            answer["response"] = json!({});
+        }
+        if !self.takes() {
+            answer = json!({"subtype":"error","request_id":req_id,"error":"settings are managed"});
+        }
+        let answer = json!({"type":"control_response","response":answer});
+        match self {
+            Self::Yes | Self::No | Self::Bare => emit(out, &answer),
+            Self::Never => {}
+            Self::LateYes | Self::LateNo => {
+                let out = Arc::clone(out);
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(80));
+                    emit(&out, &answer);
+                });
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Script {
+    #[serde(default)]
+    switch_answers: VecDeque<Answer>,
+    #[serde(default)]
+    settings_answers: VecDeque<Answer>,
     #[serde(default)]
     fast_unusable: Option<String>,
     #[serde(default)]
@@ -454,6 +511,8 @@ struct BackgroundWork {
     after_ms: u64,
     steps: Vec<Step>,
     meanwhile: Option<Value>,
+    until: Option<PathBuf>,
+    begins_ms: u64,
 }
 
 struct Foreground {
@@ -483,9 +542,16 @@ struct SharedState {
     session_id: String,
     prompts: usize,
     models_before_refusal: usize,
+    scripted: bool,
     transcript: Option<transcript::Transcript>,
     log_path: Option<PathBuf>,
     script: Script,
+}
+
+impl StubModel {
+    fn is_named(&self, model: &str) -> bool {
+        self.value == model || self.resolved_model.as_deref() == Some(model)
+    }
 }
 
 impl SharedState {
@@ -518,7 +584,7 @@ impl SharedState {
             .script
             .models
             .iter()
-            .any(|model| model.value == self.model && model.supports_fast_mode);
+            .any(|model| model.is_named(&self.model) && model.supports_fast_mode);
         let refused = self.script.fast_refused.clone();
         let on = self.fast && has_it && refused.is_none();
         frame["fast_mode_state"] = json!(if on { "on" } else { "off" });
@@ -534,7 +600,7 @@ impl SharedState {
     fn has_ultracode(&self) -> bool {
         !self.script.no_workflows
             && self.script.models.iter().any(|model| {
-                model.value == self.model && model.supported_effort_levels.iter().any(|level| level == "xhigh")
+                model.is_named(&self.model) && model.supported_effort_levels.iter().any(|level| level == "xhigh")
             })
     }
 
@@ -562,7 +628,7 @@ impl SharedState {
     }
 
     fn typed(&mut self, prompt: &str) {
-        if self.script.late_switch_off_error.is_some() {
+        if self.script.late_switch_off_error.is_some() || self.scripted {
             return;
         }
         let (command, argument) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
@@ -1217,6 +1283,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 after_ms,
                 steps,
                 meanwhile,
+                until,
+                begins_ms,
             } => {
                 let mut guard = lock.lock().unwrap();
                 guard.background.push_back(BackgroundWork {
@@ -1224,6 +1292,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     after_ms: *after_ms,
                     steps: steps.clone(),
                     meanwhile: meanwhile.clone(),
+                    until: until.clone(),
+                    begins_ms: *begins_ms,
                 });
                 emit(out, &guard.background_tasks());
                 emit(
@@ -1320,6 +1390,12 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
+            }
+            Step::AnswerSwitches { changes, reads } => {
+                let mut guard = lock.lock().unwrap();
+                guard.scripted = true;
+                guard.script.switch_answers.clone_from(changes);
+                guard.script.settings_answers.clone_from(reads);
             }
             Step::ReportSwitches => {
                 let guard = lock.lock().unwrap();
@@ -1499,14 +1575,17 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
 fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
     let (lock, cv) = &**ctx.shared;
     loop {
-        let (after_ms, meanwhile) = match lock.lock().unwrap().background.front_mut() {
-            Some(work) => (work.after_ms, work.meanwhile.take()),
+        let (after_ms, meanwhile, until) = match lock.lock().unwrap().background.front_mut() {
+            Some(work) => (work.after_ms, work.meanwhile.take(), work.until.take()),
             None => return,
         };
         if let Some(message) = meanwhile {
             emit(ctx.out, &message);
         }
         thread::sleep(Duration::from_millis(after_ms));
+        while until.as_ref().is_some_and(|file| !file.exists()) {
+            thread::sleep(Duration::from_millis(10));
+        }
         let mut guard = lock.lock().unwrap();
         while guard.turn_running {
             guard = cv.wait(guard).unwrap();
@@ -1522,6 +1601,7 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         );
         emit(ctx.out, &guard.background_tasks());
         drop(guard);
+        thread::sleep(Duration::from_millis(work.begins_ms));
         run_unprompted(ctx, init, &work.steps, &json!({"kind":"task-notification"}));
         let mut guard = lock.lock().unwrap();
         while let Some(message) = guard.steers.pop_front() {
@@ -1795,6 +1875,7 @@ fn main() -> ExitCode {
             session_id: session_id.clone(),
             prompts: transcript.as_ref().map_or(0, |t| t.prompts),
             models_before_refusal: 0,
+            scripted: false,
             transcript,
             log_path: cli.log_path,
             script,
@@ -1881,7 +1962,10 @@ fn main() -> ExitCode {
                                 .filter(|m| !m.unlisted)
                                 .map(|m| {
                                     let resumed = guard.transcript.as_ref().and_then(|t| t.model.as_ref());
-                                    let named = m.resolved_model.as_ref().filter(|_| resumed == Some(&m.value));
+                                    let named = m
+                                        .resolved_model
+                                        .as_ref()
+                                        .filter(|_| resumed.is_some_and(|on| m.is_named(on)));
                                     json!({
                                         "value": named.unwrap_or(&m.value),
                                         "resolvedModel": m.resolved_model.as_deref().unwrap_or(&m.value),
@@ -1968,13 +2052,13 @@ fn main() -> ExitCode {
                         );
                     }
                     "get_settings" => {
+                        while config_dir_path().is_some_and(|dir| dir.join("hold-settings").exists()) {
+                            thread::sleep(Duration::from_millis(10));
+                        }
                         let applied = json!({"model":guard.full_id(&guard.model),"effort":guard.effort,
                             "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
-                        emit(
-                            &out,
-                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,
-                                "response":{"effective":{},"applied":applied}}}),
-                        );
+                        let answer = guard.script.settings_answers.pop_front().unwrap_or(Answer::Yes);
+                        answer.give(&out, req_id, &json!({"effective":{},"applied":applied}));
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
@@ -2052,14 +2136,11 @@ fn main() -> ExitCode {
                             });
                             continue;
                         }
-                        guard.set_flags(&req["settings"]);
-                        emit(
-                            &out,
-                            &json!({
-                                "type": "control_response",
-                                "response": { "subtype": "success", "request_id": req_id, "response": {} }
-                            }),
-                        );
+                        let answer = guard.script.switch_answers.pop_front().unwrap_or(Answer::Yes);
+                        if answer.takes() {
+                            guard.set_flags(&req["settings"]);
+                        }
+                        answer.give(&out, req_id, &json!({}));
                     }
                     "interrupt" if guard.script.ignore_interrupt => {
                         guard.script.hold_submit_on_turn = None;

@@ -973,6 +973,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &["crowbar_vendor_apps::catalog", "crowbar_vendor_apps::list"],
             ),
             (
+                "apps/software/src/calls/website.rs",
+                &["crowbar_vendor_apps::look_up_site", "crowbar_vendor_apps::website_icon"],
+            ),
+            (
                 "apps/software/src/calls/jobs.rs",
                 &["crowbar_actions::software::app_job::start"],
             ),

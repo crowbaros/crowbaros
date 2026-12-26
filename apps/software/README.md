@@ -7,7 +7,7 @@ the person, never as root, and starts no terminal.
 
 | Page | What it shows |
 | --- | --- |
-| **Discover** | The catalog, by group. **Install** and **Open** work from the list |
+| **Discover** | The catalog, by group. **Install** and **Open** work from the list. **Web apps** has the websites the person added, those of the catalog, and **Add a website** |
 | **Installed** | The apps the person added, with their version and size. The apps that come with CrowbarOS are not listed |
 | **Updates** | [What has an update](#updates), and the way back |
 | **System packages** | The installed packages with why each is there, and all of Void's |
@@ -18,6 +18,11 @@ size, what else it adds and what it needs. It has one primary action, **Install*
 not tested it, names where its download is and not the maker it claims, and holds
 the recipe's text under **Recipe**. **Discard recipe** moves the file and its icon
 to the Trash while the app is not installed.
+
+An app whose files only root can change is installed only while they are there. When
+their folder in `/opt` is gone, as after a snapshot is restored, the app stays on
+**Installed** and says **Its files are missing**. Its page offers **Install** and
+**Remove…**, or **Remove…** alone when it has no recipe that can be used.
 
 A web app has **Web app** beside its name. Its page says which website it is, and
 in which browser it opens now. It has no version, size or update. A website that
@@ -32,12 +37,37 @@ question before its removal names the packages and services that go, and what st
 the machine. It updates with the system, on **Updates**. While part of its setup is not
 done, its page says so and has **Install again**, which does what is left.
 
+**Add a website** makes an app of any `https` address. Typing contacts nobody. Enter,
+**Look up**, or going on to the name looks the address up, and the form then shows the
+name and the icon the site gives itself. Both can be changed: a name the person typed
+is never replaced, and **Choose another** takes a PNG or SVG of theirs. An SVG that
+takes more than 20 seconds or 1 GiB of memory to draw is refused.
+
+What the form shows is what is added. With no icon in the form, the app has the
+browser's symbol, and nobody asks the site again. **Add** waits while an icon is on its
+way: until the site is read, or the chosen file is drawn. **Stop** or **Leave it out**
+goes on without it. Leaving the page ends a drawing too, and it begins again when the
+person is back.
+
+The host always stands between the address and the name, as a browser writes it, so
+that no name and no letter from another alphabet can pass for another website. A
+look-up can take most of a minute. **Stop**, a new address or leaving the page ends it,
+and a site that was not read can be added all the same, with a name made from its
+address. When an app has the website already, the form names it and leads to it. What is
+wrong with an address or a file is said under it, and what was typed stays.
+
+Nothing is written until **Add**, which begins a job: the website's page takes the place
+of the form and becomes the app's page once that is there. When it was not added, the
+form is back as it was, with the reason. The form keeps what is in it until **Cancel**
+or until the website is added.
+
 The search field looks through the catalog, the installed apps, every Void package
 and every installed one, so that a package Void no longer has, or whose list
 cannot be read, is found too. Apps come first. The packages follow under their own
 heading, since nobody at CrowbarOS tested them. An app is found by what Void says
 of its package too. Until the installed packages are read, no package is offered
-for install.
+for install. When nothing is found and an address was typed, **Add it as a website**
+opens the form with that address.
 
 A Void package with a launcher entry is found by the names of the apps in it,
 and shown by the name and icon of the one it is known by, from [the file Base
@@ -112,7 +142,8 @@ everything** and **Check again** wait.
 ## Links
 
 `crowbar-packages://` and a page's name open that page: `discover`, `installed`,
-`updates` or `system`. The others are `app/<name>`, `app/<name>/remove`,
+`updates` or `system`. `website` opens the form that adds one. It takes no address,
+and leaves alone what the person typed in the form before. The others are `app/<name>`, `app/<name>/remove`,
 `package/<name>` and `entry/<launcher entry ID>/remove`. The last opens the
 question about the app or package that brought the entry. When that cannot be
 looked up, Software says so and offers **Try again**.
@@ -130,7 +161,8 @@ brings it to the front.
 | Ctrl+L | Search |
 | Ctrl+1 to Ctrl+4 | The pages, in the order of the sidebar |
 | Alt+Left | Back, to the row that led here |
-| Escape | Leaves the search, the remove question or the page list |
+| Escape | Leaves the search, the remove question, the page list or the form for a website. While an address is looked up, stops that first |
+| Enter | In the address of a website, looks it up. In its name, adds it |
 | Tab | Stops once in the sidebar and once in a row of tabs |
 | Up, Down, Home, End | Move through the sidebar. Up and Down also move through System packages |
 | Left, Right, Home, End | Turn the tabs |

@@ -25,6 +25,7 @@ pub(super) const MAIN: &str = "main-action";
 pub(super) const TITLE: &str = "page-title";
 pub(super) const BESIDE_THE_APP: &str = "the package beside the app";
 pub(super) const PACKAGE_ICON: f32 = 28.;
+pub(super) const HOST: &str = "host in a row";
 const BEFORE_THE_NAME: f32 = 1000.;
 
 #[derive(Clone)]
@@ -61,6 +62,7 @@ pub(super) struct Named {
     pub(super) title: Div,
     pub(super) name: String,
     pub(super) line: String,
+    pub(super) wraps: bool,
     pub(super) opens: Act,
 }
 
@@ -209,6 +211,7 @@ impl Pen {
             title,
             name,
             line,
+            wraps,
             opens,
         } = row;
         let id = format!("page-{key}");
@@ -233,7 +236,8 @@ impl Pen {
                     .child(title.truncate().font_weight(p.interface.emphasis()))
                     .child(
                         numbers(div())
-                            .when(layout == Layout::Sidebar, gpui::Styled::truncate)
+                            .when(wraps, |line| line.debug_selector(|| HOST.into()))
+                            .when(layout == Layout::Sidebar && !wraps, gpui::Styled::truncate)
                             .text_size(p.interface.px(12.))
                             .text_color(rgb(p.muted))
                             .child(line),
@@ -257,6 +261,7 @@ impl Pen {
             title: self.titled(app, tag),
             name: app.full_name(),
             line,
+            wraps: app.names_its_host(),
             opens: Act::Go(Route::Item(app.id.clone())),
         };
         self.named(row, layout, w, cx)
@@ -312,6 +317,7 @@ impl Pen {
             title: self.titled(package, None),
             name: package.full_name(),
             line: package.line.clone(),
+            wraps: false,
             opens: Act::Go(Route::Item(package.id.clone())),
         };
         self.named(row, layout, w, cx)

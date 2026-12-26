@@ -57,6 +57,7 @@ pub fn details_from(id: &ItemId, icons: &Path) -> Option<Details> {
             })
         }
         ItemId::Package(name) => Some(Details::Package(Box::new(package(name, icons)?))),
+        ItemId::Website(_) => None,
     }
 }
 
@@ -188,6 +189,7 @@ fn app(item: &AppItem) -> VendorAppDetails {
         root_packages: Vec::new(),
         root_install: Vec::new(),
         root_remove: Vec::new(),
+        system: None,
         missing_packages: Vec::new(),
         missing_packages_bytes: None,
         removes_packages: Vec::new(),

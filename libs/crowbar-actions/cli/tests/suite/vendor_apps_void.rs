@@ -7,7 +7,10 @@ use super::software_jobs::{finish, install, job, start};
 use super::software_updates::{Machine, says};
 use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::job::{AppOutcome, JobRequest, NextStep, StepName, StepState};
-use crowbar_ipc::root_helper::{AskRefusal, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest};
+use crowbar_ipc::root_helper::{
+    AskRefusal, OutputStream, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, SystemFilesInstalled,
+    SystemFilesOf,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -131,6 +134,17 @@ impl Void {
     fn answers(&self, answer: Answer) -> Receiver<RootRequest> {
         let dir = self.machine.dir.0.clone();
         self.machine.root_helper_told(move |request, framed| {
+            if let Some(name) = asks_what_root_has(request) {
+                let folder = dir.join("system/opt").join(&name);
+                let app = folder.is_dir().then(|| SystemFilesOf {
+                    name,
+                    folder: folder.display().to_string(),
+                    in_place: None,
+                    changing: false,
+                });
+                let result = json!(SystemFilesInstalled { app });
+                return says(framed, &[RootReply::Ok { result }]);
+            }
             if answer == Answer::No {
                 let message = AskRefusal::Refused.message();
                 let code = RootErrorCode::PermissionDenied;
@@ -182,8 +196,17 @@ fn acts_of(request: &RootRequest) -> Vec<RootAct> {
     }
 }
 
+fn asks_what_root_has(request: &RootRequest) -> Option<String> {
+    let [RootAct::Action { thing, act, args }] = &acts_of(request)[..] else {
+        return None;
+    };
+    let is_it = RootAction::named(thing, act) == Some(RootAction::SystemFilesInstalled);
+    is_it.then(|| args["name"].as_str().unwrap().to_string())
+}
+
 fn asked(told: &Receiver<RootRequest>) -> Vec<String> {
-    let requests: Vec<RootRequest> = told.try_iter().collect();
+    let needs_a_yes = |request: &RootRequest| asks_what_root_has(request).is_none();
+    let requests: Vec<RootRequest> = told.try_iter().filter(needs_a_yes).collect();
     assert!(requests.len() <= 1, "one yes: {requests:?}");
     let words = |act: &RootAct| match act {
         RootAct::Action { thing, act, args } => {
@@ -258,6 +281,9 @@ fn carry_out(dir: &Path, act: &RootAct) -> Vec<String> {
         }
         ("services", "disable") => {
             fs::remove_file(dir.join("system/var/service").join(args["name"].as_str().unwrap())).unwrap();
+        }
+        ("system-files", "remove") => {
+            fs::remove_dir(dir.join("system/opt").join(args["name"].as_str().unwrap())).unwrap();
         }
         other => panic!("{other:?}"),
     }
@@ -582,6 +608,50 @@ fn a_download_whose_recipe_is_now_for_a_void_app_is_shown_and_removed_as_the_dow
     assert_eq!(asked(&told), [""; 0]);
     let listed = void.listed("tailscale");
     assert_eq!([&listed["kind"], &listed["installed"]], [&json!("void"), &json!(true)]);
+}
+
+#[test]
+fn files_of_root_s_and_a_void_app_of_the_same_name_are_each_removed_as_what_they_are() {
+    let void = Void::new();
+    void.tailscale();
+    void.has("tailscale");
+    void.turns_on("tailscaled");
+    let of_root = void.system("opt/tailscale");
+    let app = void.machine.dir.0.join("home/.local/share/crowbaros/apps/tailscale");
+    fs::create_dir_all(&app).unwrap();
+    let record = json!({ "recipe": "/gone/tailscale.toml", "origin": "a vendor", "system": of_root });
+    fs::write(app.join(".crowbar-install.json"), record.to_string()).unwrap();
+    let told = void.answers(Answer::Yes);
+    let is_told_as = |kind: &str, installed: bool| {
+        let shown = void.show("tailscale");
+        for told in [&void.listed("tailscale"), &shown] {
+            assert_eq!([&told["kind"], &told["installed"]], [&json!(kind), &json!(installed)]);
+        }
+        assert_eq!(shown["system"].is_null(), kind == "void");
+        assert_eq!(shown["setup"].is_null(), kind == "download");
+    };
+    let remove = || void.json(&["vendor-apps", "remove", "tailscale"]);
+
+    is_told_as("download", false);
+    fs::create_dir_all(&of_root).unwrap();
+    is_told_as("download", true);
+    let said = void.refused(&["vendor-apps", "install", "tailscale"]);
+    assert!(said.contains("Remove it before you install that"), "{said}");
+    remove();
+    assert_eq!(asked(&told), ["system-files remove tailscale"]);
+    assert!(!app.exists() && void.is_on("tailscaled"));
+
+    fs::create_dir_all(&of_root).unwrap();
+    is_told_as("void", true);
+    remove();
+    assert_eq!(
+        asked(&told),
+        ["services disable tailscaled", "software remove tailscale"]
+    );
+    assert!(of_root.exists());
+    remove();
+    assert_eq!(asked(&told), ["system-files remove tailscale"]);
+    assert!(!of_root.exists());
 }
 
 #[test]

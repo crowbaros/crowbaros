@@ -27,6 +27,7 @@ pub(crate) fn record(version: &str) -> Record {
         desktop: Vec::new(),
         deb_version: None,
         root_remove: Vec::new(),
+        system: None,
         packages: Vec::new(),
         removal: None,
     }

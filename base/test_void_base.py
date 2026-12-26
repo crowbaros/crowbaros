@@ -5318,7 +5318,7 @@ class VendorAppsChecks(unittest.TestCase):
     def test_root_is_refused(self):
         _, ok, _ = self.checks[self.ROOT]
         said = ('crowbar: permission-denied: crowbar vendor-apps runs as the person, never as root: '
-                'nothing a vendor ships is installed as root\n')
+                'it asks for what an app needs root for\n')
         refused = f'{said}install-rc 5\n{said}list-rc 5\n'
         self.assertTrue(ok(refused))
         for before, after in (
@@ -5330,7 +5330,7 @@ class VendorAppsChecks(unittest.TestCase):
                  'crowbar: invalid-input: there is no recipe for crowbar-check-tool\ninstall-rc 5'),
                 (f'{said}list-rc 5', 'No vendor apps known.\nlist-rc 5'),
                 ('permission-denied: ', 'io-error: '),
-                (': nothing a vendor ships is installed as root', '')):
+                (': it asks for what an app needs root for', '')):
             with self.subTest(before=before, after=after):
                 self.assertIn(before, refused)
                 self.assertFalse(ok(refused.replace(before, after, 1)))

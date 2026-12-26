@@ -508,7 +508,7 @@ fn nothing_is_cleaned_up_unless_the_caller_goes_on() {
         }),
         ("it goes once it said so", "", |client| {
             let running = hold_acts();
-            drop(goes_on(client, &[]));
+            goes_on(client, &[]).into_inner().shutdown(Shutdown::Both).unwrap();
             drop(running);
             None
         }),

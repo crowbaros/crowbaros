@@ -26,7 +26,7 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, Switches, TurnOutcome,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, ModelOption, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -225,6 +225,7 @@ enum PendingControl {
         turn: Option<u64>,
         session_id: String,
         model: String,
+        before: Option<String>,
     },
     SetMode {
         thread_id: String,
@@ -237,33 +238,37 @@ enum PendingControl {
         turn: u64,
         session_id: String,
         effort: String,
+        ultracode: Option<u64>,
     },
     ProbeModel(String),
     ProbeSwitches(String),
-    StartSession(Box<PendingSessionStart>),
+    StartSession(u64, Box<PendingSessionStart>),
     CheckModel {
         thread_id: String,
         turn: Option<u64>,
+        session_id: String,
         model: String,
+        read: u64,
     },
     SwitchesSent {
         thread_id: String,
         asked: Switches,
-        before: Switches,
+        number: u64,
         typed: bool,
     },
     SetSwitches {
         thread_id: String,
         turn: u64,
-        switches: Switches,
+        number: u64,
     },
     VerifySwitches {
         thread_id: String,
         turn: u64,
-        switches: Switches,
+        number: u64,
     },
     ReadSwitches {
         thread_id: String,
+        read: u64,
         typed: bool,
     },
     Interrupt,
@@ -369,6 +374,7 @@ pub(crate) struct ClaudeHarness {
 
     signed_in_as: Option<String>,
     cached_catalog: Option<ModelCatalog>,
+    known_models: Vec<ModelOption>,
     cached_commands: Option<Vec<HarnessCommand>>,
     wanted_probe_models: bool,
     probing_models: bool,
@@ -391,6 +397,7 @@ pub(crate) struct ClaudeHarness {
     prompt_hurried: bool,
     own_turn: OwnTurn,
     background_work: bool,
+    had_background_work: bool,
     suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
@@ -475,6 +482,7 @@ impl ClaudeHarness {
             session_initialized: false,
             signed_in_as: None,
             cached_catalog: None,
+            known_models: Vec::new(),
             cached_commands: None,
             wanted_probe_models: false,
             probing_models: false,
@@ -497,6 +505,7 @@ impl ClaudeHarness {
             prompt_hurried: false,
             own_turn: OwnTurn::None,
             background_work: false,
+            had_background_work: false,
             suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
@@ -809,6 +818,10 @@ impl Harness for ClaudeHarness {
         self.background_work || self.own_turn != OwnTurn::None
     }
 
+    fn had_background_work(&self) -> bool {
+        self.had_background_work
+    }
+
     fn is_subagent_session(&self, session_id: &str) -> bool {
         self.task_to_thread.contains_key(session_id)
     }
@@ -837,8 +850,12 @@ impl Harness for ClaudeHarness {
         self.session_efforts.get(session_id)
     }
 
-    fn session_switches(&self, session_id: &str) -> Switches {
+    fn session_switches(&self, session_id: &str) -> Option<Switches> {
         self.switches_in(session_id)
+    }
+
+    fn switches_settled(&self, session_id: &str) -> bool {
+        self.settled_in(session_id)
     }
 
     fn session_continuation_key(&self) -> Option<&str> {
@@ -1297,6 +1314,7 @@ impl Harness for ClaudeHarness {
         };
         let req_id = transport.next_request_id();
         transport.send_json(&set_model_request(&req_id, model));
+        let changes = self.session_models.get(session_id).is_some_and(|now| now != model);
         self.pending_controls.insert(
             req_id,
             PendingControl::SetModel {
@@ -1304,6 +1322,7 @@ impl Harness for ClaudeHarness {
                 turn,
                 session_id: session_id.to_string(),
                 model: model.to_string(),
+                before: changes.then(|| self.session_models.remove(session_id)).flatten(),
             },
         );
     }
@@ -1339,7 +1358,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn set_session_effort(&mut self, thread_id: &str, turn: u64, session_id: &str, effort: &str) {
-        let settings = self.switches.effort_settings(effort);
+        let (settings, ultracode) = self.switches.effort_settings(effort);
         let Some(transport) = self.transport.as_mut() else {
             self.pending_events.push_back(HarnessEvent::EffortSetFailed {
                 thread_id: thread_id.to_string(),
@@ -1357,6 +1376,7 @@ impl Harness for ClaudeHarness {
                 turn,
                 session_id: session_id.to_string(),
                 effort: effort.to_string(),
+                ultracode,
             },
         );
     }
@@ -1381,6 +1401,10 @@ impl Harness for ClaudeHarness {
 
     fn remember_turn_references(&mut self, references: Option<Vec<String>>) {
         self.caller.restore(references);
+    }
+
+    fn remember_models(&mut self, models: Vec<ModelOption>) {
+        self.known_models = models;
     }
 
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>) {

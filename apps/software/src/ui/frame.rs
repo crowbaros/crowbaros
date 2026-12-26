@@ -9,11 +9,8 @@ use crowbar_ui::{Icon, RADIUS_CONTROL, UiPalette, bind_activate};
 use crowbaros_software::model::act::{Act, Fold, Listed, Route};
 use crowbaros_software::model::page::{Working, result, working};
 use crowbaros_software::model::shelf::OFFLINE;
-use gpui::{
-    AnyElement, App, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Role, Stateful, Window, div,
-    prelude::*, px, rgb,
-};
-use gpui_component::input::{Input, InputState};
+use gpui::{AnyElement, App, Div, Entity, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui_component::input::InputState;
 
 pub(super) const PAGES: [(&str, Icon, Route); 4] = [
     ("Discover", Icon::Apps, Route::Discover(None)),
@@ -22,12 +19,13 @@ pub(super) const PAGES: [(&str, Icon, Route); 4] = [
     ("System packages", Icon::Package, Route::System(Listed::Installed)),
 ];
 pub(super) const BAR: &str = "pages";
+pub(super) const IN_SHORT: &str = "work in short";
 const UPDATES: usize = 2;
 pub(super) const SEARCH: &str = "Search apps and packages";
 
 pub(super) const fn page_of(route: &Route) -> usize {
     match route {
-        Route::Discover(_) | Route::Search | Route::Item(_) => 0,
+        Route::Discover(_) | Route::Search | Route::Item(_) | Route::Website => 0,
         Route::Installed | Route::Remove(_) => 1,
         Route::Updates => UPDATES,
         Route::System(_) => 3,
@@ -113,6 +111,11 @@ fn under_way(view: &View<'_>, working: Working, w: &Window, cx: &mut App) -> Sta
         .cursor_pointer()
         .text_size(p.interface.px(12.))
         .child(div().truncate().font_weight(p.interface.emphasis()).child(working.name))
+        .children(
+            working
+                .host
+                .map(|host| super::parts::text("page-list-host", Role::Label, host).text_color(rgb(p.muted))),
+        )
         .children(pen.percent_bar("page-list-progress", working.title, working.percent))
         .child(numbers(div()).text_color(rgb(p.muted)).child(stage));
     let shown = super::parts::marked(shown, &focus, p, w);
@@ -126,6 +129,7 @@ pub(super) fn bar(view: &View<'_>, route: &Route, page: usize, w: &Window, cx: &
     let name = PAGES[page].0;
     let focus = pen.focus(BAR, cx);
     let working = working(view.shelf).filter(|working| working.at != *route);
+    let names_a_host = working.as_ref().is_some_and(|working| working.host.is_some());
     let working = working.map(|working| working.in_short());
     let spoken = match &working {
         _ if is_open => "Back".to_owned(),
@@ -144,7 +148,8 @@ pub(super) fn bar(view: &View<'_>, route: &Route, page: usize, w: &Window, cx: &
         .aria_expanded(is_open)
         .track_focus(&focus)
         .flex_none()
-        .h(p.grow(34.))
+        .min_h(p.grow(34.))
+        .py(px(4.))
         .px(px(16.))
         .flex()
         .items_center()
@@ -168,49 +173,31 @@ pub(super) fn bar(view: &View<'_>, route: &Route, page: usize, w: &Window, cx: &
         .children(
             working
                 .or(waiting)
-                .map(|words| pen.aside(words).flex_shrink_1().min_w_0().truncate()),
+                .map(|words| pen.aside(words).flex_shrink_1().min_w_0())
+                .map(|words| words.debug_selector(|| IN_SHORT.into()))
+                .map(|words| {
+                    if names_a_host {
+                        words.text_right()
+                    } else {
+                        words.truncate()
+                    }
+                }),
         );
     bind_activate(bar, true, pen.does(Act::Fold(Fold::Pages)))
 }
 
 pub(super) fn field(search: &Entity<InputState>, layout: Layout, p: UiPalette, w: &Window, cx: &App) -> Div {
-    let focus: FocusHandle = search.focus_handle(cx);
-    let is_focused = focus.is_focused(w);
     let is_wide = layout == Layout::Sidebar;
-    let edge = if is_focused { 2. } else { 1. };
-    let input = Input::new(search)
-        .appearance(false)
-        .px_0()
-        .text_size(p.interface.px(crowbar_ui::TEXT_BODY))
-        .aria_label(SEARCH);
-    let field = div()
-        .h(p.grow(40.))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(13. - edge))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(p.surface))
-        .map(|field| if is_focused { field.border_2() } else { field.border_1() })
-        .border_color(rgb(if is_focused { p.focus } else { p.line }))
-        .when(is_focused, gpui::Styled::border_dashed)
-        .cursor_text()
-        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-            w.focus(&focus, cx);
-            w.prevent_default();
-        })
-        .child(p.icon(Icon::Search, p.muted, 16.).flex_none())
-        .child(div().flex_1().min_w_0().child(input))
-        .when(is_wide, |field| {
-            field.child(
-                div()
-                    .flex_none()
-                    .font(p.mono.font())
-                    .text_size(p.mono.px(11.))
-                    .text_color(rgb(p.muted))
-                    .child("Ctrl+L"),
-            )
-        });
+    let keys = is_wide.then(|| {
+        div()
+            .flex_none()
+            .font(p.mono.font())
+            .text_size(p.mono.px(11.))
+            .text_color(rgb(p.muted))
+            .child("Ctrl+L")
+            .into_any_element()
+    });
+    let field = super::field::field(search, SEARCH, Some(Icon::Search), keys, p, w, cx);
     let (above, below) = if is_wide { (16., 12.) } else { (12., 8.) };
     div()
         .flex_none()
@@ -262,11 +249,12 @@ fn ended(view: &View<'_>, route: &Route, w: &Window, cx: &mut App) -> Option<Any
     let pen = view.pen;
     let p = pen.p;
     let job = view.shelf.job.as_ref()?;
-    if matches!(route, Route::Item(id) if *id == job.item) && view.shelf.item(&job.item).is_some() {
+    let page = Route::of(&job.item);
+    let has_a_page = page == Route::Website || view.shelf.item(&job.item).is_some();
+    if has_a_page && *route == page {
         return None;
     }
     let panel = result(job, view.shelf).filter(|panel| panel.is_alert)?;
-    let has_a_page = view.shelf.item(&job.item).is_some();
     let details = panel.printed.filter(|_| has_a_page).map(|_| {
         let name = format!("Details: {}", panel.title);
         pen.link("ended-details", "Details", name, Act::Fold(Fold::Details), w, cx)

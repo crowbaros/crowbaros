@@ -19,8 +19,8 @@ impl ResolvedPlan {
     /// batch titled by its count with each act's words in order.
     pub(super) fn ask_act(&self) -> AskAct {
         match self {
-            Self::Single(act) => AskAct::One(act.words()),
-            Self::Batch(acts) => AskAct::batch(acts.iter().map(ResolvedAct::words).collect()),
+            Self::Single(act) => act.ask(),
+            Self::Batch(acts) => AskAct::batch(acts.len(), acts.iter().flat_map(ResolvedAct::sections).collect()),
             Self::Files(act) => act.words(),
             Self::Update(plan) => plan.words(),
         }

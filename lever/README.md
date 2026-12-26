@@ -1114,7 +1114,11 @@ ACP today:
   turn. Quiet never does, and each report is a turn of its own. The harness is
   not idle while such a turn works or while `background_tasks_changed` lists
   work that is not ambient. A settings change waits for both, until the
-  person's next message.
+  person's next message. Claude Code clears that list a moment before it sends
+  `init`, so the change also waits until the harness has been idle for
+  `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
+  `set-free-models` does not wait for that, because Lever refuses the whole
+  instance's requests until its harnesses restart.
 
   A message sent meanwhile takes the turn over. Claude Code can take that
   message into the run and send one `result` marked `task-notification` for
@@ -1401,11 +1405,29 @@ ACP today:
     After setting the switches it reads `get_settings` and withholds the
     message if Ultracode differs. Fast mode reports its state with each
     turn. If Claude Code says it is off, Lever turns the switch off and adds
-    a note with the reason. A typed `/fast` or `/effort ultracode` sets the
-    same switch, and Lever sends the command on in the lowercase that Claude
-    Code takes for one. When Claude Code refuses the change, a note gives its
-    reason. The session is read again after any slash command. A read-only
-    child verifies that Ultracode is off.
+    a note with the reason. Lever numbers its changes, so that the last one
+    Claude Code took counts, in whatever order the answers come. A change it
+    refused leaves the switch as it was, also on a Model that does not have
+    it, but what Claude Code says of fast mode counts only on a Model that
+    has it. While the answer to a change could still alter one of the Model's
+    switches, Lever sends no message before it has set them again and read
+    them back. When it cannot read them back, a change of fast mode that
+    Claude Code took still counts, and one of Ultracode does not. A message
+    that changes none and follows a slash command only waits until they are
+    read.
+    After `set_model`, the session has no Model until `get_settings` has said
+    what the new one offers, and the thread's switches stay as recorded. If
+    Claude Code does not give its settings, the change of Model, the message
+    or the start of the session fails, with its reason when it gives one, and
+    nothing is sent. A resumed session lists its own Model by its full ID in
+    place of its short name. Lever keeps the short name it knows, which it
+    finds by the Model's display name. The full ID, which the person may have
+    added as a Model, keeps the same effort levels and fast mode.
+    A typed `/fast` or `/effort ultracode` sets the same switch, and Lever
+    sends the command on in the lowercase that Claude Code takes for one. When
+    Claude Code refuses the change, a note gives its reason. The session is
+    read again after any slash command. A read-only child verifies that
+    Ultracode is off.
   - *Codex reasoning, command output, and compaction.* In `codex app-server`
     threads, main-session `item/reasoning/summaryTextDelta`,
     `item/reasoning/textDelta`, and `item/reasoning/summaryPartAdded` (plus

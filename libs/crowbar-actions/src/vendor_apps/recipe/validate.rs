@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_app_name, is_valid_xbps_package_name};
+use crowbar_ipc::root_helper::{
+    MAX_ACTS_BESIDE_SYSTEM_FILES, MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_app_name, is_valid_xbps_package_name,
+};
 
 use super::app::check_line;
 use super::model::{
-    ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, Removal, RootSteps, Start, check_root_command,
+    ARCHITECTURES, Checksum, Field, Format, MUSL, Origin, Recipe, Removal, RootSteps, Start, System, check_root_command,
 };
 
 const MAX_HOLDS: usize = 120;
@@ -63,8 +65,13 @@ impl Recipe {
             ("component", &origin.component),
             ("package", &origin.package),
         ];
+        let packages = (!origin.packages.is_empty()).then_some("packages");
+        let keys = apt_keys
+            .iter()
+            .filter(|(_, value)| value.is_some())
+            .map(|(key, _)| *key);
         if origin.apt.is_none()
-            && let Some((key, _)) = apt_keys.iter().find(|(_, value)| value.is_some())
+            && let Some(key) = keys.chain(packages).next()
         {
             return Err(format!("`origin.{key}` is for an apt repository (`origin.apt`)"));
         }
@@ -87,7 +94,16 @@ impl Recipe {
             }
             (None, None, Some(apt)) => {
                 check_site(apt).map_err(|e| e.replace("`origin.url`", "`origin.apt`"))?;
+                if let Some(key) = packages {
+                    if self.system.is_none() {
+                        return Err("`origin.packages` is for a recipe with `[system]`".into());
+                    }
+                    check_packages(origin).map_err(|e| format!("`origin.{key}`: {e}"))?;
+                }
                 for (key, value) in apt_keys {
+                    if key == "package" && packages.is_some() {
+                        continue;
+                    }
                     let value = value
                         .as_deref()
                         .ok_or_else(|| format!("`origin.apt` needs `origin.{key}`"))?;
@@ -283,6 +299,40 @@ impl Recipe {
         }
         if let Some(root) = &self.root {
             check_root_steps(root)?;
+        }
+        if let Some(system) = &self.system {
+            self.check_system(system)?;
+        }
+        Ok(())
+    }
+
+    fn check_system(&self, system: &System) -> Result<(), String> {
+        if self.format != Format::Deb {
+            return Err("`[system]` is for a `.deb`".into());
+        }
+        if self.origin.tag.is_some() {
+            return Err("`origin.tag` is not for a recipe with `[system]`: CrowbarOS lists the one release".into());
+        }
+        if self.start.is_some() || self.remove.as_ref().is_some_and(|removal| !removal.before.is_empty()) {
+            return Err("a recipe with `[system]` names neither `[start]` nor `remove.before`".into());
+        }
+        if let Some(root) = &self.root {
+            let acts = usize::from(!root.packages.is_empty()) + root.install.len().max(root.remove.len());
+            if acts > MAX_ACTS_BESIDE_SYSTEM_FILES {
+                return Err(format!(
+                    "`root` has {acts} acts, more than the {MAX_ACTS_BESIDE_SYSTEM_FILES} one ask shows beside `[system]`"
+                ));
+            }
+        }
+        check_name(&system.files).map_err(|e| format!("`system.files`: {e}"))?;
+        check_relative(&system.from).map_err(|e| format!("`system.from`: {e}"))?;
+        for path in &system.leave {
+            check_relative(path).map_err(|e| format!("`system.leave`: {e}"))?;
+        }
+        for (to, from) in &system.also {
+            for path in [to, from] {
+                check_relative(path).map_err(|e| format!("`system.also`: {e}"))?;
+            }
         }
         Ok(())
     }
@@ -608,6 +658,22 @@ fn check_apt_word(word: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn check_packages(origin: &Origin) -> Result<(), String> {
+    if origin.package.is_some() {
+        return Err("name either `package` or `packages`".into());
+    }
+    if origin.tag.is_some() {
+        return Err("each has a version of its own, so `origin.tag` is for `package` alone".into());
+    }
+    for (i, package) in origin.packages.iter().enumerate() {
+        check_apt_word(package)?;
+        if origin.packages[..i].contains(package) {
+            return Err(format!("{package} is named twice"));
+        }
+    }
+    Ok(())
 }
 
 fn check_host(host: &str) -> Result<(), String> {

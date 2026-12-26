@@ -28,6 +28,7 @@ const KEYS: &[&str] = &[
     "start",
     REMOVE,
     "root",
+    "system",
     "signature",
     VOID,
     WEB,
@@ -162,9 +163,16 @@ impl EntryInput {
         if recipe.is_none() && self.app.as_ref().is_some_and(|app| app.maker.is_some()) {
             return Err("`app.maker` is who publishes a download, and this app is none".into());
         }
+        let system = recipe.and_then(|recipe| recipe.system.as_ref());
+        if system.is_some_and(|system| system.files != name) {
+            return Err(format!("`system.files` must be `{name}`, the recipe's own name"));
+        }
         if let Some(next) = &self.next {
             if self.source.kind() == AppKind::Web {
                 return Err("`[next]` runs a program of the app's, and a web app has none".into());
+            }
+            if system.is_some() {
+                return Err("`[next]` is not for a recipe with `[system]`".into());
             }
             next.check(|program| recipe.is_none_or(|recipe| recipe.links.contains_key(program)))?;
         }

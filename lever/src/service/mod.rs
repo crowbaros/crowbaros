@@ -1079,6 +1079,16 @@ impl Service {
                 .is_some_and(|h| h.probing_models() || h.has_pending_events())
     }
 
+    fn slot_report_wait(&self, key: &HarnessKey) -> Option<Duration> {
+        if self.harnesses.is_free_models_stale(key) {
+            return None;
+        }
+        let reports = self.harnesses.harness(key)?.had_background_work()
+            || key.thread_id().is_some_and(|tid| self.turns.had_subagent(tid));
+        let idle = self.harnesses.idle_for(key).unwrap_or_default();
+        reports.then(|| self.wake_quiet.saturating_sub(idle))
+    }
+
     /// Starts the idle clock of each harness nothing needs, and stops it for
     /// each that something does.
     fn refresh_idle_timers(&mut self) {

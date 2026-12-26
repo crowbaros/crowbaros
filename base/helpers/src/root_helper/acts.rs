@@ -1,11 +1,12 @@
 use super::Backend;
 use super::installed::Installed;
 use super::quote::quote_word;
+use super::system_files::SystemFilesAct;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, CORES_DIR, CORES_IN_HOME,
-    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR,
-    SERVICE_SOURCE_DIR, SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, AskAct, BatchWords, CORES_DIR,
+    CORES_IN_HOME, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode,
+    SERVICE_DIR, SERVICE_SOURCE_DIR, SnapshotChange, UPDATE_LABEL_REFUSED, core_program, is_update_snapshot_label,
     is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
@@ -53,6 +54,7 @@ pub(super) enum ResolvedAct {
     Core(CoreAct),
     /// The machine's time zone changed to this one in [`ZONEINFO_DIR`].
     TimeZone(String),
+    SystemFiles(Box<SystemFilesAct>),
 }
 
 /// A core the person asked for: its name, the program that dumped it, and,
@@ -154,9 +156,9 @@ impl ResolvedAct {
     /// in order, each only once the one before it exited with success, but for
     /// the marks an install ends with: one that fails stops nothing. An update
     /// leaves XBPS's own out while XBPS is on hold: that command would leave
-    /// XBPS as it is and still update what depends on it. None for a snapshot
-    /// or time zone change, which the root helper makes itself, or a core's
-    /// copy, which the person's account makes.
+    /// XBPS as it is and still update what depends on it. None for a snapshot,
+    /// a time zone change or an app's system files, which the root helper
+    /// changes itself, or a core's copy, which the person's account makes.
     pub(super) fn commands(&self) -> Vec<(String, Vec<String>)> {
         let (program, args) = match self {
             Self::Software(SoftwareAct::Install {
@@ -204,7 +206,7 @@ impl ResolvedAct {
                 };
                 ("/usr/bin/sv", vec![does.name().into(), format!("{SERVICE_DIR}/{name}")])
             }
-            Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) => return Vec::new(),
+            Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) | Self::SystemFiles(_) => return Vec::new(),
         };
         vec![(program.to_string(), args)]
     }
@@ -243,6 +245,29 @@ impl ResolvedAct {
             Self::Command { .. } => "act:command",
             Self::Core(_) => "act:diagnostics.core",
             Self::TimeZone(_) => "act:time-zone.set",
+            Self::SystemFiles(act) => act.audit_label(),
+        }
+    }
+
+    pub(super) fn sections(&self) -> Vec<ActWords> {
+        let rest = match self {
+            Self::SystemFiles(act) => act.each_file(),
+            _ => Vec::new(),
+        };
+        std::iter::once(self.words()).chain(rest).collect()
+    }
+
+    pub(super) fn ask(&self) -> AskAct {
+        match self {
+            Self::SystemFiles(act) => {
+                let mut acts = self.sections();
+                acts[0].title = "What changes".into();
+                AskAct::Batch(BatchWords {
+                    title: act.title(),
+                    acts,
+                })
+            }
+            _ => AskAct::One(self.words()),
         }
     }
 
@@ -350,6 +375,7 @@ impl ResolvedAct {
                 Some("Every clock on this machine shows the time in this zone."),
                 vec![ActRow::machine("Time zone", zone.clone())],
             ),
+            Self::SystemFiles(act) => act.what_changes(),
         }
     }
 
@@ -459,10 +485,17 @@ impl ResolvedAct {
                     format!("Ask for '{thing} {act}' by itself. It cannot be one act of a list."),
                 ))
             }
-            Some(RootAction::SnapshotsList | RootAction::SystemCopyApplied) | None => Err((
+            Some(
+                RootAction::SnapshotsList
+                | RootAction::SystemCopyApplied
+                | RootAction::SystemFilesInstall
+                | RootAction::SystemFilesRemove
+                | RootAction::SystemFilesInstalled,
+            )
+            | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
-                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, diagnostics, and time zone actions are allowed."
+                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, diagnostics, time zone, and system files actions are allowed."
                 ),
             )),
         }
@@ -637,6 +670,13 @@ impl<'a> Resolver<'a> {
     }
 
     pub(super) fn resolve(&self, act: &RootAct) -> Result<ResolvedAct, (RootErrorCode, String)> {
+        if let RootAct::Action { thing, act, args } = act
+            && let Some(action @ (RootAction::SystemFilesInstall | RootAction::SystemFilesRemove)) =
+                RootAction::named(thing, act)
+        {
+            let act = self.backend.system_files().resolve(action, args)?;
+            return Ok(ResolvedAct::SystemFiles(Box::new(act)));
+        }
         let needs_index = || *self.needs_index.get_or_init(|| self.backend.needs_xbps_index());
         let act = ResolvedAct::resolve(act, &needs_index)?;
         if matches!(act, ResolvedAct::Software(SoftwareAct::Install { .. })) {

@@ -886,6 +886,7 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        system: None,
         missing_packages: vec![],
         missing_packages_bytes: None,
         removes_packages: vec![],

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::{AppItem, From, Mine};
+use super::item::{AppItem, FILES_MISSING, From, State};
 use super::shelf::Shelf;
 
 pub const PART_OF_THE_SYSTEM: &str =
@@ -11,7 +11,7 @@ pub const WHAT_COMES_HERE: &str = "The apps you add are listed here, each with a
 
 /// The apps the person added, by name.
 pub fn apps(shelf: &Shelf) -> Vec<&AppItem> {
-    let mut apps: Vec<_> = shelf.apps().filter(|app| app.is_installed()).collect();
+    let mut apps: Vec<_> = shelf.apps().filter(|app| app.can_be_removed()).collect();
     apps.sort_by_key(|app| app.name.to_lowercase());
     apps
 }
@@ -26,8 +26,10 @@ pub fn count_words(count: usize) -> String {
 /// What a row says under an app's name: `From Google · 158.0.8104.71`, or
 /// `Web app`.
 pub fn line(app: &AppItem) -> String {
-    let is_a_website_of_their_own = app.is_web() && app.mine != Mine::No;
-    if app.has_no_recipe() || is_a_website_of_their_own {
+    if app.state == State::FilesMissing {
+        return FILES_MISSING.into();
+    }
+    if app.has_no_recipe() || app.names_its_host() {
         return app.line.clone();
     }
     let Some(version) = &app.version else {

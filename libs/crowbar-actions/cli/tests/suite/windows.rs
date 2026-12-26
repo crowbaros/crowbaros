@@ -653,7 +653,7 @@ impl AppsDesktop {
         fs::create_dir_all(&bin).unwrap();
         let gio_out = dir.0.join("gio.out");
         let gio = bin.join("gio");
-        fs::write(
+        super::cli::write_script(
             &gio,
             format!(
                 "#!/bin/sh\n\
@@ -661,9 +661,7 @@ impl AppsDesktop {
                  echo \"pid=$$\"; echo \"pgid=$(cut -d' ' -f5 /proc/$$/stat)\"; }} > {}\n",
                 gio_out.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&gio, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        );
 
         let launcher = dir.0.join("launcher");
         let listener = UnixListener::bind(&launcher).unwrap();

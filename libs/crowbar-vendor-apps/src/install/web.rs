@@ -7,15 +7,16 @@ use crate::journal::{self, Journal};
 use crate::launcher::{self, Files};
 use crate::output::Output;
 use crate::store::{Lock, Record, STAGED};
-use crate::website::{self, Found as Site, Online};
+use crate::website::{self, Found as Site, Online, Reader, WhileWanted};
+use crate::{LookedUp, Website};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
 use crowbar_actions::vendor_apps::recipe::{App, EntryInput, Found, Source, WebApp, check_app_name};
-use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsAddWebsiteArgs};
+use crowbar_actions::vendor_apps::{ShownWebsite, VendorAppInstallResult, VendorAppsAddWebsiteArgs};
 
 const ICON_FOLDER: &str = "hicolor/256x256/apps";
-const NAMED_FOR_A_WEBSITE: &str = "website-";
+pub(crate) const NAMED_FOR_A_WEBSITE: &str = "website-";
 const MOST_AT_ONE_HOST: usize = 99;
 const LONGEST_HOST: usize = 53;
 
@@ -121,7 +122,37 @@ fn put_in_place(
     })
 }
 
-pub(crate) fn known(cx: &Context, address: &str, out: &Output<'_>) -> Result<Option<String>, ActionError> {
+pub(crate) fn look_up_site(
+    cx: &Context,
+    reader: &dyn Reader,
+    typed: &str,
+    tell: &dyn Fn(LookedUp),
+    goes_on: &dyn Fn() -> bool,
+) -> Result<(), ActionError> {
+    let address = website::address_of(typed).map_err(ActionError::invalid_input)?;
+    if let Some(name) = known(cx, &address, &Output::Discard)? {
+        tell(LookedUp::Known { name });
+        return Ok(());
+    }
+    tell(LookedUp::Reading(Website {
+        name: website::name_from(&address),
+        address: address.clone(),
+        icon: None,
+        unread: None,
+    }));
+    let site = website::look_up(&WhileWanted { reader, goes_on }, &address);
+    if goes_on() {
+        tell(LookedUp::New(Website {
+            address,
+            name: site.name,
+            icon: site.icon,
+            unread: site.unread,
+        }));
+    }
+    Ok(())
+}
+
+fn known(cx: &Context, address: &str, out: &Output<'_>) -> Result<Option<String>, ActionError> {
     drop(journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?);
     Ok(app_at(cx, address))
 }
@@ -149,16 +180,8 @@ pub(crate) fn add_website(
     args: &VendorAppsAddWebsiteArgs,
     out: &Output<'_>,
 ) -> Result<VendorAppInstallResult, ActionError> {
-    refuse_systems_root()?;
-    out.step(StepName::Look);
-    let web = WebApp {
-        address: website::address_of(&args.address).map_err(ActionError::invalid_input)?,
-    };
-    refuse_known(cx, known(cx, &web.address, out)?)?;
-    let title = args.name.as_deref().map(str::trim);
-    if let Some(title) = title {
-        check_app_name(title).map_err(ActionError::invalid_input)?;
-    }
+    let web = new_website(cx, &args.address, out)?;
+    let title = args.name.as_deref().map(app_name).transpose()?;
     let chosen = args.icon.as_deref().map(website::from_file).transpose();
     let chosen = chosen.map_err(ActionError::invalid_input)?;
     let (title, icon) = match (title, chosen) {
@@ -168,6 +191,46 @@ pub(crate) fn add_website(
             (title.map_or(site.name, str::to_string), chosen.or(site.icon))
         }
     };
+    add(cx, &web, title, icon, out)
+}
+
+pub(crate) fn add_shown_website(
+    cx: &Context,
+    shown: &ShownWebsite<'_>,
+    out: &Output<'_>,
+) -> Result<VendorAppInstallResult, ActionError> {
+    let web = new_website(cx, shown.address, out)?;
+    let title = app_name(shown.name)?.to_string();
+    let icon = shown.icon.map(|png| {
+        let drawn = website::from_site(png);
+        drawn.ok_or_else(|| ActionError::invalid_input("The icon can't be drawn."))
+    });
+    add(cx, &web, title, icon.transpose()?, out)
+}
+
+fn new_website(cx: &Context, address: &str, out: &Output<'_>) -> Result<WebApp, ActionError> {
+    refuse_systems_root()?;
+    out.step(StepName::Look);
+    let web = WebApp {
+        address: website::address_of(address).map_err(ActionError::invalid_input)?,
+    };
+    refuse_known(cx, known(cx, &web.address, out)?)?;
+    Ok(web)
+}
+
+fn app_name(typed: &str) -> Result<&str, ActionError> {
+    let name = typed.trim();
+    check_app_name(name).map_err(ActionError::invalid_input)?;
+    Ok(name)
+}
+
+fn add(
+    cx: &Context,
+    web: &WebApp,
+    title: String,
+    icon: Option<Vec<u8>>,
+    out: &Output<'_>,
+) -> Result<VendorAppInstallResult, ActionError> {
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     refuse_known(cx, app_at(cx, &web.address))?;
     let name = free_name(cx, &web.host())?;
@@ -196,7 +259,7 @@ pub(crate) fn add_website(
         mine: true,
         replaces: None,
     };
-    put_in_place(cx, &found, &web, icon, own_recipe, &lock, out)
+    put_in_place(cx, &found, web, icon, own_recipe, &lock, out)
 }
 
 fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
@@ -231,10 +294,14 @@ fn is_nothing(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::store::Home;
+    use crate::website::Answer;
     use crowbar_actions::job::Progress;
     use crowbar_actions::vendor_apps::recipe::Places;
+    use std::cell::RefCell;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
     use tempfile::TempDir;
+    use url::Url;
 
     fn context(dir: &TempDir) -> Context {
         let home = Home::at(dir.path());
@@ -296,5 +363,83 @@ mod tests {
         for file in ["website-notes.example.org.toml", "website-notes.example.org.png"] {
             assert!(recipes.join(file).is_file(), "{file}");
         }
+    }
+
+    struct Site<'a> {
+        html: &'static str,
+        asked: &'a RefCell<Vec<String>>,
+    }
+
+    impl Reader for Site<'_> {
+        fn get(&self, url: &Url, _: &str, _: u64, _: Duration) -> Result<Answer, String> {
+            self.asked.borrow_mut().push(url.to_string());
+            Ok(Answer {
+                location: None,
+                kind: "text/html".into(),
+                body: self.html.into(),
+            })
+        }
+    }
+
+    fn told(cx: &Context, typed: &str, wanted: usize) -> (Result<(), ActionError>, Vec<LookedUp>, Vec<String>) {
+        let told: RefCell<Vec<LookedUp>> = RefCell::default();
+        let asked = RefCell::default();
+        let site = Site {
+            html: "<title>Its Own</title><link rel=manifest href=/site.json><link rel=icon href=/a.png>",
+            asked: &asked,
+        };
+        let goes_on = || asked.borrow().len() < wanted;
+        let ended = look_up_site(cx, &site, typed, &|one| told.borrow_mut().push(one), &goes_on);
+        (ended, told.into_inner(), asked.into_inner())
+    }
+
+    fn site(name: &str) -> Website {
+        Website {
+            address: "https://calendar.example.org/".into(),
+            name: name.into(),
+            icon: None,
+            unread: None,
+        }
+    }
+
+    #[test]
+    fn a_new_website_is_told_of_by_its_address_first_and_as_its_page_has_it_once_that_is_read() {
+        let dir = TempDir::new().unwrap();
+        let (ended, told, asked) = told(&context(&dir), " Calendar.example.org ", usize::MAX);
+        ended.unwrap();
+        assert_eq!(
+            told,
+            [
+                LookedUp::Reading(site("Example Calendar")),
+                LookedUp::New(site("Its Own"))
+            ]
+        );
+        assert_eq!(asked.len(), 4, "{asked:?}");
+    }
+
+    #[test]
+    fn nothing_more_is_asked_of_a_site_once_nobody_waits_for_it() {
+        let dir = TempDir::new().unwrap();
+        for wanted in 0..4 {
+            let (ended, told, asked) = told(&context(&dir), "calendar.example.org", wanted);
+            ended.unwrap();
+            assert_eq!((told.len(), asked.len()), (1, wanted));
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_wrong_and_one_an_app_has_are_told_of_without_the_network() {
+        let dir = TempDir::new().unwrap();
+        let cx = context(&dir);
+        let (ended, nothing, asked) = told(&cx, "http://calendar.example.org", usize::MAX);
+        assert!(ended.unwrap_err().message.contains("https://"));
+        assert_eq!((nothing.len(), asked.len()), (0, 0));
+        std::fs::create_dir_all(&cx.places.shipped).unwrap();
+        let recipe = "description = \"Days\"\n[web]\naddress = \"https://calendar.example.org/\"\n";
+        std::fs::write(cx.places.shipped.join("days.toml"), recipe).unwrap();
+        let (ended, told, asked) = told(&cx, "calendar.example.org?view=week", usize::MAX);
+        ended.unwrap();
+        assert_eq!(told, [LookedUp::Known { name: "days".into() }]);
+        assert_eq!(asked.len(), 0);
     }
 }

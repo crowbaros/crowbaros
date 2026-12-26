@@ -28,6 +28,7 @@ use crowbar_actions::software::app_job;
 use crowbar_actions::spelling::SpellingPaths;
 use crowbar_actions::system_copy::SystemCopies;
 use crowbar_actions::time_format::TimeFormatPaths;
+use crowbar_actions::vendor_apps::drawing;
 use crowbar_actions::windows::SocketWindows;
 use crowbar_actions::windows::placement::WindowsPaths;
 use crowbar_actions::zone_suggestions::ZoneSuggestionsPaths;
@@ -443,6 +444,14 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     }
 }
 
+fn ended(went: Result<(), ActionError>) -> ExitCode {
+    let Err(error) = went else {
+        return ExitCode::SUCCESS;
+    };
+    eprintln!("crowbar: {}: {}", error.kind, error.message);
+    ExitCode::from(error.exit_code())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("quote") {
@@ -477,13 +486,11 @@ fn main() -> ExitCode {
         return ExitCode::from(failed.exit_code());
     }
     if args == app_job::COMMAND {
-        return match app_job::carry_out(&root_helper::default_socket_path(), &crowbar_vendor_apps::Engine) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("crowbar: {}: {}", error.kind, error.message);
-                ExitCode::from(error.exit_code())
-            }
-        };
+        let engine = &crowbar_vendor_apps::Engine;
+        return ended(app_job::carry_out(&root_helper::default_socket_path(), engine));
+    }
+    if args == drawing::COMMAND {
+        return ended(crowbar_vendor_apps::draw_website_icon());
     }
     // Off the desktop, CLI acts as root prompt for the user's password on the terminal.
     if std::env::var_os(JOB_ENV).is_none() {

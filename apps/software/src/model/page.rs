@@ -3,10 +3,11 @@
 use super::act::{Act, Route};
 use super::facts;
 pub use super::facts::{Details, Fact, InIt, NO_BROWSER, PackageDetails, WebDetails, Within};
-use super::item::{AppItem, From, IconRef, ItemId, Mine, State, WEB_APP};
+use super::item::{AppItem, FILES_MISSING, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
 use super::system::SystemRow;
+use crowbar_actions::apps::end_of_host;
 
 /// The page of an app or a package, in the order it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,16 +89,22 @@ pub enum RowEnd {
 
 const WAITS: &str = "It waits for the network.";
 
+const LONGEST_IN_THE_SIDEBAR: usize = 40;
+const LONGEST_IN_THE_BAR: usize = 28;
+
 /// What runs now, for the pages that are not about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Working {
     pub name: String,
+    /// The host of a website that CrowbarOS doesn't ship, whole or its end.
+    pub host: Option<String>,
     /// What it does, as a screen reader names it.
     pub title: String,
     pub stage: &'static str,
     pub percent: Option<u8>,
     /// The page that shows it.
     pub at: Route,
+    short: String,
 }
 
 impl Working {
@@ -106,9 +113,10 @@ impl Working {
         with_percent(self.stage, self.percent)
     }
 
-    /// `Installing Spotify · 62%`.
+    /// `Installing Spotify · 62%`. A website goes by its host there, since one
+    /// line has no room for its name too.
     pub fn in_short(&self) -> String {
-        with_percent(&self.title, self.percent)
+        with_percent(&self.short, self.percent)
     }
 }
 
@@ -121,19 +129,34 @@ pub fn working(shelf: &Shelf) -> Option<Working> {
         let title = "Updating everything";
         return Some(Working {
             name: title.into(),
+            host: None,
             title: title.into(),
+            short: title.into(),
             stage: update.stage,
             percent: update.percent,
             at: Route::Updates,
         });
     }
     let job = shelf.job.as_ref().filter(|job| job.ended.is_none())?;
+    let (name, host) = match job.website() {
+        Some((name, host)) => (name.to_owned(), Some(host)),
+        None => shelf
+            .item(&job.item)
+            .and_then(|app| Some((app.named_host()?, app.name)))
+            .map_or_else(|| (job.name.clone(), None), |(host, name)| (name, Some(host))),
+    };
+    let short = host.as_deref().map_or_else(
+        || job.title(),
+        |host| format!("{} {}", job.doing.words(), end_of_host(host, LONGEST_IN_THE_BAR)),
+    );
     Some(Working {
-        name: job.name.clone(),
+        name,
+        host: host.map(|host| end_of_host(&host, LONGEST_IN_THE_SIDEBAR)),
         title: job.title(),
+        short,
         stage: job.stage,
         percent: job.percent,
-        at: Route::Item(job.item.clone()),
+        at: Route::of(&job.item),
     })
 }
 
@@ -146,7 +169,7 @@ pub fn busy(shelf: &Shelf) -> Option<String> {
     Some(format!("{} is being {}. One at a time.", job.name, job.doing.done()))
 }
 
-fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
+pub(super) fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
     busy(shelf).or_else(|| (needs_network && !shelf.online).then(|| WAITS.into()))
 }
 
@@ -176,10 +199,12 @@ pub fn row_end(item: &AppItem, shelf: &Shelf) -> RowEnd {
     if let Some(job) = running(&item.id, shelf) {
         return job.percent.map_or(RowEnd::Working, RowEnd::Percent);
     }
+    if item.can_be_installed() {
+        return RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf));
+    }
     match (&item.opens, item.state) {
-        (_, State::NotInstalled) => RowEnd::Button(install(&item.id, &item.label(), Look::Plain, shelf)),
         (Some(entry), _) => RowEnd::Button(open(item, entry, Look::Quiet)),
-        (None, State::NotKnown) => RowEnd::Nothing,
+        (None, State::NotKnown | State::NotInstalled | State::FilesMissing) => RowEnd::Nothing,
         (None, State::Installed | State::UpdateReady) => RowEnd::Installed,
     }
 }
@@ -199,7 +224,7 @@ pub fn package_end(name: &str, shelf: &Shelf) -> RowEnd {
 /// The button that asks whether to remove an installed app, or `None` for one
 /// that stays.
 pub fn remove_button(item: &AppItem, shelf: &Shelf) -> Option<Button> {
-    let can_go = item.is_installed() && item.needed_by.is_empty();
+    let can_go = item.can_be_removed() && item.needed_by.is_empty();
     let ask = Act::Go(Route::Remove(item.id.clone()));
     can_go.then(|| button("Remove…", &item.label(), ask, Look::Quiet, busy(shelf)))
 }
@@ -218,7 +243,7 @@ pub fn remove_package_button(row: &SystemRow, shelf: &Shelf) -> Option<Button> {
 
 fn open(item: &AppItem, entry: &str, look: Look) -> Button {
     let app = match &item.id {
-        ItemId::App(_) => item.label(),
+        ItemId::App(_) | ItemId::Website(_) => item.label(),
         ItemId::Package(_) => item.name.clone(),
     };
     button("Open", &app, Act::Open(entry.into()), look, None)
@@ -236,8 +261,10 @@ fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
     if item.state == State::NotKnown {
         return buttons;
     }
-    if item.state == State::NotInstalled {
+    if item.can_be_installed() {
         buttons.push(install(&item.id, &item.label(), Look::Primary, shelf));
+    }
+    if item.state == State::NotInstalled {
         if item.mine != Mine::No {
             let discard = Act::Discard(item.id.name().into());
             buttons.push(button(
@@ -310,7 +337,9 @@ fn missing(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> Option<M
     match details {
         Loaded::Loading => Some(Missing::Reading),
         Loaded::Failed(why) => Some(Missing::Failed(why.clone())),
-        Loaded::Ready(Details::App(app)) if !app.installed && app.latest.is_none() && shelf.online => {
+        Loaded::Ready(Details::App(app))
+            if item.can_be_installed() && !app.installed && app.latest.is_none() && shelf.online =>
+        {
             match &app.latest_error {
                 None => Some(Missing::Reading),
                 Some(why) if item.mine == Mine::No => Some(Missing::Failed(why.clone())),
@@ -332,7 +361,11 @@ fn panels(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Vec<Panel
     let standing = no_recipe(item, details)
         .or_else(|| own_recipe(item))
         .or_else(|| waiting_update(item));
-    of_the_setup.into_iter().chain(standing).collect()
+    of_the_setup
+        .into_iter()
+        .chain(files_missing(item, details))
+        .chain(standing)
+        .collect()
 }
 
 fn unfinished_setup(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<Panel> {
@@ -391,19 +424,47 @@ pub fn in_the_trash(app: &str) -> String {
     format!("{app}.toml is in the Trash.")
 }
 
-fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
-    if !item.has_no_recipe() {
+fn files_missing(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
+    if item.state != State::FilesMissing {
         return None;
     }
-    let refused = details.and_then(Details::of_an_app);
-    let refused = refused.and_then(|app| app.recipe_error.as_deref());
+    let system = details.and_then(Details::of_an_app).and_then(|app| app.system.as_ref());
+    let folder = system.and_then(|system| system.folder.as_deref());
+    let gone = format!(
+        "{} is gone, as after a snapshot is restored.",
+        folder.unwrap_or("The folder they were in")
+    );
+    let next = match refusal(details) {
+        _ if item.can_be_installed() => "Install the app again, or remove it.".into(),
+        Some(why) => format!("You can only remove the app: {why}"),
+        None => format!("{}, so you can only remove the app.", item.line),
+    };
+    Some(Panel {
+        title: FILES_MISSING.into(),
+        words: format!("{gone} {next}"),
+        is_alert: true,
+        button: None,
+        printed: None,
+    })
+}
+
+fn refusal(details: Option<&Details>) -> Option<&str> {
+    details?.of_an_app()?.recipe_error.as_deref()
+}
+
+fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
+    if !item.has_no_recipe() || item.state == State::FilesMissing {
+        return None;
+    }
+    let refused = refusal(details);
     let still = match item.from {
         From::Web(_) => "It still works. You can remove it.",
         From::Void => "It still works, and it is updated with the system. You can remove it.",
         From::Maker(_) | From::Place(_) => "It still works, and nothing updates it. You can remove it.",
     };
+    let what = item.line.rsplit(" · ").next();
     Some(Panel {
-        title: item.line.clone(),
+        title: what.unwrap_or(&item.line).to_owned(),
         words: refused.map_or_else(|| still.into(), |why| format!("{why} {still}")),
         is_alert: false,
         button: None,
@@ -454,6 +515,7 @@ fn waiting_update(item: &AppItem) -> Option<Panel> {
 impl Doing {
     pub(super) const fn done(self) -> &'static str {
         match self {
+            Self::Add => "added",
             Self::Install => "installed",
             Self::Update => "updated",
             Self::Remove => "removed",

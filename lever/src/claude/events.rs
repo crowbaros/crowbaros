@@ -1,5 +1,6 @@
 //! Incoming NDJSON stream-json message handling for [`ClaudeHarness`].
 
+use super::switches::refusal;
 use super::*;
 use crate::harness::LIMITED_ACCESS;
 
@@ -178,16 +179,39 @@ impl ClaudeHarness {
         true
     }
 
-    fn check_session_switches(&mut self, start: PendingSessionStart, events: &mut Vec<HarnessEvent>) {
+    fn check_session_switches(&mut self, start: PendingSessionStart, turn: u64, events: &mut Vec<HarnessEvent>) {
         if self.options.unsaved {
             self.session_checked(start, &Value::Null, events);
         } else {
-            self.read_settings(PendingControl::StartSession(Box::new(start)));
+            self.read_settings(PendingControl::StartSession(turn, Box::new(start)));
         }
+    }
+
+    fn unread(&self, thread_id: &str, refused: Option<&str>) -> String {
+        let reason = refused.map_or_default(|refused| {
+            let reason = self.redact_for_thread(Some(thread_id), refused);
+            format!(" Its reason: {reason}")
+        });
+        format!("Claude Code did not say which switches are on. Nothing was sent.{reason}")
+    }
+
+    fn start_failed(&mut self, thread_id: String, turn: u64, message: String, events: &mut Vec<HarnessEvent>) {
+        self.pending_session = None;
+        self.resuming_existing = false;
+        if let Some(transport) = self.transport.take() {
+            self.depart(transport);
+        }
+        events.push(HarnessEvent::SessionFailed {
+            thread_id,
+            turn,
+            failure: message.into(),
+            no_models: false,
+        });
     }
 
     fn session_checked(&mut self, mut start: PendingSessionStart, body: &Value, events: &mut Vec<HarnessEvent>) {
         self.switches.start(body);
+        self.keep_known_name(&mut start.catalog, body);
         let models = self.switches.listed_as(body);
         for model in &models {
             let offers = self.switches.offers(model, body);
@@ -203,7 +227,9 @@ impl ClaudeHarness {
     }
 
     fn read_fast_state(&mut self, thread_id: &str, turn: &Value, events: &mut Vec<HarnessEvent>) {
-        if let Some((off, note)) = self.switches.refused_fast(turn) {
+        let session = self.thread_to_session.get(thread_id);
+        let offers = session.and_then(|session| self.offered_in(session));
+        if let Some((off, note)) = offers.and_then(|offers| self.switches.refused_fast(offers, turn)) {
             self.send_switches(thread_id, off, false);
             events.push(HarnessEvent::SwitchesChanged {
                 thread_id: thread_id.to_owned(),
@@ -244,6 +270,8 @@ impl ClaudeHarness {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("Claude Code rejected the request.");
+        let refused = (!ok).then_some(err_msg);
+        let settings = (ok && body["applied"].is_object()).then_some(body);
 
         match pending {
             PendingControl::Context { session_id } => {
@@ -282,12 +310,37 @@ impl ClaudeHarness {
                 self.finish_probe(events);
             }
             PendingControl::ProbeSwitches(model) => {
-                self.switches_probed(&model, body);
+                self.switches_probed(&model, settings);
                 self.finish_probe(events);
             }
-            PendingControl::StartSession(start) => self.session_checked(*start, body, events),
-            PendingControl::CheckModel { thread_id, turn, model } => {
-                self.learn_switches(&model, body);
+            PendingControl::StartSession(turn, start) => {
+                if let Some(settings) = settings {
+                    self.session_checked(*start, settings, events);
+                } else {
+                    let message = self.unread(&start.thread_id, refused);
+                    self.start_failed(start.thread_id, turn, message, events);
+                }
+            }
+            PendingControl::CheckModel {
+                thread_id,
+                turn,
+                session_id,
+                model,
+                read,
+            } => {
+                let Some(settings) = settings else {
+                    self.session_models.remove(&session_id);
+                    events.push(HarnessEvent::ModelSetFailed {
+                        turn,
+                        message: self.unread(&thread_id, refused),
+                        thread_id,
+                    });
+                    return;
+                };
+                self.switches.read_ultracode(read, settings);
+                self.learn_switches(&model, settings);
+                self.sync_session_effort(&session_id, &model);
+                self.session_models.insert(session_id, model.clone());
                 events.push(HarnessEvent::ModelSet {
                     thread_id,
                     turn,
@@ -298,29 +351,33 @@ impl ClaudeHarness {
             PendingControl::SwitchesSent {
                 thread_id,
                 asked,
-                before,
+                number,
                 typed,
-            } if !ok => {
-                let refused = self.switches.refused(&asked, before);
-                let reason = self.redact_for_thread(Some(&thread_id), err_msg);
-                events.push(HarnessEvent::SwitchesChanged {
-                    thread_id,
-                    typed,
-                    note: Some(format!("{refused} Its reason: {reason}")),
-                });
+            } => {
+                self.switches.answered(number, ok);
+                if !ok {
+                    let reason = self.redact_for_thread(Some(&thread_id), err_msg);
+                    events.push(HarnessEvent::SwitchesChanged {
+                        thread_id,
+                        typed,
+                        note: Some(format!("{} Its reason: {reason}", refusal(&asked))),
+                    });
+                }
             }
             PendingControl::SetSwitches {
                 thread_id,
                 turn,
-                switches,
+                number,
             } => {
                 if ok {
+                    self.switches.took_fast(number);
                     self.read_settings(PendingControl::VerifySwitches {
                         thread_id,
                         turn,
-                        switches,
+                        number,
                     });
                 } else {
+                    self.switches.answered(number, false);
                     events.push(HarnessEvent::SwitchesSetFailed {
                         thread_id: thread_id.clone(),
                         turn,
@@ -331,17 +388,22 @@ impl ClaudeHarness {
             PendingControl::VerifySwitches {
                 thread_id,
                 turn,
-                switches,
-            } => events.push(match self.switches.settle(switches, body) {
-                Ok(()) => HarnessEvent::SwitchesSet { thread_id, turn },
-                Err(message) => HarnessEvent::SwitchesSetFailed {
-                    thread_id,
-                    turn,
-                    message,
-                },
-            }),
-            PendingControl::ReadSwitches { thread_id, typed } => {
-                if self.switches.read_ultracode(body) {
+                number,
+            } => {
+                let settled = settings
+                    .ok_or_else(|| self.unread(&thread_id, refused))
+                    .and_then(|settings| self.switches.settle(number, settings));
+                events.push(match settled {
+                    Ok(()) => HarnessEvent::SwitchesSet { thread_id, turn },
+                    Err(message) => HarnessEvent::SwitchesSetFailed {
+                        thread_id,
+                        turn,
+                        message,
+                    },
+                });
+            }
+            PendingControl::ReadSwitches { thread_id, read, typed } => {
+                if settings.is_some_and(|settings| self.switches.read_ultracode(read, settings)) {
                     events.push(HarnessEvent::SwitchesChanged {
                         thread_id,
                         typed,
@@ -360,32 +422,12 @@ impl ClaudeHarness {
                     if is_missing_session_text(err_msg) && self.perform_missing_resume_retry(events) {
                         return;
                     }
-                    self.pending_session = None;
-                    self.resuming_existing = false;
-                    if let Some(t) = self.transport.take() {
-                        self.depart(t);
-                    }
                     let message = self.redact_for_thread(Some(&thread_id), err_msg);
-                    events.push(HarnessEvent::SessionFailed {
-                        thread_id,
-                        turn,
-                        failure: message.into(),
-                        no_models: false,
-                    });
+                    self.start_failed(thread_id, turn, message, events);
                     return;
                 }
                 if let Some(msg) = check_claude_version(body) {
-                    self.pending_session = None;
-                    self.resuming_existing = false;
-                    if let Some(t) = self.transport.take() {
-                        self.depart(t);
-                    }
-                    events.push(HarnessEvent::SessionFailed {
-                        thread_id,
-                        turn,
-                        failure: msg.into(),
-                        no_models: false,
-                    });
+                    self.start_failed(thread_id, turn, msg, events);
                     return;
                 }
                 self.pending_session = None;
@@ -421,6 +463,7 @@ impl ClaudeHarness {
                         catalog: parsed,
                         mode,
                     },
+                    turn,
                     events,
                 );
             }
@@ -429,16 +472,24 @@ impl ClaudeHarness {
                 turn,
                 session_id,
                 model,
+                before,
             } => {
                 if ok {
                     self.name_model(&model, body["model"].as_str());
-                    if self.session_models.insert(session_id.clone(), model.clone()).as_ref() != Some(&model) {
+                    if self.session_models.get(&session_id) != Some(&model) {
                         self.forget_typed_switches();
                         self.send_switches(&thread_id, self.switches.all_off(), false);
                     }
-                    self.sync_session_effort(&session_id, &model);
-                    self.read_settings(PendingControl::CheckModel { thread_id, turn, model });
+                    let read = self.switches.number();
+                    self.read_settings(PendingControl::CheckModel {
+                        thread_id,
+                        turn,
+                        session_id,
+                        model,
+                        read,
+                    });
                 } else {
+                    self.session_models.extend(before.map(|before| (session_id, before)));
                     events.push(HarnessEvent::ModelSetFailed {
                         thread_id: thread_id.clone(),
                         turn,
@@ -468,7 +519,11 @@ impl ClaudeHarness {
                 turn,
                 session_id,
                 effort,
+                ultracode,
             } => {
+                if let Some(ultracode) = ultracode {
+                    self.switches.answered(ultracode, ok);
+                }
                 if ok {
                     self.session_current_effort.insert(session_id.clone(), effort.clone());
                     if let Some(sel) = self.session_efforts.get_mut(&session_id) {
@@ -562,7 +617,7 @@ impl ClaudeHarness {
                     }
                 }
             }
-            PendingControl::StopTask | PendingControl::SwitchesSent { .. } => {}
+            PendingControl::StopTask => {}
         }
     }
 
@@ -1323,6 +1378,7 @@ impl ClaudeHarness {
             "background_tasks_changed" => {
                 if let Some(tasks) = value["tasks"].as_array() {
                     self.background_work = tasks.iter().any(|task| task["ambient"] != true);
+                    self.had_background_work |= self.background_work;
                 }
             }
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
@@ -1713,8 +1769,10 @@ impl ClaudeHarness {
         };
         self.read_fast_state(&thread_id, value, events);
         if self.switches.take_said_command() {
+            let read = self.switches.ask_ultracode();
             self.read_settings(PendingControl::ReadSwitches {
                 thread_id: thread_id.clone(),
+                read,
                 typed: true,
             });
         }
@@ -1851,6 +1909,7 @@ impl ClaudeHarness {
         self.step_work = background::StepWork::default();
         self.own_turn = OwnTurn::None;
         self.background_work = false;
+        self.had_background_work = false;
         self.deferred_turn_finish = None;
         self.stop_requested = false;
         self.main_stream_saw_text = false;

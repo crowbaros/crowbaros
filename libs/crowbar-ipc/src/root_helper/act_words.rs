@@ -69,11 +69,17 @@ pub enum AskAct {
 }
 
 impl AskAct {
-    /// A batch of `acts`, in order, titled by how many there are.
-    pub fn batch(acts: Vec<ActWords>) -> Self {
+    /// A batch of `count` acts, shown as `parts` in order. Its title says how
+    /// many acts there are, and how many parts where an act has more than one.
+    pub fn batch(count: usize, parts: Vec<ActWords>) -> Self {
+        let title = batch_title(count);
         Self::Batch(BatchWords {
-            title: batch_title(acts.len()),
-            acts,
+            title: if parts.len() == count {
+                title
+            } else {
+                format!("{title}, in {} parts", parts.len())
+            },
+            acts: parts,
         })
     }
 
@@ -184,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_batch_is_titled_by_its_count_and_carries_its_acts_in_order() {
-        let batch = AskAct::batch(vec![install(), restart()]);
+        let batch = AskAct::batch(2, vec![install(), restart()]);
         let written = serde_json::to_value(&batch).unwrap();
         assert_eq!(written["title"], "2 acts as root");
         assert_eq!(written["acts"][0]["title"], "Install software");
@@ -192,11 +198,15 @@ mod tests {
         assert_eq!(serde_json::from_value::<AskAct>(written).unwrap(), batch);
         assert_eq!(batch_title(1), "1 act as root");
         assert_eq!(batch_title(32), "32 acts as root");
+        let AskAct::Batch(in_parts) = AskAct::batch(2, vec![install(), restart(), restart()]) else {
+            unreachable!()
+        };
+        assert_eq!(in_parts.title, "2 acts as root, in 3 parts");
     }
 
     #[test]
     fn an_act_is_read_back_strictly() {
-        for act in [AskAct::One(install()), AskAct::batch(vec![install(), restart()])] {
+        for act in [AskAct::One(install()), AskAct::batch(2, vec![install(), restart()])] {
             let written = serde_json::to_vec(&act).unwrap();
             assert_eq!(serde_json::from_slice::<AskAct>(&written).unwrap(), act);
         }
@@ -224,7 +234,7 @@ mod tests {
         assert_eq!(AskAct::One(backslashes.clone()).words_bytes(), 21 + 7 + 10);
         assert!(serde_json::to_vec(&AskAct::One(backslashes)).unwrap().len() > 21 + 7 + 20);
         assert_eq!(
-            AskAct::batch(vec![install(), restart()]).words_bytes(),
+            AskAct::batch(2, vec![install(), restart()]).words_bytes(),
             "2 acts as root".len()
                 + "Install software".len()
                 + "Packages".len()
@@ -245,7 +255,7 @@ mod tests {
             "Install software\nPackages: tree\nCommand: /usr/bin/xbps-install -y -- tree"
         );
         assert_eq!(
-            AskAct::batch(vec![install(), restart()]).text(),
+            AskAct::batch(2, vec![install(), restart()]).text(),
             "2 acts as root\n\
 1. Install software\n   Packages: tree\n   Command: /usr/bin/xbps-install -y -- tree\n\
 2. Restart the machine\n   The machine restarts now, and apps close without saving.\n   Command: /usr/bin/reboot"

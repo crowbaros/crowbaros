@@ -1370,7 +1370,7 @@ def vendor_apps_refuse_root(out):
             and only(lines, "list-rc") == "5"
             and len(refusals) == 2
             and all(refusal.startswith("permission-denied: ")
-                    and "never as root: nothing a vendor ships is installed as root" in refusal
+                    and "never as root: it asks for what an app needs root for" in refusal
                     for refusal in refusals))
 
 

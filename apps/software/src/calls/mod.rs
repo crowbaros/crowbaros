@@ -7,6 +7,7 @@ mod database;
 pub mod icons;
 mod jobs;
 mod packages;
+pub mod website;
 
 use crate::model::failure::said;
 use crate::model::item::ItemId;
@@ -19,9 +20,10 @@ use crowbar_actions::network::{WayOutWatcher, has_a_way_out};
 use crowbar_actions::vendor_apps::recipe::{AppKind, check_name};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppsPort, VendorAppsShowArgs};
 use crowbar_actions::watch::WatchHandle;
-use crowbar_vendor_apps::{Engine, InUse};
+use crowbar_vendor_apps::{Engine, InUse, LookedUp};
 use std::path::Path;
 use std::sync::Arc;
+use website::{Awaited, Hears};
 
 /// An answer, or why there is none in words for the person.
 pub type Said<T> = Result<T, String>;
@@ -64,6 +66,16 @@ pub trait Machine: Send + Sync {
 
     /// Moves the person's own recipe of an app to the Trash.
     fn discard(&self, app: &str) -> Said<()>;
+
+    /// Looks up what the person typed as a website's address, for as long as
+    /// the answer is kept. It answers at once and tells what it finds, more
+    /// than once for a new website.
+    fn look_up_site(&self, typed: &str, tell: Hears<Said<LookedUp>>) -> Awaited;
+
+    /// Draws the file the person chose as a website's icon and tells the PNG.
+    /// It answers at once. An SVG can take long to draw, which goes on for as
+    /// long as the answer is kept.
+    fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited;
 }
 
 /// The watches [`Machine::watch`] began. They end with it.
@@ -162,6 +174,7 @@ impl Machine for ThisMachine {
                 })
             }
             ItemId::Package(name) => packages::show(name, release).map(|package| Details::Package(Box::new(package))),
+            ItemId::Website(_) => Err("Its app isn't there yet.".into()),
         }
     }
 
@@ -206,6 +219,14 @@ impl Machine for ThisMachine {
     fn discard(&self, app: &str) -> Said<()> {
         let discarded = Engine.discard(app).map(drop);
         discarded.map_err(|error| in_words(&error, "Its recipe couldn't be discarded."))
+    }
+
+    fn look_up_site(&self, typed: &str, tell: Hears<Said<LookedUp>>) -> Awaited {
+        website::look_up(typed, tell)
+    }
+
+    fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited {
+        website::draw_icon(file, tell)
     }
 }
 

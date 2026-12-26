@@ -224,6 +224,10 @@ impl HarnessSlots {
         self.slots.get(key).is_some_and(|s| s.env_stale)
     }
 
+    pub(super) fn is_free_models_stale(&self, key: &HarnessKey) -> bool {
+        self.slots.get(key).is_some_and(|s| s.free_models_stale)
+    }
+
     /// Whether a running harness of the instance started before free hosted
     /// Models were switched.
     fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
@@ -375,6 +379,10 @@ impl HarnessSlots {
                 slot.idle_since = None;
             }
         }
+    }
+
+    pub(super) fn idle_for(&self, key: &HarnessKey) -> Option<Duration> {
+        Some(self.slots.get(key)?.idle_since?.elapsed())
     }
 
     /// Takes why a slot's harness is to be stopped once the event in hand
@@ -1603,7 +1611,9 @@ impl Service {
         {
             return None;
         }
-        Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
+        let idle = self.slot_idle_timeout(key).saturating_sub(since.elapsed());
+        let report = slot.env_stale.then(|| self.slot_report_wait(key)).flatten();
+        Some(report.map_or(idle, |left| left.min(idle)))
     }
 
     /// How long until the first idle harness has sat idle for its timeout.
@@ -2032,7 +2042,9 @@ impl Service {
 
     /// Whether a settings change must wait for the harness in this slot.
     pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
-        self.slot_has_active_work(key) || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+        self.slot_has_active_work(key)
+            || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+            || self.slot_report_wait(key).is_some_and(|left| !left.is_zero())
     }
 
     /// Stops any idle harness slots for `instance_id` and marks active ones
@@ -2068,6 +2080,10 @@ impl Service {
             if !matches_inst {
                 continue;
             }
+            if let Some(slot) = self.harnesses.slots.get_mut(&key) {
+                slot.env_stale = true;
+                slot.free_models_stale = true;
+            }
             if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
@@ -2075,9 +2091,6 @@ impl Service {
                     let broadcasts = self.recover_recorded_thread(&thread_id, log);
                     self.defer_broadcasts(broadcasts);
                 }
-            } else if let Some(slot) = self.harnesses.slots.get_mut(&key) {
-                slot.env_stale = true;
-                slot.free_models_stale = true;
             }
         }
     }

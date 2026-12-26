@@ -7,22 +7,19 @@
 use super::edits::recorded;
 use super::tree::Tree;
 use super::{FilesAct, Refusal};
+use crate::root_helper::private_store::{self, ENDING, NEW};
 use crowbar_ipc::root_helper::{
     AppliedFile, AppliedFileState, AppliedRecord, AppliedState, RootErrorCode, SystemCopyEdit, is_valid_applied_record,
 };
 use serde::{Deserialize, Serialize};
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Most records kept. The oldest whole one makes room for a new one.
 pub(super) const MAX_RECORDS: usize = 32;
-const MAX_RECORD_BYTES: u64 = 1 << 20;
 const VERSION: u32 = 1;
-const ENDING: &str = ".json";
-const NEW: &str = ".new";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,51 +118,13 @@ impl Records {
         self.folder.join(format!("{record}{ending}"))
     }
 
-    fn open(&self) -> io::Result<File> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&self.folder)?;
-        let folder = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&self.folder)?;
-        let meta = folder.metadata()?;
-        if meta.uid() != self.owner || meta.mode() & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "others than root can open its folder",
-            ));
-        }
-        Ok(folder)
-    }
-
     /// Writes the record so that a crash leaves it as it was or as it is now.
     pub(super) fn save(&self, kept: &Kept) -> io::Result<()> {
-        let folder = self.open()?;
-        let new = self.at(&kept.record, NEW);
-        self.put(kept, &new).inspect_err(|_| {
-            let _ = std::fs::remove_file(&new);
-        })?;
-        folder.sync_all()
-    }
-
-    fn put(&self, kept: &Kept, new: &Path) -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(new)?;
-        file.write_all(&serde_json::to_vec(kept)?)?;
-        file.sync_all()?;
-        std::fs::rename(new, self.at(&kept.record, ENDING))
+        private_store::save(&self.folder, self.owner, &kept.record, &serde_json::to_vec(kept)?)
     }
 
     fn read(&self, record: &str) -> io::Result<Kept> {
-        let mut bytes = Vec::new();
-        File::open(self.at(record, ENDING))?
-            .take(MAX_RECORD_BYTES)
-            .read_to_end(&mut bytes)?;
-        let kept: Kept = serde_json::from_slice(&bytes)?;
+        let kept: Kept = serde_json::from_slice(&private_store::read(&self.folder, record)?)?;
         if kept.version == VERSION && kept.record == record {
             Ok(kept)
         } else {
@@ -194,19 +153,8 @@ impl Records {
     }
 
     fn names(&self, ending: &str) -> io::Result<Vec<String>> {
-        let entries = match std::fs::read_dir(&self.folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            other => other?,
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name();
-            if let Some(record) = name.to_str().and_then(|name| name.strip_suffix(ending))
-                && is_valid_applied_record(record)
-            {
-                names.push(record.to_owned());
-            }
-        }
+        let mut names = private_store::names(&self.folder, ending)?;
+        names.retain(|record| is_valid_applied_record(record));
         Ok(names)
     }
 
@@ -223,7 +171,7 @@ impl Records {
     /// Makes the folder if it is not there, and removes the records a crash
     /// cut short before they took their name.
     pub(super) fn clear_unnamed(&self) -> io::Result<()> {
-        self.open()?;
+        private_store::open(&self.folder, self.owner)?;
         for record in self.names(NEW)? {
             std::fs::remove_file(self.at(&record, NEW))?;
         }

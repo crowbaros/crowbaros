@@ -8,7 +8,9 @@ use super::protocol::{
 use super::switches::{command, settings, typed_switch};
 use super::transport::{self, ClaudeTransport, prepare_spawn_env, thread_args, unsaved_args, write_private_mcp_config};
 use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
-use crate::harness::{EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, SwitchInfo, Switches};
+use crate::harness::{
+    EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, ModelCatalog, SwitchInfo, Switches,
+};
 use crate::mcp;
 use crowbar_protocol::lever::ProjectCopy;
 use serde_json::{Value, json};
@@ -324,12 +326,14 @@ impl ClaudeHarness {
         if ok {
             self.read_settings(PendingControl::ProbeSwitches(model));
         } else {
-            self.switches_probed(&model, &Value::Null);
+            self.switches_probed(&model, Some(&Value::Null));
         }
     }
 
-    pub(super) fn switches_probed(&mut self, model: &str, body: &Value) {
-        self.learn_switches(model, body);
+    pub(super) fn switches_probed(&mut self, model: &str, body: Option<&Value>) {
+        if let Some(body) = body {
+            self.learn_switches(model, body);
+        }
         self.probe_next_model();
     }
 
@@ -337,17 +341,24 @@ impl ClaudeHarness {
         let (Some(catalog), Some(full_id)) = (&mut self.cached_catalog, full_id) else {
             return;
         };
-        if catalog.models.iter().any(|listed| listed.id == model) {
-            return;
+        if !catalog.models.iter().any(|listed| listed.id == model) {
+            self.switches.rename(catalog, full_id, model);
         }
-        let Some(listed) = catalog.models.iter_mut().find(|listed| listed.id == full_id) else {
+    }
+
+    pub(super) fn keep_known_name(&mut self, catalog: &mut ModelCatalog, session: &Value) {
+        let mut listed = catalog.models.iter();
+        let Some(own) = listed.find(|listed| session["applied"]["model"] == listed.id) else {
             return;
         };
-        model.clone_into(&mut listed.id);
-        if let Some(efforts) = catalog.efforts.remove(full_id) {
-            catalog.efforts.insert(model.to_owned(), efforts);
+        let known = self
+            .known_models
+            .iter()
+            .find(|known| known.name == own.name && !catalog.models.iter().any(|listed| listed.id == known.id));
+        if let Some(known) = known {
+            let full_id = own.id.clone();
+            self.switches.rename(catalog, &full_id, &known.id);
         }
-        self.switches.rename(full_id, model);
     }
 
     pub(super) fn learn_switches(&mut self, model: &str, body: &Value) -> Vec<SwitchInfo> {
@@ -358,23 +369,31 @@ impl ClaudeHarness {
         offers
     }
 
-    pub(super) fn switches_in(&self, session_id: &str) -> Switches {
-        self.session_models
-            .get(session_id)
-            .and_then(|model| self.cached_catalog.as_ref()?.switches.get(model))
-            .map_or_default(|offers| self.switches.now(offers))
+    pub(super) fn offered_in(&self, session_id: &str) -> Option<&[SwitchInfo]> {
+        let model = self.session_models.get(session_id)?;
+        let offers = self.cached_catalog.as_ref()?.switches.get(model)?;
+        Some(offers)
+    }
+
+    pub(super) fn switches_in(&self, session_id: &str) -> Option<Switches> {
+        Some(self.switches.now(self.offered_in(session_id)?))
+    }
+
+    pub(super) fn settled_in(&self, session_id: &str) -> bool {
+        self.offered_in(session_id)
+            .is_some_and(|offers| self.switches.settled(offers))
     }
 
     pub(super) fn send_switches(&mut self, thread_id: &str, asked: Switches, typed: bool) {
         if !asked.is_empty() {
-            let before = self.switches.change(&asked);
+            let number = self.switches.ask(asked.clone());
             let change = settings(&asked);
             self.control(
                 |id| flag_settings_request(id, change),
                 PendingControl::SwitchesSent {
                     thread_id: thread_id.to_owned(),
                     asked,
-                    before,
+                    number,
                     typed,
                 },
             );
@@ -398,17 +417,31 @@ impl ClaudeHarness {
             });
             return;
         }
-        let mut switches = self.switches_in(session_id);
+        let offers = self.offered_in(session_id).unwrap_or_default();
+        let certain = self.switches.certain(offers);
+        let now = self.switches.now(offers);
+        let mut switches = now.clone();
         for (id, on) in &mut switches {
             *on = wanted.get(id).copied().unwrap_or(*on);
         }
+        let thread_id = thread_id.to_owned();
+        if switches == now && certain {
+            let number = self.switches.number();
+            self.read_settings(PendingControl::VerifySwitches {
+                thread_id,
+                turn,
+                number,
+            });
+            return;
+        }
         let change = settings(&switches);
+        let number = self.switches.ask(switches);
         self.control(
             |id| flag_settings_request(id, change),
             PendingControl::SetSwitches {
-                thread_id: thread_id.to_owned(),
+                thread_id,
                 turn,
-                switches,
+                number,
             },
         );
     }
@@ -416,7 +449,7 @@ impl ClaudeHarness {
     pub(super) fn typed_switch(&mut self, thread_id: &str, session_id: &str, text: &str) -> Option<&'static str> {
         self.switches.said(text);
         let typed = typed_switch(text)?;
-        let on = typed.state(*self.switches_in(session_id).get(typed.id)?)?;
+        let on = typed.state(*self.switches_in(session_id)?.get(typed.id)?)?;
         self.send_switches(thread_id, Switches::from([(typed.id.to_owned(), on)]), true);
         self.pending_events.push_back(HarnessEvent::SwitchesChanged {
             thread_id: thread_id.to_owned(),

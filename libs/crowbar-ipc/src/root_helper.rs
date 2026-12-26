@@ -35,6 +35,7 @@ mod actions;
 mod ask;
 mod exchange;
 mod system_copy;
+mod system_files;
 mod unseen;
 mod update;
 
@@ -50,6 +51,11 @@ pub use system_copy::{
     AppliedChanges, AppliedFile, AppliedFileRule, AppliedFileState, AppliedRecord, AppliedRecords, AppliedState,
     MAX_APPLIED_BYTES, MAX_APPLIED_FILES, MAX_APPLIED_PATH, MAX_APPLIED_TEXT, SystemCopyEdit, SystemCopyFile,
     applied_attributes, applied_mode, applied_owner, applied_path, applied_text, is_valid_applied_record,
+};
+pub use system_files::{
+    GroupProgram, ListedPackage, ListedRelease, MAX_ACTS_BESIDE_SYSTEM_FILES, MAX_GROUP_PROGRAMS, MAX_SYSTEM_FILES,
+    SYSTEM_FILES_DIR, SYSTEM_FILES_ROOT, SystemFile, SystemFileMode, SystemFilesChange, SystemFilesGroupKept,
+    SystemFilesInPlace, SystemFilesInstalled, SystemFilesOf, SystemFilesRequest, SystemFilesRule, list_text,
 };
 pub use unseen::{misleads, unseen};
 pub use update::{
@@ -1112,7 +1118,7 @@ mod tests {
         };
         let persons_act = AskAct::One(install("tree"));
         let threads_act = AskAct::One(install("ripgrep"));
-        let persons_batch = AskAct::batch(vec![install("tree"), restart]);
+        let persons_batch = AskAct::batch(2, vec![install("tree"), restart]);
         let persons_update = AskAct::Batch(BatchWords {
             title: "Update everything".into(),
             acts: vec![

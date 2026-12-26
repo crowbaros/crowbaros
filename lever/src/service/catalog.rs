@@ -25,8 +25,8 @@ use super::wire::{
 use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{
-    self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog, SwitchInfo, SwitchTo, Switches,
-    TypedSwitch,
+    self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog, ModelOption, SwitchInfo, SwitchTo,
+    Switches, TypedSwitch,
 };
 use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
@@ -246,6 +246,12 @@ impl CatalogState {
 
     fn catalog(&self, instance_id: &str, dir: &str) -> Option<&ModelCatalog> {
         self.instance(instance_id)?.offers.get(dir)?.models()
+    }
+
+    pub(super) fn known_models(&self, instance_id: &str, cwd: &str) -> Vec<ModelOption> {
+        self.catalog(instance_id, cwd)
+            .or_else(|| self.catalog(instance_id, &default_cwd()))
+            .map_or_default(|catalog| catalog.models.clone())
     }
 
     pub(super) fn home_models_event(&self, instance: &HarnessInstanceConfig) -> Option<Broadcast> {
@@ -1524,7 +1530,9 @@ impl Service {
         let Some(session_id) = harness.session_for_thread(thread_id) else {
             return Vec::new();
         };
-        let mut switches = harness.session_switches(session_id);
+        let Some(mut switches) = harness.session_switches(session_id) else {
+            return Vec::new();
+        };
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Vec::new();
         };

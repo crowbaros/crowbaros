@@ -14,7 +14,8 @@ that installs a vendor app at a terminal or over SSH, for the person and the
 Agent alike.
 
 What a recipe does as the person runs as the person and puts nothing outside
-the person's home. When a recipe declares a `[root]` section (Void system
+the person's home. A recipe that CrowbarOS ships can have root put an app's files
+in a folder under `/opt` ([below](#an-app-with-system-files)). When a recipe declares a `[root]` section (Void system
 packages or explicit root commands), the root acts still needed go through
 Base's root helper behind **one** Fulcrum ask. It comes once the release is
 downloaded and checked and before anything is put in place, so on a `no`, as
@@ -302,6 +303,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `origin.apt` | | A vendor's apt repository, for a Debian package, and only for one. |
 | `origin.manifests` | | A vendor's folder of release manifests, one JSON file for each machine, which `assets` names. See [Release manifests](#release-manifests). |
 | `origin.suite`, `origin.component`, `origin.package` | with `origin.apt` | The repository's suite, such as `stable`, its component, such as `main`, and the package to take from it. |
+| `origin.packages` | in place of `origin.package`, only with `[system]` | The packages to take, for an app that comes in several. |
 | `origin.tag` | no | One release, by its tag, in place of the latest. On a vendor's site, its version. In an apt repository, the package's version without its epoch or Debian revision. Not for release manifests, which name only the latest. |
 | `origin.redirects` | no | The other hosts the origin may redirect to, as a list, each spelled out as `host` or `host:port`, with no wildcard. A redirect to any other host is refused. |
 | `origin.api` | no | Where GitHub's API answers. Only the tests name another. |
@@ -314,6 +316,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
+| `[system]` | shipped: no, your own: never | The app's files that root puts in a folder under `/opt`. See [below](#an-app-with-system-files). |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
@@ -558,7 +561,8 @@ tell them apart. The second is refused, and the refusal names the app that has i
 
 ### What is read from a website
 
-With `--name` and `--icon`, nothing. Otherwise its page, once:
+With `--name` and `--icon`, nothing. Software reads the page for its form, and what
+the form showed is added without reading it again. Otherwise its page, once:
 
 - **Where from.** `https` alone, at most 5 redirects, no cookie kept, no script
   run. Each request goes only to a host whose every address is on the public
@@ -583,8 +587,9 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   drawing is refused.
 - **A page that is not its own.** A website often leads to a sign-in page, or to
   another owner's site. Nothing is taken from such a page. A page is its own when
-  one of the two hosts is below the other, as `www.example.org` is below
-  `example.org`, or both are below one registered name.
+  it is on the same host, or one of the two hosts is below the other, as
+  `www.example.org` is below `example.org`. Two hosts below a third can have two
+  owners, as those below `github.io` have.
 
 ## A Void app
 
@@ -678,7 +683,8 @@ still runs of the packages that went, and nothing of those that stay.
 
 ### The step after the install
 
-`[next]` is for a Void app or a download, and all its keys but `done_says` are needed:
+`[next]` is for a Void app or a download without [system files](#an-app-with-system-files),
+and all its keys but `done_says` are needed:
 
 | Key | What it says |
 | --- | --- |
@@ -1140,7 +1146,7 @@ cwd = "/"
   them cleanly even if the recipe changes later.
 - Total root acts in one batch (`packages` if non-empty + `install` commands,
   or `remove` commands and the packages that go) are capped at 32, matching
-  `crowbar-root-helper`.
+  `crowbar-root-helper`, and at fewer beside [system files](#an-app-with-system-files).
 - **Single ask, nothing on `no`:** Before raising the ask, CrowbarOS checks
   the release, asset, and local install conflicts (`link_is_free`,
   `step::check_free`), downloads the file and holds it to its checksum. Only
@@ -1212,6 +1218,79 @@ one that is gone. The kernel lets go of the lock with the process, so a claim wh
 process has ended counts for nothing. The root helper may still be removing packages for a removal
 that was cut short. An app installed in that moment is told, once it is in place,
 which of its packages are not installed.
+
+## An app with system files
+
+A few apps check that only root can change their files, and refuse to work from
+a home. A recipe with `[system]` has root put them in a folder of its own. Only a
+recipe CrowbarOS ships may have it. One of the person's own is refused when it is
+read, so by `show`, `save` and `install`. The root helper does not rely on that:
+it takes only the files of a release that a rule CrowbarOS ships lists
+([system files](../../../base/helpers/README.md#system-files)).
+
+```toml
+[origin]
+apt = "https://downloads.1password.com/linux/debian/amd64"
+suite = "stable"
+component = "main"
+packages = ["1password", "1password-cli"]
+
+[links]
+1password = "1password"
+op = "op"
+
+[system]
+files = "1password"
+from = "opt/1Password"
+leave = ["after-install.sh", "after-remove.sh"]
+
+[system.also]
+op = "usr/bin/op"
+```
+
+- `files`: the rule, by its name, which is the recipe's.
+- `from`: the folder in the packages whose files go to the folder the rule
+  names. `leave` names what is left out of it, and `also` adds files from
+  elsewhere in the packages: the path each gets, and the one it has.
+- `links` are paths in the folder the rule names.
+- It is for a `.deb`, with no `origin.tag`, `[start]`, `remove.before` or
+  [`[next]`](#the-step-after-the-install), and for no [Void app](#a-void-app).
+- `[root]` beside it has at most 6 acts, its Void packages counting as one, for an
+  install and for a removal. One ask then has room for all of them and every file.
+
+**The release** is the one the rule lists, with each package's path in the
+repository and its SHA-256. The repository's index is not read, since it can name
+only a newer one. An update comes when CrowbarOS lists another release, or when
+root's folder holds another, as after a snapshot is restored. An update of
+everything leaves such an app out and says to update it by itself. When root has
+none of its files in place, neither `check` nor `update` looks at the app unless it
+is named, and then they say to install it again.
+
+**The order.** The packages are downloaded and checked, and unpacked as the
+person in `apps/.unpacked-<name>-<process id>`. What is there must be the rule's
+list, or nothing is asked for. Then one ask covers the Void packages, any
+`[[root.install]]` command and the files. A no leaves nothing. After a yes the
+root helper copies the files, and the installer puts the rest in the home: the
+record, the launcher entry and icons, and the links. The app's folder there holds
+a link to each program in root's folder, and `~/.local/bin` links to that.
+
+**What is there** only the root helper says. `show` asks it, and gives the answer
+in `system`, with the folder, the release, how many files, and the programs that
+run in a group of their own. Where it does not answer, `system.error` says so,
+and neither an update nor a removal goes on. `list` and `show` count the app as
+installed only while root's folder is there. When it is gone and the home still
+has the app's record, `installed` is false and `installed_path` names the app's
+folder in the home. The app can then be installed again, or removed, which it can
+be without a recipe too.
+
+**Removing** the app has root take its folder away first. When a restored
+snapshot brings the folder back and the home has no record of the app, `remove`
+takes the folder alone, whatever the recipe says today. It tells what the app
+keeps in the home, and `--trash` moves that to the Trash, as for any other app.
+
+CrowbarOS ships no recipe with `[system]` yet. The one its tests read is
+[`tests/fixtures/system-files/1password.toml`](../tests/fixtures/system-files/1password.toml),
+with its rule beside it.
 
 ## Creating recipes with `vendor-apps save`
 

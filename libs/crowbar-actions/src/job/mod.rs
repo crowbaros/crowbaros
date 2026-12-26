@@ -86,10 +86,14 @@ pub enum JobRequest {
         name: String,
         trash: bool,
     },
+    /// Adds a website as the person was shown it, and asks its site for
+    /// nothing.
     AddWebsite {
         address: String,
-        name: Option<String>,
-        icon: Option<PathBuf>,
+        name: String,
+        /// Its icon as a PNG, which a job's file leaves out. Without one the
+        /// app has the symbol for websites.
+        icon: Option<Vec<u8>>,
     },
     InstallPackages {
         packages: Vec<String>,

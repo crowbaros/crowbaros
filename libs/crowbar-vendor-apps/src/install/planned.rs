@@ -19,6 +19,7 @@ use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, Vendo
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
 
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
+const HAS_SYSTEM_FILES: &str = "Root puts its files in place. Update it by itself.";
 
 pub(crate) struct Planned {
     cx: Context,
@@ -35,7 +36,7 @@ struct Ready {
     checked: Checked,
 }
 
-pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, ActionError> {
+pub(crate) fn plan_updates(cx: Context, root_helper_socket: &Path, on: OnProgress<'_>) -> Result<Planned, ActionError> {
     refuse_systems_root()?;
     let out = Output::Reported(on);
     let installed = {
@@ -51,7 +52,7 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         fetched: Mutex::default(),
     };
     let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
-        let found = look_up(&planned.cx, &name, &record);
+        let found = look_up(&planned.cx, root_helper_socket, &name, &record);
         let reached = matches!(found, Ok(Lookup::Newer(_) | Lookup::UpToDate { .. }));
         let found = found.and_then(|found| planned.get_ready(&name, record, found, &out));
         (name, reached, found)
@@ -100,6 +101,9 @@ impl Planned {
         if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
             return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
         }
+        if recipe.system.is_some() {
+            return Err(ActionError::unavailable(HAS_SYSTEM_FILES).into());
+        }
         let checked = match preflight_install(
             &self.cx,
             &newer.found,
@@ -120,7 +124,7 @@ impl Planned {
                 .ok()
                 .map(|line| version::number(line).unwrap_or(line).to_string()),
             release: newer.release.tag.clone(),
-            download: newer.asset_size(),
+            download: newer.download_size(),
             packages: unmet_packages(recipe, out),
         };
         let ready = Ready {

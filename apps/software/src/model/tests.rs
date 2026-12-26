@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod form;
 mod jobs;
 mod pages;
 mod removal;

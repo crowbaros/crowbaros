@@ -10,7 +10,7 @@
 //! type back. Each answer declares its fields in the order they go on the
 //! wire.
 
-use super::{RootAct, RootRequest, SystemCopyEdit, UpdateRequest};
+use super::{RootAct, RootRequest, SystemCopyEdit, SystemFilesRequest, UpdateRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -26,8 +26,9 @@ pub const ARG_SYNC: &str = "sync";
 /// string.
 pub const ARG_LABEL: &str = "label";
 
-/// The service's name for each act on a service, and the core's for
-/// `diagnostics core`: a string.
+/// The service's name for each act on a service, the core's for
+/// `diagnostics core`, and the app's for `system-files remove` and
+/// `system-files installed`: a string.
 pub const ARG_NAME: &str = "name";
 
 /// The zone's name for `time-zone set`: a string.
@@ -118,11 +119,14 @@ pub enum RootAction {
     SystemCopyApply,
     SystemCopyUndo,
     SystemCopyApplied,
+    SystemFilesInstall,
+    SystemFilesRemove,
+    SystemFilesInstalled,
 }
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -143,6 +147,9 @@ impl RootAction {
         Self::SystemCopyApply,
         Self::SystemCopyUndo,
         Self::SystemCopyApplied,
+        Self::SystemFilesInstall,
+        Self::SystemFilesRemove,
+        Self::SystemFilesInstalled,
     ];
 
     /// The first word of the action's name: what it acts on.
@@ -157,6 +164,7 @@ impl RootAction {
             Self::DiagnosticsCore => "diagnostics",
             Self::TimeZoneSet => "time-zone",
             Self::SystemCopyApply | Self::SystemCopyUndo | Self::SystemCopyApplied => "system-copy",
+            Self::SystemFilesInstall | Self::SystemFilesRemove | Self::SystemFilesInstalled => "system-files",
         }
     }
 
@@ -177,6 +185,9 @@ impl RootAction {
             Self::SystemCopyApply => "apply",
             Self::SystemCopyUndo => "undo",
             Self::SystemCopyApplied => "applied",
+            Self::SystemFilesInstall => "install",
+            Self::SystemFilesRemove => "remove",
+            Self::SystemFilesInstalled => "installed",
         }
     }
 
@@ -284,6 +295,26 @@ impl RootAct {
     pub fn system_copy_applied() -> Self {
         RootAction::SystemCopyApplied.with(Map::new())
     }
+
+    /// `system-files install` of the files `request` lists.
+    pub fn system_files_install(request: &SystemFilesRequest) -> Self {
+        Self::Action {
+            thing: RootAction::SystemFilesInstall.thing().to_string(),
+            act: RootAction::SystemFilesInstall.act().to_string(),
+            args: serde_json::json!(request),
+        }
+    }
+
+    /// `system-files remove` of the files put in place for the app `name`.
+    pub fn system_files_remove(name: &str) -> Self {
+        RootAction::SystemFilesRemove.with(one_argument(ARG_NAME, Value::from(name)))
+    }
+
+    /// `system-files installed` for the app `name`. It reads no other app's
+    /// record.
+    pub fn system_files_installed(name: &str) -> Self {
+        RootAction::SystemFilesInstalled.with(one_argument(ARG_NAME, Value::from(name)))
+    }
 }
 
 /// What a caller adds when the root helper went away before it answered an act
@@ -388,7 +419,7 @@ pub struct SoftwareUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::root_helper::{AppPackages, CleanUpRequest, RootRequest, SystemCopyFile};
+    use crate::root_helper::{AppPackages, CleanUpRequest, RootRequest, SystemCopyFile, SystemFile};
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
@@ -466,6 +497,14 @@ mod tests {
                 RootAct::system_copy_applied(),
                 r#"{"op":"act","act":{"kind":"action","thing":"system-copy","act":"applied","args":{}}}"#,
             ),
+            (
+                RootAct::system_files_remove("1password"),
+                r#"{"op":"act","act":{"kind":"action","thing":"system-files","act":"remove","args":{"name":"1password"}}}"#,
+            ),
+            (
+                RootAct::system_files_installed("1password"),
+                r#"{"op":"act","act":{"kind":"action","thing":"system-files","act":"installed","args":{"name":"1password"}}}"#,
+            ),
         ] {
             assert_eq!(request(act), written);
         }
@@ -491,6 +530,27 @@ mod tests {
                 "args": {
                     "snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}],
                     "clean_up": {"keep": ["gtk+3"]}
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_for_system_files_carries_each_file_it_lists() {
+        let request = SystemFilesRequest {
+            name: "1password".into(),
+            version: "8.12.50".into(),
+            from: "/home/alex/files".into(),
+            files: vec![SystemFile::of_root("op".into(), true, "0".repeat(64))],
+        };
+        let act = RootAct::system_files_install(&request);
+        assert_eq!(
+            serde_json::to_value(act).unwrap(),
+            serde_json::json!({
+                "kind": "action", "thing": "system-files", "act": "install",
+                "args": {
+                    "name": "1password", "version": "8.12.50", "from": "/home/alex/files",
+                    "files": [{"path": "op", "mode": "0755", "group": "root", "sha256": "0".repeat(64)}]
                 }
             })
         );
@@ -545,6 +605,9 @@ mod tests {
                 "system-copy apply",
                 "system-copy undo",
                 "system-copy applied",
+                "system-files install",
+                "system-files remove",
+                "system-files installed",
             ]
         );
         for action in RootAction::ALL {
