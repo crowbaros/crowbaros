@@ -159,11 +159,8 @@ impl Service {
             return Err(refused("The parent is unavailable. Check its harness and sign-in."));
         }
         let unavailable = || refused("Open the parent and check its session and access before continuing.");
-        let (Some(instance), Some(session)) =
-            (parent.harness_instance.as_deref(), parent.harness_session_id.as_deref())
-        else {
-            return Err(unavailable());
-        };
+        let instance = parent.harness_instance.as_str();
+        let session = parent.harness_session_id.as_deref().ok_or_else(unavailable)?;
         let owned = match self.thread_harness(thread) {
             Some(harness) => {
                 harness.session_for_thread(thread) == Some(session) && thread_access::live_mode(self, thread, parent)
@@ -222,7 +219,7 @@ impl Service {
         saved: Option<&str>,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
-        let Some(key) = saved.filter(|key| factory::limited_key_known(key)) else {
+        let Some(key) = saved.filter(|key| !key.is_empty()) else {
             return Err(refused(
                 "Lever could not identify the child’s original account or session folder. Return the saved results or start a new assignment.",
             ));
@@ -333,7 +330,7 @@ impl Service {
         let mut names = Vec::new();
         for saved in &plan.turns {
             let choice = (saved.instance.as_str(), saved.model.as_str(), saved.effort.as_str());
-            names.push(self.limited_choice(choice, Some(saved.access), directory, &limits)?);
+            names.push(self.limited_choice(choice, saved.access, directory, &limits)?);
         }
         Ok(CheckedRecovery {
             plan,

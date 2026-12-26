@@ -308,16 +308,16 @@ pub(super) fn thought_event(
     turn: u64,
     thought_id: &str,
     text: String,
-    at: Option<u64>,
-    seq: Option<u64>,
+    at: u64,
+    seq: u64,
 ) -> EventFrame {
     wire::Event::Thought {
         thread: thread_id.to_string(),
         turn,
         thought: thought_id.to_string(),
         text,
-        at,
-        seq,
+        at: Some(at),
+        seq: Some(seq),
     }
     .into()
 }
@@ -570,7 +570,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
     commands.to_vec()
 }
 
-pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
+pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wire::ThreadSummary {
     wire::ThreadSummary {
         copy: t.copy.clone(),
         order: Some(t.order),
@@ -585,8 +585,8 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         thread: t.id.clone(),
         title: t.title.clone(),
         cwd: t.cwd.clone(),
-        instance: t.harness_instance.clone(),
-        harness_name: harness_name.or_else(|| t.harness_name.clone()),
+        instance: Some(t.harness_instance.clone()),
+        harness_name: Some(harness_name),
         model: t.model.clone(),
         effort: t.effort.clone(),
         started: t.started,
@@ -607,7 +607,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
 
 pub(super) fn resumed_thread(
     r: &ThreadRecord,
-    harness_name: Option<String>,
+    harness_name: String,
     pending_move: Option<PendingMoveWire>,
     part: RecordPart,
 ) -> ResumedWire {
@@ -622,9 +622,9 @@ pub(super) fn resumed_thread(
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
-        instance: r.harness_instance.clone(),
+        instance: Some(r.harness_instance.clone()),
         session_instance: r.session_instance.clone(),
-        harness_name: harness_name.or_else(|| r.harness_name.clone()),
+        harness_name: Some(harness_name),
         started: r.started,
         updated: r.updated,
         working: r.working,
@@ -686,8 +686,8 @@ fn thought_wire(t: &ThoughtRecord) -> ThoughtWire {
     ThoughtWire {
         id: t.id.clone(),
         text: t.text.clone(),
-        at: t.at,
-        seq: t.seq,
+        at: Some(t.at),
+        seq: Some(t.seq),
     }
 }
 
@@ -697,8 +697,8 @@ fn compaction_wire(c: &CompactionRecord) -> CompactionWire {
         state: c.state.clone(),
         started: Some(c.started),
         ended: c.ended,
-        at: c.at,
-        seq: c.seq,
+        at: Some(c.at),
+        seq: Some(c.seq),
     }
 }
 
@@ -728,8 +728,8 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
     SteerWire {
         text: s.text.clone(),
         at: Some(s.at),
-        seq: s.seq,
-        created_at: s.created_at,
+        seq: Some(s.seq),
+        created_at: Some(s.created_at),
         shares: s.shares.clone(),
         images: s.images.clone(),
         documents: s.documents.clone(),

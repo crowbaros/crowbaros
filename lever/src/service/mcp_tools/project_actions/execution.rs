@@ -24,7 +24,7 @@ pub(super) struct RunPlan {
     pub(super) source: CopyFolder,
     pub(super) destination: CopyFolder,
     pub(super) copy: Option<Box<ProjectCopy>>,
-    launch_folder: Option<crate::project::SavedFolder>,
+    launch_folder: Option<crate::project::FolderFingerprint>,
     thread: Option<String>,
     instance: Option<String>,
     setup: bool,
@@ -70,7 +70,7 @@ pub(super) fn prepare_run(
     };
     if let Some(copy) = &copy
         && (copy.project != project.id
-            || !copy.source.same_folder(&source)
+            || copy.source != source
             || request
                 .copy_path
                 .as_ref()
@@ -120,9 +120,8 @@ pub(super) fn prepare_run(
                 if !supported(&meta.mode) {
                     return Err(refused(MODE));
                 }
-                let owner = meta.harness_instance.ok_or_else(|| refused(THREAD))?;
                 let launch = record
-                    .pending_launch_folder(thread, &meta.cwd, &owner, &meta.mode)
+                    .pending_launch_folder(thread, &meta.cwd, &meta.harness_instance, &meta.mode)
                     .ok()
                     .flatten()
                     .ok_or_else(|| refused(THREAD))?;
@@ -131,7 +130,7 @@ pub(super) fn prepare_run(
                     return Err(refused(THREAD));
                 }
                 launch_folder = Some(launch.saved);
-                instance = Some(owner);
+                instance = Some(meta.harness_instance);
             }
             request.thread_id.clone()
         }
@@ -190,11 +189,12 @@ impl RunPlan {
         checked: &CheckedActions,
         settings: u64,
     ) -> Result<RequestOutcome, RequestOutcome> {
-        if self
-            .launch_folder
-            .as_ref()
-            .is_some_and(|saved| checked.destination.as_ref().is_none_or(|folders| !saved.holds(folders)))
-        {
+        if self.launch_folder.is_some_and(|saved| {
+            checked
+                .destination
+                .as_ref()
+                .is_none_or(|folders| saved != crate::project::FolderFingerprint::checked(folders))
+        }) {
             return Err(refused(THREAD));
         }
         if let Some(instance) = &self.instance

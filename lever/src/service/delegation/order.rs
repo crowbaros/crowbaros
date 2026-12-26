@@ -13,7 +13,7 @@ use super::refusal::{Refusal, UNVERIFIED};
 use super::{DelegatePlan, DelegateStatus, FolderFingerprint, ProjectError, Service, ThreadMeta, refused, storage};
 use crate::log::Log;
 use crate::store::WaitingTask;
-use crowbar_protocol::lever::{ErrorCode, InstanceState, LaunchWorkspace, StartNeed, same_folder};
+use crowbar_protocol::lever::{ErrorCode, InstanceState, LaunchWorkspace, StartNeed};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Instant;
@@ -180,8 +180,7 @@ impl Service {
 
     fn access_unconfirmed(&self, parent: &str, meta: &ThreadMeta) -> Result<bool, String> {
         let kind = self
-            .resolve_session_instance(meta)
-            .and_then(|id| self.instance_config(&id))
+            .instance_config(meta.session_owner())
             .filter(|instance| instance.enabled && sides::known(&meta.mode))
             .map(|instance| instance.kind);
         Ok(match kind {
@@ -338,7 +337,7 @@ impl Service {
             .filter(|folder| {
                 folder.cwd == waiting.folder.cwd
                     && folder.cwd == parent.cwd
-                    && same_folder(&waiting.folder.identity, &folder.identity)
+                    && waiting.folder.identity == folder.identity
             })
             .ok_or_else(|| refused(FOLDER_CHANGED))?;
         let giving = self.giving(&waiting.parent, &parent)?;

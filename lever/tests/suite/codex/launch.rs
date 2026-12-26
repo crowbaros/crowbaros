@@ -430,8 +430,8 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     assert_eq!(resume(&mut peer, other)["turns"].as_array().unwrap().len(), 1);
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
-        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
-         SELECT id,?2,1,'group','task','fixture','fixture','high',cwd,'read-only','commands',1 FROM threads WHERE id=?1",
+        "INSERT INTO promotions(child_thread,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         SELECT id,'folder',?2,1,'group','task','fixture','fixture','high',cwd,'read-only','commands',1 FROM threads WHERE id=?1",
         [notes, &parent],
     ).unwrap();
     let n = send_calls(

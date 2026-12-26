@@ -355,7 +355,7 @@ impl Tree {
     }
 
     pub(super) fn follow_up(&self, thread: &str) -> u64 {
-        self.store.begin_turn(thread, None, "Go on", None, None, 22).unwrap()
+        self.store.begin_turn(thread, None, "Go on", None, 22).unwrap()
     }
 }
 
@@ -864,7 +864,6 @@ fn in_a_copy(name: &str) -> (Tree, String, crate::project::Folder) {
     let folder = crate::project::Folder {
         path: path.clone(),
         identity: "working".into(),
-        device: None,
     };
     let fingerprint = crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder));
     store
@@ -879,7 +878,7 @@ fn in_a_copy(name: &str) -> (Tree, String, crate::project::Folder) {
         .execute(
             "INSERT INTO thread_launches (thread,folder_identity,folder_fingerprint,configured_access,receipt)
              VALUES ('top','working',?1,0,'{}')",
-            [fingerprint.saved()],
+            [fingerprint],
         )
         .unwrap();
     (tree, path, folder)

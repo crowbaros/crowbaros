@@ -69,9 +69,7 @@ impl ProjectFormState {
         if !self
             .move_request(state, &request.thread, request.to.project.as_deref())
             .is_some_and(|current| {
-                current.turns == request.turns
-                    && current.from.same_place(&request.from)
-                    && current.to.same_place(&request.to)
+                current.turns == request.turns && current.from == request.from && current.to == request.to
             })
         {
             self.error = Some("The thread or folder changed. Review the destination again.".into());
@@ -114,7 +112,7 @@ impl ProjectFormState {
             self.error = Some("Restore the project before moving this conversation back.".into());
             return;
         }
-        if request.from.same_place(&request.to) {
+        if request.from == request.to {
             self.error = Some("This conversation is already here. Choose a different destination.".into());
             return;
         }
@@ -150,12 +148,7 @@ impl ProjectFormState {
             .saved
             .iter()
             .chain(self.hidden.iter())
-            .filter(|p| {
-                p.id != id
-                    && p.folder_identities
-                        .get(path)
-                        .is_some_and(|other| other.same_folder(identity))
-            })
+            .filter(|p| p.id != id && p.folder_identities.get(path).is_some_and(|other| other == identity))
             .map(|p| p.id.clone())
             .collect();
         Some(RecoverProjectFolder {
@@ -250,7 +243,7 @@ impl ProjectFormState {
         };
         let mut request = request.clone();
         request.action = if *locate {
-            if !identity.same_folder(&request.identity) {
+            if identity != request.identity {
                 self.error =
                     Some("This is a different folder. Locate the original or go back and choose Change folder.".into());
                 return;
@@ -290,7 +283,7 @@ impl ProjectFormState {
         if changed
             || !self
                 .recovery(&request.project, &request.path)
-                .is_some_and(|saved| saved.identity.same_folder(&request.identity) && saved.shared == request.shared)
+                .is_some_and(|saved| saved.identity == request.identity && saved.shared == request.shared)
         {
             self.error = Some("The project or its folders changed. Check them again.".into());
             return;

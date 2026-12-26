@@ -23,7 +23,7 @@ class Fixtures(unittest.TestCase):
                 with closing(sqlite3.connect(database)) as db:
                     db.executescript('''
                         CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,
-                                              title_by,harness_instance,model);
+                                              title_by,harness_instance,harness_name,mode,model);
                         CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
                         CREATE TABLE acts (id PRIMARY KEY,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq,at);
                     ''')

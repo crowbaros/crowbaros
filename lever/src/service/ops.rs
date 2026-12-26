@@ -470,17 +470,11 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let current_target_id = self.resolve_thread_instance(&meta);
-        let Some(target_id) = requested_instance
-            .map(str::to_string)
-            .or_else(|| current_target_id.clone())
-        else {
-            return error_outcome(ErrorCode::NoHarness, "No harness is available.");
-        };
+        let target_id = requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let session_inst = meta.session_instance.as_deref();
         let is_cross_instance = meta.has_pending_move()
             || session_inst.is_some_and(|s| s != target_id)
-            || current_target_id.as_deref() != Some(target_id.as_str());
+            || meta.harness_instance != target_id;
         if meta.working_turn.is_some()
             || self.thread_busy(thread_id)
             || (is_cross_instance && self.recorded().session_at_work(thread_id))
@@ -488,7 +482,7 @@ impl Service {
             return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
         }
         let for_existing = requested_instance.is_none();
-        let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
+        let recorded_name = for_existing.then_some(meta.harness_name.as_str());
         if let Err(outcome) = self.resolve_runnable_instance(&target_id, for_existing, recorded_name) {
             return outcome;
         }
@@ -498,10 +492,8 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if meta.needs_history
-            && let Some(old_id) = self.resolve_session_instance(&meta)
-            && old_id != target_id
-        {
+        let old_id = meta.session_owner();
+        if meta.needs_history && old_id != target_id {
             let old_ck = self.effective_session_continuation_key(&meta);
             let new_ck = self.continuation_key_for_instance(&target_id);
             let shared_key = old_ck.is_some() && old_ck == new_ck;
@@ -510,11 +502,11 @@ impl Service {
                     .pending_move
                     .as_ref()
                     .and_then(|p| p.harness_name.as_deref())
-                    .or(meta.harness_name.as_deref());
-                let old_runnable = self.resolve_runnable_instance(&old_id, true, old_recorded_name).is_ok();
+                    .or(Some(&meta.harness_name));
+                let old_runnable = self.resolve_runnable_instance(old_id, true, old_recorded_name).is_ok();
                 if old_runnable && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
                     if let Err((code, msg)) =
-                        self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &old_id, folder, log)
+                        self.ensure_history_load_on(thread_id, session_id, &meta.cwd, old_id, folder, log)
                     {
                         return error_outcome(code, &msg);
                     }
@@ -525,9 +517,7 @@ impl Service {
                         broadcasts: Vec::new(),
                     };
                 }
-                let old_name = self
-                    .resolve_thread_harness_name(Some(&old_id), old_recorded_name)
-                    .unwrap_or(old_id);
+                let old_name = self.resolve_thread_harness_name(old_id, old_recorded_name);
                 return error_outcome(
                     ErrorCode::NeedsHistory,
                     &format!("Turn {old_name} back on to load this thread's history before moving it."),
@@ -659,10 +649,7 @@ impl Service {
         if meta.has_pending_move() && record.needs_task_handoff(thread)? {
             return Ok(true);
         }
-        let Some(instance) = self.resolve_thread_instance(&meta) else {
-            return Ok(false);
-        };
-        self.needs_access_choice(thread, &meta, &instance)
+        self.needs_access_choice(thread, &meta, &meta.harness_instance)
     }
 
     fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
@@ -673,7 +660,7 @@ impl Service {
         match self.recorded().queued_folder(queued) {
             Ok(None) => true,
             Ok(Some(QueuedFolder::Checked(saved))) => {
-                folders.is_some_and(|checked| saved.matches(&FolderFingerprint::checked(checked)))
+                folders.is_some_and(|checked| saved == FolderFingerprint::checked(checked))
             }
             Ok(Some(QueuedFolder::Unchecked)) => match folders {
                 Some(checked) => self.outside_projects(checked).unwrap_or(false),
@@ -751,9 +738,6 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread) else {
             return StartFolder::Retry;
         };
-        let Some(instance) = self.resolve_thread_instance(&meta) else {
-            return StartFolder::Retry;
-        };
         let Ok(expected) = queued.map(|id| self.recorded().queued_folder(id)).transpose() else {
             return StartFolder::Retry;
         };
@@ -764,7 +748,7 @@ impl Service {
         }
         let start = AutomaticStart {
             thread: thread.to_owned(),
-            instance,
+            instance: meta.harness_instance.clone(),
             cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
             recovery_group: recovery_group.map(str::to_owned),
@@ -963,13 +947,9 @@ impl Service {
                         if expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities() {
                             None
                         } else if result.destination.is_some() {
-                            let Some(instance) = self.resolve_thread_instance(&meta) else {
-                                self.retry_delegate_drain(thread_id, person_retry);
-                                return;
-                            };
                             match self.checked_automatic_folder(
                                 thread_id,
-                                &instance,
+                                &meta.harness_instance,
                                 &meta.cwd,
                                 expected,
                                 result.destination.as_ref(),
@@ -1589,8 +1569,7 @@ impl Service {
         if !meta.needs_history || meta.harness_session_id.as_deref().is_none_or(str::is_empty) {
             return None;
         }
-        let instance = self.history_instance(&meta)?;
-        self.resolve_runnable_instance(&instance, true, meta.harness_name.as_deref())
+        self.resolve_runnable_instance(self.history_instance(&meta), true, Some(&meta.harness_name))
             .ok()?;
         Some(meta.cwd)
     }
@@ -1774,12 +1753,9 @@ impl Service {
                         Err(outcome) => return outcome,
                     };
                     if let Some((_, instance, _)) = selected
-                        && let Some(instance) = instance
-                            .map(str::to_owned)
-                            .or_else(|| self.resolve_thread_instance(&meta))
                         && let Err((code, message)) = self.select_session_folder(
                             thread,
-                            &instance,
+                            instance.unwrap_or(&meta.harness_instance),
                             cwd,
                             FolderFingerprint::checked(&folders),
                             log,
@@ -2108,7 +2084,7 @@ impl Service {
         };
         if let Some(thread) = request.thread.as_deref() {
             let assignment = match self.recorded().read_only_thread(thread) {
-                Ok(assignment) => assignment.filter(|_| self.side_to_release(client, request).is_none()),
+                Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             if let Some(expected) = &request.recheck
@@ -2120,7 +2096,7 @@ impl Service {
             if let Err(outcome) = self.check_place_for_message(thread) {
                 return outcome;
             }
-            if let Some((source, instance)) = &assignment {
+            if let Some((_, instance)) = &assignment {
                 if client.caller == SendCaller::Thread {
                     return error_outcome(
                         ErrorCode::Unauthorized,
@@ -2143,14 +2119,7 @@ impl Service {
                     || !request.shares.is_empty()
                     || attached.is_some()
                 {
-                    return error_outcome(
-                        ErrorCode::Refused,
-                        if source.task.is_none() {
-                            "Send text only to Side."
-                        } else {
-                            "Send text only to a thread that can only read."
-                        },
-                    );
+                    return error_outcome(ErrorCode::Refused, "Send text only to a thread that can only read.");
                 }
                 client.from_surface = false;
             }
@@ -2198,12 +2167,6 @@ impl Service {
             return Ok(());
         };
         self.require_place_for(thread, &parent.thread)
-    }
-
-    fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
-        let (side, mode) = request.thread.as_deref().zip(request.mode.as_deref())?;
-        (client.caller == SendCaller::Person && matches!(self.read_only_side(side), Ok(Some(_))))
-            .then_some((side, mode))
     }
 
     fn send_client_message(
@@ -2313,7 +2276,7 @@ impl Service {
             .iter()
             .filter(|t| with_archived || !t.archived)
             .map(|t| {
-                let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
+                let name = self.resolve_thread_harness_name(&t.harness_instance, Some(&t.harness_name));
                 let mut summary = thread_summary_wire(t, name);
                 summary.titling = self.titles.is_writing(&t.id);
                 summary.closing = self.closings().told(&t.id).cloned().map(Box::new);
@@ -2338,11 +2301,9 @@ impl Service {
             && self.recorded().in_archived_project(thread_id) == Ok(false)
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
-            let Some(instance) = self.history_instance(&meta) else {
-                return error_outcome(ErrorCode::NoHarness, "No harness is available.");
-            };
+            let instance = self.history_instance(&meta);
             if let Err((code, msg)) =
-                self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &instance, folder, log)
+                self.ensure_history_load_on(thread_id, session_id, &meta.cwd, instance, folder, log)
             {
                 if matches!(
                     code,
@@ -2481,16 +2442,15 @@ impl Service {
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };
-        let name = self.resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
-        let pending_move = record.pending_move.as_ref().and_then(|snap| {
-            let target_inst = record.harness_instance.as_deref()?;
-            Some(self.pending_move_wire(
+        let name = self.resolve_thread_harness_name(&record.harness_instance, Some(&record.harness_name));
+        let pending_move = record.pending_move.as_ref().map(|snap| {
+            self.pending_move_wire(
                 snap,
-                target_inst,
-                record.harness_name.as_deref(),
+                &record.harness_instance,
+                &record.harness_name,
                 record.model.as_deref(),
                 &record.mode,
-            ))
+            )
         });
         let newest = record.turns.last().map(|turn| turn.turn);
         let keep_from = record
@@ -2848,17 +2808,8 @@ impl Service {
         {
             meta.mode = mode;
         }
-        let current_target_id = self.resolve_thread_instance(&meta);
-        let Some(instance_id) = parsed
-            .requested_instance
-            .map(str::to_string)
-            .or_else(|| current_target_id.clone())
-        else {
-            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
-        };
-        let requested_different_target = parsed
-            .requested_instance
-            .is_some_and(|req| current_target_id.as_deref() != Some(req));
+        let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
+        let requested_different_target = meta.harness_instance != instance_id;
         let busy = if woken.is_some() {
             self.session_change_pending(tid)
         } else {
@@ -2876,7 +2827,7 @@ impl Service {
             ));
         }
         let for_existing = parsed.requested_instance.is_none();
-        let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
+        let recorded_name = for_existing.then_some(meta.harness_name.as_str());
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         let first_queued = if matches!(origin, SendOrigin::Client(_)) {
             self.recorded()
@@ -2924,18 +2875,15 @@ impl Service {
             self.check_mode(Some(&instance_id), Some(&meta.cwd), m)?;
         }
 
-        let session_inst = self.resolve_session_instance(&meta);
-        let is_cross_instance_move = session_inst.as_deref().is_some_and(|s| s != instance_id);
+        let session_inst = meta.session_owner();
+        let is_cross_instance_move = session_inst != instance_id;
         let old_ck = self.effective_session_continuation_key(&meta);
         let new_ck = self.continuation_key_for_instance(&instance_id);
         let shared_continuation_key = old_ck.is_some() && old_ck == new_ck;
         let had_needs_history = meta.needs_history;
         let moving_access = requested_different_target
-            && session_inst.as_deref() != Some(&instance_id)
-            && (inst.kind.configured_access()
-                || current_target_id
-                    .as_deref()
-                    .is_some_and(|id| self.configured_access(id)));
+            && is_cross_instance_move
+            && (inst.kind.configured_access() || self.configured_access(&meta.harness_instance));
         if parsed.requested_mode.is_none()
             && (moving_access
                 || !requested_different_target
@@ -2963,25 +2911,23 @@ impl Service {
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
-            let source = if let Some(old_id) = session_inst
-                .as_deref()
-                .filter(|_| is_cross_instance_move && !shared_continuation_key)
-            {
+            let source = if is_cross_instance_move && !shared_continuation_key {
                 let old_recorded_name = meta
                     .pending_move
                     .as_ref()
                     .and_then(|p| p.harness_name.as_deref())
-                    .or(meta.harness_name.as_deref());
-                if self.resolve_runnable_instance(old_id, true, old_recorded_name).is_err() {
-                    let old_name = self
-                        .resolve_thread_harness_name(Some(old_id), old_recorded_name)
-                        .unwrap_or_else(|| old_id.to_string());
+                    .or(Some(&meta.harness_name));
+                if self
+                    .resolve_runnable_instance(session_inst, true, old_recorded_name)
+                    .is_err()
+                {
+                    let old_name = self.resolve_thread_harness_name(session_inst, old_recorded_name);
                     return Err(error_outcome(
                         ErrorCode::NeedsHistory,
                         &format!("Turn {old_name} back on to load this thread's history before moving it."),
                     ));
                 }
-                old_id
+                session_inst
             } else {
                 &instance_id
             };
@@ -3003,7 +2949,7 @@ impl Service {
             request
                 .catalog_folder
                 .or_else(|| self.session_catalog_folder(tid))
-                .map_or(QueuedFolder::Unchecked, |folder| QueuedFolder::Checked(folder.saved()))
+                .map_or(QueuedFolder::Unchecked, QueuedFolder::Checked)
         });
         let wanted = Wanted {
             mode: parsed.requested_mode,
@@ -3365,8 +3311,7 @@ impl Service {
             let from_harness_name = snap
                 .and_then(|p| p.harness_name.clone())
                 .filter(|s| !s.is_empty())
-                .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
-                .unwrap_or_else(|| from_id.to_string());
+                .unwrap_or_else(|| self.resolve_thread_harness_name(from_id, None));
             let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
             let from_accent = snap
                 .and_then(|p| p.accent.clone())
@@ -3457,9 +3402,7 @@ impl Service {
         }
         let input = PendingTurnInput {
             request,
-            catalog_folder: request
-                .catalog_folder
-                .map(|folder| QueuedFolder::Checked(folder.saved())),
+            catalog_folder: request.catalog_folder.map(QueuedFolder::Checked),
             thread_id,
             meta,
             text: &request.text,
@@ -3646,18 +3589,6 @@ impl Service {
             None
         };
 
-        let plan = if let SendOrigin::Client(client) = origin
-            && let Some((side, mode)) = self.side_to_release(client, request)
-        {
-            let mut released = self.release_side(side, mode, log);
-            if released.reply.as_ref().is_none_or(ReplyFrame::is_error) {
-                return Err(released);
-            }
-            self.defer_broadcasts(std::mem::take(&mut released.broadcasts));
-            self.plan_send_target(origin, request, &parsed, Some(attached.clone()), None, log)?
-        } else {
-            plan
-        };
         if let SendOrigin::Action { permit, .. } = origin
             && !permit.accepts_model(plan.desired_model())
         {
@@ -3774,8 +3705,8 @@ impl Service {
             project: request.project.as_ref(),
             title,
             cwd: &target.cwd,
-            harness_instance: Some(&target.instance_id),
-            harness_name: Some(&target.harness_name),
+            harness_instance: &target.instance_id,
+            harness_name: &target.harness_name,
             mode: &target.mode,
         });
         let images_json = (!files.images.is_empty())
@@ -4247,7 +4178,7 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let (plan, folder) = match self.plan_side(request, folders, result) {
+        let plan = match self.plan_side(request, folders, result) {
             Ok(plan) => plan,
             Err(outcome) => return outcome,
         };
@@ -4264,7 +4195,6 @@ impl Service {
             child: &child,
             parent_turn: plan.parent_turn,
             title: &side_title(&request.text),
-            folder: &folder,
             mode: &plan.mode,
         };
         let turn = match self.record().begin_side(&start, now) {

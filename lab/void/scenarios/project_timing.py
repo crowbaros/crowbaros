@@ -52,8 +52,8 @@ with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) a
         Path(folder).mkdir()
     answers = {answers or {}!r}
     for thread, title, cwd, stamp in {rows!r}:
-        db.execute('''INSERT INTO threads (id,title,cwd,created_at,updated_at,title_by,harness_instance,model)
-                      VALUES (?,?,?,?,?,'person','opencode','stub/stub-1')''', (thread,title,cwd,stamp,stamp+1))
+        db.execute('''INSERT INTO threads (id,harness_name,mode,title,cwd,created_at,updated_at,title_by,harness_instance,model)
+                      VALUES (?,'OpenCode','ask-first',?,?,?,?,'person','opencode','stub/stub-1')''', (thread,title,cwd,stamp,stamp+1))
         for number in range(1, {LONG_TURNS + 1 if long else 2}):
             answer = {LONG_ANSWER!r}.format(number=number) if {long!r} else answers.get(thread, 'The route is ready.')
             db.execute('''INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)

@@ -6,13 +6,13 @@ use std::os::fd::RawFd;
 fn fixture(db: &Connection) {
     db.execute_batch(
         "INSERT INTO projects(id,name) VALUES('p-books','Books'),('p-routes','Routes');
-         INSERT INTO threads(id,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance,harness_session_id)
-         VALUES('t-book','p-books','chosen','Manuscript','/books',1,1,1,'fake','import'),
-               ('t-route','p-routes','matched','Route','/routes',2,2,0,NULL,NULL),
-               ('t-side','p-books','chosen','On the side','/books',3,3,0,NULL,NULL),
-               ('t-free',NULL,'chosen','Other','/',4,4,0,NULL,NULL);
-         INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-         VALUES ('t-side','t-book',1,'fake','sample','low','/books','id','ask-first');
+         INSERT INTO threads(id,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at,needs_history,harness_instance,harness_session_id)
+         VALUES('t-book','Fake','ask-first','p-books','chosen','Manuscript','/books',1,1,1,'fake','import'),
+               ('t-route','Fake','ask-first','p-routes','matched','Route','/routes',2,2,0,'fake',NULL),
+               ('t-side','Fake','ask-first','p-books','chosen','On the side','/books',3,3,0,'fake',NULL),
+               ('t-free','Fake','ask-first',NULL,'chosen','Other','/',4,4,0,'fake',NULL);
+         INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd)
+         VALUES ('t-side','t-book',1,'fake','/books');
          WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<160)
          INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at)
          SELECT 't-book',i,'Page '||i,CASE i WHEN 2 THEN 'İ · The BLUE heron rests by the water.' ELSE 'Page complete' END,'done',i,i FROM n;
@@ -20,8 +20,8 @@ fn fixture(db: &Connection) {
          VALUES ('t-route',1,'Where is the blue heron?','By the water.','done',1,1),
                 ('t-free',1,'No project','Find the heron.','done',1,1),
                 ('t-side',1,'A question','Nothing else.','done',1,1);
-         INSERT INTO steers(thread_id,turn_number,text,at,created_at)
-         VALUES ('t-side',1,'Keep the first line',0,1),('t-side',1,'Use Blue heron',0,1);",
+         INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at)
+         VALUES ('t-side',1,1,'Keep the first line',0,1),('t-side',1,1,'Use Blue heron',0,1);",
     ).unwrap();
 }
 
@@ -227,17 +227,7 @@ fn a_title_visit_identifies_unsaved_session_history_until_the_person_loads_it() 
     let cwd = dir.0.to_str().unwrap();
     let store = Store::open(&path, unix_now()).unwrap();
     store
-        .create_discovered_thread(
-            "external",
-            "Terminal",
-            cwd,
-            Some("fake"),
-            Some("Fake"),
-            "old",
-            "plan",
-            1,
-            1,
-        )
+        .create_discovered_thread("external", "Terminal", cwd, "fake", "Fake", "old", "plan", 1, 1)
         .unwrap();
     let open = json!({"op":"open-history","request":1,"link":{"thread":"external"}});
     for count in 0..2 {
@@ -374,8 +364,8 @@ fn a_cursor_visits_each_matching_message_once_across_page_and_turn_boundaries() 
     fixture(&db);
     db.execute_batch(
         "UPDATE turns SET answer='Page' WHERE thread_id='t-book';
-        INSERT INTO steers(thread_id,turn_number,text,at,created_at)
-        SELECT thread_id,turn_number,'Page',0,1 FROM turns WHERE thread_id='t-book';",
+        INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at)
+        SELECT thread_id,1,turn_number,'Page',0,1 FROM turns WHERE thread_id='t-book';",
     )
     .unwrap();
     let mut query = json!({"op":"search-history","request":0,"text":"page"});

@@ -75,7 +75,7 @@ impl ActionProject {
     }
 
     fn runs_in(&self, script: &ProjectScript, folder: &CopyFolder) -> bool {
-        self.root(script).is_ok_and(|root| root.same_folder(folder))
+        self.root(script).is_ok_and(|root| root == folder)
     }
 
     pub(crate) fn setup_in(&self, folder: &CopyFolder) -> Vec<String> {
@@ -104,9 +104,9 @@ impl ActionProject {
             && self.grants.iter().any(|grant| {
                 grant.script == script.id
                     && grant.command == script.command
-                    && grant.source.same_folder(&copy.source)
+                    && grant.source == copy.source
                     && grant.copy == copy.id
-                    && grant.destination.same_folder(&copy.working)
+                    && grant.destination == copy.working
                     && grant.branch.as_ref() == copy.git.as_ref().map(|git| &git.branch)
             })
     }
@@ -165,7 +165,7 @@ impl ActionProject {
                 if !script.run_on_copy_create
                     || script.command != trust.command
                     || copy.project != self.id
-                    || !copy.source.same_folder(source)
+                    || copy.source != *source
                     || copy.working.path != trust.copy_path
                 {
                     return Err(invalid(
@@ -214,7 +214,7 @@ impl ActionProject {
                 copy.project == self.id
                     && std::iter::once(&self.primary)
                         .chain(&self.folders)
-                        .any(|folder| folder.same_folder(&copy.source))
+                        .any(|folder| *folder == copy.source)
                     && copies::verify_launch(copy).is_ok()
             })
             .map(|copy| ProjectCopyLocation {

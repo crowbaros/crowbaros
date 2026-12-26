@@ -229,7 +229,7 @@ impl Store {
                         now,
                         ended,
                         seq,
-                        at.map(|at| at as i64)
+                        at as i64
                     ],
                 )
                 .map_err(|e| format!("could not insert subagent: {e}"))?;
@@ -242,7 +242,7 @@ impl Store {
                     error,
                     started: now,
                     ended,
-                    at,
+                    at: Some(at),
                     seq: Some(seq as u64),
                     messages: Vec::new(),
                     acts: Vec::new(),

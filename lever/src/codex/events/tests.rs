@@ -668,7 +668,7 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
         cwd: "/tmp".into(),
         model: "sample".into(),
         effort: "high".into(),
-        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+        access: crowbar_protocol::lever::DelegateAccess::Commands,
         collaborate: false,
         delegates: false,
     }));
@@ -697,7 +697,7 @@ fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
                 cwd: "/tmp".into(),
                 model: "sample".into(),
                 effort: "high".into(),
-                access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+                access: crowbar_protocol::lever::DelegateAccess::Commands,
                 collaborate: false,
                 delegates: false,
             })
@@ -1109,7 +1109,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
         delegates: false,
-        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+        access: crowbar_protocol::lever::DelegateAccess::Commands,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -1359,7 +1359,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
         delegates: false,
-        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+        access: crowbar_protocol::lever::DelegateAccess::Commands,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -2029,7 +2029,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
         codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
             collaborate: true,
             delegates: false,
-            access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+            access: crowbar_protocol::lever::DelegateAccess::Commands,
             cwd: "/tmp".into(),
             model: "fixture".into(),
             effort: "high".into(),

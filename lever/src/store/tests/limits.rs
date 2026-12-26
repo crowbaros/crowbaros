@@ -53,7 +53,7 @@ fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collabo
     let session = store.limited_session(child, "work").unwrap();
     assert_eq!(
         session.map(|session| (session.access, session.collaborate)),
-        limited_to.limited().then_some((Some(limited_to), collaborate)),
+        limited_to.limited().then_some((limited_to, collaborate)),
         "{child}"
     );
     let held = store.delegate_link(child).unwrap().is_some();
@@ -278,5 +278,39 @@ fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
         let mut other = group();
         change(&mut other);
         assert!(!same(&other), "{name}");
+    }
+}
+
+#[test]
+fn a_row_without_a_value_that_decides_access_is_never_saved() {
+    let store = store_in_temp("required-values");
+    begin_thread(&store, "parent", "Check");
+    let task = launch(&store, &task(), "child");
+    store.finish_turn("child", 1, &TurnState::Done, None, 20).unwrap();
+    store.finish_task("child", 1, 20).unwrap();
+    assert!(!store.promote("child", &task).unwrap().is_empty());
+    for (table, column) in [
+        ("threads", "harness_instance"),
+        ("threads", "harness_name"),
+        ("threads", "mode"),
+        ("task_groups", "folder_id"),
+        ("tasks", "access"),
+        ("tasks", "limited_to"),
+        ("tasks", "person_chose"),
+        ("promotions", "folder_id"),
+        ("promotions", "limited_to"),
+    ] {
+        let (rows, all): (i64, i64) = store
+            .conn
+            .query_row(&format!("SELECT count({column}),count(*) FROM {table}"), [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert!(rows > 0 && rows == all, "{table}.{column}");
+        let refused = store.conn.execute(&format!("UPDATE {table} SET {column}=NULL"), []);
+        assert!(
+            refused.unwrap_err().to_string().contains("NOT NULL"),
+            "{table}.{column}"
+        );
     }
 }

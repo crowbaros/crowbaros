@@ -10,7 +10,7 @@ pub(crate) use folders::{
     CheckedFolders, CheckedMove, CopyReturn, FolderJob, FolderVisit, ForkChoice, PreparedProject, ProjectPaths,
     ProjectTarget, RecoveredFolder, ThreadAtWork,
 };
-pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder, open_unfollowed};
+pub(crate) use identity::{Folder, FolderFingerprint, open_unfollowed};
 
 use crowbar_fs::new_folder::{NewFolderError, projects_dir};
 use crowbar_protocol::lever::ErrorCode;

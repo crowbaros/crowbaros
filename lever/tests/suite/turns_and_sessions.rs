@@ -566,8 +566,8 @@ fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
     )
     .unwrap();
     db.execute(
-        "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, seq) \
-         VALUES ('stale-subagent', ?1, 1, 'stale-session', 'Stale helper', 'working', 1, 1)",
+        "INSERT INTO subagents (id, harness_instance, thread_id, turn_number, harness_session_id, title, state, created_at, seq) \
+         VALUES ('stale-subagent', 'opencode', ?1, 1, 'stale-session', 'Stale helper', 'working', 1, 1)",
         [&thread_id],
     )
     .unwrap();
@@ -3449,8 +3449,8 @@ fn seed_task_history(lever: &RunningLever) {
     let mut db = rusqlite::Connection::open(lever.database()).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
-           ('parent','Plan','/tmp',1,22), ('child','Review','/tmp',2,3), ('busy','Another','/tmp',3,4);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES
+           ('parent','opencode','OpenCode','ask-first','Plan','/tmp',1,22), ('child','opencode','OpenCode','ask-first','Review','/tmp',2,3), ('busy','opencode','OpenCode','ask-first','Another','/tmp',3,4);
          INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
            ('child',1,'Private brief','Private answer','done',2,3),
            ('busy',1,'Private request','','working',3,NULL);",
@@ -3465,13 +3465,13 @@ fn seed_task_history(lever: &RunningLever) {
         .unwrap();
     }
     tx.execute_batch(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
-           ('active','parent',1,'a','hash',1), ('past','parent',2,'b','hash',2), ('new','parent',22,'c','hash',22);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
-           ('live','active',0,'one','test','/tmp','read-only','commands','working',3,NULL,'busy',1),
-           ('sibling','active',1,'two','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
-           ('old','past',0,'one','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
-           ('check','new',0,'one','test','/tmp','read-only','commands','done',2,3,'child',1);",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
+           ('active','folder','parent',1,'a','hash',1), ('past','folder','parent',2,'b','hash',2), ('new','folder','parent',22,'c','hash',22);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('live','high',0,1,0,'active',0,'one','test','/tmp','read-only','commands','working',3,NULL,'busy',1),
+           ('sibling','high',0,1,0,'active',1,'two','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('old','high',0,1,0,'past',0,'one','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('check','high',0,1,0,'new',0,'one','test','/tmp','read-only','commands','done',2,3,'child',1);",
     ).unwrap();
     tx.commit().unwrap();
 }
@@ -3504,7 +3504,8 @@ fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     assert_eq!(older["turns"][1]["tasks"][0]["id"], "old");
     assert!(!older.to_string().contains("Private"));
 
-    let origin = json!({"access":"commands","thread":"parent","turn":22,"group":"new","task":"check"});
+    let origin =
+        json!({"access":"commands","mode":"ask-first","thread":"parent","turn":22,"group":"new","task":"check"});
     let mut child = handshake(&lever.person);
     assert_eq!(resume(&mut child, "child")["parent"], origin);
     let mut watcher = handshake(&lever.surface);
@@ -3549,8 +3550,8 @@ fn one_thread_change_sends_one_summary_to_each_watcher_and_deletion_sends_only_t
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
-         INSERT INTO threads (id,title,cwd,created_at,updated_at,archived)
-         SELECT 'book-' || n,'Book','/tmp',1,2,n%5=0 FROM numbers;
+         INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,archived)
+         SELECT 'book-' || n,'opencode','OpenCode','ask-first','Book','/tmp',1,2,n%5=0 FROM numbers;
          INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
          SELECT id,1,'Question','Answer','done',1,2 FROM threads;",
     )

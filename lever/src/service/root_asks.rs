@@ -674,11 +674,9 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Effects::default();
         };
-        let catalog_folder = self
-            .resolve_thread_instance(&meta)
-            .filter(|_| meta.cwd != default_cwd())
-            .and_then(|_| match self.session_catalog_folder(thread_id) {
-                Some(folder) => Some(QueuedFolder::Checked(folder.saved())),
+        let catalog_folder = (meta.cwd != default_cwd())
+            .then(|| match self.session_catalog_folder(thread_id) {
+                Some(folder) => Some(QueuedFolder::Checked(folder)),
                 None if self.thread_harness(thread_id).is_some()
                     || self
                         .recorded()
@@ -688,7 +686,8 @@ impl Service {
                     Some(QueuedFolder::Unchecked)
                 }
                 None => None,
-            });
+            })
+            .flatten();
         let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             _ => 0,

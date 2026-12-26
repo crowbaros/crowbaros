@@ -29,8 +29,7 @@ impl Service {
         }
         let Some(cause) = cause else { return };
         let meta = self.recorded().meta(thread).ok().flatten();
-        let instance = meta.as_ref().and_then(|meta| self.resolve_thread_instance(meta));
-        let recorded_name = meta.as_ref().and_then(|meta| meta.harness_name.as_deref());
+        let instance = meta.as_ref().map(|meta| meta.harness_instance.clone());
         let offers_sign_in = cause == FailureCause::NotSignedIn
             && instance
                 .as_deref()
@@ -39,9 +38,10 @@ impl Service {
         let failure = TurnFailure {
             cause,
             offers_sign_in,
-            harness: self
-                .resolve_thread_harness_name(instance.as_deref(), recorded_name)
-                .unwrap_or_else(|| "The harness".into()),
+            harness: meta.map_or_else(
+                || "The harness".into(),
+                |meta| self.resolve_thread_harness_name(&meta.harness_instance, Some(&meta.harness_name)),
+            ),
             instance,
         };
         self.record().turn_failure(thread, turn, &failure, log);
@@ -162,7 +162,6 @@ fn ask_first(turn: &TurnRecord, comparing: bool) -> Option<String> {
         state,
         turn: _,
         message: _,
-        context: _,
         shares: _,
         images: _,
         documents: _,

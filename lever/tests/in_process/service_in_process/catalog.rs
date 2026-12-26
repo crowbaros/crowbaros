@@ -303,7 +303,7 @@ fn a_saved_catalog_that_cannot_be_read_is_a_miss() {
     {
         let _store = Store::open(&path, unix_now()).unwrap();
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch("INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('kept','Keep','/',1,2);")
+        db.execute_batch("INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('kept','fake','Fake','ask-first','Keep','/',1,2);")
             .unwrap();
     }
     {
@@ -657,13 +657,11 @@ fn a_move_checks_the_saved_modes_in_the_threads_folder_before_sending() {
         project: None,
         title: "Existing",
         cwd: project,
-        harness_instance: Some("source"),
-        harness_name: Some("Source"),
+        harness_instance: "source",
+        harness_name: "Source",
         mode: "full-access",
     };
-    let turn = store
-        .begin_turn("existing", Some(thread), "Earlier", None, None, 2)
-        .unwrap();
+    let turn = store.begin_turn("existing", Some(thread), "Earlier", None, 2).unwrap();
     store.finish_turn("existing", turn, &TurnState::Done, None, 3).unwrap();
     let (mut svc, _, mut log) = with_version(&dir, "2.4.1", settings);
     settle_instances(&mut svc, &mut log);

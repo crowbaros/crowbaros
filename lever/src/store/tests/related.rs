@@ -73,8 +73,8 @@ impl Tree {
         self.store
             .conn
             .execute(
-                "INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-                 VALUES(?1,?2,1,'work','m','high','/tmp','folder','full-access')",
+                "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd)
+                 VALUES(?1,?2,1,'work','/tmp')",
                 [side, parent],
             )
             .unwrap();
@@ -319,7 +319,7 @@ fn what_an_independent_thread_does_later_is_no_work_of_its_former_parent() {
     assert!(!tree.store.promote("below", &below).unwrap().is_empty());
     let edited = || tree.store.edited_its_folder_since("m", 1).unwrap();
     tree.store
-        .create_turn("below", "", None, Some(TurnOrigin::Harness), 22)
+        .create_turn("below", "", Some(TurnOrigin::Harness), 22)
         .unwrap();
     assert!(!edited());
     tree.edits("below", FILE);

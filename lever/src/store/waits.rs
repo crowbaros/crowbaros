@@ -248,7 +248,7 @@ impl Store {
             if taken != 1 {
                 return Err("The wait is no longer ready.".into());
             }
-            self.create_turn(&wait.thread_id, message, None, Some(TurnOrigin::Wait), now)
+            self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)
         })
     }
 

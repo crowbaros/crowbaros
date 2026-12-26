@@ -397,7 +397,7 @@ mod tests {
             cwd: "/project".into(),
             model: "sample".into(),
             effort: "medium".into(),
-            access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+            access: crowbar_protocol::lever::DelegateAccess::Commands,
             collaborate: false,
             delegates: false,
         }

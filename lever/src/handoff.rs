@@ -909,7 +909,6 @@ mod tests {
             tasks: Vec::new(),
             turn,
             message: message.to_string(),
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -947,9 +946,9 @@ mod tests {
             id: "t-test".to_string(),
             title: "Test".to_string(),
             cwd: "/home/person/Projects/demo".to_string(),
-            harness_instance: None,
+            harness_instance: "opencode".to_string(),
             session_instance: None,
-            harness_name: None,
+            harness_name: "OpenCode".to_string(),
             model: None,
             effort: None,
             switches: Default::default(),
@@ -1163,13 +1162,12 @@ mod tests {
         });
         t1.steered.push(SteerRecord {
             text: "Use plain Markdown files".into(),
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
             at: 5,
-            seq: None,
-            created_at: None,
+            seq: 1,
+            created_at: 0,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
         let t3 = sample_turn(3, "Current turn", "");
@@ -1617,9 +1615,8 @@ mod tests {
         t1.steered.push(SteerRecord {
             text: String::new(),
             at: 10,
-            seq: None,
-            created_at: None,
-            context: None,
+            seq: 1,
+            created_at: 0,
             shares: Vec::new(),
             images: Vec::new(),
             documents: vec![crowbar_protocol::lever::DocumentAttachmentWire {

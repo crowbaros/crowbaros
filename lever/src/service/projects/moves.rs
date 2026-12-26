@@ -109,7 +109,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let to = Path::new(&request.to.cwd);
-        if request.from.same_place(&request.to)
+        if request.from == request.to
             || !to.is_absolute()
             || to.parent().is_none()
             || request.to.cwd.contains(char::is_control)

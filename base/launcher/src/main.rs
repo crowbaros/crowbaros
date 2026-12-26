@@ -1758,9 +1758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_opens_after_its_drive_returns_with_another_device_number_unless_it_was_replaced() {
-        use std::os::unix::fs::MetadataExt;
-
+    fn a_folder_opens_only_with_the_identity_it_has() {
         let home = Home::new();
         let alex = person(home.path());
         let entry = home.path().join(".local/share/applications/my-terminal.desktop");
@@ -1777,13 +1775,16 @@ mod tests {
         .unwrap();
         let drive = tempfile::tempdir_in("/dev/shm").unwrap();
         let folder = drive.path().canonicalize().unwrap();
-        let info = folder.metadata().unwrap();
-        let created = info.created().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
-        let (device, inode, created) = (info.dev() ^ 1, info.ino(), created.as_nanos());
+        let own = crowbar_protocol::lever::DirectoryIdentity::at(&folder).unwrap().0;
+        let [filesystem, inode, created] = own.split(':').collect::<Vec<_>>()[..] else {
+            panic!("{own} has no creation time");
+        };
+        let replaced = created.parse::<u128>().unwrap() - 1;
         for (identity, opens) in [
-            (format!("{device}:{inode}:{created}"), true),
-            (format!("{device}:{inode}:{}", created - 1), false),
-            (format!("{device}:{inode}"), false),
+            (own.clone(), true),
+            (format!("{filesystem}:{inode}:{replaced}"), false),
+            (format!("{filesystem}:{inode}"), false),
+            (format!("another-filesystem:{inode}:{created}"), false),
         ] {
             let line = format!(
                 "{}\n",

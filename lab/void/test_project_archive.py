@@ -37,7 +37,7 @@ class ProjectArchive(unittest.TestCase):
             folders = [tmp + '/Routes', tmp + '/News']
             with closing(sqlite3.connect(database)) as db:
                 db.executescript('''
-                    CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,model);
+                    CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,harness_name,mode,model);
                     CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
                     CREATE TABLE waits (id PRIMARY KEY,thread_id,kind,spec,what,repeat,next_at,created_at);
                 ''')

@@ -1,7 +1,7 @@
 use super::request::{label, project_error};
 use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, invalid, refused};
 pub(super) use crate::service::workspace::Workspace;
-use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, ProjectCopy, same_folder};
+use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, ProjectCopy};
 
 fn chosen_folder(workspace: Option<&LaunchWorkspace>) -> Option<&String> {
     match workspace? {
@@ -80,7 +80,7 @@ impl Workspace {
         if let Some(copy) = self.copy() {
             let project = destination.project.as_ref().ok_or_else(|| refused(CHANGED))?;
             if project.id != copy.project
-                || !same_folder(&project.folder.identity, &copy.source.identity)
+                || project.folder.identity != copy.source.identity
                 || !label(&copy.source.path)
                 || !label(&copy.working.path)
                 || copy.git.as_ref().is_some_and(|git| !label(&git.branch))

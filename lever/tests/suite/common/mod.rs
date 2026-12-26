@@ -729,7 +729,6 @@ pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, ins
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     let saved = resume(&mut drawer, child);
     assert_eq!(saved["side"]["thread"], parent);
-    assert!(saved["side"].get("read_only").is_none());
     let seen = ask_lever(peer, json!({"op":"guidance","thread":child}));
     let source = json!([{"path":path,"state":"applies"}]);
     assert_eq!(seen["started"]["sources"], source, "{seen}");

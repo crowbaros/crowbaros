@@ -61,7 +61,6 @@ impl Store {
                 Ok(Folder {
                     path: row.get(0)?,
                     identity: row.get(1)?,
-                    device: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -110,7 +109,6 @@ impl Store {
                 vec![Folder {
                     path: copy.working.path,
                     identity: copy.working.identity,
-                    device: None,
                 }]
             })),
             Err(error @ ProjectError::Storage(_)) => Err(error),

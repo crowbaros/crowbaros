@@ -689,7 +689,7 @@ mod tests {
                 "event": "threads",
                 "threads": [
                     {"thread":"main","title":"Main work","cwd":"/work"},
-                    {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"main","turn":2,"independent":false,"context":"handoff","read_only":true}}
+                    {"thread":"aside","title":"Word choices","cwd":"/work","parent":{"thread":"main","turn":2,"group":"g-1","task":"task-1","access":"files-only","independent":true}}
                 ]
             })).unwrap());
         });

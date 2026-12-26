@@ -8339,8 +8339,7 @@ fn interleaved_timeline_renders_prose_work_bursts_thoughts_compaction_and_paging
                         "acts": [
                             {"act": "a-edit", "kind": "edit", "title": "src/worker.rs", "state": "done", "at": mid_at},
                             {"act": "a-fail", "kind": "command", "title": "cargo test", "state": "failed", "detail": "assertion failed", "at": mid_at},
-                            {"act": "a-clip", "kind": "other", "title": "read_clipboard", "state": "done", "detail": "RAW_CLIPBOARD_SECRET", "at": mid_at},
-                            {"act": "a-legacy-cmp", "kind": "other", "title": "Compact context", "state": "done", "at": mid_at}
+                            {"act": "a-clip", "kind": "other", "title": "read_clipboard", "state": "done", "detail": "RAW_CLIPBOARD_SECRET", "at": mid_at}
                         ]
                     },
                     {
@@ -8374,7 +8373,7 @@ fn interleaved_timeline_renders_prose_work_bursts_thoughts_compaction_and_paging
     assert!(
         !labels
             .iter()
-            .any(|l| l.contains("Worked for") || l.contains("Background compaction") || l.contains("Compact context")),
+            .any(|l| l.contains("Worked for") || l.contains("Background compaction")),
         "old fold/headings should not appear: {labels:?}"
     );
 

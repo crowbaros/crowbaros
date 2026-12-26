@@ -27,8 +27,7 @@ pub(crate) use returns::ResultRead;
 
 use super::Store;
 use super::records::*;
-use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
-use crate::settings::OPENCODE_INSTANCE_ID;
+use crate::harness::{ImportedAct, SessionHistory, Switches};
 use crate::sys;
 use crowbar_protocol::lever::{
     AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
@@ -72,13 +71,8 @@ struct SnapshotColumns {
     mode_tightened: bool,
 }
 
-fn build_pending_move(
-    session_instance: Option<&str>,
-    harness_instance: Option<&str>,
-    cols: SnapshotColumns,
-) -> Option<PendingMoveSnapshot> {
+fn build_pending_move(session_instance: Option<&str>, to: &str, cols: SnapshotColumns) -> Option<PendingMoveSnapshot> {
     let from = session_instance?;
-    let to = harness_instance?;
     if from == to {
         return None;
     }
@@ -440,7 +434,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         state,
         instance: r.get(6)?,
         model: r.get(7)?,
-        effort: r.get(8)?,
+        effort: Some(r.get(8)?),
         child,
         started: r.get(11)?,
         ended,
@@ -451,8 +445,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
         prompt_may_have_been_sent: maybe_sent,
         excerpt: single_line_preview(r.get(19)?),
-        at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
-        seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
+        at: Some(r.get::<_, i64>(20)? as u64),
+        seq: Some(r.get::<_, i64>(21)? as u64),
         group_stopped: r.get("stopped")?,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
@@ -916,13 +910,13 @@ impl Store {
     pub fn thread_meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
         struct MetaRow {
             cwd: String,
-            harness_instance: Option<String>,
+            harness_instance: String,
             session_instance: Option<String>,
             session_continuation_key: Option<String>,
-            harness_name: Option<String>,
+            harness_name: String,
             harness_session_id: Option<String>,
             model: Option<String>,
-            mode: Option<String>,
+            mode: String,
             effort: Option<String>,
             switches: Switches,
             needs_history: bool,
@@ -996,11 +990,7 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query working turn: {e}"))?
             .map(|n| n as u64);
-        let pending_move = build_pending_move(
-            row.session_instance.as_deref(),
-            row.harness_instance.as_deref(),
-            row.snapshot,
-        );
+        let pending_move = build_pending_move(row.session_instance.as_deref(), &row.harness_instance, row.snapshot);
         Ok(Some(ThreadMeta {
             cwd: row.cwd,
             harness_instance: row.harness_instance,
@@ -1011,7 +1001,7 @@ impl Store {
             model: row.model,
             effort: row.effort,
             switches: row.switches,
-            mode: row.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
+            mode: row.mode,
             latest_turn,
             working_turn,
             needs_history: row.needs_history,
@@ -1115,7 +1105,7 @@ impl Store {
                          AND t.harness_session_id IS NOT NULL \
                          AND t.harness_session_id <> '' \
                          AND ( \
-                             COALESCE(t.session_instance, t.harness_instance, ?2) = i.harness_instance \
+                             COALESCE(t.session_instance, t.harness_instance) = i.harness_instance \
                              OR ( \
                                  i.continuation_key IS NOT NULL \
                                  AND i.continuation_key <> '' \
@@ -1127,7 +1117,7 @@ impl Store {
             )
             .map_err(|e| format!("could not prepare retired sessions query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id, OPENCODE_INSTANCE_ID], |r| {
+            .query_map(params![thread_id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -1158,8 +1148,8 @@ impl Store {
                 .execute(
                     "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL \
                      WHERE id = ?1 AND harness_session_id = ?2 \
-                       AND COALESCE(session_instance, harness_instance, ?3) = ?4",
-                    params![thread_id, session_id, OPENCODE_INSTANCE_ID, instance_id],
+                       AND COALESCE(session_instance, harness_instance) = ?3",
+                    params![thread_id, session_id, instance_id],
                 )
                 .map_err(|e| format!("could not clear deleted session id: {e}"))?;
             self.conn
@@ -1269,7 +1259,7 @@ impl Store {
         now: i64,
     ) -> Result<(), String> {
         self.all_or_none("set pending move target", || {
-            let row: Option<(Option<String>, Option<String>)> = self
+            let row: Option<(String, Option<String>)> = self
                 .conn
                 .query_row(
                     "SELECT harness_instance, session_instance FROM threads WHERE id = ?1",
@@ -1290,7 +1280,7 @@ impl Store {
                     update.target_instance
                 ));
             }
-            let already_pending = cur_harness.as_deref().is_some_and(|h| h != session_inst);
+            let already_pending = cur_harness != session_inst;
             if already_pending {
                 self.conn
                     .execute(
@@ -1364,7 +1354,7 @@ impl Store {
         now: i64,
     ) -> Result<String, String> {
         self.all_or_none("cancel pending move", || {
-            let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+            let row: Option<(Option<String>, String, Option<String>)> = self
                 .conn
                 .query_row(
                     "SELECT session_instance, mode, pre_move_mode FROM threads WHERE id = ?1",
@@ -1380,11 +1370,7 @@ impl Store {
                 return Err(format!("thread {thread_id} has no session_instance to restore"));
             };
             let restore_access = mode_override.is_none() && pre_move_mode.is_some();
-            let restored_mode = mode_override
-                .map(str::to_string)
-                .or(pre_move_mode)
-                .or(cur_mode)
-                .unwrap_or_else(|| STARTING_MODE.to_string());
+            let restored_mode = mode_override.map(str::to_string).or(pre_move_mode).unwrap_or(cur_mode);
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -1530,10 +1516,10 @@ impl Store {
                     self.conn
                         .execute(
                             "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
-                             SELECT COALESCE(harness_instance, ?2), harness_session_id, 'subagent', ?3, NULL, ?4 \
+                             SELECT harness_instance, harness_session_id, 'subagent', ?3, NULL, ?4 \
                              FROM subagents \
                              WHERE thread_id = ?1 \
-                               AND COALESCE(harness_instance, ?2) = ?2 \
+                               AND harness_instance = ?2 \
                                AND harness_session_id <> '' \
                              ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                                  continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
@@ -1548,12 +1534,11 @@ impl Store {
                     .execute(
                         "UPDATE threads SET harness_session_id = '', access_session_id = NULL \
                          WHERE harness_session_id = ?1 AND id <> ?2 \
-                           AND (COALESCE(session_instance, harness_instance, ?3) = ?4 \
-                                OR (?5 IS NOT NULL AND ?5 <> '' AND session_continuation_key = ?5))",
+                           AND (COALESCE(session_instance, harness_instance) = ?3 \
+                                OR (?4 IS NOT NULL AND ?4 <> '' AND session_continuation_key = ?4))",
                         params![
                             commit.new_session_id,
                             thread_id,
-                            OPENCODE_INSTANCE_ID,
                             commit.new_instance,
                             commit.new_continuation_key,
                         ],
@@ -1833,14 +1818,12 @@ impl Store {
             let mut args: Vec<SqlValue> = Vec::new();
             let mut clauses: Vec<String> = Vec::new();
             if has_peers {
-                args.push(SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()));
-                let opencode_idx = args.len();
                 let start = args.len() + 1;
                 for &inst in peer_instances {
                     args.push(SqlValue::Text(inst.to_string()));
                 }
                 clauses.push(format!(
-                    "COALESCE(session_instance, harness_instance, ?{opencode_idx}) IN ({})",
+                    "COALESCE(session_instance, harness_instance) IN ({})",
                     placeholders(start, peer_instances.len())
                 ));
             }
@@ -1864,7 +1847,7 @@ impl Store {
 
         let mut ignored = HashSet::new();
         {
-            let mut sub_args: Vec<SqlValue> = vec![SqlValue::Text(OPENCODE_INSTANCE_ID.to_string())];
+            let mut sub_args: Vec<SqlValue> = Vec::new();
             let mut sub_clauses: Vec<String> = Vec::new();
             if has_peers {
                 let start = sub_args.len() + 1;
@@ -1872,14 +1855,14 @@ impl Store {
                     sub_args.push(SqlValue::Text(inst.to_string()));
                 }
                 sub_clauses.push(format!(
-                    "COALESCE(s.harness_instance, t.session_instance, t.harness_instance, ?1) IN ({})",
+                    "s.harness_instance IN ({})",
                     placeholders(start, peer_instances.len())
                 ));
             }
             if has_ck {
                 sub_args.push(SqlValue::Text(continuation_key.to_string()));
                 sub_clauses.push(format!(
-                    "(t.session_continuation_key = ?{} AND (s.harness_instance IS NULL OR s.harness_instance = COALESCE(t.session_instance, t.harness_instance, ?1)))",
+                    "(t.session_continuation_key = ?{} AND s.harness_instance = COALESCE(t.session_instance, t.harness_instance))",
                     sub_args.len()
                 ));
             }
@@ -2088,8 +2071,8 @@ impl Store {
         peers: &[String],
         key: &str,
     ) -> Result<bool, String> {
-        let instances = placeholders(5, peers.len());
-        let args = [session, thread, OPENCODE_INSTANCE_ID, key]
+        let instances = placeholders(4, peers.len());
+        let args = [session, thread, key]
             .into_iter()
             .chain(peers.iter().map(String::as_str));
         self.conn
@@ -2097,18 +2080,18 @@ impl Store {
                 &format!(
                     "SELECT NOT EXISTS (
                         SELECT 1 FROM threads WHERE harness_session_id=?1 AND id<>?2
-                          AND (COALESCE(session_instance,harness_instance,?3) IN ({instances})
-                               OR (?4<>'' AND session_continuation_key=?4))
+                          AND (COALESCE(session_instance,harness_instance) IN ({instances})
+                               OR (?3<>'' AND session_continuation_key=?3))
                         UNION ALL
                         SELECT 1 FROM subagents s JOIN threads t ON s.thread_id=t.id
                         WHERE s.harness_session_id=?1
-                          AND (COALESCE(s.harness_instance,t.session_instance,t.harness_instance,?3) IN ({instances})
-                               OR (?4<>'' AND t.session_continuation_key=?4
-                                   AND (s.harness_instance IS NULL OR s.harness_instance=COALESCE(t.session_instance,t.harness_instance,?3))))
+                          AND (s.harness_instance IN ({instances})
+                               OR (?3<>'' AND t.session_continuation_key=?3
+                                   AND s.harness_instance=COALESCE(t.session_instance,t.harness_instance)))
                         UNION ALL
                         SELECT 1 FROM ignored_sessions WHERE harness_session_id=?1
                           AND NOT (reason='moved' AND thread_id IS ?2)
-                          AND (harness_instance IN ({instances}) OR (?4<>'' AND continuation_key=?4))
+                          AND (harness_instance IN ({instances}) OR (?3<>'' AND continuation_key=?3))
                     )"
                 ),
                 params_from_iter(args),
@@ -2143,14 +2126,12 @@ impl Store {
         let mut args: Vec<SqlValue> = vec![SqlValue::Text(harness_session_id.to_string())];
         let mut clauses: Vec<String> = Vec::new();
         if has_peers {
-            args.push(SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()));
-            let opencode_idx = args.len();
             let start = args.len() + 1;
             for &inst in peer_instances {
                 args.push(SqlValue::Text(inst.to_string()));
             }
             clauses.push(format!(
-                "COALESCE(session_instance, harness_instance, ?{opencode_idx}) IN ({})",
+                "COALESCE(session_instance, harness_instance) IN ({})",
                 placeholders(start, peer_instances.len())
             ));
         }
@@ -2195,10 +2176,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not create discovered thread: {e}"))?;
-            self.forget_quiet_session(
-                thread.harness_instance.unwrap_or(OPENCODE_INSTANCE_ID),
-                thread.harness_session_id,
-            )
+            self.forget_quiet_session(thread.harness_instance, thread.harness_session_id)
         })
     }
 
@@ -2213,8 +2191,8 @@ impl Store {
         id: &str,
         title: &str,
         cwd: &str,
-        harness_instance: Option<&str>,
-        harness_name: Option<&str>,
+        harness_instance: &str,
+        harness_name: &str,
         harness_session_id: &str,
         mode: &str,
         created: i64,
@@ -2466,8 +2444,8 @@ impl Store {
                 let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
-                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at, continuation_ref, import_pending)
-                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7, ?8, ?9)
+                        "INSERT INTO turns (thread_id, turn_number, message, answer, state, mode, origin, created_at, ended_at, continuation_ref, import_pending)
+                         VALUES (?1, ?2, ?3, ?4, 'done', NULL, ?5, ?6, ?7, ?8, ?9)
                          ON CONFLICT(thread_id, turn_number) DO UPDATE SET
                             message=excluded.message, answer=excluded.answer, ended_at=excluded.ended_at,
                             import_pending=excluded.import_pending
@@ -2892,14 +2870,13 @@ impl Store {
             let mut args: Vec<SqlValue> = vec![
                 SqlValue::Text(session_id.to_string()),
                 SqlValue::Text(thread_id.to_string()),
-                SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()),
             ];
             let start = args.len() + 1;
             for &inst in &effective_peers {
                 args.push(SqlValue::Text(inst.to_string()));
             }
             let mut scope_clause = format!(
-                "COALESCE(session_instance, harness_instance, ?3) IN ({})",
+                "COALESCE(session_instance, harness_instance) IN ({})",
                 placeholders(start, effective_peers.len())
             );
             if let Some(ck) = effective_ck.filter(|s| !s.is_empty()) {
@@ -2935,13 +2912,13 @@ impl Store {
         self.conn
             .execute(
                 "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, continuation_key) \
-                 SELECT COALESCE(session_instance, harness_instance, ?3), harness_session_id, 'replaced', strftime('%s', 'now'), \
-                        COALESCE(?4, session_continuation_key) \
+                 SELECT COALESCE(session_instance, harness_instance), harness_session_id, 'replaced', strftime('%s', 'now'), \
+                        COALESCE(?3, session_continuation_key) \
                  FROM threads \
                  WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id NOT IN ('', ?2) \
                  ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                      continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
-                params![thread_id, session_id, OPENCODE_INSTANCE_ID, effective_ck],
+                params![thread_id, session_id, effective_ck],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
 
@@ -3077,12 +3054,12 @@ impl Store {
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
-                        coalesce(t.mode,'') AS child_mode,
+                        t.mode AS child_mode,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
-                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,s.read_only AS side_read_only,
+                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
                         t.finished
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
@@ -3140,9 +3117,7 @@ impl Store {
                     state,
                     working,
                     waiting: r.get(8)?,
-                    mode: r
-                        .get::<_, Option<String>>(9)?
-                        .unwrap_or_else(|| STARTING_MODE.to_string()),
+                    mode: r.get(9)?,
                     subagents: r.get::<_, i64>(13)? as u64,
                     unread: r.get(16)?,
                 })
@@ -3231,27 +3206,26 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
-                     SELECT COALESCE(session_instance, harness_instance, ?3), harness_session_id, 'deleted', ?2, NULL, session_continuation_key \
+                     SELECT COALESCE(session_instance, harness_instance), harness_session_id, 'deleted', ?2, NULL, session_continuation_key \
                      FROM threads \
                      WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id <> '' \
                      ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
                          reason = 'deleted', \
                          thread_id = NULL, \
                          continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
-                    params![thread, now, OPENCODE_INSTANCE_ID],
+                    params![thread, now],
                 )
                 .map_err(|e| format!("could not delete thread: {e}"))?;
             self.conn
                 .execute(
                     "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
-                     SELECT COALESCE(s.harness_instance, t.session_instance, t.harness_instance, ?3), \
+                     SELECT s.harness_instance, \
                             s.harness_session_id, \
                             'deleted', \
                             ?2, \
                             NULL, \
                             CASE \
-                                WHEN s.harness_instance IS NULL \
-                                  OR s.harness_instance = COALESCE(t.session_instance, t.harness_instance, ?3) \
+                                WHEN s.harness_instance = COALESCE(t.session_instance, t.harness_instance) \
                                 THEN t.session_continuation_key \
                                 ELSE NULL \
                             END \
@@ -3261,7 +3235,7 @@ impl Store {
                          reason = 'deleted', \
                          thread_id = NULL, \
                          continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
-                    params![thread, now, OPENCODE_INSTANCE_ID],
+                    params![thread, now],
                 )
                 .map_err(|e| format!("could not delete thread: {e}"))?;
             self.conn
@@ -3351,11 +3325,11 @@ impl Store {
             id: String,
             title: String,
             cwd: String,
-            harness_instance: Option<String>,
+            harness_instance: String,
             session_instance: Option<String>,
-            harness_name: Option<String>,
+            harness_name: String,
             model: Option<String>,
-            mode: Option<String>,
+            mode: String,
             started: i64,
             updated: i64,
             effort: Option<String>,
@@ -3414,7 +3388,7 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
+                "SELECT turn_number, message, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
                         c.file_count, c.incomplete, failure, turns.incomplete
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
@@ -3424,50 +3398,47 @@ impl Store {
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
             .query_map(params![thread_id, first, last], |r| {
-                let raw_context: Option<String> = r.get(2)?;
-                let context = raw_context.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-                let raw_shares: Option<String> = r.get(3)?;
+                let raw_shares: Option<String> = r.get(2)?;
                 let shares = raw_shares
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_default();
-                let raw_images: Option<String> = r.get(11)?;
+                let raw_images: Option<String> = r.get(10)?;
                 let images = raw_images
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_default();
-                let raw_documents: Option<String> = r.get(12)?;
+                let raw_documents: Option<String> = r.get(11)?;
                 let documents = raw_documents
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_default();
-                let raw_delegate: Option<String> = r.get(13)?;
+                let raw_delegate: Option<String> = r.get(12)?;
                 let delegate = raw_delegate.and_then(|s| serde_json::from_str(&s).ok());
                 Ok(TurnRecord {
                     turn: r.get::<_, i64>(0)? as u64,
-                    changes: match r.get(14)? {
+                    changes: match r.get(13)? {
                         Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
                             files,
-                            incomplete: r.get(15)?,
+                            incomplete: r.get(14)?,
                             with_others: shared.get(&(r.get::<_, i64>(0)? as u64)).copied().unwrap_or_default(),
                         }),
                         None => None,
                     },
                     message: r.get(1)?,
-                    context,
                     shares,
                     images,
                     documents,
                     delegate,
-                    answer: r.get(4)?,
+                    answer: r.get(3)?,
                     videos: Vec::new(),
-                    state: TurnState::from(r.get::<_, String>(5)?),
-                    error: r.get(6)?,
+                    state: TurnState::from(r.get::<_, String>(4)?),
+                    error: r.get(5)?,
                     failure: r
-                        .get::<_, Option<String>>(16)?
+                        .get::<_, Option<String>>(15)?
                         .and_then(|failure| serde_json::from_str(&failure).ok()),
-                    incomplete: r.get(17)?,
-                    mode: r.get(7)?,
-                    started: r.get(8)?,
-                    ended: r.get(9)?,
-                    origin: r.get::<_, Option<String>>(10)?.map(TurnOrigin::from),
+                    incomplete: r.get(16)?,
+                    mode: r.get(6)?,
+                    started: r.get(7)?,
+                    ended: r.get(8)?,
+                    origin: r.get::<_, Option<String>>(9)?.map(TurnOrigin::from),
                     acts: Vec::new(),
                     thoughts: Vec::new(),
                     compactions: Vec::new(),
@@ -3538,8 +3509,8 @@ impl Store {
                     ThoughtRecord {
                         id: r.get(1)?,
                         text: r.get(2)?,
-                        at: r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                        seq: r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                        at: r.get::<_, i64>(3)? as u64,
+                        seq: r.get::<_, i64>(4)? as u64,
                     },
                 ))
             })
@@ -3567,8 +3538,8 @@ impl Store {
                         state: crowbar_protocol::lever::CompactionState::from(r.get::<_, String>(2)?),
                         started: r.get(3)?,
                         ended: r.get(4)?,
-                        at: r.get::<_, Option<i64>>(5)?.map(|at| at as u64),
-                        seq: r.get::<_, Option<i64>>(6)?.map(|seq| seq as u64),
+                        at: r.get::<_, i64>(5)? as u64,
+                        seq: r.get::<_, i64>(6)? as u64,
                     },
                 ))
             })
@@ -3657,21 +3628,17 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, shares, at, images, documents, seq, created_at FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, shares, at, images, documents, seq, created_at FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id, first, last], |r| {
-                let raw_context: Option<String> = r.get(2)?;
-                let raw_shares: Option<String> = r.get(3)?;
-                let raw_images: Option<String> = r.get(5)?;
-                let raw_documents: Option<String> = r.get(6)?;
-                let seq: Option<i64> = r.get(7)?;
-                let created_at: Option<i64> = r.get(8)?;
+                let raw_shares: Option<String> = r.get(2)?;
+                let raw_images: Option<String> = r.get(4)?;
+                let raw_documents: Option<String> = r.get(5)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SteerRecord {
                         text: r.get(1)?,
-                        context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         shares: raw_shares
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
@@ -3681,9 +3648,9 @@ impl Store {
                         documents: raw_documents
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
-                        at: r.get::<_, i64>(4)? as u64,
-                        seq: seq.and_then(|n| u64::try_from(n).ok()),
-                        created_at,
+                        at: r.get::<_, i64>(3)? as u64,
+                        seq: r.get::<_, i64>(6)? as u64,
+                        created_at: r.get(7)?,
                     },
                 ))
             })
@@ -3704,7 +3671,7 @@ impl Store {
         let moves = self.thread_moves(thread_id)?;
         let pending_move = build_pending_move(
             header.session_instance.as_deref(),
-            header.harness_instance.as_deref(),
+            &header.harness_instance,
             header.snapshot,
         );
         let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
@@ -3727,7 +3694,7 @@ impl Store {
             model: header.model,
             effort: header.effort,
             switches: header.switches,
-            mode: header.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
+            mode: header.mode,
             started: header.started,
             updated: header.updated,
             working,

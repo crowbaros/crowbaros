@@ -367,26 +367,22 @@ fn a_suggestion_ends_unkept_when_its_turn_connection_project_or_lever_does() {
 
 #[test]
 fn only_threads_that_may_read_the_project_find_notes_and_only_the_persons_own_turn_suggests() {
-    for kind in ["side", "old side", "task"] {
+    for kind in ["side", "task"] {
         let mut h = History::start();
         h.same_project();
         h.keeps("p-one", draft("fact", "Fold twice."));
         assert_eq!(h.finds(json!({}))["matches"], 1);
-        let (table, columns, values) = if kind.ends_with("side") {
+        let (table, columns, values) = if kind == "side" {
             (
                 "thread_sides",
-                "child,parent,parent_turn,instance,model,effort,cwd,folder_id,access,read_only",
-                if kind == "side" {
-                    "'p',1,'i','m','e','/w','f','full-access',0"
-                } else {
-                    "'p',1,'i','m','e','/w','f','read-only',1"
-                },
+                "child,parent,parent_turn,instance,cwd",
+                "'p',1,'i','/w'",
             )
         } else {
             (
                 "promotions",
-                "child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to",
-                "'p',1,'g','k','i','m','e','/w','read-only','files-only'",
+                "child_thread,parent_thread,parent_turn,child_turn,group_id,folder_id,task_id,instance,model,effort,cwd,access,limited_to",
+                "'p',1,1,'g','f','k','i','m','e','/w','read-only','files-only'",
             )
         };
         h.change(&format!(
@@ -407,19 +403,15 @@ fn only_threads_that_may_read_the_project_find_notes_and_only_the_persons_own_tu
     h.keeps("p-one", draft("fact", "Fold twice."));
     let source = format!("crowbar-thread://{target}#turn-1");
     let private = h.keeps("p-one", json!({"kind":"fact","text":"Chosen","source":source}));
-    for read_only in [0, 1] {
-        h.change(&format!(
-            "DELETE FROM thread_sides;
-             INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access,read_only)
-             VALUES('{target}','p',1,'i','m','e','/w','f','read-only',{read_only})"
-        ));
-        let found = h.finds(json!({"search":"chosen"}));
-        assert_eq!(found["notes"][0]["source_unavailable"], true);
-        assert!(!found.to_string().contains(&target));
-        let aside = json!({"kind":"fact","text":"Aside","source":source});
-        let refused = h.person(json!({"op":"keep-note","project":"p-one","draft":aside}));
-        assert_eq!(refused["code"], "refused", "{refused}");
-    }
+    h.change(&format!(
+        "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd) VALUES('{target}','p',1,'i','/w')"
+    ));
+    let found = h.finds(json!({"search":"chosen"}));
+    assert_eq!(found["notes"][0]["source_unavailable"], true);
+    assert!(!found.to_string().contains(&target));
+    let aside = json!({"kind":"fact","text":"Aside","source":source});
+    let refused = h.person(json!({"op":"keep-note","project":"p-one","draft":aside}));
+    assert_eq!(refused["code"], "refused", "{refused}");
     let mine = h.notes("p-one");
     assert_eq!(
         mine.iter().find(|note| note["note"] == private["note"]).unwrap()["source"],

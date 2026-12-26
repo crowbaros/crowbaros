@@ -1466,7 +1466,7 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         assert_eq!(lever.wait().code(), Some(0));
         let db = rusqlite::Connection::open(lever.database()).unwrap();
         db.execute(
-            "INSERT INTO quiet_sessions (harness_session_id, stamp) VALUES ('ses_quiet', '2026-04-10T12:00:00.100Z')",
+            "INSERT INTO quiet_sessions (harness_instance, harness_session_id, stamp) VALUES ('opencode', 'ses_quiet', '2026-04-10T12:00:00.100Z')",
             [],
         )
         .unwrap();

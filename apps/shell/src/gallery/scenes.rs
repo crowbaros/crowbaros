@@ -167,7 +167,6 @@ pub(super) fn scene(name: &str) -> Scene {
         | "viewed-images"
         | "viewed-image-removed"
         | "viewed-image-full"
-        | "viewed-image-side"
         | "viewed-images-subagent"
         | "video"
         | "video-no-still"
@@ -175,7 +174,6 @@ pub(super) fn scene(name: &str) -> Scene {
         | "video-failed" => {
             let thread = match name {
                 "viewed-image" | "viewed-image-full" => viewed::one(),
-                "viewed-image-side" => viewed::side(),
                 "viewed-images" => viewed::many(),
                 "viewed-image-removed" => viewed::removed(),
                 "viewed-images-subagent" => viewed::subagent(),

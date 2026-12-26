@@ -182,8 +182,7 @@ impl Store {
                                                               JOIN threads p ON p.id=g.parent_thread
                                          WHERE k.child_thread=t.id AND t.project_id IS NOT
                                                CASE WHEN p.project_state IN ('matched','chosen')
-                                                     AND p.project_choices IS NULL THEN p.project_id END))
-                    AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0 AND read_only=1)",
+                                                     AND p.project_choices IS NULL THEN p.project_id END))",
             )?
             .query_row([caller], |row| row.get(0))
             .optional()

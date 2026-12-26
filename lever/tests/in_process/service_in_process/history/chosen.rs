@@ -76,7 +76,7 @@ impl History {
     fn add_thread(&self, id: &str, title: &str) {
         self.db
             .execute(
-                "INSERT INTO threads (id,title,cwd,created_at,updated_at,needs_history) VALUES (?1,?2,'/trip',1,1,1)",
+                "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,needs_history) VALUES (?1,'fake','Fake','ask-first',?2,'/trip',1,1,1)",
                 [id, title],
             )
             .unwrap();
@@ -93,16 +93,16 @@ impl History {
     fn attach(&self, child: &str, kind: &str) {
         let sql = match kind {
             "side" => {
-                "INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-                 VALUES(?1,'p',1,'i','m','e','/w','f','read-only')"
+                "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd)
+                 VALUES(?1,'p',1,'i','/w')"
             }
             "independent side" => {
-                "INSERT INTO thread_sides(child,parent,parent_turn,independent,instance,model,effort,cwd,folder_id,access)
-                 VALUES(?1,'p',1,1,'i','m','e','/w','f','read-only')"
+                "INSERT INTO thread_sides(child,parent,parent_turn,independent,instance,cwd)
+                 VALUES(?1,'p',1,1,'i','/w')"
             }
             "promoted task" => {
-                "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
-                 VALUES(?1,'p',1,'g','k','i','m','e','/w','read-only','commands')"
+                "INSERT INTO promotions(child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+                 VALUES(?1,1,'folder','p',1,'g','k','i','m','e','/w','read-only','commands')"
             }
             other => panic!("{other}"),
         };

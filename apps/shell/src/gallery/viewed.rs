@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use crowbar_protocol::lever::{
-    SideContext, SideOrigin, ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire,
-};
+use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire};
 
 use super::fixtures::{HOME, act, drawing, resumed, turn};
 use crate::agent::types::{
@@ -176,23 +174,6 @@ pub(super) fn one() -> ResumedThread {
         },
     );
     thread
-}
-
-/// A Side with the read-only access it was saved with, whose message box
-/// takes text only.
-pub(super) fn side() -> ResumedThread {
-    ResumedThread {
-        thread: "t-side".into(),
-        title: "Side of the default browser".into(),
-        side: Some(Box::new(SideOrigin {
-            thread: "t-chrome".into(),
-            turn: 1,
-            independent: false,
-            context: SideContext::Handoff,
-            read_only: true,
-        })),
-        ..one()
-    }
 }
 
 /// Sixteen pictures over seventeen looks: one twice, and one again after its

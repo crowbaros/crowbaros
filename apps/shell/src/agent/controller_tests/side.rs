@@ -51,21 +51,20 @@ fn aside(id: &str) -> Value {
         "turns":[{"turn":1,"message":"When?","state":"working","answer":"Monday afternoon."}],"working":true})
 }
 
-fn idle_aside(mode: &str, read_only: bool) -> Value {
+fn idle_aside(mode: &str) -> Value {
     let mut record = aside("one");
     record["mode"] = json!(mode);
-    record["side"]["read_only"] = json!(read_only);
     record["working"] = json!(false);
     record["turns"][0]["state"] = json!("done");
     record
 }
 
-fn in_idle_side(mode: &str, read_only: bool) -> AgentController {
+fn in_idle_side(mode: &str) -> AgentController {
     let mut ctrl = with_parent(None);
     two_harnesses(&mut ctrl, "claude");
     list(&mut ctrl, None, &["one"]);
     act(&mut ctrl, ThreadAction::Open("one".into()));
-    resume(&mut ctrl, idle_aside(mode, read_only));
+    resume(&mut ctrl, idle_aside(mode));
     ctrl
 }
 
@@ -450,7 +449,7 @@ fn attached_sides_make_parent_stop_available_and_promotion_needs_an_explicit_con
 
 #[test]
 fn a_side_takes_a_mode_files_and_its_own_harness_but_no_delegate_launch_or_project() {
-    let mut ctrl = in_idle_side("ask-first", false);
+    let mut ctrl = in_idle_side("ask-first");
     let pick = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickMode("plan".into())));
     assert!(
         has_command(
@@ -486,27 +485,6 @@ fn a_side_takes_a_mode_files_and_its_own_harness_but_no_delegate_launch_or_proje
         )),
         "{sent:?}"
     );
-}
-
-#[test]
-fn a_side_saved_read_only_still_answers_text_and_works_once_a_mode_is_picked() {
-    let mut ctrl = in_idle_side("read-only+never", true);
-    assert_eq!(
-        ctrl.pictures_refused_in_view(),
-        Some("The message box here takes text only.")
-    );
-    assert!(!ctrl.state().can_share() && !ctrl.state().mode_locked());
-    let pick = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickMode(
-        "ask-first".into(),
-    )));
-    assert!(has_command(
-        &pick,
-        |cmd| matches!(cmd, AgentCommand::SetMode { thread, mode } if thread == "one" && mode == "ask-first")
-    ));
-    list(&mut ctrl, None, &["one"]);
-    resume(&mut ctrl, idle_aside("ask-first", false));
-    assert_eq!(ctrl.pictures_refused_in_view(), None);
-    assert!(ctrl.state().can_share());
 }
 
 #[test]
@@ -830,10 +808,6 @@ fn only_a_message_box_that_takes_text_alone_refuses_pictures() {
     act(&mut ctrl, ThreadAction::Open("aside".into()));
     resume(&mut ctrl, aside("aside"));
     assert_eq!(ctrl.pictures_refused_in_view(), None);
-    let mut saved = aside("aside");
-    saved["side"]["read_only"] = json!(true);
-    resume(&mut ctrl, saved);
-    assert_eq!(ctrl.pictures_refused_in_view(), TEXT_ONLY);
 }
 
 fn placed_quote(thread: &str) -> Box<SideQuote> {

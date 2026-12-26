@@ -168,7 +168,7 @@ fn an_existing_send_rechecks_the_project_after_loading_history_without_offers() 
     let thread = "discovered";
     Store::open(&path, unix_now())
         .unwrap()
-        .create_discovered_thread(thread, "Existing", cwd, Some("fake"), Some("Fake"), "old", "plan", 1, 1)
+        .create_discovered_thread(thread, "Existing", cwd, "fake", "Fake", "old", "plan", 1, 1)
         .unwrap();
     let request = json!({"op":"send","thread":thread,"text":"continue"});
     assert!(svc.handle_request(4, true, false, &request, &mut log).reply.is_none());

@@ -262,7 +262,7 @@ fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
     let (mut svc, handle, mut log, db, child, auth, token) = caller(&dir, HarnessKind::OpenCode);
     for id in ["parent", "sibling", "other"] {
         db.execute(
-            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES (?1,'Private draft',?2,1,1)",
+            "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES (?1,'fake','Fake','ask-first','Private draft',?2,1,1)",
             (id, dir.0.to_str().unwrap()),
         )
         .unwrap();
@@ -275,8 +275,8 @@ fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
     db.execute_batch(
         "INSERT INTO projects(id,name) VALUES ('book','Book');
          UPDATE threads SET project_state='chosen',project_id='book';
-         INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
-         VALUES ('first','parent',1,'one','hash',1,'collecting'),('second','parent',1,'two','hash',1,'collecting');",
+         INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
+         VALUES ('first','folder','parent',1,'one','hash',1,'collecting'),('second','folder','parent',1,'two','hash',1,'collecting');",
     )
     .unwrap();
     let request = |name, args| {
@@ -297,8 +297,8 @@ fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
         ("other", "second", 0),
     ] {
         db.execute(
-            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','commands','working',1,id,1 FROM threads WHERE id=?1",
+            "INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             SELECT id,'high',0,1,0,?2,?3,'fake','example',cwd,'read-only+never','commands','working',1,id,1 FROM threads WHERE id=?1",
             (id, group, position),
         )
         .unwrap();

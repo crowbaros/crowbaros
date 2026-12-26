@@ -358,7 +358,7 @@ impl Service {
                     .meta(thread_id)
                     .ok()
                     .flatten()
-                    .and_then(|meta| self.resolve_thread_instance(&meta))
+                    .map(|meta| meta.harness_instance)
             })
             .unwrap_or_default();
         let tool = self

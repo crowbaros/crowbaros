@@ -155,8 +155,8 @@ fn a_branch_at_the_question_or_a_steer_ends_at_that_message_even_in_a_live_turn(
     seed(&db, &dir.0);
     db.execute_batch(
         "UPDATE turns SET answer='Été later' WHERE turn_number=3;
-         INSERT INTO steers(thread_id,turn_number,text,at,created_at)
-         VALUES('t-source',3,'first steer',5,7),('t-source',3,'later steer',5,8);",
+         INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at)
+         VALUES('t-source',1,3,'first steer',5,7),('t-source',1,3,'later steer',5,8);",
     )
     .unwrap();
     for (message, key, answer, steers) in [
@@ -253,7 +253,7 @@ fn the_first_send_hands_off_only_the_saved_conversation_and_discloses_omissions(
     let db = Connection::open(path).unwrap();
     seed(&db, &dir.0);
     db.execute(
-        "UPDATE turns SET context='{\"title\":\"desktop detail\"}', shares='[{\"kind\":\"clipboard\"}]',
+        "UPDATE turns SET shares='[{\"kind\":\"clipboard\"}]',
          answer=?1 WHERE turn_number=1",
         [format!("A heron {}", "é".repeat(50_000))],
     )
@@ -268,13 +268,7 @@ fn the_first_send_hands_off_only_the_saved_conversation_and_discloses_omissions(
     let forked = call(&mut svc, &mut log, fork_request("bounded"));
     let thread = forked["thread"].as_str().unwrap();
     let saved = call(&mut svc, &mut log, json!({"op":"resume","thread":thread}));
-    for word in [
-        "desktop detail",
-        "clipboard",
-        "private tool payload",
-        "private note",
-        "Next question",
-    ] {
+    for word in ["clipboard", "private tool payload", "private note", "Next question"] {
         assert!(!saved.to_string().contains(word));
     }
     db.execute_batch(
@@ -327,7 +321,6 @@ fn the_first_send_hands_off_only_the_saved_conversation_and_discloses_omissions(
     assert_eq!(page["next_text_offset"], 7);
     for word in [
         "A heron",
-        "desktop detail",
         "clipboard",
         "private tool payload",
         "private note",

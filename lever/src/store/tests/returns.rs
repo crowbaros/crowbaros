@@ -117,14 +117,14 @@ fn report(store: &Store, ready: &TaskReturn) -> u64 {
 
 fn begins(store: &Store, origin: Option<TurnOrigin>) -> u64 {
     let turn = match origin {
-        None => store.begin_turn("parent", None, "Go on", None, None, 16),
-        origin => store.create_turn("parent", "Go on", None, origin, 16),
+        None => store.begin_turn("parent", None, "Go on", None, 16),
+        origin => store.create_turn("parent", "Go on", origin, 16),
     };
     ended(store, turn.unwrap())
 }
 
 fn begins_unsigned(store: &Store) -> u64 {
-    ended(store, store.create_turn("parent", "Answer", None, None, 16).unwrap())
+    ended(store, store.create_turn("parent", "Answer", None, 16).unwrap())
 }
 
 fn ended(store: &Store, turn: u64) -> u64 {
@@ -311,7 +311,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
                 parent: "parent".into(),
                 turn: 1,
                 group: group.clone(),
-                instance: Some("claude-code".into()),
+                instance: "claude-code".into(),
                 cwd: "/tmp".into(),
             });
             return report(store, &ready);
@@ -585,7 +585,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         store.finish_turn(child, 1, &TurnState::Done, None, 13).unwrap();
     }
     for origin in [None, Some(TurnOrigin::TaskResult)] {
-        let turn = store.create_turn("parent", "Go on", None, origin, 14).unwrap();
+        let turn = store.create_turn("parent", "Go on", origin, 14).unwrap();
         store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
     }
     let group: String = store
@@ -598,7 +598,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         parent: "parent".into(),
         turn: 1,
         group: group.clone(),
-        instance: None,
+        instance: "claude-code".into(),
         cwd: "/tmp".into(),
     };
     store.conn.execute_batch("BEGIN").unwrap();

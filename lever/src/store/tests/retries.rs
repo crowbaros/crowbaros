@@ -148,7 +148,6 @@ fn a_restart_holds_a_waiting_start_for_the_person() {
 fn an_interrupted_task_with_no_failed_start_offers_no_retry() {
     let store = assigned("retry-none");
     let path = store.path().to_owned();
-    store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
     store.close().unwrap();
     let task = summary(&Store::open(&path, 30).unwrap());
     assert_eq!((task.state, task.retry), (TaskState::Interrupted, None));

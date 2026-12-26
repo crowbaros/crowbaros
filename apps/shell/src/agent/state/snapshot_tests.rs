@@ -174,7 +174,10 @@ fn full_turn() -> Turn {
         tasks: Vec::new(),
         turn: 1,
         message: "Tidy the project.".into(),
-        shares: vec![wire(share()), wire(json!({ "kind": "clipboard", "mime": "empty" }))],
+        shares: vec![
+            wire(share()),
+            wire(json!({ "kind": "clipboard", "mime": "empty", "bytes": 0, "timestamp": 0 })),
+        ],
         images: Vec::new(),
         documents: Vec::new(),
         delegate: None,

@@ -680,18 +680,6 @@ fn side_and_forks_follow_the_person_while_a_limited_delegate_follows_its_brief()
         "Delegated work follows its brief."
     );
     assert_eq!(seen["capabilities"]["skills"], json!([]));
-    lab.peer = None;
-    let mut lever = lab.lever.take().unwrap();
-    lever.kill_and_wait();
-    rusqlite::Connection::open(lever.database())
-        .unwrap()
-        .execute("UPDATE thread_sides SET read_only=1", [])
-        .unwrap();
-    lab.start();
-    assert_eq!(
-        lab.of(&side)["harnesses"][0]["instructions"]["withheld"],
-        "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions."
-    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

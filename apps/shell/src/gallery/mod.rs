@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 171] = [
+pub(crate) const SCENES: [&str; 170] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -88,7 +88,6 @@ pub(crate) const SCENES: [&str; 171] = [
     "viewed-images",
     "viewed-image-removed",
     "viewed-image-full",
-    "viewed-image-side",
     "viewed-images-subagent",
     "video",
     "video-no-still",
@@ -922,16 +921,12 @@ mod tests {
                     assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");
                 }
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
-                "viewed-image"
-                | "viewed-images"
-                | "viewed-image-removed"
-                | "viewed-image-full"
-                | "viewed-image-side" => {
+                "viewed-image" | "viewed-images" | "viewed-image-removed" | "viewed-image-full" => {
                     let turn = &state.turns()[0];
                     let shown = pictures_of_run(&turn.acts).len();
                     let looks = turn.acts.iter().flat_map(|act| &act.viewed_images).count();
                     let expected = match name {
-                        "viewed-image" | "viewed-image-full" | "viewed-image-side" => (1, 1),
+                        "viewed-image" | "viewed-image-full" => (1, 1),
                         "viewed-images" => (16, 17),
                         _ => (2, 2),
                     };
@@ -939,8 +934,7 @@ mod tests {
                     assert!(matches!(turn.timeline()[0], TimelineItem::WorkBurst { .. }), "{name}");
                     let full = controller.image_limit_notice_in_view("settings-wide.png").is_some();
                     assert_eq!(full, name == "viewed-image-full", "{name}");
-                    let refused = controller.pictures_refused_in_view().is_some();
-                    assert_eq!(refused, name == "viewed-image-side", "{name}");
+                    assert!(controller.pictures_refused_in_view().is_none(), "{name}");
                 }
                 "video" | "video-no-still" | "video-long-name" | "video-failed" => {
                     let turn = &state.turns()[0];

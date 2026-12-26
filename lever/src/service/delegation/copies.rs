@@ -142,7 +142,7 @@ impl Service {
         let CopyPlan::New { source, state } = self.recorded().copy_plan(&order)? else {
             return Err(changed());
         };
-        if !source.same_folder(&copied.source) {
+        if source != copied.source {
             return Err(changed());
         }
         Ok(Ready {

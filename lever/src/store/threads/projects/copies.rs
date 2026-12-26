@@ -1,10 +1,9 @@
 use super::Store;
 use crate::project::actions::CopySetup;
 use crate::project::copies::{BRANCH_TAKEN, CopyPage, CopyPlan, CopyUse};
-use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError, SavedFolder};
+use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, ProjectCopies, ProjectCopy, ThreadCopy, ThreadLaunch,
-    same_folder,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeSet, HashSet};
@@ -87,7 +86,7 @@ impl Store {
                 (!choice.original || id == &copy.id)
                     && self
                         .thread_copy(&choice.thread)?
-                        .is_some_and(|current| current.source.same_folder(&copy.source))
+                        .is_some_and(|current| current.source == copy.source)
             }
             None => !choice.original || cwd == copy.source.path,
         };
@@ -192,12 +191,7 @@ impl Store {
         self.conn.execute(
             "INSERT INTO thread_launches (thread,folder_identity,folder_fingerprint,configured_access,receipt)
              VALUES (?1,?2,?3,0,?4)",
-            params![
-                receipt.thread_id,
-                copy.working.identity,
-                folder.saved(),
-                encode(receipt)?
-            ],
+            params![receipt.thread_id, copy.working.identity, folder, encode(receipt)?],
         )?;
         Ok(())
     }
@@ -262,7 +256,7 @@ impl Store {
             "UPDATE thread_forks SET folder_identity=?1,folder_fingerprint=?2 WHERE thread_id=?3",
             params![
                 selected.map(|_| &target.identity),
-                selected.map(|_| FolderFingerprint::checked(folders).saved()),
+                selected.map(|_| FolderFingerprint::checked(folders)),
                 choice.thread
             ],
         )?;
@@ -308,7 +302,7 @@ impl Store {
             .optional()?;
         if let Some((choices, id)) = saved {
             let copy = self.managed_copy(&request.project, &id)?;
-            if choices != encode(request)? || copy.key != request.key || !copy.source.same_folder(&source) {
+            if choices != encode(request)? || copy.key != request.key || copy.source != source {
                 return Err(invalid(
                     "This key belongs to a different copy. Check the choices or use a new key.",
                 ));
@@ -328,7 +322,7 @@ impl Store {
 
     fn check_copy_branch(&self, source: &CopyFolder, branch: Option<&str>) -> Result<(), ProjectError> {
         if self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_copies WHERE branch=?2 AND same_folder(source_identity,?1))",
+            "SELECT EXISTS(SELECT 1 FROM project_copies WHERE branch=?2 AND source_identity=?1)",
             params![source.identity, branch],
             |row| row.get::<_, bool>(0),
         )? {
@@ -339,7 +333,7 @@ impl Store {
 
     pub(crate) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
         let source = self.copy_source(&request.project, request.folder.as_deref())?;
-        if !source.same_folder(&copy.source) {
+        if source != copy.source {
             return Err(invalid(
                 "The project's folders changed. Check the source before trying again.",
             ));
@@ -437,10 +431,8 @@ impl Store {
             || copy.project != project
             || Path::new(id).file_name().and_then(|name| name.to_str()) != Some(id)
             || self.copies_directory()?.join(id) != Path::new(&copy.working.path)
-            || !self
-                .copy_source(project, Some(&copy.source.path))?
-                .same_folder(&copy.source)
-            || same_folder(&copy.source.identity, &copy.working.identity)
+            || self.copy_source(project, Some(&copy.source.path))? != copy.source
+            || copy.source.identity == copy.working.identity
         {
             return Err(unavailable());
         }
@@ -481,7 +473,7 @@ impl Store {
             let id = path.file_name().and_then(|name| name.to_str());
             if !self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_copies c WHERE c.id=?1
-                    AND same_folder(json_extract(c.details,'$.working.identity'),?2)
+                    AND json_extract(c.details,'$.working.identity')=?2
                     AND json_extract(c.details,'$.working.path')=?3
                     AND json_extract(c.setup,'$.attempt') IS NULL AND json_extract(c.setup,'$.task') IS NULL
                     AND NOT EXISTS(SELECT 1 FROM threads WHERE copy_id=c.id)
@@ -533,15 +525,11 @@ impl Store {
             .conn
             .query_row(
                 "SELECT t.project_state='chosen' AND t.cwd IS ?2,
-                    coalesce(l.folder_identity,f.folder_identity),coalesce(l.folder_fingerprint,f.folder_fingerprint)
+                    coalesce(l.folder_fingerprint,f.folder_fingerprint)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND t.copy_id IS NOT NULL AND (?3 IS NULL OR t.copy_id=?3)",
                 params![thread, folders.first().map(|folder| &folder.path), copy_id],
-                |row| {
-                    let saved = row.get::<_, Option<_>>(1)?.zip(row.get(2)?);
-                    let saved = saved.map(|(identity, fingerprint)| SavedFolder { identity, fingerprint });
-                    Ok(row.get(0)? && saved.is_some_and(|saved| saved.holds(folders)))
-                },
+                |row| Ok(row.get(0)? && row.get::<_, Option<_>>(1)? == Some(FolderFingerprint::checked(folders))),
             )
             .optional()?)
     }
@@ -608,7 +596,7 @@ impl Store {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, String>(2)?,
                         row.get::<_, bool>(3)?,
                     ))
                 },
@@ -625,13 +613,8 @@ impl Store {
             Some(owner) => self.thread_copy(owner)?.ok_or_else(copy_mismatch)?,
             None => self.copy_by_id(&id)?,
         };
-        let Some(folder_id) = folder_id else {
-            return Err(copy_mismatch());
-        };
         let matches_copy = if exact_root {
-            copy.id == id
-                && Path::new(&copy.working.path) == Path::new(&cwd)
-                && same_folder(&folder_id, &copy.working.identity)
+            copy.id == id && Path::new(&copy.working.path) == Path::new(&cwd) && folder_id == copy.working.identity
         } else {
             copy.id == id && Path::new(&cwd).starts_with(&copy.working.path)
         };
@@ -709,8 +692,7 @@ impl Store {
         }
         if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
             let working_ok = folders.first().is_some_and(|folder| {
-                Path::new(&folder.path) == Path::new(&delegate.cwd)
-                    && same_folder(&delegate.folder_id, &folder.identity)
+                Path::new(&folder.path) == Path::new(&delegate.cwd) && delegate.folder_id == folder.identity
             }) && if delegate.exact_root {
                 folders
                     .first()
@@ -806,7 +788,7 @@ impl Store {
 
     pub(crate) fn forget_unpublished_copy(&self, id: &str, folder: &str) -> Result<(), ProjectError> {
         self.conn.execute(
-            "DELETE FROM project_copies WHERE id=?1 AND same_folder(json_extract(details,'$.working.identity'),?2)",
+            "DELETE FROM project_copies WHERE id=?1 AND json_extract(details,'$.working.identity')=?2",
             [id, folder],
         )?;
         Ok(())

@@ -49,8 +49,8 @@ fn second_assignment(
         .to_owned();
     drive_init_and_session(svc, handle, log, &other, "s-next", "ask-first");
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','files-only','working',4,?3,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+         VALUES ('second','high',0,1,0,?1,?2,'fake','example','/tmp','read-only','files-only','working',4,?3,1)",
         rusqlite::params![group, position, other],
     )
     .unwrap();
@@ -360,8 +360,8 @@ fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
-         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
+        "INSERT INTO promotions (child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+         SELECT t.child_thread,1,'folder',g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
         ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id;
          DELETE FROM threads WHERE id='parent';"
     ).unwrap();

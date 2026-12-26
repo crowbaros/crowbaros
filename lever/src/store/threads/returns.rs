@@ -11,7 +11,7 @@ pub(super) const TO_REPORT: &str = "t.id IN (SELECT task FROM task_arrivals WHER
 pub(super) const STILL_REPORTS: &str = "EXISTS (SELECT 1 FROM tasks r JOIN task_arrivals a ON a.task=r.id
     WHERE r.group_id=g.id AND a.arrival IN ('next','later'))";
 
-pub(super) const CHOICE_CAN_STAND: &str = "t.person_chose IS NOT 0 AND t.state<>'done'
+pub(super) const CHOICE_CAN_STAND: &str = "t.person_chose AND t.state<>'done'
     AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL OR EXISTS (
         SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
           AND c.state NOT IN ('working','done')))";

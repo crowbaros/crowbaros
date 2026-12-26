@@ -68,7 +68,7 @@ impl MainCaller {
         let Ok(Some(link)) = record.side_link(side) else {
             return false;
         };
-        if link.parent != parent || link.read_only {
+        if link.parent != parent {
             return false;
         }
         if !self.queued() {
@@ -174,7 +174,7 @@ impl MainCaller {
             && !parent.has_pending_move()
             && matches!(record.archived(thread), Ok(false))
             && parent.working_turn == Some(self.turn)
-            && parent.harness_instance == slot
+            && slot.as_ref() == Some(&parent.harness_instance)
             && parent.session_instance == slot
             && parent.cwd == active.cwd
             && parent.harness_session_id.as_ref() == Some(&self.session)

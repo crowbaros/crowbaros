@@ -24,14 +24,14 @@ fn branch() -> Store {
         store
             .conn
             .execute(
-                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-             VALUES (?1,?2,1,?1,'hash','collecting',10)",
+                "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+             VALUES (?1,'folder',?2,1,?1,'hash','collecting',10)",
                 params![child, parent],
             )
             .unwrap();
         store.conn.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             VALUES (?1,?1,0,'claude-code','example','high','/tmp',?2,'commands','working',10,?1,1)",
+            "INSERT INTO tasks (id,at,seq,person_chose,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,0,1,0,?1,0,'claude-code','example','high','/tmp',?2,'commands','working',10,?1,1)",
             params![child,LIMITED_ACCESS.id()],
         ).unwrap();
     }
@@ -184,8 +184,8 @@ fn only_groups_with_an_active_attached_member_take_space_in_a_parent_handoff() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-         SELECT 'refused',group_id,1,instance,model,cwd,access,limited_to,'refused',10,10 FROM tasks WHERE id='branch';",
+            "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         SELECT 'refused','high',0,1,0,group_id,1,instance,model,cwd,access,limited_to,'refused',10,10 FROM tasks WHERE id='branch';",
         )
         .unwrap();
     assert_eq!(store.task_progress("parent", "/tmp").unwrap().len(), 3);

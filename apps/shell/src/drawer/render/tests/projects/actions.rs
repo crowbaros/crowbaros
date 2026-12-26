@@ -789,24 +789,6 @@ fn the_keyboard_reads_each_stream_back_to_its_start_and_reaches_the_command(cx: 
 }
 
 #[gpui::test]
-fn a_lever_that_kept_only_the_start_is_not_said_to_have_left_out_the_middle(cx: &mut TestAppContext) {
-    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
-    let mut sent = serde_json::to_value(ProjectScriptRun {
-        stdout_truncated: true,
-        ..failed()
-    })
-    .unwrap();
-    let fields = sent.as_object_mut().unwrap();
-    for field in ["stdout_omitted_bytes", "stderr_omitted_bytes"] {
-        fields.remove(field).unwrap();
-    }
-    d.report(serde_json::from_value(sent).unwrap());
-    d.view_run(1);
-    assert!(has(d.win, Role::Log, "Output · Only the start is kept · Not saved"));
-    assert!(has(d.win, Role::Log, "Error output · Not saved"));
-}
-
-#[gpui::test]
 fn a_run_whose_copy_disappeared_never_moves_to_the_project_folder(cx: &mut TestAppContext) {
     let (mut d, service) = drawer(
         cx,

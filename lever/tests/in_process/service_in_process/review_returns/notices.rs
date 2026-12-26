@@ -29,14 +29,15 @@ impl Scene {
                 .to_owned();
             drive_init_and_session(&mut svc, &handle, &mut log, &child, &format!("s-{id}"), "ask-first");
             db.execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-                 VALUES (?1,'group',?2,'fake','example','/tmp','read-only','commands','working',4,?3,1)",
+                "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                 VALUES (?1,'high',0,1,0,'group',?2,'fake','example','/tmp','read-only','commands','working',4,?3,1)",
                 rusqlite::params![id, position as i64, child],
             )
             .unwrap();
             children.push(child);
         }
         db.execute("UPDATE tasks SET id='first' WHERE position=0", []).unwrap();
+        db.execute("UPDATE tasks SET person_chose=1", []).unwrap();
         db.execute("UPDATE tasks SET purpose='Check the '||id", []).unwrap();
         db.execute("UPDATE task_groups SET report=?1", [report]).unwrap();
         handle.take_calls();
@@ -683,10 +684,10 @@ fn an_old_result_this_folder_cannot_get_leaves_the_next_ones_to_be_told() {
     scene
         .db
         .execute_batch(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,report)
-             VALUES ('old','parent',1,'old','hash',1,'held','each');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-             VALUES ('old','old',0,'fake','example','/elsewhere','read-only','commands','done',1,2);",
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,report)
+             VALUES ('old','folder','parent',1,'old','hash',1,'held','each');
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('old','high',0,1,0,'old',0,'fake','example','/elsewhere','read-only','commands','done',1,2);",
         )
         .unwrap();
     scene.ask("My next question");
@@ -1150,8 +1151,8 @@ fn an_independent_child_still_brings_its_result_to_the_parent_once() {
     scene
         .db
         .execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
-             SELECT t.child_thread,'parent',1,'group',t.id,t.instance,t.model,'high',t.cwd,t.access
+            "INSERT INTO promotions (child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+             SELECT t.child_thread,1,'folder','parent',1,'group',t.id,t.instance,t.model,'high',t.cwd,t.access
             ,t.limited_to FROM tasks t WHERE t.id='first'",
         )
         .unwrap();

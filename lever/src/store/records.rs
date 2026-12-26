@@ -52,7 +52,6 @@ pub(crate) struct SideStart<'a> {
     pub child: &'a str,
     pub parent_turn: u64,
     pub title: &'a str,
-    pub folder: &'a CheckedFolder,
     pub mode: &'a str,
 }
 
@@ -61,7 +60,6 @@ pub(crate) struct SideLink {
     pub parent: String,
     pub instance: String,
     pub independent: bool,
-    pub read_only: bool,
     pub mode: String,
     pub own_mode: String,
     pub parent_mode: Option<String>,
@@ -85,12 +83,6 @@ pub(crate) struct PriorMessage {
     pub turn: Option<u64>,
     pub queued: Option<String>,
     pub state: String,
-}
-
-impl SideLink {
-    pub(crate) fn works_beside(&self) -> bool {
-        !self.independent && !self.read_only
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -434,7 +426,7 @@ pub(crate) struct TaskReturn {
     pub turn: u64,
     pub group: String,
     pub cwd: String,
-    pub instance: Option<String>,
+    pub instance: String,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -469,10 +461,8 @@ pub(crate) struct TaskResult {
     /// Lever.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_sent: Option<bool>,
-    /// Whether the person chose the instance, Model and effort. Absent when a
-    /// store from before this was recorded cannot say.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub person_chose_target: Option<bool>,
+    /// Whether the person chose the instance, Model and effort.
+    pub person_chose_target: bool,
     pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<String>,
@@ -541,15 +531,13 @@ pub(crate) struct ThreadPlace {
     pub project: Option<String>,
     pub person_chose_project: bool,
     pub cwd: String,
-    pub instance: Option<String>,
+    pub instance: String,
 }
 
 impl ThreadPlace {
     pub(crate) fn still_holds(&self, now: &Self) -> bool {
         let project_found = self.project.is_none() && !now.person_chose_project;
-        self.cwd == now.cwd
-            && (project_found || self.project == now.project)
-            && (self.instance.is_none() || self.instance == now.instance)
+        self.cwd == now.cwd && (project_found || self.project == now.project) && self.instance == now.instance
     }
 }
 
@@ -589,8 +577,8 @@ pub struct ThreadSummary {
     pub id: String,
     pub title: String,
     pub cwd: String,
-    pub harness_instance: Option<String>,
-    pub harness_name: Option<String>,
+    pub harness_instance: String,
+    pub harness_name: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub started: i64,
@@ -854,9 +842,9 @@ pub struct NewDiscoveredThread<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub cwd: &'a str,
-    pub harness_instance: Option<&'a str>,
+    pub harness_instance: &'a str,
     pub session_continuation_key: Option<&'a str>,
-    pub harness_name: Option<&'a str>,
+    pub harness_name: &'a str,
     pub harness_session_id: &'a str,
     pub mode: &'a str,
     pub created: i64,
@@ -867,13 +855,13 @@ pub struct NewDiscoveredThread<'a> {
 pub struct ThreadMeta {
     pub cwd: String,
     /// Target harness instance ID this thread is configured to run on next.
-    pub harness_instance: Option<String>,
+    pub harness_instance: String,
     /// Harness instance ID owning `harness_session_id` (last turn or discovered instance).
     pub session_instance: Option<String>,
     /// Last known continuation key for `session_instance`.
     pub session_continuation_key: Option<String>,
     /// Display name recorded for this thread's target harness instance.
-    pub harness_name: Option<String>,
+    pub harness_name: String,
     /// The harness's ID for this thread's session. None when the thread has
     /// had no session, and empty when it had one whose ID the harness has
     /// given to another thread since.
@@ -902,6 +890,12 @@ pub struct ThreadMeta {
 }
 
 impl ThreadMeta {
+    /// The harness instance that owns the thread's session, which is the one
+    /// it runs on next until its first turn begins.
+    pub fn session_owner(&self) -> &str {
+        self.session_instance.as_deref().unwrap_or(&self.harness_instance)
+    }
+
     pub fn has_pending_move(&self) -> bool {
         self.pending_move.is_some()
     }
@@ -923,9 +917,9 @@ pub struct ThreadRecord {
     pub id: String,
     pub title: String,
     pub cwd: String,
-    pub harness_instance: Option<String>,
+    pub harness_instance: String,
     pub session_instance: Option<String>,
-    pub harness_name: Option<String>,
+    pub harness_name: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub switches: Switches,
@@ -955,7 +949,6 @@ pub struct TurnRecord {
     pub turn: u64,
     pub changes: Option<crowbar_protocol::lever::ChangeSummary>,
     pub message: String,
-    pub context: Option<serde_json::Value>,
     /// Lightweight audit metadata for Shares attached to this turn (never raw content).
     pub shares: Vec<ShareAudit>,
     /// Persisted image attachments sent by the person with this turn.
@@ -973,7 +966,8 @@ pub struct TurnRecord {
     pub failure: Option<crowbar_protocol::lever::TurnFailure>,
     /// Whether the turn ended with something of it missing from the record.
     pub incomplete: bool,
-    /// The mode the turn began in, absent for turns recorded before modes.
+    /// The mode the turn began in, absent for turns read from a harness's own
+    /// history.
     pub mode: Option<String>,
     /// `harness` for a turn the harness began itself, with no message from
     /// the person, as when a subagent's report wakes its thread; absent for
@@ -1007,8 +1001,6 @@ pub struct QueuedRecord {
     /// Lever's ID for it, `q-...`.
     pub id: String,
     pub text: String,
-    /// Legacy desktop context retained only when reading older records.
-    pub context: Option<serde_json::Value>,
     /// True when queued from the Agent's surface (drawer).
     pub from_surface: bool,
     pub from_person: bool,
@@ -1032,8 +1024,6 @@ pub struct QueuedRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteerRecord {
     pub text: String,
-    /// The desktop context it carried, when it was sent from the drawer.
-    pub context: Option<serde_json::Value>,
     /// Lightweight audit metadata for Shares attached to this steer (never raw content).
     pub shares: Vec<ShareAudit>,
     /// Persisted image attachments sent with this steer.
@@ -1044,9 +1034,9 @@ pub struct SteerRecord {
     /// took it: where in the answer it was taken.
     pub at: u64,
     /// Thread-wide chronological sequence shared with acts, thoughts, compactions, and agents.
-    pub seq: Option<u64>,
+    pub seq: u64,
     /// Unix timestamp in seconds when the steer was recorded.
-    pub created_at: Option<i64>,
+    pub created_at: i64,
 }
 
 /// One message in a subagent's record: either the `prompt` given to it or
@@ -1143,8 +1133,8 @@ pub struct NewThread<'a> {
     pub project: Option<&'a ThreadProject>,
     pub title: &'a str,
     pub cwd: &'a str,
-    pub harness_instance: Option<&'a str>,
-    pub harness_name: Option<&'a str>,
+    pub harness_instance: &'a str,
+    pub harness_name: &'a str,
     pub mode: &'a str,
 }
 
@@ -1287,7 +1277,7 @@ pub struct ActRecord {
     /// How much of the turn's answer, in bytes, had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
     /// subagent has answered, over all its messages that are no prompt. An
-    /// act kept before Lever recorded its place has none.
+    /// act read from a harness's own history can have none.
     pub at: Option<u64>,
     pub seq: Option<u64>,
 }
@@ -1320,8 +1310,8 @@ pub struct NoteRecord {
 pub struct ThoughtRecord {
     pub id: String,
     pub text: String,
-    pub at: Option<u64>,
-    pub seq: Option<u64>,
+    pub at: u64,
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1330,8 +1320,8 @@ pub struct CompactionRecord {
     pub state: CompactionState,
     pub started: i64,
     pub ended: Option<i64>,
-    pub at: Option<u64>,
-    pub seq: Option<u64>,
+    pub at: u64,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1350,7 +1340,7 @@ impl LaunchProject {
 }
 
 pub(crate) struct LaunchFolder {
-    pub(crate) saved: crate::project::SavedFolder,
+    pub(crate) saved: FolderFingerprint,
     pub(crate) first: bool,
     pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,

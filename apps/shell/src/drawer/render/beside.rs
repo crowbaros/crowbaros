@@ -135,12 +135,9 @@ impl AgentSurface {
                     }
                     let timeline = turn.timeline();
                     if turn.is_background_compaction()
-                        && !timeline.iter().any(|item| {
-                            matches!(
-                                item,
-                                agent::TimelineItem::Compaction(_) | agent::TimelineItem::LegacyCompaction(_)
-                            )
-                        })
+                        && !timeline
+                            .iter()
+                            .any(|item| matches!(item, agent::TimelineItem::Compaction(_)))
                     {
                         record = record.child(super::turn::compaction_row(
                             &agent::compaction_state_for_turn(&turn.state),
@@ -157,12 +154,6 @@ impl AgentSurface {
                         match item {
                             agent::TimelineItem::Compaction(c) => {
                                 record = record.child(super::turn::compaction_row(&c.state, p));
-                            }
-                            agent::TimelineItem::LegacyCompaction(a) => {
-                                record = record.child(super::turn::compaction_row(
-                                    &agent::compaction_state_for_legacy_act(&turn.state, a),
-                                    p,
-                                ));
                             }
                             agent::TimelineItem::Prose(text) => {
                                 let scope = format!("parent-md-{}-{index}", turn.turn);

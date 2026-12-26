@@ -104,7 +104,7 @@ impl Desk {
         let opened = desk.ask(&json!({"op":"open-project","path":desk.source}));
         desk.project = opened["project"].as_str().unwrap().to_owned();
         desk.sql(&format!(
-            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('{PARENT}','Parent','/work/Notes',1,1)"
+            "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('{PARENT}','opencode','OpenCode','ask-first','Parent','/work/Notes',1,1)"
         ));
         desk
     }
@@ -794,7 +794,9 @@ fn a_copy_that_may_hold_work_is_never_removed() {
         let path = &copy.working.path;
         let away = desk.dir.join("away");
         let thread = |cwd: &str| {
-            format!("INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('t-in','In','{cwd}',1,1);")
+            format!(
+                "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('t-in','opencode','OpenCode','ask-first','In','{cwd}',1,1);"
+            )
         };
         match change {
             "inside" => desk.sql(&thread(&format!("{path}/pages"))),
@@ -1301,14 +1303,14 @@ fn places_held_for_copies_count_against_the_parent_and_the_branch_but_not_agains
         (taken.parent, taken.branch)
     };
     desk.sql(
-        "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('t-child','Child','/work/Notes',1,1),
-         ('t-other','Other','/work/Notes',1,1);
+        "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('t-child','opencode','OpenCode','ask-first','Child','/work/Notes',1,1),
+         ('t-other','opencode','OpenCode','ask-first','Other','/work/Notes',1,1);
          INSERT INTO turns(thread_id,turn_number,message,state,created_at)
          VALUES ('t-parent',1,'Go.','working',1),('t-child',1,'Go.','working',1);
-         INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,report)
-         VALUES ('g-1','t-parent',1,'given','','collecting',1,'each');
-         INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn,limited_to)
-         VALUES ('task-1','g-1',0,'fake','m','/work/Notes','full-access','working',1,'t-child',1,'parent')",
+         INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,report)
+         VALUES ('g-1','folder','t-parent',1,'given','','collecting',1,'each');
+         INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn,limited_to)
+         VALUES ('task-1','high',0,1,0,'g-1',0,'fake','m','/work/Notes','full-access','working',1,'t-child',1,'parent')",
     );
     assert_eq!(taken(&desk, PARENT, None), (1, 1));
     desk.prepares(1, "work", 2, vec![ordered("one"), ordered("two")]);

@@ -379,8 +379,8 @@ fn the_destination_cannot_take_a_saved_session_from_an_idle_thread() {
     let db = store(&lever);
     let session = format!("native-{parent}");
     db.execute(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at,harness_instance,session_instance,harness_session_id)
-         VALUES ('elsewhere','Elsewhere','/tmp',1,1,'other','other',?1)",
+        "INSERT INTO threads (id,harness_name,mode,title,cwd,created_at,updated_at,harness_instance,session_instance,harness_session_id)
+         VALUES ('elsewhere','OpenCode','ask-first','Elsewhere','/tmp',1,1,'other','other',?1)",
         [&session],
     )
     .unwrap();

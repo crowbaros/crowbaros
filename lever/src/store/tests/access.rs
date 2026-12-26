@@ -174,7 +174,7 @@ impl Run {
             request.assignments[0].access = Some(crowbar_protocol::lever::DelegateAccess::Parent);
             if kind == 1 {
                 let meta = self.store.thread_meta("parent").unwrap().unwrap();
-                request.assignments[0].instance = meta.harness_instance.unwrap();
+                request.assignments[0].instance = meta.harness_instance;
             } else {
                 request.assignments[0].instance = "another".into();
                 begun.picked = true;
@@ -217,13 +217,7 @@ impl Run {
         request.key = format!("again-{}", self.made);
         let choice = &mut request.assignments[0];
         choice.continue_child = Some(thread.id.clone());
-        choice.instance = self
-            .store
-            .thread_meta(&thread.id)
-            .unwrap()
-            .unwrap()
-            .harness_instance
-            .unwrap();
+        choice.instance = self.store.thread_meta(&thread.id).unwrap().unwrap().harness_instance;
         let folder = CheckedFolder {
             cwd: "/tmp".into(),
             identity: "folder".into(),
@@ -273,7 +267,7 @@ impl Run {
                 effort: None,
             };
             let back = SameSessionTarget {
-                harness_instance: meta.harness_instance.as_deref(),
+                harness_instance: Some(&meta.harness_instance),
                 ..target.clone()
             };
             for target in [target, back].iter().take(1 + end % 2) {

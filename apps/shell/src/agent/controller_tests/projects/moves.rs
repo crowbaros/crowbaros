@@ -168,7 +168,6 @@ fn become_side(ctrl: &mut AgentController) {
         turn: 1,
         independent: false,
         context: crowbar_protocol::lever::SideContext::Handoff,
-        read_only: false,
     }));
     ctrl.handle_event(AgentEvent::Threads {
         threads: vec![thread],
@@ -564,7 +563,7 @@ fn hiding_a_project_preserves_a_staged_share_until_the_folder_changes() {
 }
 
 #[test]
-fn a_drives_new_device_number_leaves_drafts_reviews_and_grants_alone_but_a_replacement_does_not() {
+fn a_listing_of_the_same_folder_leaves_drafts_reviews_and_grants_alone_but_a_replacement_does_not() {
     use crate::agent::controller::ClipboardShareMode;
     for (current, same) in [
         ("fs-00000000000000a1:257:1797534084000000001", true),
@@ -577,7 +576,7 @@ fn a_drives_new_device_number_leaves_drafts_reviews_and_grants_alone_but_a_repla
             AgentEvent::Projects(vec![], projects, None)
         };
         let mut ctrl = conversation();
-        ctrl.handle_event(listed("41:257:1797534084000000001"));
+        ctrl.handle_event(listed("fs-00000000000000a1:257:1797534084000000001"));
         act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
         compare(&mut ctrl, Some("two"), None);
         ctrl.handle_event(listed(current));
@@ -594,7 +593,7 @@ fn a_drives_new_device_number_leaves_drafts_reviews_and_grants_alone_but_a_repla
         );
 
         let mut ctrl = conversation();
-        ctrl.handle_event(listed("41:257:1797534084000000001"));
+        ctrl.handle_event(listed("fs-00000000000000a1:257:1797534084000000001"));
         compare(&mut ctrl, Some("two"), Some("A chosen passage"));
         act(&mut ctrl, ThreadAction::StartFresh);
         ctrl.handle_intent(AgentIntent::DraftChanged("A new question".into()));

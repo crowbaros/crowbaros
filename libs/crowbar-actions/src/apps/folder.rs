@@ -159,7 +159,7 @@ impl FolderApps {
             }
         };
         let current = location(&folder.path, folder.app).map_err(|error| error.message)?;
-        if current.path != folder.path || !folder.identity.same_folder(&current.identity) {
+        if current.path != folder.path || folder.identity != current.identity {
             return Err("This folder moved or was replaced. Check its location.".into());
         }
         Ok(command)

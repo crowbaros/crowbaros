@@ -126,7 +126,7 @@ impl Sandbox {
         let cwd = Path::new(&session.cwd);
         let account = account_folder(&mut env, home);
 
-        if session.access != Some(DelegateAccess::CommandsWithScratch)
+        if session.access != DelegateAccess::CommandsWithScratch
             || !helpers_available()
             || !folders(cwd, home, &account)
             || !account.is_dir()

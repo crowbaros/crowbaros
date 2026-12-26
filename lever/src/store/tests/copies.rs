@@ -36,7 +36,6 @@ fn folders(copy: &ProjectCopy) -> [Folder; 1] {
     [Folder {
         path: copy.working.path.clone(),
         identity: copy.working.identity.clone(),
-        device: None,
     }]
 }
 

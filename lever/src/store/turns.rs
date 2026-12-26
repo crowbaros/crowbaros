@@ -12,7 +12,7 @@ pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::Store;
 use super::records::*;
-use crate::project::SavedFingerprint;
+use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
     ActState, CompactionState, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest, TurnDelegate,
@@ -37,8 +37,8 @@ type ExistingAct = (
     Option<u64>,
 );
 
-type ExistingCompaction = (String, String, i64, Option<u64>, Option<u64>);
-type ThreadCompactionRow = (u64, String, i64, Option<u64>, Option<u64>);
+type ExistingCompaction = (String, String, i64, u64, u64);
+type ThreadCompactionRow = (u64, String, i64, u64, u64);
 
 /// Records that SQLite still considered working when a harness stopped.
 pub(crate) struct InterruptedThreadWork {
@@ -81,7 +81,7 @@ pub(crate) struct NewSteer<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum QueuedFolder {
-    Checked(SavedFingerprint),
+    Checked(FolderFingerprint),
     Unchecked,
 }
 
@@ -188,7 +188,6 @@ impl Store {
         thread_id: &str,
         new_thread: Option<NewThread<'_>>,
         message: &str,
-        context: Option<&str>,
         mode: Option<&str>,
         now: i64,
     ) -> Result<u64, String> {
@@ -202,7 +201,7 @@ impl Store {
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode, true)?;
         }
-        let turn = self.create_turn(thread_id, message, context, None, now)?;
+        let turn = self.create_turn(thread_id, message, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
@@ -241,7 +240,7 @@ impl Store {
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
-        let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
+        let turn = self.create_turn(thread_id, message, attachments.origin.cloned(), now)?;
         if attachments.from_person {
             self.person_wrote(thread_id, turn, attachments.retried_turn)?;
         }
@@ -280,7 +279,7 @@ impl Store {
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            self.create_turn(thread_id, "", None, Some(TurnOrigin::Harness), now)
+            self.create_turn(thread_id, "", Some(TurnOrigin::Harness), now)
         })
     }
 
@@ -305,7 +304,7 @@ impl Store {
             if inserted == 0 {
                 return Ok(None);
             }
-            self.create_turn(thread_id, message, None, Some(TurnOrigin::Harness), now)
+            self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)
                 .map(Some)
         })
     }
@@ -389,11 +388,9 @@ impl Store {
         &self,
         thread_id: &str,
         message: &str,
-        context: Option<&str>,
         origin: Option<TurnOrigin>,
         now: i64,
     ) -> Result<u64, String> {
-        let _ = context;
         let next: i64 = self
             .conn
             .query_row(
@@ -404,16 +401,9 @@ impl Store {
             .map_err(|e| format!("could not compute next turn number: {e}"))?;
         self.conn
             .execute(
-                "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, created_at, origin) \
-                 VALUES (?1, ?2, ?3, ?4, '', 'working', (SELECT mode FROM threads WHERE id = ?1), ?5, ?6)",
-                params![
-                    thread_id,
-                    next,
-                    message,
-                    Option::<&str>::None,
-                    now,
-                    origin.as_ref().map(TurnOrigin::as_str)
-                ],
+                "INSERT INTO turns (thread_id, turn_number, message, answer, state, mode, created_at, origin) \
+                 VALUES (?1, ?2, ?3, '', 'working', (SELECT mode FROM threads WHERE id = ?1), ?4, ?5)",
+                params![thread_id, next, message, now, origin.as_ref().map(TurnOrigin::as_str)],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
         if origin.is_none() {
@@ -422,7 +412,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE threads SET session_instance = harness_instance \
-                 WHERE id = ?1 AND session_instance IS NULL AND harness_instance IS NOT NULL",
+                 WHERE id = ?1 AND session_instance IS NULL",
                 params![thread_id],
             )
             .map_err(|e| format!("could not initialize thread session instance: {e}"))?;
@@ -754,8 +744,8 @@ impl Store {
                         r.get::<_, i64>(0)? as u64,
                         r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)?,
-                        r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                        r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                        r.get::<_, i64>(3)? as u64,
+                        r.get::<_, i64>(4)? as u64,
                     ))
                 })
                 .map_err(|e| format!("could not query thread compactions: {e}"))?
@@ -975,7 +965,7 @@ impl Store {
                             new_state.as_str(),
                             new_detail,
                             seq,
-                            at.map(|at| at as i64)
+                            at as i64
                         ],
                     )
                     .map_err(|e| format!("could not insert act: {e}"))?;
@@ -989,7 +979,7 @@ impl Store {
                     title: new_title,
                     state: new_state,
                     detail: new_detail,
-                    at,
+                    at: Some(at),
                     seq: Some(seq as u64),
                 },
             )
@@ -999,16 +989,15 @@ impl Store {
         Ok((recorded_turn, record))
     }
 
-    pub(super) fn turn_answer_bytes(&self, thread_id: &str, turn_number: u64) -> Result<Option<u64>, String> {
+    pub(super) fn turn_answer_bytes(&self, thread_id: &str, turn_number: u64) -> Result<u64, String> {
         self.conn
             .query_row(
                 "SELECT length(CAST(answer AS BLOB)) FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
                 params![thread_id, turn_number as i64],
                 |r| r.get::<_, i64>(0),
             )
-            .optional()
+            .map(|at| at as u64)
             .map_err(|e| format!("could not read where the answer stands: {e}"))
-            .map(|at| at.map(|at| at as u64))
     }
 
     pub(super) fn next_activity_seq(&self, thread_id: &str) -> Result<i64, String> {
@@ -1069,9 +1058,9 @@ impl Store {
         harness_thought_id: Option<&str>,
         chunk: &str,
         now: i64,
-    ) -> Result<(String, Option<u64>, Option<u64>, bool), String> {
+    ) -> Result<(String, u64, u64, bool), String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
-        let existing: Option<(String, Option<u64>, Option<u64>)> = if let Some(hid) = harness_thought_id {
+        let existing: Option<(String, u64, u64)> = if let Some(hid) = harness_thought_id {
             self.conn
                 .query_row(
                     "SELECT id, at, seq FROM thoughts WHERE thread_id = ?1 AND turn_number = ?2 AND harness_thought_id = ?3",
@@ -1079,8 +1068,8 @@ impl Store {
                     |r| {
                         Ok((
                             r.get(0)?,
-                            r.get::<_, Option<i64>>(1)?.map(|at| at as u64),
-                            r.get::<_, Option<i64>>(2)?.map(|seq| seq as u64),
+                            r.get::<_, i64>(1)? as u64,
+                            r.get::<_, i64>(2)? as u64,
                         ))
                     },
                 )
@@ -1112,11 +1101,11 @@ impl Store {
                         harness_thought_id,
                         safe_chunk.as_ref(),
                         seq,
-                        at.map(|at| at as i64)
+                        at as i64
                     ],
                 )
                 .map_err(|e| format!("could not insert thought: {e}"))?;
-            (id, at, Some(seq as u64), true)
+            (id, at, seq as u64, true)
         };
         self.touch_thread(thread_id, now)?;
         Ok((id, at, seq, is_new))
@@ -1145,8 +1134,8 @@ impl Store {
                             r.get(0)?,
                             r.get(1)?,
                             r.get(2)?,
-                            r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                            r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                            r.get::<_, i64>(3)? as u64,
+                            r.get::<_, i64>(4)? as u64,
                         ))
                     },
                 )
@@ -1166,8 +1155,8 @@ impl Store {
                                 r.get(0)?,
                                 r.get(1)?,
                                 r.get(2)?,
-                                r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                                r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                                r.get::<_, i64>(3)? as u64,
+                                r.get::<_, i64>(4)? as u64,
                             ))
                         },
                     )
@@ -1186,8 +1175,8 @@ impl Store {
                             r.get(0)?,
                             r.get(1)?,
                             r.get(2)?,
-                            r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                            r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                            r.get::<_, i64>(3)? as u64,
+                            r.get::<_, i64>(4)? as u64,
                         ))
                     },
                 )
@@ -1231,7 +1220,7 @@ impl Store {
                         now,
                         ended,
                         seq,
-                        at.map(|at| at as i64)
+                        at as i64
                     ],
                 )
                 .map_err(|e| format!("could not insert compaction: {e}"))?;
@@ -1242,7 +1231,7 @@ impl Store {
                     started: now,
                     ended,
                     at,
-                    seq: Some(seq as u64),
+                    seq: seq as u64,
                 },
                 true,
             )
@@ -1266,13 +1255,13 @@ impl Store {
                  WHERE thread_id = ?1 AND turn_number = ?2 AND state = 'in-progress' ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not query in-progress compactions: {e}"))?;
-        let rows: Vec<(String, i64, Option<u64>, Option<u64>)> = stmt
+        let rows: Vec<(String, i64, u64, u64)> = stmt
             .query_map(params![thread_id, turn_number as i64], |r| {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
-                    r.get::<_, Option<i64>>(2)?.map(|at| at as u64),
-                    r.get::<_, Option<i64>>(3)?.map(|seq| seq as u64),
+                    r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(3)? as u64,
                 ))
             })
             .map_err(|e| format!("could not read in-progress compactions: {e}"))?
@@ -1322,8 +1311,8 @@ impl Store {
                     r.get::<_, i64>(0)? as u64,
                     r.get(1)?,
                     r.get(2)?,
-                    r.get::<_, Option<i64>>(3)?.map(|at| at as u64),
-                    r.get::<_, Option<i64>>(4)?.map(|seq| seq as u64),
+                    r.get::<_, i64>(3)? as u64,
+                    r.get::<_, i64>(4)? as u64,
                 ))
             })
             .map_err(|e| format!("could not read thread in-progress compactions: {e}"))?
@@ -1370,25 +1359,14 @@ impl Store {
             documents,
             now,
         } = steer;
-        let context: Option<&str> = None;
         let seq = self.next_activity_seq(thread_id)?;
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, documents, at, seq, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, length(CAST(answer AS BLOB)), ?8, ?9 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, shares, images, documents, at, seq, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, length(CAST(answer AS BLOB)), ?7, ?8 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
-                params![
-                    thread_id,
-                    turn_number as i64,
-                    text,
-                    context,
-                    shares,
-                    images,
-                    documents,
-                    seq,
-                    now
-                ],
+                params![thread_id, turn_number as i64, text, shares, images, documents, seq, now],
             )
             .map_err(|e| format!("could not insert steered message: {e}"))?;
         if kept == 0 {
@@ -1421,19 +1399,17 @@ impl Store {
             state,
             now,
         } = queued;
-        let context: Option<&str> = None;
         let id = format!("q-{}", sys::random_hex(6));
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, mode) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, mode) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         id,
                         thread_id,
                         turn_number as i64,
                         text,
-                        context,
                         i64::from(from_surface),
                         i64::from(had_shares),
                         images,
@@ -1462,7 +1438,6 @@ impl Store {
         Ok(QueuedRecord {
             id,
             text: text.to_string(),
-            context: context.and_then(|c| serde_json::from_str(c).ok()),
             from_surface,
             from_person,
             requires_caller,
@@ -1513,27 +1488,25 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode FROM queued \
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode FROM queued \
                  WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
             .query_map(params![thread_id, include_history, first, last], |r| {
-                let raw_context: Option<String> = r.get(3)?;
-                let raw_images: Option<String> = r.get(7)?;
-                let raw_documents: Option<String> = r.get(8)?;
-                let raw_delegate: Option<String> = r.get(11)?;
+                let raw_images: Option<String> = r.get(6)?;
+                let raw_documents: Option<String> = r.get(7)?;
+                let raw_delegate: Option<String> = r.get(10)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
                         id: r.get(1)?,
                         text: r.get(2)?,
-                        context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
-                        from_surface: r.get::<_, i64>(4)? != 0,
-                        from_person: r.get(9)?,
-                        requires_caller: r.get(10)?,
-                        had_shares: r.get::<_, i64>(5)? != 0,
-                        state: QueuedState::from(r.get::<_, String>(6)?),
+                        from_surface: r.get::<_, i64>(3)? != 0,
+                        from_person: r.get(8)?,
+                        requires_caller: r.get(9)?,
+                        had_shares: r.get::<_, i64>(4)? != 0,
+                        state: QueuedState::from(r.get::<_, String>(5)?),
                         images: raw_images
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
@@ -1541,7 +1514,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         delegate: raw_delegate.and_then(|s| serde_json::from_str(&s).ok()),
-                        mode: r.get(12)?,
+                        mode: r.get(11)?,
                     },
                 ))
             })

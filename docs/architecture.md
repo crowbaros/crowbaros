@@ -2183,13 +2183,12 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
-- **Folder identity has one comparison.** `same_folder` in `crowbar-protocol`
-  decides whether a saved identity still names a folder, for Lever, its
-  database queries, the shell, Lever Settings and the launcher. An identity
-  holds the filesystem, the inode and, where the filesystem keeps one, the
-  creation time. Btrfs gets a new device number at each mount, so an identity
-  there holds the filesystem ID instead. Never compare saved identities as
-  text. A check within one operation may, since both sides were just read.
+- **A folder has one identity.** `DirectoryIdentity` in `crowbar-protocol`
+  makes the text that Lever, the shell, Lever Settings and the launcher save
+  and send. Equal texts name one folder. An identity holds the filesystem, the
+  inode and, where the filesystem keeps one, the creation time. Btrfs gets a
+  new device number at each mount, so an identity there holds the filesystem
+  ID instead.
 - **Lever owns the archive.** A finished thread remains listed. Only the
   person can mark it finished and a new message reopens it. The shell
   presents Lever’s review of project work and returns its revision on
@@ -2599,9 +2598,7 @@ today from the deliveries that establish these guarantees.
   text. Keep Side out of task groups and returns. The recursive Stop query
   and its live fallback follow attached links. Promotion preserves the
   link as provenance, removes the cap and restores ordinary project
-  visibility without widening session access. A Side saved with read-only
-  access keeps the restricted session checks until the person chooses a
-  mode.
+  visibility without widening session access.
 - **Verify what the harness offers.** Keep native Side and fork support
   behind `Harness`. Verify the history boundary, actual access, isolation
   of replies and independent cancellation. Otherwise use a separate
@@ -2698,7 +2695,6 @@ from what [Lever supports today](../lever/README.md#delegate).
   session offers](../lever/README.md#access-of-a-delegate) in the checked
   folder. Resolve a named target once, including the access the person saw.
   Carry that choice through the queue. A continued child keeps its access.
-  Older records that named no tools retain the adapter's original limits.
   Recheck the offer and verify the live session separately. Discovery starts
   no harness.
 - **Isolate Claude Code commands.** The [Claude

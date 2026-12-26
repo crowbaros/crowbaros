@@ -180,12 +180,9 @@ pub struct ProjectScriptRun {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
     /// The bytes the command wrote to standard output that `stdout` leaves
-    /// out between its start and its end. A Lever that keeps only the start
-    /// sends no amount.
-    #[serde(default)]
+    /// out between its start and its end.
     pub stdout_omitted_bytes: u64,
     /// As `stdout_omitted_bytes`, for standard error.
-    #[serde(default)]
     pub stderr_omitted_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,

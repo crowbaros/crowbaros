@@ -576,11 +576,7 @@ fn cancelling_a_move_waits_for_personal_access_before_sending_the_queue() {
         let other = TempDir::new();
         let (mut lever, _, parent, db) = failed_move(&dir.0, &other.0);
         lever.kill_and_wait();
-        db.execute_batch(
-            "UPDATE threads SET access_session_id=NULL;
-             UPDATE task_groups SET folder_id=NULL;",
-        )
-        .unwrap();
+        db.execute("UPDATE threads SET access_session_id=NULL", []).unwrap();
         db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();
         let (_lever, mut peer) = reopen(&dir.0, &other.0);
         expect_delivery(&db, "held");

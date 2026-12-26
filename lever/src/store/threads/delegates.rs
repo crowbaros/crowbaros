@@ -323,8 +323,8 @@ impl Store {
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
     }
 
-    /// The tasks which were not done and whose target the person chose, or may
-    /// have chosen, each with that target. A choice stands until a report or
+    /// The tasks which were not done and whose target the person chose, each
+    /// with that target. A choice stands until a report or
     /// the parent's own reading has told the parent, or no report will come,
     /// and the person has written since or approved work that replaces it.
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(String, TurnDelegate)>, String> {
@@ -332,7 +332,7 @@ impl Store {
         let mut chosen = self
             .conn
             .prepare(&standing_choices_of(
-                "t.id,t.instance,t.model,COALESCE(t.effort,''),t.limited_to AS limited_to",
+                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
@@ -364,17 +364,15 @@ impl Store {
     /// Whether the person chose the target of what the parent gives on this
     /// turn. Another target needs their approval while a choice of theirs
     /// stands, so everything given then is one they chose or approved.
-    fn chosen_on_turn(&self, thread: &str, turn: u64) -> Result<Option<bool>, String> {
+    fn chosen_on_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
                 &format!(
                     "SELECT CASE
                        WHEN EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND delegate IS NOT NULL)
                          THEN 1
-                       WHEN EXISTS ({}) THEN ({})
-                       ELSE 0 END",
-                    standing_choices_of("1"),
-                    standing_choices_of("max(t.person_chose)")
+                       ELSE EXISTS ({}) END",
+                    standing_choices_of("1")
                 ),
                 params![thread, turn as i64],
                 |row| row.get(0),
@@ -414,8 +412,8 @@ impl Store {
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  JOIN threads c ON c.id=t.child_thread
-                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder({CHILD_FOLDER_ID},?2)
-                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))"
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND {CHILD_FOLDER_ID}=?2
+                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND folder_id=?2)"
                 ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
@@ -424,27 +422,27 @@ impl Store {
                 &format!(
                     "SELECT NOT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1
                  AND (g.delivery IN ('collecting','ready') OR {REPORTED} OR {HAS_WORKING_ASSIGNMENT})
-                 AND NOT same_folder(g.folder_id,?2))"
+                 AND g.folder_id<>?2)"
                 ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Report(turn) => self.conn.query_row(
                 &format!(
-                    "SELECT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND {REPORTED})"
+                    "SELECT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1 AND g.folder_id=?2 AND {REPORTED})"
                 ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Result(task) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND t.id=?3)",
+                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND t.id=?3)",
                 params![thread, identity, task],
                 |row| row.get(0),
             ),
             TaskEvidence::Discussion(group) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
-                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND g.id=?3)",
+                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND g.id=?3)",
                 params![thread, identity, group],
                 |row| row.get(0),
             ),
@@ -607,8 +605,7 @@ impl Store {
             .query_row(
                 &format!(
                     "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile,can_delegate
-                      FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0,0 FROM thread_sides WHERE child=?1 AND read_only=1"
+                      FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'"
                 ),
                 [thread],
                 |row| {
@@ -617,7 +614,7 @@ impl Store {
                         LimitedSession {
                             collaborate: row.get(6)?,
                             delegates: row.get(7)?,
-                            access: row.get_ref("limited_to")?.as_str_or_null()?.map(|_| limited_to(row)).transpose()?,
+                            access: limited_to(row)?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,
@@ -672,7 +669,7 @@ impl Store {
                AND EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)=?10
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
-               AND (g.folder_id IS NULL OR same_folder(g.folder_id,?9))
+               AND g.folder_id=?9
                AND c.cwd=?3 AND t.cwd=c.cwd AND c.harness_instance=?4 AND t.instance=c.harness_instance
                AND c.session_instance=c.harness_instance AND c.session_continuation_key=?5 AND c.harness_session_id<>''
                AND c.model=?6 AND t.model=c.model AND c.effort=?7 AND t.effort=c.effort
@@ -701,7 +698,7 @@ impl Store {
                  WHERE c.id=?1 AND g.parent_thread=?2 AND t.limited_to='parent' AND t.ended_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
-                   AND same_folder(g.folder_id,?4) AND t.cwd=?3 AND (c.cwd=t.cwd OR {IN_OWN_COPY})
+                   AND g.folder_id=?4 AND t.cwd=?3 AND (c.cwd=t.cwd OR {IN_OWN_COPY})
                    AND c.harness_instance=?5 AND c.session_instance=c.harness_instance AND c.harness_session_id<>''
                    AND c.model=?6 AND c.effort=?7
                    AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=c.id AND state='working')
@@ -748,11 +745,7 @@ impl Store {
             {
                 return Err("This parent cannot take the requested tasks.".into());
             }
-            let person_chose = if by_person {
-                Some(true)
-            } else {
-                self.chosen_on_turn(&request.thread, request.turn)?
-            };
+            let person_chose = by_person || self.chosen_on_turn(&request.thread, request.turn)?;
             for task in &request.replaces {
                 self.conn
                     .execute(
@@ -831,7 +824,7 @@ impl Store {
                             ended,
                             error,
                             choice.purpose,
-                            task_at.map(|at| at as i64),
+                            task_at as i64,
                             task_seq,
                             person_chose,
                             plan.access().id(),
@@ -925,7 +918,7 @@ impl Store {
             copy_start: Some(copy.start.clone()),
             copy_exclusions: copy.exclusions.iter().map(|e| (e.reason, e.count)).collect(),
             instance: choice.instance.clone(),
-            harness_name: new.harness_name.unwrap_or_default().into(),
+            harness_name: new.harness_name.into(),
             model: choice.model.clone(),
             effort: Some(choice.effort.clone()),
             switches: Switches::default(),
@@ -975,8 +968,8 @@ impl Store {
                 project: None,
                 title: &title,
                 cwd: copy.map_or(cwd, |taken| &taken.copy.working.path),
-                harness_instance: Some(&choice.instance),
-                harness_name: Some(name),
+                harness_instance: &choice.instance,
+                harness_name: name,
                 mode: &mode,
             };
             self.create_thread(child, &thread, now)?;
@@ -1003,7 +996,7 @@ impl Store {
             self.set_thread_model(child, &choice.model, now)?;
             self.set_thread_effort(child, Some(&choice.effort), now)?;
         }
-        let turn = self.create_turn(child, message, None, Some(TurnOrigin::Assignment), now)? as i64;
+        let turn = self.create_turn(child, message, Some(TurnOrigin::Assignment), now)? as i64;
         if matches!(plan, DelegatePlan::Parent { session_id: None, .. }) {
             self.inherit_access(child, parent)?;
         }
@@ -1213,7 +1206,7 @@ impl Store {
 
     pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("return the results", || {
-            let turn = self.create_turn(&target.parent, message, None, Some(TurnOrigin::TaskResult), now)?;
+            let turn = self.create_turn(&target.parent, message, Some(TurnOrigin::TaskResult), now)?;
             let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;
             let claimed = self.conn.execute(
                 &format!(

@@ -151,7 +151,7 @@ impl Store {
             .query_row(
                 "SELECT g.parent_turn,p.harness_instance FROM task_groups g JOIN threads p ON p.id=g.parent_thread
              WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='held' AND g.return_turn IS NULL
-               AND g.recovery_version=?3 AND same_folder(g.folder_id,?4) AND p.cwd=?5
+               AND g.recovery_version=?3 AND g.folder_id=?4 AND p.cwd=?5
                AND NOT p.archived AND NOT p.waits_stopped AND NOT p.pending_task_move AND NOT p.needs_history
                AND p.harness_instance=p.session_instance
                AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=g.id AND cwd<>p.cwd)",
@@ -263,7 +263,7 @@ impl Store {
             }
             for saved in &plan.turns {
                 let child = &saved.child;
-                let turn = self.create_turn(&child.thread, &saved.message, None, Some(TurnOrigin::Assignment), now)?;
+                let turn = self.create_turn(&child.thread, &saved.message, Some(TurnOrigin::Assignment), now)?;
                 let admission = match request.action {
                     RecoveryAction::SendAgain { .. } => "send-again",
                     _ => "resume",

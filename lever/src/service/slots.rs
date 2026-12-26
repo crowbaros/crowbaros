@@ -1418,7 +1418,7 @@ impl Service {
             .meta(thread_id)
             .ok()
             .flatten()
-            .and_then(|meta| self.resolve_session_instance(&meta))
+            .map(|meta| meta.session_owner().to_owned())
     }
 
     /// All live child/subagent session IDs belonging to threads on `instance_id`
@@ -1687,7 +1687,7 @@ impl Service {
             .map(|tid| self.recorded().meta(tid))
             .transpose()?
             .flatten()
-            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
+            .filter(|meta| meta.session_owner() == instance_id)
             .and_then(|meta| meta.session_continuation_key);
         let limited_store = if limited.is_some() {
             let current = self
@@ -2552,7 +2552,7 @@ mod tests {
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
                 delegates: false,
-                access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
+                access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),
@@ -2799,8 +2799,8 @@ mod tests {
                 "t-active",
                 "Active",
                 "/tmp",
-                Some("inst-1"),
-                None,
+                "inst-1",
+                "OpenCode",
                 "sess-active",
                 "ask-first",
                 1,
@@ -2976,8 +2976,8 @@ mod tests {
                 "t-hist",
                 "History",
                 "/tmp",
-                Some("inst-1"),
-                None,
+                "inst-1",
+                "OpenCode",
                 "sess-hist",
                 "ask-first",
                 1,
@@ -3045,8 +3045,8 @@ mod tests {
                 "t-del",
                 "Delete",
                 "/tmp",
-                Some("inst-1"),
-                None,
+                "inst-1",
+                "OpenCode",
                 "sess-del",
                 "ask-first",
                 1,
@@ -3131,8 +3131,8 @@ mod tests {
                 "t-sess",
                 "Session",
                 "/tmp",
-                Some("inst-1"),
-                None,
+                "inst-1",
+                "OpenCode",
                 "sess-1",
                 "ask-first",
                 1,
@@ -3175,7 +3175,7 @@ mod tests {
 
         service
             .store
-            .create_discovered_thread("t-open", "Open", "/tmp", Some("inst-1"), None, "", "ask-first", 1, 1)
+            .create_discovered_thread("t-open", "Open", "/tmp", "inst-1", "OpenCode", "", "ask-first", 1, 1)
             .unwrap();
         let meta = service.store.thread_meta("t-open").unwrap().unwrap();
         service.turns.begin_working_turn(
@@ -3541,9 +3541,12 @@ mod tests {
             let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
             db.execute_batch(
                 "PRAGMA foreign_keys=OFF;
-                 INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Review', '/work', 1, 1);
-                 INSERT INTO thread_sides (child, parent, parent_turn, instance, model, effort, cwd, folder_id, access)
-                 VALUES ('thread', 'parent', 1, 'one', '', '', '/work', '', '');",
+                 INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('thread', 'opencode', 'OpenCode', 'ask-first', 'Review', '/work', 1, 1);
+                 INSERT INTO task_groups (id, parent_thread, parent_turn, caller_key, request_hash, created_at, folder_id)
+                 VALUES ('group', 'parent', 1, '', '', 1, '');
+                 INSERT INTO tasks (id, group_id, position, instance, model, effort, cwd, access, limited_to, state,
+                                    created_at, child_thread, child_turn, at, seq, person_chose)
+                 VALUES ('task', 'group', 0, 'one', '', '', '/work', '', 'files-only', 'working', 1, 'thread', 1, 0, 1, 0);",
             )
             .unwrap();
             assert_eq!(

@@ -1,6 +1,5 @@
 use super::{CopyFolder, File, Path, ProjectCopy, ProjectError, Result, failure, identity, open_folder, verify};
 use crate::sys;
-use crowbar_protocol::lever::same_folder;
 use rustix::fs::{Dir, Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustix::io::Errno;
 use std::ffi::OsStr;
@@ -104,7 +103,7 @@ impl Stage {
             opened => File::from(opened?),
         };
         private(&directory)?;
-        if !same_folder(&copy.working.identity, &identity(&directory)?) {
+        if copy.working.identity != identity(&directory)? {
             return Err(failure("The prepared copy was replaced. Check the project's copies."));
         }
         Ok(Self {
@@ -205,7 +204,7 @@ impl Leftover {
         let Some(directory) = folder_in(parent, OsStr::new(name))? else {
             return Ok(SetAside::Gone);
         };
-        if !same_folder(expected, &identity(&directory)?) {
+        if *expected != identity(&directory)? {
             return Ok(SetAside::Replaced);
         }
         let parent = parent.try_clone()?;

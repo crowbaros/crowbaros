@@ -11921,12 +11921,11 @@ fn a_wait_left_on_an_archived_thread_is_held_and_starts_nothing() {
                     project: None,
                     title: "Archived",
                     cwd: "/tmp",
-                    harness_instance: None,
-                    harness_name: Some("Fake"),
+                    harness_instance: "fake",
+                    harness_name: "Fake",
                     mode: "ask-first",
                 }),
                 "hello",
-                None,
                 None,
                 now - 100,
             )
@@ -12191,8 +12190,8 @@ fn a_send_that_waits_for_history_and_then_a_capture_keeps_the_original_caller() 
             &tid,
             "Terminal",
             "/tmp",
-            Some("fake"),
-            Some("Fake"),
+            "fake",
+            "Fake",
             "terminal",
             "ask-first",
             now,
@@ -12251,12 +12250,11 @@ fn a_stop_outlasts_a_restart_and_a_thread_sets_no_wait_until_the_persons_message
                     project: None,
                     title: "Stopped",
                     cwd: "/tmp",
-                    harness_instance: None,
-                    harness_name: Some("Fake"),
+                    harness_instance: "fake",
+                    harness_name: "Fake",
                     mode: "full-access",
                 }),
                 "hello",
-                None,
                 None,
                 now - 100,
             )
@@ -15574,16 +15572,7 @@ fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::C
 }
 
 fn folder_identity(path: &std::path::Path) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let folder = std::fs::metadata(path).unwrap();
-    let mut identity = format!("{}:{}", folder.dev(), folder.ino());
-    if let Ok(created) = folder.created()
-        && let Ok(timestamp) = created.duration_since(std::time::UNIX_EPOCH)
-    {
-        use std::fmt::Write as _;
-        write!(&mut identity, ":{}", timestamp.as_nanos()).unwrap();
-    }
-    identity
+    crowbar_protocol::lever::DirectoryIdentity::at(path).unwrap().0
 }
 
 fn assigned_turn_with(
@@ -15602,7 +15591,7 @@ fn assigned_turn_with(
     drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-review", "ask-first");
     let db = rusqlite::Connection::open(db_path).unwrap();
     db.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,1);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('parent','fake','Fake','ask-first','Plan','/tmp',1,1);
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
            VALUES ('parent',1,'Question','done',1,2);",
     )
@@ -15614,8 +15603,8 @@ fn assigned_turn_with(
     )
     .unwrap();
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-           VALUES ('check','group',0,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('check','high',0,1,0,'group',0,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
         [&thread],
     )
     .unwrap();
@@ -16148,8 +16137,8 @@ fn attached_work_stops_one_sibling_before_global_stop_reaches_the_rest() {
     db.execute_batch("UPDATE task_groups SET delivery='collecting'")
         .unwrap();
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-           VALUES ('second','group',1,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('second','high',0,1,0,'group',1,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
         [&sibling],
     )
     .unwrap();
@@ -16390,8 +16379,8 @@ fn attached_wait(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::C
         json!({"on":"notification_arrived","repeat":true}),
     );
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-           VALUES ('other','group',1,'fake','example','/tmp','read-only','files-only','done',3,4,?1,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           VALUES ('other','high',0,1,0,'group',1,'fake','example','/tmp','read-only','files-only','done',3,4,?1,1)",
         [&child],
     ).unwrap();
     (svc, handle, log, db, child)

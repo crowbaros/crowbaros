@@ -705,7 +705,7 @@ impl Service {
 
         if self.limited_slot(thread_id).is_some()
             && let Some(active) = self.turns.working_turn(thread_id)
-            && (!active.from_person || !matches!(self.recorded().side_origin(thread_id), Ok(None)))
+            && !active.from_person
             && let Some(expected) = &active.existing_session_id
             && (afresh || expected != session_id)
         {
@@ -829,7 +829,7 @@ impl Service {
             let (peers, ck) = self.continuation_peers(scope_instance);
             if self.turns.turn_waiting_for_session(thread_id).is_none()
                 && let Ok(Some(meta)) = self.recorded().meta(thread_id)
-                && let Some(owner) = meta.session_instance.as_deref().filter(|s| !s.is_empty())
+                && let Some(owner) = meta.session_instance.as_deref()
             {
                 let same_owner = owner == scope_instance
                     || meta
@@ -1150,8 +1150,7 @@ impl Service {
             if let Some(peer_id) = item.peer_id {
                 let harness_name = item
                     .requested_instance
-                    .then(|| self.resolve_thread_harness_name(Some(&item.instance_id), None))
-                    .flatten();
+                    .then(|| self.resolve_thread_harness_name(&item.instance_id, None));
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: WireReply::ModelSet {
@@ -1363,11 +1362,10 @@ impl Service {
         }
         self.record().mode_before_move(thread_id, mode, log);
         snapshot.mode = Some(mode.to_string());
-        let target = self.resolve_thread_instance(meta)?;
         let pending = self.pending_move_wire(
             &snapshot,
-            &target,
-            meta.harness_name.as_deref(),
+            &meta.harness_instance,
+            &meta.harness_name,
             meta.model.as_deref(),
             &meta.mode,
         );

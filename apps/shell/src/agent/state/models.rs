@@ -661,8 +661,7 @@ impl AgentState {
     }
 
     pub(crate) fn takes_text_only(&self) -> bool {
-        let place = &self.thread_instance;
-        place.side_draft.is_some() || place.side.as_ref().is_some_and(|side| side.read_only)
+        self.thread_instance.side_draft.is_some()
     }
 
     pub(crate) fn can_make_project(&self) -> bool {

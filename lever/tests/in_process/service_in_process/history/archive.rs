@@ -250,12 +250,17 @@ fn archiving_one_thread_keeps_its_schedule_on_hold_until_the_person_writes_again
 #[test]
 fn project_archive_rechecks_attached_work_and_leaves_an_independent_side_running() {
     for independent in [false, true] {
-        let mut h = History::in_folders("Elsewhere", "Manual/Pictures");
+        let mut h = History::in_folders("Manual/Pictures", "Manual/Pictures");
         let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
         h.matched("project_choices IS NULL");
         let child = h.caller.clone();
         let parent = h.target.clone();
         h.attach_side(&child, &parent);
+        h.db.execute(
+            "UPDATE threads SET project_id=NULL,project_state='chosen' WHERE id=?1",
+            [&child],
+        )
+        .unwrap();
         h.finish_target();
         let preview = h.preview(&id);
         assert_eq!(preview["threads"], 1);

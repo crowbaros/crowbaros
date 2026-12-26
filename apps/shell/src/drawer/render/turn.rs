@@ -514,7 +514,6 @@ pub(super) fn work_end(timeline: &[agent::TimelineItem<'_>]) -> usize {
             matches!(
                 item,
                 agent::TimelineItem::Compaction(_)
-                    | agent::TimelineItem::LegacyCompaction(_)
                     | agent::TimelineItem::Thought(_)
                     | agent::TimelineItem::InspectViewer(..)
                     | agent::TimelineItem::Recording(..)
@@ -1792,30 +1791,17 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (p, scroll) = (view.palette, &view.reading.handle);
-        let compaction = |id: &str, state: &CompactionState, live: agent::LiveCompaction<'_>| {
-            if *state == CompactionState::InProgress {
-                live_compaction_row(
-                    &self.frame,
-                    format!("compaction:{id}"),
-                    live.label(view.now),
-                    view.shimmer_phase,
-                    scope.shimmer_area(),
-                    p,
-                )
-                .into_any_element()
-            } else {
-                compaction_row(state, p).into_any_element()
-            }
-        };
         Some(match item {
-            agent::TimelineItem::Compaction(c) => compaction(&c.id, &c.state, agent::LiveCompaction::Structured(c)),
-            agent::TimelineItem::LegacyCompaction(act) => {
-                let state = match scope.subagent {
-                    None => agent::compaction_state_for_legacy_act(&scope.turn.state, act),
-                    Some(sub) => agent::compaction_state_for_legacy_act(&sub.state.as_turn_state(), act),
-                };
-                compaction(&act.id, &state, agent::LiveCompaction::Legacy(act))
-            }
+            agent::TimelineItem::Compaction(c) if c.state == CompactionState::InProgress => live_compaction_row(
+                &self.frame,
+                format!("compaction:{}", c.id),
+                c.label(view.now),
+                view.shimmer_phase,
+                scope.shimmer_area(),
+                p,
+            )
+            .into_any_element(),
+            agent::TimelineItem::Compaction(c) => compaction_row(&c.state, p).into_any_element(),
             agent::TimelineItem::InspectViewer(id, presentation) => self
                 .viewer_offer(id, presentation.clone(), scroll, p, window, cx)
                 .into_any_element(),
@@ -2277,12 +2263,9 @@ impl AgentSurface {
         let latest = live_footer.as_ref().and_then(|footer| footer.act);
         let (timeline, other_commands) = turn.split_unconfirmed(&timeline, latest, None);
         if turn.is_background_compaction()
-            && !timeline.iter().any(|item| {
-                matches!(
-                    item,
-                    agent::TimelineItem::Compaction(_) | agent::TimelineItem::LegacyCompaction(_)
-                )
-            })
+            && !timeline
+                .iter()
+                .any(|item| matches!(item, agent::TimelineItem::Compaction(_)))
         {
             if working {
                 let label = elapsed

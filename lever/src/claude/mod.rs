@@ -142,24 +142,11 @@ fn store_key(dir: &Path) -> String {
     format!("claude:home:{}", canonical.to_string_lossy())
 }
 
-const PRIVATE_INSTANCE_PREFIX: &str = "claude:private-instance:";
-
-pub(crate) fn instance_only_key(key: &str) -> bool {
-    key.starts_with(PRIVATE_INSTANCE_PREFIX)
-}
-
-fn continuation_error(options: &HarnessLaunchOptions) -> &'static str {
-    let key = options.session_continuation_key.as_deref();
-    if options.limited.is_none() || key.is_some_and(|key| !key.is_empty() && !instance_only_key(key)) {
-        "Restore the original Claude Code account folder to continue this thread."
-    } else {
-        "Lever can’t identify the original Claude Code session folder. Start a new assignment."
-    }
-}
+const ANOTHER_STORE: &str = "Restore the original Claude Code account folder to continue this thread.";
 
 fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
     if private_account(&instance.sensitive_env) {
-        return format!("{PRIVATE_INSTANCE_PREFIX}{}", instance.id);
+        return format!("claude:private-instance:{}", instance.id);
     }
     store_key(&instance.claude_home(home_dir))
 }
@@ -446,7 +433,7 @@ impl ClaudeHarness {
                 .as_ref()
                 .is_some_and(|saved| saved != &key)
             {
-                return Err(HarnessSpawnError::Harness(continuation_error(&options).into()));
+                return Err(HarnessSpawnError::Harness(ANOTHER_STORE.into()));
             }
             Some(key)
         } else {
@@ -906,7 +893,7 @@ impl Harness for ClaudeHarness {
                     self.pending_events.push_back(HarnessEvent::SessionFailed {
                         thread_id: thread_id.into(),
                         turn,
-                        failure: continuation_error(&self.options).into(),
+                        failure: ANOTHER_STORE.into(),
                         no_models: false,
                     });
                     return;

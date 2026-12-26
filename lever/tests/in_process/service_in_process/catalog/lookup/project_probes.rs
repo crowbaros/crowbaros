@@ -506,17 +506,7 @@ fn a_model_change_rechecks_saved_offers_after_waiting_for_history() {
     let thread = "existing";
     Store::open(&dir.0.join("lever.db"), unix_now())
         .unwrap()
-        .create_discovered_thread(
-            thread,
-            "Existing",
-            cwd,
-            Some("source"),
-            Some("Source"),
-            "old",
-            "plan",
-            1,
-            1,
-        )
+        .create_discovered_thread(thread, "Existing", cwd, "source", "Source", "old", "plan", 1, 1)
         .unwrap();
     let request = json!({"op":"set-model","thread":thread,"instance":"fake","model":"first"});
     assert!(svc.handle_request(4, true, false, &request, &mut log).reply.is_none());

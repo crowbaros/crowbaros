@@ -591,16 +591,15 @@ Run `lab/void/project_gallery.py --quoted-images` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
 Like the check above it needs no Provider, guest or connection to Lever.
 
-Inspect the 48 numbered captures in order, 8 to a group:
+Inspect the 42 numbered captures in order, 7 to a group:
 
 1. `quote` outlines **Quote** beside Close. Enter closes the view, puts the
    picture in the message box and moves the keyboard there (`staged`).
 2. `limit` starts with six images in the message. The view stays open and
    says that the limit is reached. After Escape the message is
    `unchanged`.
-3. `removed` and `text-only` show **Quote** off, with the focus outline at
-   full strength and the reason under the picture: the larger picture is no
-   longer kept, or the message box takes text only, as in a Side saved with read-only access.
+3. `removed` shows **Quote** off, with the focus outline at full strength and
+   the reason under the picture: the larger picture is no longer kept.
 4. `pane` opens a subagent's picture. `pane-staged` shows it in the thread's
    message box. The pane closes at 360 px and stays open when wide.
 

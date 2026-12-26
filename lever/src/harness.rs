@@ -148,7 +148,7 @@ pub struct LaunchSession {
 pub struct LimitedSession {
     pub collaborate: bool,
     pub delegates: bool,
-    pub access: Option<crowbar_protocol::lever::DelegateAccess>,
+    pub access: crowbar_protocol::lever::DelegateAccess,
     pub cwd: String,
     pub model: String,
     pub effort: String,
@@ -500,7 +500,6 @@ pub struct ModelCatalog {
     pub efforts: HashMap<String, Vec<EffortOption>>,
     /// The switches each Model has. A Model is left out until its harness
     /// reports them.
-    #[serde(default)]
     pub switches: HashMap<String, Vec<SwitchInfo>>,
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.

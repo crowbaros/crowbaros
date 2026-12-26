@@ -1,8 +1,7 @@
 use super::delegate_access::{fits, same_harness};
 use super::thread_access::within;
-use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
+use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, thread_updated};
 use super::{HarnessKey, Service};
-use crate::factory;
 use crate::handoff::{self, HandoffReason};
 use crate::harness::Harness;
 use crate::log::Log;
@@ -158,7 +157,6 @@ impl Service {
     pub(super) fn may_have_delegates(&self, thread: &str) -> bool {
         let record = self.recorded();
         matches!(record.side_parent(thread), Ok(None))
-            && matches!(self.read_only_side(thread), Ok(None))
             && match record.read_only_thread(thread) {
                 Ok(limited) => limited.is_none_or(|(link, _)| link.can_delegate),
                 Err(_) => false,
@@ -219,8 +217,7 @@ impl Service {
             return self.instance_config(session);
         }
         let parent = self.recorded().meta(&link.parent).ok()??;
-        let instance = self.resolve_session_instance(&parent)?;
-        self.instance_config(&instance)
+        self.instance_config(parent.session_owner())
     }
 
     /// The mode that limits a child now. A parent waiting to move still has its
@@ -360,7 +357,7 @@ impl Service {
     }
 
     fn side_mode(&self, link: &SideLink, above: &Troubles) -> Result<String, RequestOutcome> {
-        if !link.works_beside() {
+        if link.independent {
             return Ok(link.own_mode.clone());
         }
         keeps_to_both(&link.own_mode, self.held_mode(link, above)?, link.delegate).ok_or_else(|| {
@@ -447,7 +444,7 @@ impl Service {
     pub(super) fn over_parent(&self, link: &SideLink, modes: &[String], above: &Troubles) -> bool {
         let held = [Trouble::Elsewhere, Trouble::MoreAccess];
         self.over_own_parent(link, modes)
-            || !modes.is_empty() && link.works_beside() && held.iter().any(|trouble| above.contains(trouble))
+            || !modes.is_empty() && !link.independent && held.iter().any(|trouble| above.contains(trouble))
     }
 
     pub(super) fn troubles_above(&self, link: &SideLink) -> Troubles {
@@ -469,7 +466,7 @@ impl Service {
                 None => self.recorded().held_link(&next),
             };
             match link {
-                Ok(Some(link)) if link.works_beside() => {
+                Ok(Some(link)) if !link.independent => {
                     next.clone_from(&link.parent);
                     line.push(link);
                 }
@@ -543,12 +540,12 @@ impl Service {
     }
 
     fn over_own_parent(&self, link: &SideLink, modes: &[String]) -> bool {
-        link.works_beside() && link.parent_mode.is_some() && !link.same_folder && !modes.is_empty()
+        !link.independent && link.parent_mode.is_some() && !link.same_folder && !modes.is_empty()
             || self.more_than_parent(link, modes)
     }
 
     fn more_than_parent(&self, link: &SideLink, modes: &[String]) -> bool {
-        let Some(mode) = self.parent_mode(link).filter(|_| link.works_beside()) else {
+        let Some(mode) = self.parent_mode(link).filter(|_| !link.independent) else {
             return false;
         };
         let ceiling = self.ceiling(link, mode);
@@ -584,32 +581,6 @@ impl Service {
         });
         let parts: Vec<_> = self.side_guide(side).into_iter().chain(history).collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
-    }
-
-    pub(super) fn read_only_side(&self, thread: &str) -> Result<Option<SideLink>, String> {
-        Ok(self.recorded().side_link(thread)?.filter(|link| link.read_only))
-    }
-
-    pub(super) fn release_side(&mut self, side: &str, mode: &str, log: &mut Log) -> RequestOutcome {
-        let private = match self.recorded().meta(side) {
-            Ok(meta) => meta
-                .and_then(|meta| meta.session_continuation_key)
-                .is_some_and(|key| factory::private_limited_store(&key)),
-            Err(err) => return storage(err),
-        };
-        match self.record().release_side(side, mode, !private) {
-            Ok(true) => {}
-            Ok(false) => return refused("This Side changed. Check its access and try again."),
-            Err(err) => return storage(err),
-        }
-        self.stop_harness_slot(&HarnessKey::Thread(side.to_owned()), "to change the Side’s access", log);
-        if private && let Err(err) = self.recorded().remove_limited_home(side) {
-            let _ = log.write(
-                crate::log::Event::Error,
-                &format!("could not remove the private session folder of {side}: {err}"),
-            );
-        }
-        mode_set(side, mode)
     }
 }
 
@@ -678,7 +649,7 @@ mod tests {
         .unwrap();
         for (level, (thread, cwd, copy)) in LINE.iter().enumerate() {
             db.execute(
-                "INSERT INTO threads (id,title,cwd,copy_id,mode,created_at,updated_at) VALUES (?1,?1,?2,?3,'full-access',1,1)",
+                "INSERT INTO threads (id,harness_instance,harness_name,title,cwd,copy_id,mode,created_at,updated_at) VALUES (?1,'opencode','OpenCode',?1,?2,?3,'full-access',1,1)",
                 rusqlite::params![thread, cwd, copy],
             )
             .unwrap();
@@ -691,14 +662,14 @@ mod tests {
                 continue;
             };
             db.execute(
-                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-                 VALUES (?1,?2,1,?1,'hash','collecting',1)",
+                "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+                 VALUES (?1,'folder',?2,1,?1,'hash','collecting',1)",
                 [*thread, parent],
             )
             .unwrap();
             db.execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn,copy)
-                 VALUES (?1,?1,0,'claude-code','example',?2,'full-access',?3,'working',1,?1,1,
+                "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn,copy)
+                 VALUES (?1,'high',0,1,0,?1,0,'claude-code','example',?2,'full-access',?3,'working',1,?1,1,
                          iif(?4 IS NULL,NULL,json_object('copy_id',?4,'copy_path',?5,'copy_source','/work')))",
                 rusqlite::params![
                     thread,

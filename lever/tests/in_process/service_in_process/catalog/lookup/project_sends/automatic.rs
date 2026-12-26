@@ -1,7 +1,5 @@
 use super::*;
 use common::fake_root_helper::{Answer, FakeRootHelper};
-use sha2::{Digest, Sha256};
-use std::os::unix::fs::MetadataExt;
 
 fn saved_queue(dir: &TempDir, book: &TempDir, cwd: &TempDir) -> (String, String) {
     let (mut svc, handle, mut log, path) = build_service(dir, full_capabilities(), None);
@@ -619,36 +617,6 @@ fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents
     }
 }
 
-fn earlier_fingerprint(cwd: &TempDir, renumbered: bool) -> String {
-    let mut hash = Sha256::new();
-    for path in cwd.0.ancestors() {
-        let folder = path.metadata().unwrap();
-        let device = folder.dev() + u64::from(renumbered && rustix::fs::major(folder.dev()) == 0);
-        hash.update(format!("{}\0{device}:{}", path.display(), folder.ino()));
-        if let Ok(created) = folder.created() {
-            let since = created.duration_since(std::time::UNIX_EPOCH).unwrap();
-            hash.update(format!(":{}", since.as_nanos()));
-        }
-        hash.update([0]);
-    }
-    serde_json::to_string(&<[u8; 32]>::from(hash.finalize())).unwrap()
-}
-
-fn save_checks_by_device_number(dir: &TempDir, cwd: &TempDir, renumbered: bool) {
-    let earlier = earlier_fingerprint(cwd, renumbered);
-    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-    db.execute("UPDATE meta SET value=?1 WHERE key LIKE 'queued_folder:%'", [&earlier])
-        .unwrap();
-    let catalogs = db
-        .execute(
-            "UPDATE harness_catalogs SET offers=CAST(json_set(CAST(offers AS TEXT),'$.folder',json(?1)) AS BLOB)
-             WHERE json_type(CAST(offers AS TEXT),'$.folder')='array'",
-            [&earlier],
-        )
-        .unwrap();
-    assert_eq!(catalogs, 1);
-}
-
 fn assert_nothing_runs(dir: &TempDir, thread: &str, queued: Option<&str>) {
     let (mut svc, handle, mut log, idle) = restart(dir);
     finish_checks(&mut svc, &mut log, idle);
@@ -666,20 +634,17 @@ fn assert_nothing_runs(dir: &TempDir, thread: &str, queued: Option<&str>) {
 }
 
 #[test]
-fn a_queue_saved_with_device_numbers_runs_only_while_its_folders_keep_their_device_numbers() {
+fn a_saved_queue_runs_only_while_its_own_folder_is_in_place() {
     for subfolder in [false, true] {
-        for (renumbered, replaced) in [(false, false), (true, false), (false, true)] {
+        for replaced in [false, true] {
             let dir = TempDir::mounted();
             let book = TempDir::mounted();
             let chapter = TempDir(book.0.join("Chapter"));
             std::fs::create_dir(&chapter.0).unwrap();
             let cwd = if subfolder { &chapter } else { &book };
             let (thread, queued) = saved_queue(&dir, &book, cwd);
-            save_checks_by_device_number(&dir, cwd, renumbered);
             if replaced {
                 replace_project(&dir, cwd);
-            }
-            if renumbered || replaced {
                 assert_nothing_runs(&dir, &thread, Some(&queued));
             } else {
                 let (mut svc, handle, mut log, _) = restart(&dir);
@@ -690,7 +655,7 @@ fn a_queue_saved_with_device_numbers_runs_only_while_its_folders_keep_their_devi
 }
 
 #[test]
-fn work_saved_with_device_numbers_never_follows_its_path_into_a_folder_opened_as_a_project_later() {
+fn saved_work_never_follows_its_path_into_a_folder_opened_as_a_project_later() {
     for waiting in [false, true] {
         let dir = TempDir::mounted();
         let other = TempDir::mounted();
@@ -703,7 +668,6 @@ fn work_saved_with_device_numbers_never_follows_its_path_into_a_folder_opened_as
             let (thread, queued) = saved_queue(&dir, &other, &book);
             (thread, Some(queued))
         };
-        save_checks_by_device_number(&dir, &book, false);
         replace_project(&dir, &book);
         let (mut svc, handle, mut log, idle) = restart(&dir);
         finish_checks(&mut svc, &mut log, idle);
@@ -718,16 +682,15 @@ fn work_saved_with_device_numbers_never_follows_its_path_into_a_folder_opened_as
 }
 
 #[test]
-fn a_promoted_childs_queue_saved_with_device_numbers_stays_behind_when_its_project_changes_folder() {
+fn a_promoted_childs_queue_stays_behind_when_its_project_changes_folder() {
     let dir = TempDir::mounted();
     let book = TempDir::mounted();
     let (thread, queued) = saved_queue(&dir, &book, &book);
-    save_checks_by_device_number(&dir, &book, false);
     rusqlite::Connection::open(dir.0.join("lever.db"))
         .unwrap()
         .execute(
-            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
-             VALUES (?1,'parent',1,'given','assigned','fake','m','high',?2,'plan','commands',1)",
+            "INSERT INTO promotions(child_thread,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+             VALUES (?1,'folder','parent',1,'given','assigned','fake','m','high',?2,'plan','commands',1)",
             [&thread, book.0.to_str().unwrap()],
         )
         .unwrap();

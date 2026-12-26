@@ -439,7 +439,7 @@ impl Sheet {
             } => matches!(&item.kind, ItemKind::Project { id, primary, .. }
                 if m.agent.project().get(id).is_some_and(|p| p.primary == *primary
                     && (p.primary == folder.path || p.folders.contains(&folder.path))
-                    && p.folder_identities.get(&folder.path).is_some_and(|saved| saved.same_folder(&folder.identity)))),
+                    && p.folder_identities.get(&folder.path) == Some(&folder.identity))),
             Action::Primary(label) if item.app().is_some() => {
                 (*label == "Focus window") == item.app().and_then(|a| m.recent_window(a)).is_some()
             }

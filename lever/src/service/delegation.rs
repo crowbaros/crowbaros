@@ -318,8 +318,8 @@ impl Service {
         };
         let link = record.held_link(child);
         let (source, held_task, instance) = match (read_only, &link) {
-            (Some((source, instance)), _) if !source.independent => (source.thread, source.task, Some(instance)),
-            (None, Ok(Some(link))) if link.works_beside() => {
+            (Some((source, instance)), _) if !source.independent => (source.thread, Some(source.task), Some(instance)),
+            (None, Ok(Some(link))) if !link.independent => {
                 let held = match record.task_for_child(child) {
                     Ok(assignment) => assignment.filter(|_| link.delegate).map(|(_, task)| task.id),
                     Err(err) => return storage(err),
@@ -403,14 +403,7 @@ impl Service {
         let record = self.recorded();
         let storage = |err| (ErrorCode::StorageError, err);
         self.check_side_choice(thread, instance, mode)?;
-        if self.read_only_side(thread).map_err(storage)?.is_none() {
-            check_delegate_change(self.recorded(), thread, None)?;
-        } else if !person || mode.is_none() {
-            return Err((
-                ErrorCode::Refused,
-                "Choose a mode for this Side first. It still has the read-only access it was saved with.".into(),
-            ));
-        }
+        check_delegate_change(self.recorded(), thread, None)?;
         if (person && instance.is_none() && mode.is_none() && cwd.is_none())
             || !record.needs_task_handoff(thread).map_err(storage)?
         {
@@ -422,19 +415,19 @@ impl Service {
         if cwd.is_some_and(|path| path != parent.cwd) {
             return Err(folder_refusal(&parent));
         }
-        let target = instance.or(parent.harness_instance.as_deref());
-        if !person && (target != parent.harness_instance.as_deref() || parent.has_pending_move()) {
+        let target = instance.unwrap_or(&parent.harness_instance);
+        if !person && (target != parent.harness_instance || parent.has_pending_move()) {
             return Err((
                 ErrorCode::Refused,
                 "Only the person can move a parent with active tasks.".into(),
             ));
         }
-        let here = person && target == parent.session_instance.as_deref() && !parent.has_pending_move();
+        let here = person && Some(target) == parent.session_instance.as_deref() && !parent.has_pending_move();
         if here {
             return Ok(());
         }
         if let Some(mode) = mode
-            && (target == parent.session_instance.as_deref() || !super::sides::known(mode))
+            && (Some(target) == parent.session_instance.as_deref() || !super::sides::known(mode))
         {
             return Err((ErrorCode::Refused, move_access_refusal(&parent).into()));
         }
@@ -480,7 +473,7 @@ impl Service {
             .meta(&source.thread)
             .map_err(storage)?
             .ok_or_else(|| error_outcome(ErrorCode::NoThread, "There is no such parent thread."))?;
-        let instance = self.resolve_send_instance(&source.instance, true, parent.harness_name.as_deref())?;
+        let instance = self.resolve_send_instance(&source.instance, true, Some(&parent.harness_name))?;
         if parent.has_pending_move() || self.session_change_pending(&source.thread) {
             return Err(refused(
                 "The parent is changing sessions. Finish the change before asking in Side.",
@@ -523,27 +516,26 @@ impl Service {
         request: &AskSide,
         folders: &FolderRules,
         result: &ProjectResult,
-    ) -> Result<(SidePlan, CheckedFolder), RequestOutcome> {
+    ) -> Result<SidePlan, RequestOutcome> {
         let source = &request.source;
         let parent = self.side_source(request)?;
         let parent_turn = parent
             .latest_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
-        let folder = result
+        result
             .folder()
             .filter(|folder| folder.cwd == source.cwd && folders.cwd == source.cwd)
             .ok_or_else(|| refused("Side needs a verified parent folder."))?;
         let directory = self.delegate_directory(Some(&source.thread), &source.cwd, result)?;
         let mode = self.access_now(&source.thread, &parent.mode);
-        let plan = SidePlan {
+        Ok(SidePlan {
             parent_turn,
             harness_name: self
                 .instance_config(&source.instance)
                 .map_or_default(|instance| instance.name.clone()),
             catalog_folder: directory.folders.map(FolderFingerprint::checked),
             mode,
-        };
-        Ok((plan, folder.clone()))
+        })
     }
 
     pub(super) fn handle_delegate(&mut self, peer: u64, mut request: DelegateGroup) -> RequestOutcome {
@@ -827,48 +819,35 @@ impl Service {
                 "The thread or its harness changed before the message was sent.",
             ));
         }
-        if source.task.is_some()
-            && active.recovery.is_none()
-            && self.limited_verification(instance) == Some(factory::LimitedVerification::Store)
+        if active.recovery.is_none() && self.limited_verification(instance) == Some(factory::LimitedVerification::Store)
         {
             let key = self.session_store_key(&super::HarnessKey::Thread(child.into()));
             self.confirm_child_binding(child, instance, key, result)?;
-        }
-        if source.task.is_none() {
-            let folder = result
-                .folder()
-                .ok_or_else(|| refused("Side could not verify its folder."))?;
-            if !record.side_folder_matches(child, folder).map_err(storage)? {
-                return Err(refused(
-                    "Side’s folder, project or access changed before the message was sent.",
-                ));
-            }
         }
         let mut parent_ready = true;
         let limits = if source.independent {
             self.delegate_project_limits(&session.cwd, folders, resolved)?
         } else {
-            let (parent, usage) =
-                if source.task.is_some() && record.recovering_assignment(child, active.turn).map_err(storage)? {
-                    let owner = active
-                        .recovery
-                        .as_ref()
-                        .filter(|owner| owner.thread == source.thread)
-                        .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
-                    if self.limited_verification(instance).is_some() {
-                        self.confirm_child_binding(child, instance, owner.child_key.as_deref(), result)?;
-                    }
-                    let (parent, ready) = self.recovery_parent_status(&source.thread, &owner.saved, result)?;
-                    parent_ready = ready;
-                    (parent, DelegateUse::Assignment)
-                } else {
-                    (self.task_owner(&source.thread)?, DelegateUse::Continuation)
-                };
+            let (parent, usage) = if record.recovering_assignment(child, active.turn).map_err(storage)? {
+                let owner = active
+                    .recovery
+                    .as_ref()
+                    .filter(|owner| owner.thread == source.thread)
+                    .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
+                if self.limited_verification(instance).is_some() {
+                    self.confirm_child_binding(child, instance, owner.child_key.as_deref(), result)?;
+                }
+                let (parent, ready) = self.recovery_parent_status(&source.thread, &owner.saved, result)?;
+                parent_ready = ready;
+                (parent, DelegateUse::Assignment)
+            } else {
+                (self.task_owner(&source.thread)?, DelegateUse::Continuation)
+            };
             self.delegate_limits(&source.thread, &parent, &session.cwd, usage, folders, resolved)?
         };
         let owner = if !source.independent {
             Some(source.thread.as_str())
-        } else if source.task.is_some() && record.in_managed_copy(Some(child), &session.cwd).map_err(storage)? {
+        } else if record.in_managed_copy(Some(child), &session.cwd).map_err(storage)? {
             Some(child)
         } else {
             None
@@ -922,7 +901,7 @@ impl Service {
             || record.being_deleted(thread)
             || record.archived(thread)?
             || parent.working_turn != Some(active.turn)
-            || parent.harness_instance.as_deref() != Some(instance)
+            || parent.harness_instance != instance
             || active.cwd != folder.cwd
             || parent.cwd != folder.cwd
             || !record.task_folder_matches(thread, folder, evidence)?
@@ -1021,9 +1000,10 @@ impl Service {
             return Ok(TaskDelivery::Hold);
         };
         if parent.cwd == target.cwd
-            && parent.pending_move.as_ref().is_some_and(|source| {
-                source.mode.is_some() && target.instance.as_deref() == Some(&source.from_instance)
-            })
+            && parent
+                .pending_move
+                .as_ref()
+                .is_some_and(|source| source.mode.is_some() && target.instance == source.from_instance)
         {
             return Ok(TaskDelivery::Wait);
         }
@@ -1169,12 +1149,7 @@ impl Service {
                     return Err(refused("The parent is being deleted or stopped."));
                 }
                 self.require_places(tid, 1)?;
-                let parent_inst = check
-                    .parent_instance
-                    .map(str::to_owned)
-                    .or_else(|| self.resolve_thread_instance(&parent))
-                    .or_else(|| self.resolve_session_instance(&parent))
-                    .and_then(|id| self.instance_config(&id));
+                let parent_inst = self.instance_config(check.parent_instance.unwrap_or(&parent.harness_instance));
                 let Some(parent_inst) = parent_inst.filter(|inst| inst.enabled) else {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
                 };
@@ -1297,11 +1272,7 @@ impl Service {
         {
             return Ok(Some(refusal));
         }
-        let Some(inst) = self
-            .resolve_session_instance(parent)
-            .as_deref()
-            .and_then(|id| self.instance_config(id))
-        else {
+        let Some(inst) = self.instance_config(parent.session_owner()) else {
             return Ok(Some(refusal));
         };
         let mode = match &parent.pending_move {
@@ -1355,12 +1326,12 @@ mod tests {
             project: None,
             title: "Review",
             cwd: "/project",
-            harness_instance: None,
-            harness_name: None,
+            harness_instance: "example",
+            harness_name: "Example",
             mode: "ask-first",
         };
         let turn = store
-            .begin_turn("parent", Some(parent), "Review the worker", None, None, 2)
+            .begin_turn("parent", Some(parent), "Review the worker", None, 2)
             .unwrap();
         store.finish_turn("parent", turn, &TurnState::Done, None, 3).unwrap();
         let request: DelegateRequest = serde_json::from_value(json!({

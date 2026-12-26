@@ -254,11 +254,9 @@ pub struct ShareAudit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
     pub mime: String,
-    #[serde(default)]
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
-    #[serde(default)]
     pub timestamp: i64,
 }
 

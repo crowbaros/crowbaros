@@ -407,14 +407,14 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     h.settle();
     let cwd = request["from"]["cwd"].as_str().unwrap();
     h.db.execute(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('given',?1,1,'key','hash',10)",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('given','folder',?1,1,'key','hash',10)",
         [&h.caller],
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('assigned','given',0,'fake','m',?1,'read-only','commands','done',10,11,?2,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('assigned','high',0,1,0,'given',0,'fake','m',?1,'read-only','commands','done',10,11,?2,1)",
         [cwd, &h.target],
     )
     .unwrap();
@@ -426,8 +426,8 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     );
     h.assert_at(&request["from"]);
     h.db.execute(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
-         VALUES (?2,?3,1,'given','assigned','fake','m','high',?1,'read-only','commands',1)",
+        "INSERT INTO promotions (child_thread,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         VALUES (?2,'folder',?3,1,'given','assigned','fake','m','high',?1,'read-only','commands',1)",
         [cwd, &h.target, &h.caller],
     )
     .unwrap();
@@ -449,9 +449,8 @@ impl History {
     pub(super) fn attach_side(&self, child: &str, parent: &str) {
         self.db
             .execute(
-                "INSERT INTO thread_sides (child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-                 SELECT id,?2,1,coalesce(harness_instance,'fake'),coalesce(model,'m'),coalesce(effort,'high'),
-                        cwd,'folder','read-only' FROM threads WHERE id=?1",
+                "INSERT INTO thread_sides (child,parent,parent_turn,instance,cwd)
+                 SELECT id,?2,1,harness_instance,cwd FROM threads WHERE id=?1",
                 [child, parent],
             )
             .unwrap();

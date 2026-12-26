@@ -86,7 +86,7 @@ mod tests {
         let db = rusqlite::Connection::open(&db_path).unwrap();
         Store::open(&db_path, now).unwrap();
         db.execute(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('thread', 'opencode', 'OpenCode', 'ask-first', 'Thread', '/', ?1, ?1)",
             [now],
         )
         .unwrap();
@@ -171,7 +171,7 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('thread', 'opencode', 'OpenCode', 'ask-first', 'Thread', '/', ?1, ?1)",
             [now],
         )
         .unwrap();
@@ -218,7 +218,7 @@ mod tests {
         let mut journal = journal::WriteBehindJournal::default();
         let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
         db.execute_batch(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', 1, 1);
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('thread', 'opencode', 'OpenCode', 'ask-first', 'Thread', '/', 1, 1);
              INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('thread', 1, 'Message', 'failed', 1);
              CREATE TRIGGER refuse BEFORE INSERT ON acts BEGIN SELECT RAISE(ABORT, 'full'); END;",
         )
@@ -261,7 +261,7 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', ?1, ?1)",
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('thread', 'opencode', 'OpenCode', 'ask-first', 'Thread', '/', ?1, ?1)",
             [now],
         )
         .unwrap();
@@ -325,14 +325,14 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute_batch(&format!(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
-                ('parent','Parent','/',{now},{now}), ('child','Child','/',{now},{now});
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES
+                ('parent','opencode','OpenCode','ask-first','Parent','/',{now},{now}), ('child','opencode','OpenCode','ask-first','Child','/',{now},{now});
              INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES
                 ('parent',1,'Parent message','done',{now}), ('child',1,'Message','working',{now});
-             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                VALUES ('group','folder','parent',1,'caller','hash',{now});
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','high',0,1,0,'group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);
@@ -378,7 +378,7 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',?1,?1)",
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('thread','opencode','OpenCode','ask-first','Thread','/',?1,?1)",
             [now],
         )
         .unwrap();
@@ -388,9 +388,9 @@ mod tests {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
-                ('sub','thread',1,'session','Helper','working',?1,1),
-                ('stale','thread',1,'stale-session','Stale helper','working',?1,2)",
+            "INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
+                ('sub','opencode','thread',1,'session','Helper','working',?1,1),
+                ('stale','opencode','thread',1,'stale-session','Stale helper','working',?1,2)",
             [now],
         )
         .unwrap();
@@ -458,16 +458,16 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute_batch(&format!(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
-                ('parent','Parent','/',{now},{now}), ('child','Child','/',{now},{now});
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES
+                ('parent','opencode','OpenCode','ask-first','Parent','/',{now},{now}), ('child','opencode','OpenCode','ask-first','Child','/',{now},{now});
              INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at) VALUES
                 ('parent',1,'Parent message','done',{now},{now}), ('child',1,'Message','done',{now},{now});
-             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-                VALUES ('sub','child',1,'session','Helper','working',{now},1);
-             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
+             INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+                VALUES ('sub','opencode','child',1,'session','Helper','working',{now},1);
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                VALUES ('group','folder','parent',1,'caller','hash',{now});
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','high',0,1,0,'group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);
@@ -563,7 +563,7 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',?1,?1)",
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('thread','opencode','OpenCode','ask-first','Thread','/',?1,?1)",
             [now],
         )
         .unwrap();

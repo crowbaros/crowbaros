@@ -741,7 +741,7 @@ fn a_turn_with_shares_says_that_retry_leaves_them_out() {
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
     db.execute(
         "UPDATE turns SET shares=?1",
-        [json!([{"kind":"clipboard","mime":"text/plain"}]).to_string()],
+        [json!([{"kind":"clipboard","mime":"text/plain","bytes":4,"timestamp":1}]).to_string()],
     )
     .unwrap();
     let failed = rig.fail(1, unreachable());

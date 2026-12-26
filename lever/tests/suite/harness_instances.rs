@@ -3034,10 +3034,10 @@ fn renaming_a_harness_updates_the_watchers_of_its_threads() {
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
-        "INSERT INTO threads (id,title,cwd,harness_instance,created_at,updated_at) VALUES
-        ('local','Local','/tmp','claude-code',1,2),
-        ('other','Other','/tmp','opencode',1,2),
-        ('older','Older','/tmp','claude-code',1,1);
+        "INSERT INTO threads (id,harness_name,mode,title,cwd,harness_instance,created_at,updated_at) VALUES
+        ('local','OpenCode','ask-first','Local','/tmp','claude-code',1,2),
+        ('other','OpenCode','ask-first','Other','/tmp','opencode',1,2),
+        ('older','OpenCode','ask-first','Older','/tmp','claude-code',1,1);
         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
         SELECT id,1,'Question','Answer','done',1,2 FROM threads;",
     )

@@ -21,7 +21,6 @@ fn folder(path: &Path) -> Folder {
     Folder {
         path: path.to_str().unwrap().to_owned(),
         identity: DirectoryIdentity::at(path).unwrap().0,
-        device: None,
     }
 }
 
@@ -198,7 +197,7 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
         let mut scan = Scan {
             scope: &p.scope,
             registered: &[],
-            others: OtherFolders::new([].iter()),
+            others: HashSet::new(),
             base: &p.root,
             snapshot: Snapshot::default(),
             ignores: Ignores::default(),

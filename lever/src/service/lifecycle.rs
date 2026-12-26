@@ -242,16 +242,15 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
         }
-        if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
-            && let Some(session_inst) = self.resolve_session_instance(&meta)
-        {
+        if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+            let session_inst = meta.session_owner();
             let active_ck = self.effective_session_continuation_key(&meta);
             let private_session = active_ck.as_deref().is_some_and(crate::factory::private_limited_store)
                 && match self.recorded().read_only_thread(thread) {
                     Ok(link) => link.is_some(),
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 };
-            let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
+            let owned_by_other = self.session_owned_by_other(session_inst, thread, session);
             if !private_session
                 && !owned_by_other
                 && !sessions
@@ -259,7 +258,7 @@ impl Service {
                     .any(|t| t.instance_id == session_inst && t.session_id == session)
             {
                 sessions.push_back(DeleteTarget {
-                    instance_id: session_inst,
+                    instance_id: session_inst.to_string(),
                     session_id: session.to_string(),
                     continuation_key: active_ck,
                     retired: false,
