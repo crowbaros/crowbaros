@@ -281,6 +281,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
+    pub(super) fn check_wait_note(&mut self, thread: &str, arguments: &Value) -> Result<(), String> {
+        let note = super::later::parse_wait_note(arguments)?;
+        if !super::requests::task_scope(self.secret_files(), thread, arguments)
+            || note.is_some_and(|note| self.share_cards().note_contains_share(thread, note))
+        {
+            return Err("Leave secrets, private files and shared content out of the wait's note.".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn next_confirmation_expiry(&self) -> Option<Duration> {
         let deadlines = self.mcp.confirmations.values().filter_map(Confirmation::deadline);
         deadlines.min().map(|at| at.saturating_sub(boottime()))

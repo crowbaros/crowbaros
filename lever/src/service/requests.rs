@@ -48,16 +48,6 @@ fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
 }
 
 impl Service {
-    pub(super) fn check_wait_note(&mut self, thread: &str, arguments: &Value) -> Result<(), String> {
-        let note = super::later::parse_wait_note(arguments)?;
-        if !task_scope(self.secret_files(), thread, arguments)
-            || note.is_some_and(|note| self.share_cards().note_contains_share(thread, note))
-        {
-            return Err("Leave secrets, private files and shared content out of the wait's note.".into());
-        }
-        Ok(())
-    }
-
     fn can_show_wait_request(&mut self, thread: &str, detail: Option<&str>) -> bool {
         let Some(detail) = detail.filter(|text| text.len() <= 16 * 1024) else {
             return false;
