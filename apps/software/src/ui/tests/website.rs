@@ -787,3 +787,29 @@ fn a_website_added_again_with_another_icon_is_shown_with_that_one(cx: &mut TestA
     }
     assert_eq!(colors, [[0, 0, 255, 255], [255, 0, 0, 255]]);
 }
+
+#[gpui::test]
+fn the_catalog_s_icon_is_asked_for_only_where_an_app_s_own_can_t_be_drawn(cx: &mut TestAppContext) {
+    use crate::ui::logo::first_pixel;
+    use crowbaros_software::model::item::Picture;
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| {
+        let path = folder.path().join(name);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        std::fs::write(&path, svg).unwrap();
+        Picture::File { path, plate: false }
+    };
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    let mut asked_for = |own: Picture, of_the_catalog: Picture| {
+        let mut app = sample::own_website();
+        app.icon.picture = Some(own);
+        app.icon.or_else = Some(of_the_catalog.clone());
+        page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&app)));
+        page.tree().assert_visible(Role::Link, &app.label());
+        let edge = page.win.update(|w, _| (36. * w.scale_factor()).ceil() as u32);
+        page.win.update(|_, cx| first_pixel(&of_the_catalog, edge, cx))
+    };
+    assert_eq!(asked_for(file("own.svg"), file("unused.svg")), None);
+    let gone = Picture::Entry("gone.desktop".into());
+    assert_eq!(asked_for(gone, file("used.svg")), Some(vec![0, 0, 255, 255]));
+}

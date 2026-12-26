@@ -377,8 +377,8 @@ that differ by one of those look the same. Write such a name without it.
 the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
 on a side. A link is not followed. A [Void app](#a-void-app) with neither has the icon
 that Base has of its first package. In Software, an installed app shows the icon its
-launcher entry names, unless it is a Void app or its recipe is the person's own and has
-an icon. Each shipped icon has its source and licence
+launcher entry names, unless that can't be drawn, it is a Void app, or its recipe is the
+person's own and has an icon. Each shipped icon has its source and licence
 in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
 
 ### The person's own work

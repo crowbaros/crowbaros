@@ -22,8 +22,8 @@ the background would hide is shown on a light plate, as
 
 These files show an app before it is installed. Once installed, it has the icon it
 brings, and a web app has its website's. The file here still stands for an app with
-no launcher entry, such as Docker, and for a web app installed while its website
-gave no icon.
+no launcher entry, such as Docker, for a web app installed while its website gave no
+icon, and in Software for an app whose own icon can't be drawn.
 
 ## Icons
 
@@ -55,11 +55,14 @@ gave no icon.
 | `whatsapp.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/whatsapp.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
 | `zed.svg` | [simple-icons/simple-icons](https://github.com/simple-icons/simple-icons), `icons/zedindustries.svg` | `8bfa5320cbdd23ae5160ec5bb74e8464d1f48480` | CC0-1.0 |
 | `zen.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/zen-browser-dark.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
-| `zoom.svg` | [homarr-labs/dashboard-icons](https://github.com/homarr-labs/dashboard-icons), `svg/zoom-alt.svg` | `a3b1928ca23eb004d33577c7473474aeb0d58bef` | Apache-2.0 |
+| `zoom.svg` | [gilbarbara/logos](https://github.com/gilbarbara/logos), `logos/zoom-icon.svg` | `875d71c5a8e4aa90a33f8b3ea15b8945de9cc183` | CC0-1.0 |
 
 The dashboard-icons file `svg/codex.svg` is the logo of another program named
-Codex, so OpenAI's comes from lobe-icons. Its `svg/chatgpt.svg` and `svg/zoom.svg`
-are older logos of those two.
+Codex, so OpenAI's comes from lobe-icons. The dashboard-icons files
+`svg/chatgpt.svg` and `svg/zoom.svg` are older logos of ChatGPT and Zoom.
+
+`zoom.svg` is the icon Zoom's website had in 2023. Zoom's own name in letters is
+newer, but it can't be read at the size the launcher shows.
 
 `ghostty.png` is also the launcher icon that Ghostty's recipe names in
 `desktop.icon_file`.

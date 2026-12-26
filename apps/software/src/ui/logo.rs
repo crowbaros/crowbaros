@@ -47,13 +47,16 @@ pub(super) fn sign(icon: Icon, ink: u32, p: UiPalette) -> Div {
 }
 
 pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: &mut App) -> Div {
-    let on_plate = matches!(icon.picture, Some(Picture::File { plate: true, .. }));
-    let drawn = if on_plate { edge * ON_A_PLATE } else { edge };
-    let pixels = (drawn * w.scale_factor()).ceil().min(LARGEST) as u32;
-    let picture = icon.picture.clone();
-    let image = picture.and_then(|picture| w.use_asset::<Logo>(&(picture, pixels), cx)?.ok());
-    match image {
-        Some(image) => place(edge)
+    let mut pictures = icon.picture.iter().chain(&icon.or_else);
+    let shown = pictures.find_map(|picture| {
+        let on_plate = matches!(picture, Picture::File { plate: true, .. });
+        let drawn = if on_plate { edge * ON_A_PLATE } else { edge };
+        let pixels = (drawn * w.scale_factor()).ceil().min(LARGEST) as u32;
+        let image = w.use_asset::<Logo>(&(picture.clone(), pixels), cx).transpose().ok()?;
+        Some(image.map(|image| (image, drawn, on_plate)))
+    });
+    match shown.flatten() {
+        Some((image, drawn, on_plate)) => place(edge)
             .when(on_plate && p.is_dark, |place| place.bg(rgb(PLATE)))
             .child(img(image).size(px(drawn))),
         None => symbol(

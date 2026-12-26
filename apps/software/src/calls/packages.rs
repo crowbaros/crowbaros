@@ -157,7 +157,7 @@ fn added_app(
         name: entry.name.clone(),
         icon: IconRef {
             picture: Some(Picture::Entry(entry.id.clone())),
-            symbol: Symbol::App,
+            ..IconRef::symbol(Symbol::App)
         },
         opens: Some(entry.id.clone()),
         ..package

@@ -50,7 +50,7 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
         if let Some(entry) = &app.opens
             && (brings_its_own || app.icon.picture.is_none())
         {
-            app.icon.picture = Some(Picture::Entry(entry.clone()));
+            app.icon.or_else = app.icon.picture.replace(Picture::Entry(entry.clone()));
         }
     }
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
@@ -92,7 +92,7 @@ fn item(known: &CatalogApp, taken_from: Option<&TakenFrom>) -> AppItem {
         line,
         icon: IconRef {
             picture: known.icon_file().map(|path| Picture::File { path, plate: app.plate }),
-            symbol: symbol(&from),
+            ..IconRef::symbol(symbol(&from))
         },
         from,
         group: app.group,
@@ -443,8 +443,11 @@ fast-web = "fast-web.AppImage"
         let picture = Some(Picture::Entry("notion.desktop".into()));
         assert_eq!(icon(false, true), IconRef::symbol(Symbol::Website));
         assert_eq!(icon(true, false), IconRef::symbol(Symbol::Website));
-        let symbol = Symbol::Website;
-        assert_eq!(icon(true, true), IconRef { picture, symbol });
+        let its_own = IconRef {
+            picture,
+            ..IconRef::symbol(Symbol::Website)
+        };
+        assert_eq!(icon(true, true), its_own);
     }
 
     #[test]
@@ -453,34 +456,36 @@ fast-web = "fast-web.AppImage"
         let file = folder.path().join("notes.svg");
         std::fs::write(&file, "").unwrap();
         let void = "description = \"Notes\"\n[void]\npackages = [\"notes\"]\nentry = \"notes.desktop\"\n";
-        let picture = |mut app: CatalogApp, is_there: bool| {
+        let pictures = |mut app: CatalogApp, is_there: bool| {
             app.found.path = folder.path().join("notes.toml");
             let catalog = Catalog {
                 apps: vec![app],
                 ..Catalog::default()
             };
-            apps(of(&catalog, &|_| is_there)).remove(0).icon.picture.unwrap()
+            let icon = apps(of(&catalog, &|_| is_there)).remove(0).icon;
+            [icon.picture, icon.or_else]
         };
         let of_void = |present| {
             let mut app = known("notes", false, present);
             app.found.entry = Entry::parse("notes", void).unwrap();
             app
         };
-        let of_the_catalog = Picture::File {
+        let file = Some(Picture::File {
             path: file.clone(),
             plate: false,
-        };
-        let its_own = Picture::Entry("notes.desktop".into());
+        });
+        let its_own = [Some(Picture::Entry("notes.desktop".into())), file.clone()];
+        let of_the_catalog = [file, None];
         for kind in [known, website] {
             for mine in [false, true] {
-                assert_eq!(picture(kind("notes", mine, false), true), of_the_catalog);
-                assert_eq!(picture(kind("notes", mine, true), false), of_the_catalog);
+                assert_eq!(pictures(kind("notes", mine, false), true), of_the_catalog);
+                assert_eq!(pictures(kind("notes", mine, true), false), of_the_catalog);
             }
-            assert_eq!(picture(kind("notes", false, true), true), its_own);
-            assert_eq!(picture(kind("notes", true, true), true), of_the_catalog);
+            assert_eq!(pictures(kind("notes", false, true), true), its_own);
+            assert_eq!(pictures(kind("notes", true, true), true), of_the_catalog);
         }
         for present in [false, true] {
-            assert_eq!(picture(of_void(present), true), of_the_catalog);
+            assert_eq!(pictures(of_void(present), true), of_the_catalog);
         }
     }
 
@@ -507,7 +512,7 @@ fast-web = "fast-web.AppImage"
             there.icon,
             IconRef {
                 picture: Some(Picture::Entry("fast-web.desktop".into())),
-                symbol: Symbol::App,
+                ..IconRef::symbol(Symbol::App)
             }
         );
         let gone = &apps(of(&catalog, &|_| false))[0];

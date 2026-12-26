@@ -270,7 +270,7 @@ impl Known {
                     path,
                     plate: PLATED.contains(&self.name),
                 }),
-                symbol: if self.from == WEB { Symbol::Website } else { Symbol::App },
+                ..IconRef::symbol(if self.from == WEB { Symbol::Website } else { Symbol::App })
             },
             mine: Mine::No,
             state: if is_there {

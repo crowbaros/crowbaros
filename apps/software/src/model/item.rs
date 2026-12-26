@@ -282,19 +282,25 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IconRef {
     pub picture: Option<Picture>,
+    /// What is drawn where `picture` can't be.
+    pub or_else: Option<Picture>,
     /// What stands in where there is no picture, or none that can be drawn.
     pub symbol: Symbol,
 }
 
 impl IconRef {
     pub const fn symbol(symbol: Symbol) -> Self {
-        Self { picture: None, symbol }
+        Self {
+            picture: None,
+            or_else: None,
+            symbol,
+        }
     }
 
     pub(crate) fn of_a_packaged(app: &PackagedApp) -> Self {
         Self {
             picture: app.icon.clone().map(|path| Picture::File { path, plate: false }),
-            symbol: Symbol::App,
+            ..Self::symbol(Symbol::App)
         }
     }
 }
