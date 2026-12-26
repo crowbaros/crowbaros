@@ -526,7 +526,8 @@ class Results(unittest.TestCase):
         starting, comparing = 'Starting and naming its version', 'Comparing it with the last tested release'
         hung = failures('echo starting', '[ "$1" = --version ] && exec sleep 60', seconds=5)[0]
         self.assertEqual(hung, (starting, 'It did not end in 5 seconds.\nstarting'))
-        [_, (second, answered)] = failures('echo starting', seconds=180)
+        reads = '[ "$1" = --version ] || exec cat > /dev/null'
+        [_, (second, answered)] = failures('echo starting', reads, seconds=180)
         self.assertEqual(second, comparing)
         self.assertTrue(answered.startswith('python3 ended with 1.\nTraceback'), answered)
         self.assertRegex(answered.splitlines()[-1], '^json.decoder.JSONDecodeError: ')
