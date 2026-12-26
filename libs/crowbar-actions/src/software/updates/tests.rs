@@ -1889,6 +1889,72 @@ fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed()
 }
 
 #[test]
+fn an_app_updated_alone_puts_no_result_before_the_updates_that_were_found_since() {
+    let held = NotUpdated {
+        kind: FailedKind::Held,
+        name: "held".into(),
+        label: None,
+        version: None,
+        message: "Install it again.".into(),
+    };
+    let nothing = (UpdateOutcome::NothingToDo, 0, true);
+    let updated = |keeps_its_time| (UpdateOutcome::Updated, 1, keeps_its_time);
+    for (found_at, others, failed, expected) in [
+        (2_000, &["mesa"][..], vec![], nothing),
+        (2_000, &["mesa"], vec![held], updated(true)),
+        (2_000, &[], vec![], updated(false)),
+        (500, &["mesa"], vec![], updated(false)),
+    ] {
+        let mut rig = Rig::new();
+        rig.vendors.alone = vec![item("vault", VendorAppCheckStatus::Available)];
+        rig.vendors.up_to_date = true;
+        rig.pending = Ok(Vec::new());
+        let job = rig.update(false).0.unwrap().job.unwrap();
+        let ended_at = 1_000;
+        rig.jobs
+            .amend(JobKind::Update, &job.id, |job: &mut Job<UpdateResult>| {
+                let result = job.result.as_mut().unwrap();
+                result.finished_at = ended_at;
+                result.failed = failed;
+            })
+            .unwrap();
+        let ready = ReadyUpdates {
+            checked_at: found_at,
+            packages: others.iter().map(|name| package(name, Some("1_1"), "2_1")).collect(),
+            apps: vec![item("vault", VendorAppCheckStatus::Available)],
+            ..ReadyUpdates::default()
+        };
+        std::fs::write(ReadyUpdates::file(&rig.jobs), serde_json::to_vec(&ready).unwrap()).unwrap();
+
+        waits_no_more(&rig.jobs, "vault", Some("v2")).unwrap();
+        assert_eq!(waits(&rig.jobs), others);
+        let report = UpdateReport::read(&rig.jobs).unwrap();
+        let result = report.result().unwrap();
+        assert!(result.alone.is_empty());
+        assert_eq!(
+            (result.outcome, result.updated.len(), result.finished_at == ended_at),
+            expected,
+            "{found_at} {others:?}"
+        );
+    }
+}
+
+#[test]
+fn a_look_under_way_while_a_command_updates_an_app_does_not_list_it_again() {
+    let rig = Rig::new();
+    were_ready(&rig.jobs, &["nano"], &[]);
+    let look = UpdatesFound {
+        checked_at: now(),
+        packages: Some(Vec::new()),
+        apps: vec![item("vault", VendorAppCheckStatus::Available)],
+        problems: Vec::new(),
+    };
+    waits_no_more(&rig.jobs, "vault", Some("v2")).unwrap();
+    ReadyUpdates::found(&rig.jobs, &look).unwrap();
+    assert_eq!(waits(&rig.jobs), ["nano"]);
+}
+
+#[test]
 fn an_app_that_is_gone_is_no_longer_among_those_an_update_left_out_nor_among_those_that_wait() {
     let mut rig = Rig::new();
     rig.vendors.alone = ["vault", "other"]

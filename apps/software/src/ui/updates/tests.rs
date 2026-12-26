@@ -682,6 +682,45 @@ fn a_result_left_while_an_app_is_tried_again_stays_left_when_that_is_done(cx: &m
     }
 }
 
+#[gpui::test]
+fn an_app_updated_alone_leaves_the_updates_found_since_in_the_list(cx: &mut TestAppContext) {
+    for is_open in [true, false] {
+        let mut page = Screen::open(cx);
+        let jobs = Jobs::at(page.folder.path().to_path_buf());
+        let writer = begun(&jobs);
+        let found = ready();
+        let last = UpdateResult {
+            alone: found.apps.clone(),
+            ..result(UpdateOutcome::NothingToDo)
+        };
+        let found = ReadyUpdates {
+            checked_at: last.finished_at + 1,
+            ..found
+        };
+        writer.change(|job| job.result = Some(last));
+        let id = writer.id();
+        drop(writer);
+        std::fs::write(ReadyUpdates::file(&jobs), serde_json::to_vec(&found).unwrap()).unwrap();
+        let read = |page: &mut Screen<'_>| {
+            let ready = ReadyUpdates::read(&jobs);
+            page.set(|app, cx| app.found(ready, cx));
+            page.set(Updates::read_again);
+        };
+        if is_open {
+            read(&mut page);
+            assert_window_tree(page.win).assert_visible(Role::Heading, "Updates");
+        }
+        updates::updated_since(&jobs, Some(&id), &ghostty_updated()).unwrap();
+        read(&mut page);
+        if !is_open {
+            page.set(Updates::open);
+        }
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, "Updates");
+        tree.assert_visible(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2");
+    }
+}
+
 fn ghostty_updated() -> VendorAppUpdateItem {
     VendorAppUpdateItem {
         name: "ghostty".into(),

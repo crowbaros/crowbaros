@@ -270,8 +270,7 @@ impl Updates {
             && result.failed.iter().all(|failed| failed.kind == FailedKind::Held);
         let old_versions_run =
             !job.restart_on_offer().is_empty() || !(result.reopen.is_empty() || job.is_of_an_earlier_boot());
-        let found_since = self.ready.count() > 0 && self.ready.checked_at > result.finished_at;
-        found_since && went_well && !old_versions_run
+        self.ready.wait_since(result.finished_at) && went_well && !old_versions_run
     }
 
     pub(crate) fn look_when_old(&mut self, cx: &mut Context<Self>) {
