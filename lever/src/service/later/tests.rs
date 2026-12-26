@@ -25,7 +25,15 @@ fn with_wait(check: impl FnOnce(&mut Service, &mut Log, &str)) {
         .unwrap();
     let mut service = Service::new(
         store,
-        None,
+        Some(crate::harness::HarnessConfig {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            program: "fake-harness".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            watch_paths: Vec::new(),
+            kind: crowbar_protocol::lever::HarnessKind::Acp,
+        }),
         Box::new(ProductionHarnessFactory),
         None,
         None,
@@ -508,5 +516,151 @@ fn a_skipped_date_in_the_new_zone_does_not_hide_the_following_missed_weekday() {
         record.pending = Some(event.to_string());
         advance_time(&mut record, now, &service.later.clock).unwrap();
         assert_eq!(record.next_at, schedule::parse_rfc3339("2012-01-12T19:00Z"));
+    });
+}
+
+#[test]
+fn an_unreadable_zone_leaves_fixed_times_running_and_defers_only_calendar_times() {
+    with_wait(|service, log, _| {
+        use_zone(service, "Etc/GMT+4");
+        let ids = [
+            json!({"on":"time", "in_minutes":10, "note":"Check the build."}),
+            json!({"on":"time", "every_minutes":60, "note":"Check the log."}),
+            json!({"on":"time", "at":"09:00", "note":"Check the inbox."}),
+        ]
+        .map(|args| {
+            let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+            let id = wait["wait"].as_str().unwrap().to_owned();
+            let mut record = service.store.wait(&id).unwrap().unwrap();
+            record.next_at = Some(unix_now() - 100);
+            service.store.set_wait_schedule(&record).unwrap();
+            id
+        });
+        service
+            .store
+            .finish_turn("thread", 1, &TurnState::Done, None, unix_now())
+            .unwrap();
+        service.later.clock.localtime = service.store.path().to_owned();
+        service.refresh_wait_clock(unix_now(), log);
+        let next = service.later_next_timeout(|_| false);
+        let (_, ready) = service.look_at_later_waits(log);
+        assert_eq!(ready.len(), 2);
+        assert_eq!(next, Some(Duration::ZERO));
+        assert!(!ready.contains(&ids[2]));
+        for id in &ids[..2] {
+            assert!(ready.contains(id));
+            let turn = service
+                .prepare_later_turn(id, &HashSet::new(), &mut Vec::new(), log)
+                .unwrap();
+            assert!(turn.text.contains("Local time is unavailable."), "{}", turn.text);
+            let event: Value =
+                serde_json::from_str(turn.text.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
+            assert!(event["late_by_seconds"].as_i64().unwrap() >= 100);
+            assert_eq!(event.get("time"), Some(&Value::Null));
+            assert_eq!(event.get("now"), Some(&Value::Null));
+            if turn.record.repeat {
+                assert_eq!(turn.record.next_at.unwrap() - event["at"].as_i64().unwrap(), 3600);
+            }
+        }
+        service.look_at_later_waits(log);
+        let entries = std::fs::read_to_string(service.store.path().with_file_name("lever.log")).unwrap();
+        assert_eq!(entries.matches("could not read the machine's time zone").count(), 1);
+        use_zone(service, "Etc/GMT+4");
+        assert!(service.look_at_later_waits(log).1.contains(&ids[2]));
+    });
+}
+
+#[test]
+fn setting_fixed_times_does_not_require_a_zone() {
+    with_wait(|service, log, _| {
+        service.later.clock.localtime = service.store.path().to_owned();
+        let once = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","in_minutes":10,"note":"Send the summary."}),
+            log,
+        ));
+        assert_eq!(once["what"], "Local time unavailable");
+        let interval = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","every_minutes":60,"note":"Review the log."}),
+            log,
+        ));
+        assert!(interval["next"].is_i64());
+        let daily = service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","at":"09:00","note":"Review the log."}),
+            log,
+        );
+        assert_eq!(serde_json::to_value(daily.reply.unwrap()).unwrap()["ok"], false);
+    });
+}
+
+#[test]
+fn a_stop_lifted_before_a_missed_reminder_cannot_erase_it_when_moving_east() {
+    with_wait(|service, log, _| {
+        use_zone(service, "Etc/GMT+5");
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time", "at":"09:00", "note":"Read the report."}),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        let yesterday = (unix_now().div_euclid(86_400) - 1) * 86_400;
+        let utc = |hour: i64| yesterday + hour * 3600;
+        rusqlite::Connection::open(service.store.path())
+            .unwrap()
+            .execute(
+                "UPDATE waits SET created_at=?1, next_at=?2 WHERE id=?3",
+                rusqlite::params![utc(11), utc(14), id],
+            )
+            .unwrap();
+        service
+            .store
+            .hold_wait(id, schedule::HELD_FOR_STOP, utc(11) + 30 * 60)
+            .unwrap();
+        service.store.lift_waits("thread", utc(12)).unwrap();
+        service.later = LaterWaits::default();
+        use_zone(service, "UTC");
+        service.load_later_waits(log);
+        let now = utc(14) + 35 * 60;
+        service.refresh_wait_clock(now, log);
+        assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(utc(9)));
+        service.later = LaterWaits::default();
+        use_zone(service, "UTC");
+        service.load_later_waits(log);
+        service.refresh_wait_clock(now, log);
+        let mut record = service.store.wait(id).unwrap().unwrap();
+        assert_eq!(record.next_at, Some(utc(9)));
+        let event = service.later_wait_came(id, now).unwrap();
+        assert_eq!(event["at"], utc(9));
+        record.pending = Some(event.to_string());
+        advance_time(&mut record, now, &service.later.clock).unwrap();
+        assert_eq!(record.next_at, Some(utc(9) + 86_400));
+    });
+}
+
+#[test]
+fn a_new_local_time_that_passes_under_stop_stays_skipped_even_if_the_zone_was_unreadable() {
+    with_wait(|service, log, _| {
+        use_zone(service, "Etc/GMT+4");
+        let due = (unix_now().div_euclid(60) + 20) * 60;
+        let time = format!("{:02}:{:02}", due / 3600 % 24, due / 60 % 60);
+        let wait = tool_wait(service.handle_mcp_set_wait(
+            "thread",
+            &json!({"on":"time","at":time,"note":"Check the report."}),
+            log,
+        ));
+        let id = wait["wait"].as_str().unwrap();
+        assert_eq!(wait["next"], due + 4 * 3600);
+        service.hold_waits_for_stop(Some("thread"), log).unwrap();
+        use_zone(service, "UTC");
+        service.store.lift_waits("thread", due + 30).unwrap();
+        service.later = LaterWaits::default();
+        service.later.clock.localtime = service.store.path().with_file_name("localtime");
+        service.load_later_waits(log);
+        service.refresh_wait_clock(due + 60, log);
+        assert_eq!(service.store.wait(id).unwrap().unwrap().next_at, Some(due + 86_400));
+        assert!(service.later_wait_came(id, due + 60).is_none());
+        assert_eq!(service.later_wait_came(id, due + 86_400).unwrap()["at"], due + 86_400);
     });
 }

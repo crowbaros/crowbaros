@@ -313,10 +313,10 @@ impl Service {
                 && let Some(next) = record.next_at
             {
                 // Re-check at least every minute in case the system clock jumps forward.
-                take(if self.later.calendar_zone.is_some() {
-                    Duration::from_secs(next.saturating_sub(now).max(0) as u64).min(CLOCK_LOOK)
-                } else {
+                take(if self.later.needs_zone(&record) {
                     START_RETRY
+                } else {
+                    Duration::from_secs(next.saturating_sub(now).max(0) as u64).min(CLOCK_LOOK)
                 });
             }
             if let On::Event(m) = &live.on
@@ -365,14 +365,10 @@ impl Service {
         if !self.later.live.values().any(|live| matches!(live.on, On::Time)) {
             return broadcasts;
         }
-        if self.later.clock.refresh().is_err() {
-            self.later.calendar_zone = None;
+        self.later.refresh_zone(log);
+        if self.later.calendar_zone.is_some() || self.later.clock.zone().is_err() {
             return broadcasts;
         }
-        if self.later.calendar_zone.as_deref() == Some(self.later.clock.zone_name()) {
-            return broadcasts;
-        }
-        self.later.calendar_zone = None;
         let waits = match self.store.waits(None) {
             Ok(waits) => waits,
             Err(err) => {
@@ -406,12 +402,12 @@ impl Service {
             }
             broadcasts.push(wait_event(&record, state_of(&record), None, &self.later.clock));
         }
-        self.later.calendar_zone = Some(self.later.clock.zone_name().to_owned());
+        self.later.calendar_zone = self.later.clock.zone_name().ok().map(str::to_owned);
         broadcasts
     }
 
     fn skip_held_time(&mut self, record: &mut WaitRecord, now: i64) -> Result<(), String> {
-        if self.later.calendar_zone.is_none() && calendar(record).is_some() {
+        if self.later.needs_zone(record) {
             return Ok(());
         }
         if record.kind == "time" && record.repeat && record.next_at.is_some_and(|at| at <= now) {
@@ -561,10 +557,13 @@ impl Service {
                 Some(event)
             }
             On::Time => {
-                if pending || self.later.calendar_zone.is_none() {
+                if pending {
                     return None;
                 }
                 let record = self.store.wait(id).ok().flatten()?;
+                if self.later.needs_zone(&record) {
+                    return None;
+                }
                 let next = record.next_at?;
                 (next <= now).then(|| {
                     json!({
@@ -779,7 +778,7 @@ impl Service {
         };
         let timing;
         let event = if record.kind == "time" {
-            if self.later.calendar_zone.is_none() {
+            if self.later.needs_zone(&record) {
                 self.later
                     .start_retry
                     .insert(id.to_string(), Instant::now() + START_RETRY);
@@ -858,12 +857,7 @@ impl Service {
         }
         let now = unix_now();
         if arguments["on"] == "time" {
-            if let Err(err) = self.later.clock.refresh() {
-                return fail(err);
-            }
-            if self.later.calendar_zone.as_deref() != Some(self.later.clock.zone_name()) {
-                self.later.calendar_zone = None;
-            }
+            self.later.refresh_zone(log);
         }
         let new = match parse_set_wait(arguments, now, &self.later.clock) {
             Ok(new) => new,

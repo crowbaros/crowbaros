@@ -40,7 +40,13 @@ pub(super) fn wait_came_line(message: &str, format: TimeFormat) -> (String, Opti
             .timestamp_opt(at.timestamp().saturating_add(late), 0)
             .single()
             .unwrap_or(at);
-        let title = if late < 60 {
+        let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
+            if late < 60 {
+                "A wait came".into()
+            } else {
+                format!("A wait came · {} late", style::ago(late, 0))
+            }
+        } else if late < 60 {
             let time = crowbar_actions::time_format::clock(format, &arrived);
             format!("A wait came at {time}")
         } else {

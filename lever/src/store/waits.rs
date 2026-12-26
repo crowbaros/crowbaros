@@ -212,8 +212,8 @@ impl Store {
     pub(crate) fn set_wait_schedule(&self, wait: &WaitRecord) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE waits SET next_at = ?2, spec = ?3 WHERE id = ?1",
-                params![wait.id, wait.next_at, wait.spec],
+                "UPDATE waits SET next_at = ?2, spec = ?3, lifted_at = ?4 WHERE id = ?1",
+                params![wait.id, wait.next_at, wait.spec, wait.lifted_at],
             )
             .map_err(|e| format!("could not keep when the wait next comes: {e}"))?;
         Ok(())

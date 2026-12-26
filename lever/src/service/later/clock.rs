@@ -52,7 +52,7 @@ impl Calendar {
                 minute,
                 weekdays: days,
             },
-            zone: clock.zone_name().to_owned(),
+            zone: clock.zone_name()?.to_owned(),
             through: None,
         })
     }
@@ -96,8 +96,10 @@ impl Calendar {
     }
 
     fn schedule(&mut self, record: &mut WaitRecord, after: i64, clock: &Clock) -> Result<(), String> {
-        let next = self.next(after, &clock.zone).ok_or("The calendar has no next time.")?;
-        clock.zone_name().clone_into(&mut self.zone);
+        let next = self
+            .next(after, clock.zone()?)
+            .ok_or("The calendar has no next time.")?;
+        clock.zone_name()?.clone_into(&mut self.zone);
         let mut spec: Value = serde_json::from_str(&record.spec).map_err(|e| e.to_string())?;
         spec["calendar"] = json!(self);
         record.spec = spec.to_string();
@@ -114,13 +116,16 @@ impl Calendar {
         if record.pending.is_some() {
             return Ok(false);
         }
-        let changed = self.zone != clock.zone_name();
+        let changed = self.zone != clock.zone_name()?;
         if changed {
             let mut from = clock.zone_since(record.created_at, now);
+            record.lifted_at = record
+                .lifted_at
+                .filter(|&lifted| from <= lifted || record.next_at.is_some_and(|due| due <= lifted));
             if let Some(at) = record.next_at.filter(|at| *at <= now)
                 && let Ok(instant) = Timestamp::from_second(at)
                 && let Some(previous) = zone_named(&self.zone)
-                && let Some(due) = self.next_from(previous.to_datetime(instant).date(), &clock.zone, None)
+                && let Some(due) = self.next_from(previous.to_datetime(instant).date(), clock.zone()?, None)
             {
                 from = from.min(due);
             }
@@ -137,7 +142,7 @@ impl Calendar {
 
     pub(super) fn advance(&mut self, record: &mut WaitRecord, now: i64, clock: &Clock) -> Result<(), String> {
         let day = clock.local(now).ok_or("The clock is out of range.")?.date();
-        let passed = if self.occurrence(day, &clock.zone).is_some_and(|at| at <= now) {
+        let passed = if self.occurrence(day, clock.zone()?).is_some_and(|at| at <= now) {
             day
         } else {
             day.yesterday().map_err(|e| e.to_string())?
@@ -163,7 +168,7 @@ fn zone_named(name: &str) -> Option<TimeZone> {
 
 #[derive(Clone)]
 pub(super) struct Clock {
-    pub(super) zone: TimeZone,
+    zone: Option<TimeZone>,
     pub(super) localtime: PathBuf,
     format_path: Option<PathBuf>,
 }
@@ -171,7 +176,7 @@ pub(super) struct Clock {
 impl Default for Clock {
     fn default() -> Self {
         Self {
-            zone: TimeZone::UTC,
+            zone: Some(TimeZone::UTC),
             localtime: PathBuf::from(LOCALTIME),
             format_path: None,
         }
@@ -192,8 +197,14 @@ impl Clock {
             .map_or_default(|saved| saved.format)
     }
 
-    pub(super) fn zone_name(&self) -> &str {
-        self.zone.iana_name().unwrap_or(UTC)
+    pub(super) fn zone(&self) -> Result<&TimeZone, &'static str> {
+        self.zone
+            .as_ref()
+            .ok_or("Lever could not read the machine's time zone.")
+    }
+
+    pub(super) fn zone_name(&self) -> Result<&str, &'static str> {
+        Ok(self.zone()?.iana_name().unwrap_or(UTC))
     }
 
     fn zone_since(&self, created: i64, now: i64) -> i64 {
@@ -204,17 +215,15 @@ impl Clock {
             .map_or(now, |link| link.mtime().max(created.saturating_add(1)).min(now))
     }
 
-    pub(super) fn refresh(&mut self) -> Result<(), String> {
-        let error = "Lever could not read the machine's time zone.";
-        let name = linked_zone(&self.localtime).ok_or(error)?;
-        if self.zone_name() != name {
-            self.zone = zone_named(&name).ok_or(error)?;
+    pub(super) fn refresh(&mut self) {
+        let name = linked_zone(&self.localtime);
+        if self.zone_name().ok() != name.as_deref() {
+            self.zone = name.as_deref().and_then(zone_named);
         }
-        Ok(())
     }
 
     pub(super) fn local(&self, at: i64) -> Option<DateTime> {
-        Some(self.zone.to_datetime(Timestamp::from_second(at).ok()?))
+        Some(self.zone.as_ref()?.to_datetime(Timestamp::from_second(at).ok()?))
     }
 
     pub(super) fn stamp(&self, at: i64, seconds: bool) -> String {
@@ -229,6 +238,14 @@ impl Clock {
         format!("{time} on {}", local.date())
     }
 
+    pub(super) fn once(&self, at: i64) -> String {
+        if self.zone.is_some() {
+            format!("At {}", self.stamp(at, false))
+        } else {
+            "Local time unavailable".into()
+        }
+    }
+
     pub(super) fn label(&self, record: &WaitRecord, calendar: Option<&Calendar>) -> String {
         if let Some(calendar) = calendar {
             return calendar.rule.label(self.format());
@@ -238,20 +255,18 @@ impl Clock {
             && let Some(at) = record.next_at
         {
             let mut clock = self.clone();
-            return match clock.refresh() {
-                Ok(()) => format!("At {}", clock.stamp(at, false)),
-                Err(_) => "Local time unavailable".into(),
-            };
+            clock.refresh();
+            return clock.once(at);
         }
         record.what.clone()
     }
 
     pub(super) fn event(&self, pending: &str, at: i64, now: i64) -> String {
         let late = now.saturating_sub(at).max(0);
-        let local = self.stamp(now, true);
+        let local = self.zone.as_ref().map(|_| self.stamp(now, true));
         let mut details = serde_json::from_str::<serde_json::Map<String, Value>>(pending).unwrap_or_default();
         details.remove("date");
-        details.insert("time".into(), json!(self.stamp(at, true)));
+        details.insert("time".into(), json!(self.zone.as_ref().map(|_| self.stamp(at, true))));
         details.insert("now".into(), json!(local));
         details.insert("late_by_seconds".into(), json!(late));
         let event = Value::Object(details);
@@ -260,7 +275,11 @@ impl Clock {
         } else {
             format!("{} late", lateness(late))
         };
-        format!("{event}\nThe local time is {local}. This reminder is {status}.")
+        let clock = local.map_or_else(
+            || "Local time is unavailable.".into(),
+            |time| format!("The local time is {time}."),
+        );
+        format!("{event}\n{clock} This reminder is {status}.")
     }
 }
 
@@ -286,7 +305,7 @@ mod tests {
 
     fn zone(name: &str) -> Clock {
         Clock {
-            zone: zone_named(name).unwrap(),
+            zone: zone_named(name),
             ..Clock::default()
         }
     }
@@ -319,9 +338,9 @@ mod tests {
                         let offset = if day < 0 || day == 0 && hour <= transition_hour { before } else { after };
                         let expected = midnight + 86400 * day + 3600 * (hour + offset) + 60 * minute;
                         if mask & (1 << index) != 0 && expected > from {
-                            prop_assert_eq!(calendar.next(from, &clock.zone), Some(expected));
-                            prop_assert_eq!(calendar.next(expected - 1, &clock.zone), Some(expected));
-                            prop_assert!(calendar.next(expected, &clock.zone).unwrap() > expected + 3600);
+                            prop_assert_eq!(calendar.next(from, clock.zone().unwrap()), Some(expected));
+                            prop_assert_eq!(calendar.next(expected - 1, clock.zone().unwrap()), Some(expected));
+                            prop_assert!(calendar.next(expected, clock.zone().unwrap()).unwrap() > expected + 3600);
                             from = expected;
                         }
                     }
@@ -336,10 +355,10 @@ mod tests {
         let calendar = Calendar::parse("09:00", None, &clock).unwrap();
         for (yesterday, hours) in [("2024-03-09T14:00Z", 23), ("2024-11-02T13:00Z", 25)] {
             let at = utc(yesterday);
-            let next = calendar.next(at, &clock.zone).unwrap();
+            let next = calendar.next(at, clock.zone().unwrap()).unwrap();
             assert_eq!(next - at, hours * 3600);
             assert_eq!(clock.local(next).unwrap().hour(), 9);
-            assert_eq!(calendar.next(next, &clock.zone), Some(next + 86_400));
+            assert_eq!(calendar.next(next, clock.zone().unwrap()), Some(next + 86_400));
         }
     }
 
@@ -347,13 +366,13 @@ mod tests {
     fn a_gap_moves_by_its_size_and_a_missing_date_does_not_change_the_weekday() {
         let clock = zone("Australia/Lord_Howe");
         let calendar = Calendar::parse("02:15", None, &clock).unwrap();
-        let next = calendar.next(utc("2024-10-05T14:00Z"), &clock.zone).unwrap();
+        let next = calendar.next(utc("2024-10-05T14:00Z"), clock.zone().unwrap()).unwrap();
         assert_eq!(next, utc("2024-10-05T15:45Z"));
         assert_eq!(clock.stamp(next, false), "2:45 AM on 2024-10-06");
         let clock = zone("Pacific/Apia");
         let calendar = Calendar::parse("09:00", Some(&json!(["friday"])), &clock).unwrap();
         assert_eq!(
-            calendar.next(utc("2011-12-23T19:00Z"), &clock.zone),
+            calendar.next(utc("2011-12-23T19:00Z"), clock.zone().unwrap()),
             Some(utc("2012-01-05T19:00Z"))
         );
     }

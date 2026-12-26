@@ -586,8 +586,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
         }
         if wait.came {
             how.push("came, waiting to start a turn".to_string());
-        }
-        if let (Some(next), None) = (wait.next, wait.held.as_ref()) {
+        } else if let (Some(next), None) = (wait.next, wait.held.as_ref()) {
             how.push(format!("next {}", from_now(next, now)));
         }
         if !wait.repeat && wait.on != "time" {

@@ -99,6 +99,22 @@ pub(in super::super) struct LaterWaits {
 }
 
 impl LaterWaits {
+    pub(super) fn refresh_zone(&mut self, log: &mut crate::log::Log) {
+        let available = self.clock.zone().is_ok();
+        self.clock.refresh();
+        let zone = self.clock.zone_name();
+        if available && let Err(error) = zone {
+            let _ = log.write(crate::log::Event::Waits, error);
+        }
+        if self.calendar_zone.as_deref() != zone.ok() {
+            self.calendar_zone = None;
+        }
+    }
+
+    pub(super) fn needs_zone(&self, record: &WaitRecord) -> bool {
+        self.calendar_zone.is_none() && calendar(record).is_some()
+    }
+
     pub(in super::super) fn label(&self, record: &WaitRecord) -> String {
         self.clock.label(record, calendar(record).as_ref())
     }
@@ -604,7 +620,7 @@ fn parse_time(map: &Value, now: i64, clock: &Clock) -> Result<NewWait, String> {
         }
         let calendar = Calendar::parse(at, weekdays, clock)?;
         let next = calendar
-            .next(now, &clock.zone)
+            .next(now, clock.zone()?)
             .ok_or("The calendar has no next time.")?;
         return Ok(NewWait {
             kind: "time",
@@ -670,14 +686,18 @@ fn parse_time(map: &Value, now: i64, clock: &Clock) -> Result<NewWait, String> {
         }
     };
     if next_at <= now {
-        return Err(format!("{} has passed.", clock.stamp(next_at, false)));
+        return Err(if clock.zone().is_ok() {
+            format!("{} has passed.", clock.stamp(next_at, false))
+        } else {
+            "That time has passed.".into()
+        });
     }
     if next_at.saturating_sub(now) > MAX_AHEAD_SECS {
         return Err("A wait on the clock may be set at most a year ahead.".to_string());
     }
     let what = match every {
         Some(every) => format_every(every),
-        None => format!("At {}", clock.stamp(next_at, false)),
+        None => clock.once(next_at),
     };
     Ok(NewWait {
         kind: "time",

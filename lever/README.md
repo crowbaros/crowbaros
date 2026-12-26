@@ -1967,6 +1967,11 @@ ACP today:
     Moving the clock or calendar back cannot repeat a date the reminder
     has already covered.
 
+    If Lever cannot read the time zone, a calendar reminder waits until
+    it can. One-time reminders and fixed intervals still come. The prompt
+    says local time is unavailable and gives the delay. The local clock
+    fields are then `null`.
+
     If the machine or Lever was off, the first missed time starts one
     turn when Lever is back. A schedule then moves to the next time
     after the turn starts. Its prompt includes the due instant (`at` in

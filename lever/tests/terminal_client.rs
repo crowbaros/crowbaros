@@ -1692,6 +1692,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "wait":"w-2","thread":"t-2","on":"notification_arrived","what":"A notification arrives",
         "turns":1,"repeat":true,"came":true,"set":1
     }));
+    reply_waits["waits"].as_array_mut().unwrap().push(json!({
+        "wait":"w-3","thread":"t-2","on":"time","what":"12:57 PM on Sat",
+        "turns":0,"repeat":true,"came":true,"set":1,"next":60
+    }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
 
@@ -2107,9 +2111,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{waits:?}"
     );
     assert!(
-        waits
-            .out
-            .ends_with("    Check the backup log.\n    Report failed uploads here.\nw-2  t-2  A notification arrives  (came, waiting to start a turn)\n"),
+        waits.out.ends_with(concat!(
+            "    Check the backup log.\n    Report failed uploads here.\n",
+            "w-2  t-2  A notification arrives  (came, waiting to start a turn)\n",
+            "w-3  t-2  12:57 PM on Sat  (came, waiting to start a turn)\n",
+        )),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
