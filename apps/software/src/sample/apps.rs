@@ -201,8 +201,9 @@ const APPS: [Known; 32] = [
     known("zoom", "Zoom", "Video meetings", Chat, WEB, "zoom"),
 ];
 
-const PLATED: [&str; 8] = [
+const PLATED: [&str; 9] = [
     "chatgpt",
+    "docker",
     "kdenlive",
     "linear",
     "notion",

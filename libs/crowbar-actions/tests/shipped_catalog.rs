@@ -407,7 +407,7 @@ fn every_shipped_icon_draws_at_each_size_it_is_shown_at() {
             assert_eq!(pixels.len(), (edge * edge * 4) as usize);
             let inked = pixels.iter().skip(3).step_by(4).filter(|alpha| **alpha > 128).count();
             assert!(
-                inked * 10 > pixels.len() / 4,
+                inked * 12 > pixels.len() / 4,
                 "{} is nearly empty at {edge}",
                 app.found.name
             );

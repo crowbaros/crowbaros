@@ -13,9 +13,11 @@ const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
 const ENTRIES: &str = ".local/share/applications";
 const RECIPES: &str = ".config/crowbaros/recipes";
 const ICONS: &str = ".local/share/icons/hicolor/256x256/apps";
+const FIGMA: &str = "https://127.0.0.1/files";
 
 struct Person {
     dir: TempDir,
+    shipped: PathBuf,
 }
 
 impl Person {
@@ -25,7 +27,23 @@ impl Person {
         fs::create_dir_all(dir.0.join("home/.config")).unwrap();
         fs::create_dir_all(dir.0.join("empty")).unwrap();
         fs::write(dir.0.join("cgroup"), "0::/person\n").unwrap();
-        Self { dir }
+        Self {
+            dir,
+            shipped: Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),
+        }
+    }
+
+    fn with_figma_on_this_machine(name: &str) -> Self {
+        let mut person = Self::new(name);
+        let shipped = person.dir.0.join("shipped");
+        fs::create_dir_all(&shipped).unwrap();
+        let recipe = fs::read_to_string(person.shipped.join("figma.toml")).unwrap();
+        let moved = recipe.replace("https://www.figma.com/files", FIGMA);
+        assert_ne!(moved, recipe);
+        fs::write(shipped.join("figma.toml"), moved).unwrap();
+        fs::copy(person.shipped.join("figma.svg"), shipped.join("figma.svg")).unwrap();
+        person.shipped = shipped;
+        person
     }
 
     fn home(&self, path: &str) -> PathBuf {
@@ -46,10 +64,7 @@ impl Person {
             .env("XDG_DATA_DIRS", self.dir.0.join("empty"))
             .env("CROWBAR_TEST_CGROUP", self.dir.0.join("cgroup"))
             .env("CROWBAR_TEST_SYSTEM", self.dir.0.join("system"))
-            .env(
-                "CROWBAR_INSTALL_SHIPPED_RECIPES",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes"),
-            );
+            .env("CROWBAR_INSTALL_SHIPPED_RECIPES", &self.shipped);
         command
     }
 
@@ -131,21 +146,21 @@ impl Person {
 
 #[test]
 fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and_goes_whole() {
-    let person = Person::new("web-catalog");
+    let person = Person::with_figma_on_this_machine("web-catalog");
     person.browser("chromium");
     person.browser("google-chrome");
     person.browser("firefox");
     let before = person.files();
     let app = person.listed("figma");
     assert_eq!(app["kind"], "web");
-    assert_eq!(app["address"], "https://www.figma.com/files");
-    assert_eq!(app["origin"], "www.figma.com");
+    assert_eq!(app["address"], FIGMA);
+    assert_eq!(app["origin"], "127.0.0.1");
     assert_eq!(app["entry"], "figma.desktop");
     assert_eq!(app["format"], Value::Null);
     assert_eq!(app["installed"], false);
 
     let done = person.json(&["vendor-apps", "install", "figma"]);
-    assert_eq!(done["origin"], "https://www.figma.com/files");
+    assert_eq!(done["origin"], FIGMA);
     assert_eq!(done["release"], Value::Null);
     let entry = person.home(ENTRIES).join("figma.desktop");
     assert_eq!(done["desktop_entries"], json!([entry]));
@@ -154,7 +169,7 @@ fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and
         "Name=Figma",
         "Comment=Interface design in the browser",
         "Icon=figma",
-        "StartupWMClass=chrome-www.figma.com__files-Default",
+        "StartupWMClass=chrome-127.0.0.1__files-Default",
     ] {
         assert!(text.lines().any(|said| said == line), "{line}, in:\n{text}");
     }
@@ -169,11 +184,11 @@ fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and
         [&json!(true), &Value::Null, &Value::Null]
     );
     let shown = person.json(&["vendor-apps", "show", "figma", "--release"]);
-    assert_eq!(shown["address"], "https://www.figma.com/files");
+    assert_eq!(shown["address"], FIGMA);
     assert_eq!(shown["latest"], Value::Null);
     assert!(shown["latest_error"].as_str().unwrap().contains("web app"));
 
-    let page = "--app=https://www.figma.com/files\n";
+    let page = format!("--app={FIGMA}\n");
     assert_eq!(person.opened("figma.desktop"), format!("chromium\n{page}"));
     for (default, opens_in) in [
         ("google-chrome", "google-chrome"),
@@ -694,14 +709,14 @@ fn a_download_whose_recipe_is_now_for_a_website_is_shown_and_removed_as_the_down
 
 #[test]
 fn a_website_whose_recipe_is_now_for_a_download_is_shown_and_removed_as_the_website_it_is() {
-    let person = Person::new("web-now-download");
+    let person = Person::with_figma_on_this_machine("web-now-download");
     person.json(&["vendor-apps", "install", "figma"]);
     let recipe = person.with_own_recipe(DOWNLOAD);
     let shown = person.json(&["vendor-apps", "show", "figma"]);
     for told in [&person.listed("figma"), &shown] {
         assert_eq!(told["kind"], "web", "{told}");
         assert_eq!(told["source"], "refused");
-        assert_eq!(told["address"], "https://www.figma.com/files");
+        assert_eq!(told["address"], FIGMA);
     }
     let why = shown["recipe_error"].as_str().unwrap();
     assert!(why.contains("is for a download"), "{why}");
@@ -715,13 +730,13 @@ fn a_website_whose_recipe_is_now_for_a_download_is_shown_and_removed_as_the_webs
 
 #[test]
 fn an_installed_website_is_shown_at_the_address_it_opens_whatever_its_recipe_says_now() {
-    let person = Person::new("web-moved");
+    let person = Person::with_figma_on_this_machine("web-moved");
     person.json(&["vendor-apps", "install", "figma"]);
     let recipe = person.with_own_recipe(SITE);
     let shown = person.json(&["vendor-apps", "show", "figma"]);
     for told in [&person.listed("figma"), &shown] {
-        assert_eq!(told["address"], "https://www.figma.com/files", "{told}");
-        assert_eq!(told["origin"], "www.figma.com");
+        assert_eq!(told["address"], FIGMA, "{told}");
+        assert_eq!(told["origin"], "127.0.0.1");
         assert_eq!(told["source"], "person");
     }
     assert_eq!(shown["toml"], SITE);

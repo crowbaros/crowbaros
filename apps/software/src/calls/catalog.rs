@@ -46,10 +46,12 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
             app.opens = None;
         }
         app.opens = app.opens.take().filter(is_there);
-        let has_no_entry = app.opens.is_none();
-        app.icon
-            .picture
-            .take_if(|picture| has_no_entry && matches!(picture, Picture::Entry(_)));
+        let brings_its_own = app.mine == Mine::No && app.from != From::Void;
+        if let Some(entry) = &app.opens
+            && (brings_its_own || app.icon.picture.is_none())
+        {
+            app.icon.picture = Some(Picture::Entry(entry.clone()));
+        }
     }
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
     Reading::Catalog {
@@ -84,13 +86,12 @@ fn item(known: &CatalogApp, taken_from: Option<&TakenFrom>) -> AppItem {
         Source::Web(web) => (Some(its_own()), found.entry.description.clone(), From::Web(web.host())),
     };
     let opens = entry.filter(|_| known.present);
-    let file = known.icon_file().map(|path| Picture::File { path, plate: app.plate });
     AppItem {
         id: ItemId::App(found.name.clone()),
         name: app.name.clone(),
         line,
         icon: IconRef {
-            picture: file.or_else(|| opens.clone().map(Picture::Entry)),
+            picture: known.icon_file().map(|path| Picture::File { path, plate: app.plate }),
             symbol: symbol(&from),
         },
         from,
@@ -148,10 +149,7 @@ fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
         id: ItemId::App(app.name.clone()),
         name: app.title.clone(),
         line: web.map_or_else(|| what.into(), |web| format!("{} · {what}", web.description())),
-        icon: IconRef {
-            picture: app.entry.clone().map(Picture::Entry),
-            symbol: symbol(&from),
-        },
+        icon: IconRef::symbol(symbol(&from)),
         from,
         group: None,
         words: Vec::new(),
@@ -447,6 +445,43 @@ fast-web = "fast-web.AppImage"
         assert_eq!(icon(true, false), IconRef::symbol(Symbol::Website));
         let symbol = Symbol::Website;
         assert_eq!(icon(true, true), IconRef { picture, symbol });
+    }
+
+    #[test]
+    fn an_installed_app_has_the_icon_of_its_entry_unless_its_recipe_is_the_person_s_or_it_is_of_void() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("notes.svg");
+        std::fs::write(&file, "").unwrap();
+        let void = "description = \"Notes\"\n[void]\npackages = [\"notes\"]\nentry = \"notes.desktop\"\n";
+        let picture = |mut app: CatalogApp, is_there: bool| {
+            app.found.path = folder.path().join("notes.toml");
+            let catalog = Catalog {
+                apps: vec![app],
+                ..Catalog::default()
+            };
+            apps(of(&catalog, &|_| is_there)).remove(0).icon.picture.unwrap()
+        };
+        let of_void = |present| {
+            let mut app = known("notes", false, present);
+            app.found.entry = Entry::parse("notes", void).unwrap();
+            app
+        };
+        let of_the_catalog = Picture::File {
+            path: file.clone(),
+            plate: false,
+        };
+        let its_own = Picture::Entry("notes.desktop".into());
+        for kind in [known, website] {
+            for mine in [false, true] {
+                assert_eq!(picture(kind("notes", mine, false), true), of_the_catalog);
+                assert_eq!(picture(kind("notes", mine, true), false), of_the_catalog);
+            }
+            assert_eq!(picture(kind("notes", false, true), true), its_own);
+            assert_eq!(picture(kind("notes", true, true), true), of_the_catalog);
+        }
+        for present in [false, true] {
+            assert_eq!(picture(of_void(present), true), of_the_catalog);
+        }
     }
 
     #[test]
