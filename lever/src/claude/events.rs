@@ -231,6 +231,10 @@ impl ClaudeHarness {
         self.pending_controls.clear();
         self.caller.close();
         if let Some(spawn) = self.pending_session.take() {
+            if failure.passing.is_some() {
+                self.startup_output
+                    .set(self.transport.as_ref().map(|t| t.process.off_protocol()));
+            }
             self.start_failed(spawn.thread_id, spawn.turn, failure, events);
         } else {
             if let Some(transport) = self.transport.take() {

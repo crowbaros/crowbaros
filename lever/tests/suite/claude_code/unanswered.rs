@@ -265,8 +265,11 @@ fn a_helpers_result_cannot_pass_for_a_read_only_sessions_startup_failure() {
 fn claude_starts_a_delegate_again_when_a_startup_failure_can_pass() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = delegate_parent(&dir.0);
-    common::write_script(&dir.0, &startup("worktree_unverified"));
-    give_with_access(&mut peer, &parent, "again", "parent");
+    let mut script = startup("worktree_unverified");
+    script["startup_stderr"] = json!("Waiting for the working folder");
+    common::write_script(&dir.0, &script);
+    let receipt = give_with_access(&mut peer, &parent, "again", "parent");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let wait = read_until(&mut peer, |v| {
         v["event"] == "task" && (v["task"]["retry"]["state"] == "waiting" || v["task"]["ended"].is_number())
     });
@@ -275,6 +278,12 @@ fn claude_starts_a_delegate_again_when_a_startup_failure_can_pass() {
     let end = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(end["task"]["state"], "done", "{end}");
     assert_eq!(end["task"]["retry"]["attempt"], 2, "{end}");
+    assert!(!end["task"].to_string().contains("Waiting for the working folder"));
+    let first = &resume(&mut peer, child)["turns"][0];
+    assert_eq!(
+        first["notes"][0]["text"], "The harness ended. The last it wrote:\nWaiting for the working folder",
+        "{first}"
+    );
 }
 
 #[test]

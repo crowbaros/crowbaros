@@ -311,6 +311,8 @@ struct Script {
     #[serde(default)]
     startup_result: Option<Value>,
     #[serde(default)]
+    startup_stderr: Option<String>,
+    #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
     lists_tools: bool,
@@ -1813,6 +1815,9 @@ fn main() -> ExitCode {
     if !cli.no_session_persistence
         && let Some(result) = &script.startup_result
     {
+        if let Some(line) = &script.startup_stderr {
+            eprintln!("{line}");
+        }
         emit(&out, result);
         return ExitCode::FAILURE;
     }
