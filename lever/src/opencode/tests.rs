@@ -2346,6 +2346,54 @@ fn ask_first_permission_classifies_every_builtin_mcp_tool() {
 }
 
 #[test]
+fn automation_changes_are_denied_after_the_persons_permissions_in_every_agent() {
+    let profile = json!({
+        "permission":{"automation_create":"allow","*":"allow","automation_list":"ask"},
+        "permissions":[{"action":"automation_*","effect":"allow"}],
+        "agent":{"build":{"permission":{"automation_*":"allow"}}, "author":{
+            "permissions":[{"action":"*","resource":"*","effect":"allow"}]
+        }}
+    });
+    let file = json!({"agent":{"reader":{"permission":{"*":"allow"}}}});
+    let config: Value = serde_json::from_str(&opencode_config_content(Some(&profile.to_string()), &[file])).unwrap();
+    assert_eq!(config["permission"]["automation_list"], "ask");
+    assert_eq!(config["permission"]["*"], "allow");
+    assert_eq!(config["permissions"][0], profile["permissions"][0]);
+    assert_eq!(
+        config["agent"]["author"]["permissions"][0],
+        profile["agent"]["author"]["permissions"][0]
+    );
+    for section in std::iter::once(&config).chain(
+        [
+            ASK_FIRST_AGENT,
+            ASK_FIRST_GENERAL_SUBAGENT,
+            ASK_FIRST_EXPLORE_SUBAGENT,
+            "build",
+            "plan",
+            "general",
+            "explore",
+            "author",
+            "reader",
+        ]
+        .iter()
+        .map(|name| &config["agent"][name]),
+    ) {
+        let actions = ["create", "delete", "pause", "resume", "update"].map(|op| format!("automation_{op}"));
+        let permission = section["permission"].as_object().unwrap();
+        let ordered: Vec<_> = permission.keys().cloned().collect();
+        assert!(ordered.ends_with(&actions), "{section}");
+        for action in &actions {
+            assert_eq!(permission[action], "deny", "{section}");
+        }
+        if let Some(rules) = section["permissions"].as_array() {
+            let expected = actions.map(|action| json!({"action":action,"effect":"deny"}));
+            assert!(rules.ends_with(&expected), "{section}");
+        }
+    }
+    assert!(config.get("automation").is_none());
+}
+
+#[test]
 fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_other_keys() {
     let default_cfg: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
     assert_eq!(default_cfg["update"], json!("disable"));
@@ -2418,7 +2466,7 @@ fn opencode_config_content_disables_self_update_adds_ask_first_and_preserves_oth
     assert_eq!(merged["model"], json!("stub/stub-1"));
     assert_eq!(merged["update"], json!("disable"));
     assert_eq!(merged["default_agent"], json!(ASK_FIRST_AGENT));
-    assert_eq!(merged["agent"]["mine"], json!({ "mode": "primary" }));
+    assert_eq!(merged["agent"]["mine"]["mode"], "primary");
     assert_eq!(merged["agent"][ASK_FIRST_AGENT]["mode"], json!("primary"));
 
     assert_eq!(

@@ -38,6 +38,17 @@ pub(super) fn large_model(models: &Value) -> String {
     model.unwrap_or_else(|| panic!("{models}")).to_owned()
 }
 
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_sets_a_reminder_with_lever() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_claude(&dir.0, &json!([]));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let model = ready(&mut peer, &dir.0);
+    super::real_opencode::ask_for_reminder(&mut peer, &dir.0, &model);
+}
+
 fn look_for_tools() -> Value {
     let tools = "select:mcp__crowbar__delegate,mcp__crowbar__launch_thread";
     json!({"name":"ToolSearch","arguments":{"query":tools,"max_results":5}})

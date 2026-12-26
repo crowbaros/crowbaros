@@ -48,10 +48,36 @@ def results(messages):
             yield from (text(part.get("content")) for part in message["content"] if part["type"] == "tool_result")
 
 
+def reminder(request, tools):
+    messages = request["messages"]
+    said = list(results(messages))
+    key = "mcp__crowbar__set_wait" if STYLE == "claude" else "crowbar_set_wait"
+    if STYLE == "claude" and key not in tools and not said:
+        return {"id": "load", "name": "ToolSearch", "arguments": {"query": f"select:{key}"}}, None
+    offered = [tool.get("function", tool) for tool in request["tools"]]
+    description = next((t.get("description", "") for t in offered if t["name"] == key), "")
+    if "reminder" not in description.lower() or "restart" not in description.lower():
+        return None, f"No guidance for reminders in {description}"
+    if not said or (STYLE == "claude" and len(said) == 1 and key in said[0]):
+        return {"id": "reminder", "name": key, "arguments": {
+            "on": "time", "in_minutes": 8, "note": "Remind me to read the draft."}}, None
+    return None, said[-1]
+
+
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
-    if not tools or "Make the calls" not in json.dumps(request["messages"]):
+    body = json.dumps(request["messages"])
+    if tools and "Remind me to read the draft in eight minutes." in body:
+        return reminder(request, tools)
+    if tools and "Set a separate reminder." in body:
+        said = list(results(request["messages"]))
+        if not said:
+            code = ("return await tools.automation.create({name:'Independent reminder',"
+                    "trigger:{type:'at',at:'in 24 hours'},action:{type:'prompt',prompt:'Check the notes.'}})")
+            return {"id": "outside", "name": "execute", "arguments": {"code": code}}, None
+        return None, said[-1]
+    if not tools or "Make the calls" not in body:
         return None, "ready"
     said = list(results(request["messages"]))
     if len(said) < len(CALLS):

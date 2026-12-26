@@ -640,6 +640,31 @@ fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Optio
     doc
 }
 
+fn deny_automation_changes(config: &mut Map<String, Value>) {
+    let actions = [
+        "automation_create",
+        "automation_delete",
+        "automation_pause",
+        "automation_resume",
+        "automation_update",
+    ];
+    let permission = config.entry("permission").or_insert_with(|| json!({}));
+    if let Value::String(effect) = permission {
+        *permission = json!({"*": effect});
+    }
+    if let Some(rules) = permission.as_object_mut() {
+        for action in actions {
+            rules.shift_remove(action);
+            rules.insert(action.into(), Value::from(DENY));
+        }
+    }
+    if let Some(rules) = config.get_mut("permissions").and_then(Value::as_array_mut) {
+        for action in actions {
+            rules.push(json!({"action":action, "effect":DENY}));
+        }
+    }
+}
+
 fn opencode_config(
     existing: Option<&str>,
     person: &[Value],
@@ -689,6 +714,17 @@ fn opencode_config(
     );
     deny_ask_first_subagents(&mut agents, "build");
     deny_ask_first_subagents(&mut agents, "plan");
+    deny_automation_changes(&mut map);
+    let configured = documents
+        .iter()
+        .filter_map(|doc| doc["agent"].as_object())
+        .flat_map(|agents| agents.keys().map(String::as_str));
+    for name in ["general", "explore"].into_iter().chain(configured) {
+        agents.entry(name).or_insert_with(|| json!({}));
+    }
+    for agent in agents.values_mut().filter_map(Value::as_object_mut) {
+        deny_automation_changes(agent);
+    }
     map.insert("agent".to_string(), Value::Object(agents));
     if let Some(spec) = mcp_server {
         let mut mcp_map = map.get("mcp").and_then(Value::as_object).cloned().unwrap_or_default();
