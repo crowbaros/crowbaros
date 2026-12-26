@@ -264,6 +264,18 @@ pub(super) fn found(root: &File, source: &CopySource, copies: &Path, progress: &
     Ok(settings)
 }
 
+fn staying_inside(path: &Path) -> Option<PathBuf> {
+    let mut inside = PathBuf::new();
+    for part in path {
+        if part != ".." {
+            inside.push(part);
+        } else if !inside.pop() {
+            return None;
+        }
+    }
+    Some(inside)
+}
+
 fn climbing(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let from = root.join(path);
     from.symlink_metadata()?;
@@ -307,8 +319,8 @@ fn find_guards(
                 Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => continue,
                 real => real.ok(),
             };
-            let inside = real.as_deref().and_then(|real| real.strip_prefix(folder).ok());
-            path = inside.map(Path::to_owned).ok_or_else(|| refused(&path, task))?;
+            let inside = staying_inside(&path).filter(|inside| real == Some(folder.join(inside)));
+            path = inside.ok_or_else(|| refused(&path, task))?;
         }
         let is_git = path.starts_with(".git") && !path.starts_with(".git/hooks");
         if !path.as_os_str().is_empty() && !is_git && !matches!(look(root, &path)?, Found::Missing | Found::Folder(_)) {

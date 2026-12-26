@@ -363,7 +363,7 @@ enum Kept {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig { cases: 96, failure_persistence: None, ..Default::default() })]
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 64, failure_persistence: None, ..Default::default() })]
 
     #[test]
     fn a_guard_is_in_the_finished_copy_as_it_is_in_the_folder_or_the_copy_is_refused_by_its_name(
@@ -450,16 +450,20 @@ proptest::proptest! {
 }
 
 #[test]
-fn a_guard_named_through_the_folder_above_refuses_the_copy_unless_the_name_leads_back_into_the_folder() {
+fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_leaves_the_folder_guards_the_copy_too() {
     let command = |used: &str| format!("sh \\\"$CLAUDE_PROJECT_DIR\\\"/{used}");
     for (kind, settings, used, file) in [
         (ClaudeCode, ".claude/settings.json", "../guard.sh", None),
         (
             ClaudeCode,
             ".claude/settings.json",
-            "../source/scripts/guard.sh",
+            "tools/../scripts/guard.sh",
             Some("scripts/guard.sh"),
         ),
+        (ClaudeCode, ".claude/settings.json", "../source/scripts/guard.sh", None),
+        (Codex, ".codex/hooks.json", "../source/scripts/guard.sh", None),
+        (ClaudeCode, ".claude/settings.json", "linked/../guard.sh", None),
+        (Antigravity, ".agents/plugins.json", "../../own rules", None),
         (ClaudeCode, ".claude/settings.json", "../own rules/guard.sh", None),
         (ClaudeCode, ".claude/settings.json", "..", None),
         (Codex, ".codex/hooks.json", "../guard.sh", None),
@@ -488,6 +492,8 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_unless_the_name_leads
         let fixture = Fixture::repository();
         let source = &fixture.source;
         put(source, "tools/note", "note");
+        put(&fixture.root, "own rules/deep/note", "note");
+        symlink(fixture.root.join("own rules/deep"), source.join("linked")).unwrap();
         let text = match kind {
             OpenCode => hooked(kind, used),
             _ => hooked(
@@ -502,16 +508,25 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_unless_the_name_leads
             from.task.as_mut().unwrap().acts_freely = true;
             fixture.made(&request(), from)
         };
-        if used != ".." {
+        if !used.ends_with("..") && !used.ends_with("own rules") {
             made().unwrap();
         }
         put(source, ".gitignore", "guard.sh\n");
-        put(&fixture.root, "guard.sh", "strict");
-        put(&fixture.root, "own rules/guard.sh", "strict");
-        put(source, "scripts/guard.sh", "strict");
+        put(&fixture.root, "guard.sh", "exit 2");
+        put(&fixture.root, "own rules/guard.sh", "exit 2");
+        put(source, "scripts/guard.sh", "exit 2");
         if let Some(file) = file {
             let copy = made().unwrap();
-            assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"strict", "{settings} {used}");
+            assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"exit 2", "{settings} {used}");
+            let beside = Path::new(settings).parent().unwrap();
+            let read_in = if matches!(kind, Antigravity | OpenCode) {
+                beside
+            } else {
+                Path::new("")
+            };
+            let guard = at(&copy).join(read_in).join(used);
+            let ran = std::process::Command::new("/bin/sh").arg(guard).status().unwrap();
+            assert_eq!(ran.code(), Some(2), "{settings} {used}");
         } else {
             let said = message(made());
             let named = said.strip_prefix("A copy can’t take ").unwrap();

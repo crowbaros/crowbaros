@@ -55,10 +55,11 @@ pub(super) fn of_person(config: &HarnessConfig) -> PersonSettings {
 }
 
 fn uses(path: &Path, text: &str) -> Vec<String> {
-    let is_hooks = path.file_name().is_some_and(|name| name == "hooks.json");
-    let hooks =
-        is_hooks.then(|| serde_json::from_str(text).map_or_else(|_| vec![text.into()], |hooks| texts_in(&hooks)));
-    hooks.unwrap_or_default()
+    let names_files = ["hooks.json", "plugins.json", ".gemini/config.json"];
+    if !names_files.iter().any(|name| path.ends_with(name)) {
+        return Vec::new();
+    }
+    serde_json::from_str(text).map_or_else(|_| vec![text.into()], |settings| texts_in(&settings))
 }
 
 fn limits(path: &Path, text: &str) -> Option<Vec<String>> {
