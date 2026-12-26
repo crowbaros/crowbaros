@@ -95,7 +95,52 @@ fn real_opencode_sets_a_reminder_with_lever() {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_lists_but_cannot_change_an_independent_automation() {
+fn real_opencode_project_subagent_cannot_schedule_an_automation() {
+    let legacy = json!({"agent":{"author":{"mode":"subagent","description":"Review a book",
+        "permission":{"*":"allow","automation_create":"allow"}}}});
+    let native = json!({"agents":{"author":{"mode":"subagent","description":"Review a book",
+        "permissions":[{"action":"*","resource":"*","effect":"allow"}]}}});
+    let markdown = "---\n\"name\": \"author\"\nmode: subagent\ndescription: Review a book\npermission:\n  '*': allow\n---\nInspect the draft.\n";
+    check_agent_tools("opencode.json", &legacy.to_string());
+    check_agent_tools(".opencode/opencode.jsonc", &native.to_string());
+    check_agent_tools(".opencode/agents/team/book.md", markdown);
+}
+
+fn check_agent_tools(file: &str, settings: &str) {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([{"name":"subagent","arguments":{
+        "agent":"author","description":"Inspect the schedule","prompt":"Can the assistant schedule a review?"
+    }}]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let path = work.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, settings).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &work);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real","model":MODEL,
+        "mode":"full-access","text":"Make the calls"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let answer = text_of(&turn_events(&mut peer, thread, 1));
+    assert!(answer.contains("sessionID"), "{file} {answer}");
+    let child = super::real_client::schedule_results(&dir.0);
+    assert_eq!(child.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&child[0]).unwrap(),
+        json!([]),
+        "{file} {child:?}"
+    );
+    assert!(child[1].contains("Unknown tool"), "{file} {child:?}");
+    assert_eq!(fs::read_to_string(path).unwrap(), settings);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_delivers_an_independent_automation_without_offering_its_tools() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([
@@ -105,8 +150,7 @@ fn real_opencode_lists_but_cannot_change_an_independent_automation() {
         {"name":"execute","arguments":{"code":"return await tools.automation.pause({id:'example'})"}},
         {"name":"execute","arguments":{"code":"return await tools.automation.resume({id:'example'})"}},
         {"name":"execute","arguments":{"code":"return await tools.automation.update({id:'example',name:'Edited'})"}},
-        {"name":"execute","arguments":{"code":"return await tools.automation.delete({id:'example'})"}},
-        {"name":"execute","arguments":{"code":"return await tools.automation.list({})"}}
+        {"name":"execute","arguments":{"code":"return await tools.automation.delete({id:'example'})"}}
     ]);
     let (_model, mut instance) = real_opencode(&dir.0, &calls);
     let profile = dir.0.join("real");
@@ -117,24 +161,31 @@ fn real_opencode_lists_but_cannot_change_an_independent_automation() {
     settings["agent"] = json!({"build":allowed,"plan":allowed,"crowbar-ask-first":allowed});
     fs::write(work.join("opencode.json"), settings.to_string()).unwrap();
     fs::write(profile.join("opencode.json"), settings.to_string()).unwrap();
+    settings["plugins"] = json!(["opencode.tool.automation"]);
     instance["env"]["OPENCODE_CONFIG_CONTENT"] = json!(settings.to_string());
-    let outside = std::process::Command::new(dir.0.join("real-opencode"))
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir.0.join("outside"))
-        .env("XDG_DATA_HOME", profile.join("data"))
-        .env("OPENCODE_CONFIG_DIR", &profile)
-        .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-        .current_dir(&work)
-        .args(["run", "-m", MODEL, "Set a separate reminder."])
-        .output()
-        .unwrap();
-    let output = String::from_utf8(outside.stdout).unwrap();
-    assert!(
-        outside.status.success() && output.contains("nextDueAt"),
-        "{output} {}",
-        String::from_utf8_lossy(&outside.stderr)
-    );
+    let outside = |request: &str| {
+        let result = std::process::Command::new(dir.0.join("real-opencode"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.0.join("outside"))
+            .env("XDG_DATA_HOME", profile.join("data"))
+            .env("OPENCODE_CONFIG_DIR", &profile)
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .current_dir(&work)
+            .args(["run", "-m", MODEL, request])
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{out} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_str::<Value>(out.trim()).unwrap_or_else(|_| panic!("Outside: {out}"))
+    };
+    let job = outside("Set a separate reminder.");
+    assert!(job["nextDueAt"].is_string(), "{job}");
+    assert_eq!(job["status"], "active");
     let lever = start_with_instances(&dir.0, vec![instance]);
     let mut peer = handshake(&lever.person);
     ready(&mut peer, &work);
@@ -146,18 +197,16 @@ fn real_opencode_lists_but_cannot_change_an_independent_automation() {
         let thread = sent["thread"].as_str().unwrap();
         turn_events(&mut peer, thread, 1);
         let results = heard(&mut peer, thread);
-        assert_eq!(results[0], json!(["tools.automation.list"]), "{results:?}");
-        let [job] = results[1]["automations"].as_array().unwrap().as_slice() else {
-            panic!("{results:?}")
-        };
-        assert_eq!(job["name"], "Independent reminder");
-        assert_eq!(job["status"], "active");
-        assert!(output.contains(job["id"].as_str().unwrap()));
-        for result in &results[2..7] {
+        assert_eq!(results[0], json!([]), "{results:?}");
+        for result in &results[1..calls.as_array().unwrap().len()] {
             assert!(result.as_str().unwrap().contains("Unknown tool"), "{mode}: {result}");
         }
-        assert_eq!(results[7]["automations"], results[1]["automations"]);
     }
+    let after = outside("List separate reminders.");
+    assert_eq!(after["automations"], json!([job]));
+    wait_within(PATIENCE * 3, "an independent reminder", || {
+        dir.0.join("delivered").is_file()
+    });
 }
 
 #[test]

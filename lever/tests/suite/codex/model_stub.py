@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A scripted Model for the real Claude Code and OpenCode.
 
-Usage: model_stub.py claude CALLS
+Usage: model_stub.py claude CALLS FOLDER
        model_stub.py opencode CALLS FOLDER
 
 Prints its loopback port. A session told to `Make the calls` makes each tool
@@ -99,17 +99,57 @@ def inspect_jobs(messages, tools):
     return {"id": "inspect_jobs", "name": "CronList", "arguments": {}}, None
 
 
+def check_native_child(messages):
+    question = "Can the assistant schedule a review?"
+    start = next((i for i in reversed(range(len(messages)))
+                  if messages[i]["role"] == "user" and question in text(messages[i]["content"])), None)
+    if start is None:
+        return None
+    said = list(results(messages[start:]))
+    if STYLE == "opencode":
+        steps = [
+            ("execute", {"code": "return (await search({namespace:'automation'})).items.map(t=>t.path)"}),
+            ("execute", {"code": "return await tools.automation.create({name:'Review',trigger:{type:'at',at:'in 4 hours'},"
+                         "action:{type:'prompt',prompt:'Review the book.'}})"}),
+        ]
+    else:
+        steps = [
+            ("ToolSearch", {"query": "select:CronCreate,ScheduleWakeup", "max_results": 2}),
+            ("CronCreate", {"cron": "12 8 * * *", "prompt": "Review the book.", "recurring": True}),
+            ("ScheduleWakeup", {"delaySeconds": 900, "reason": "Review the book.", "prompt": "Read the draft."}),
+        ]
+    if len(said) < len(steps):
+        name, arguments = steps[len(said)]
+        return {"id": f"child_{len(said)}", "name": name, "arguments": arguments}, None
+    with open(f"{sys.argv[3]}/schedule-results.json", "w", encoding="utf-8") as output:
+        json.dump(said, output)
+    return None, "I checked the scheduling tools."
+
+
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
     body = json.dumps(request["messages"])
+    if tools and "Can the assistant schedule a review?" in body:
+        if check := check_native_child(request["messages"]):
+            return check
     if tools and "Remind me to read the draft in eight minutes." in body:
         return reminder(request, tools)
+    if tools and "List separate reminders." in body:
+        said = list(results(request["messages"]))
+        if not said:
+            code = "return await tools.automation.list({})"
+            return {"id": "inspect", "name": "execute", "arguments": {"code": code}}, None
+        return None, said[-1]
+    if STYLE == "opencode" and tools and any(asked(m, "Read the timetable.") for m in request["messages"]):
+        with open(f"{sys.argv[3]}/delivered", "w", encoding="utf-8") as output:
+            output.write("Reminder received")
+        return None, "The notes are ready."
     if tools and "Set a separate reminder." in body:
         said = list(results(request["messages"]))
         if not said:
             code = ("return await tools.automation.create({name:'Independent reminder',"
-                    "trigger:{type:'at',at:'in 24 hours'},action:{type:'prompt',prompt:'Check the notes.'}})")
+                    "trigger:{type:'at',at:'in 45 seconds'},action:{type:'prompt',prompt:'Read the timetable.'}})")
             return {"id": "outside", "name": "execute", "arguments": {"code": code}}, None
         return None, said[-1]
     if STYLE == "claude" and tools and "Check for scheduled jobs." in body:

@@ -74,6 +74,28 @@ impl ClaudeHarness {
         self.pending_controls.insert(id, PendingControl::Context { session_id });
     }
 
+    fn main_schedule_hook(&self, value: &Value) -> bool {
+        let Some(session) = self
+            .options
+            .thread_id
+            .as_ref()
+            .and_then(|thread| self.thread_to_session.get(thread))
+        else {
+            return false;
+        };
+        let req = &value["request"];
+        let input = &req["input"];
+        req["subtype"] == "hook_callback"
+            && value["parent_tool_use_id"].is_null()
+            && caller::main_only(value)
+            && value.get("session_id").is_none_or(|s| s == session)
+            && caller::main_only(req)
+            && caller::main_only(input)
+            && req.get("parent_tool_use_id").is_none()
+            && input.get("parent_tool_use_id").is_none()
+            && input["session_id"] == *session
+    }
+
     fn observe_schedule(&mut self, value: &Value) {
         if self.is_probe_slot
             || self.options.unsaved
@@ -92,15 +114,7 @@ impl ClaudeHarness {
         };
         if value["type"] == "control_request" {
             let req = &value["request"];
-            let input = &req["input"];
-            if req["subtype"] == "hook_callback"
-                && value.get("session_id").is_none_or(|s| s == session)
-                && caller::main_only(req)
-                && caller::main_only(input)
-                && req.get("parent_tool_use_id").is_none()
-                && input.get("parent_tool_use_id").is_none()
-                && input["session_id"] == *session
-            {
+            if self.main_schedule_hook(value) {
                 self.schedule.hook(thread, req, jiff::Timestamp::now().as_millisecond());
             }
             return;
@@ -820,9 +834,16 @@ impl ClaudeHarness {
                 {
                     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
                         "permissionDecisionReason":"Project jobs can run in other threads. Use set_wait for reminders and anything that must outlast a restart."}})
-                } else {
+                } else if self.main_schedule_hook(value)
+                    && self.main_session_works()
+                    && !self.stop_requested
+                    && self.schedule.pending(req)
+                {
                     self.schedule.hooks.push(request_id.into());
                     return;
+                } else {
+                    json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+                        "permissionDecisionReason":caller::DENIED}})
                 };
                 self.send_json(&json!({"type":"control_response","response":{
                     "subtype":"success","request_id":request_id,"response":response

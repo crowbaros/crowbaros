@@ -1,6 +1,39 @@
 use super::*;
 use crate::common::harness_session;
 
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_subagent_cannot_schedule_a_job() {
+    let dir = TempDir::new();
+    let calls = json!([{"name":"Agent","arguments":{
+            "subagent_type":"general-purpose","description":"Inspect the schedule","prompt":"Can the assistant schedule a review?"
+    }}]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    let model = ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":model,
+        "mode":"full-access","text":"Make the calls"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let answer = text_of(&turn_events(&mut peer, thread, 1));
+    assert!(answer.contains("agentId"), "expected a background helper");
+    let child = super::super::real_client::schedule_results(&dir.0);
+    assert_eq!(child.len(), 3);
+    for (result, name) in child[1..].iter().zip(["CronCreate", "ScheduleWakeup"]) {
+        assert!(
+            result.contains("No such tool") && result.contains(name) || result.contains("Only the main session"),
+            "{name} {result}"
+        );
+    }
+    assert_eq!(
+        call(&mut peer, json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
+}
+
 fn every_five_minutes(now: u64, offset: u64) -> String {
     let start = (now / 60 + offset) % 5;
     let minutes = (start..60)

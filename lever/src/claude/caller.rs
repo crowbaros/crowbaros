@@ -18,7 +18,7 @@ pub(super) fn hooks() -> Value {
         "Stop":[{"hookCallbackIds":[SCHEDULE_STOP]}],
         "PreToolUse":[
             {"matcher":format!("^{MCP_TOOL_PREFIX}({names})$"),"hookCallbackIds":[CALL]},
-            {"matcher":"^CronCreate$","hookCallbackIds":[SCHEDULE]}
+            {"matcher":"^(CronCreate|ScheduleWakeup)$","hookCallbackIds":[SCHEDULE]}
         ]
     })
 }

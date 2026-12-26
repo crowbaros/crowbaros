@@ -52,6 +52,14 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
+            if self.session_wait(id).is_some() {
+                let message = if id == thread {
+                    "Stop the Claude Code jobs in this thread or wait for them to end first."
+                } else {
+                    "Stop the Claude Code jobs in the attached threads or wait for them to end first."
+                };
+                return error_outcome(ErrorCode::Working, message);
+            }
             if self.has_work_to_stop(id)
                 || self.thread_busy(id)
                 || self.waiting_on_person(id)

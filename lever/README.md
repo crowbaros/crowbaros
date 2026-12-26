@@ -8360,8 +8360,10 @@ A pending `/loop`, `CronCreate` or `ScheduleWakeup` job keeps Claude Code
 running in that thread. Claude Code sets the times and starts the turns.
 The drawer and `crowbar-agent waits` list these jobs together, with their
 next local times when known and the end dates Claude Code gives repeating
-jobs. A scheduled turn says **Claude Code started a scheduled turn** in
-the live conversation and its history.
+jobs. A repeating job stays on the list through its last known run, even
+when that falls after its expiry. A loop that chooses when to wake up
+appears as **Self-paced loop**. A scheduled turn says **Claude Code started
+a scheduled turn** in the live conversation and its history.
 
 The group has `"on":"session"`. Its `note` describes the scope of Stop
 and lists the jobs. The `jobs` list carries each `label` and, when known,
@@ -8388,11 +8390,15 @@ Lever stores no schedule in the marker. The old transcript stays available
 for deletion with the thread. Resuming it outside Lever can restore jobs.
 
 Lever declines `CronCreate` with `durable: true` because project jobs can run
-in other threads. Existing project jobs stay outside the group. In OpenCode
-sessions that Lever starts, rules deny creating, changing, pausing, resuming
-and deleting automations. They leave listing and the person's independent
-automations alone. Use `set_wait` for reminders and work that needs to
-survive a restart. See the [real program checks](../docs/development/lever-scheduled-jobs-2026-12-26.md).
+in other threads. Existing project jobs stay outside the group. Only the
+thread's main Claude Code session can schedule a job.
+
+Lever leaves OpenCode's scheduler running so the person's existing jobs
+can still run. It leaves the automation tools out of OpenCode sessions it
+starts. OpenCode provides all six tools together, including the one that
+lists jobs. To see or change those jobs, open OpenCode outside Lever.
+Use `set_wait` for reminders and work that needs to survive a restart.
+See the [real program checks](../docs/development/lever-scheduled-jobs-2026-12-26.md).
 
 #### `end-wait`
 

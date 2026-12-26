@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+const SELF_PACED_LOOP: &str = "<<autonomous-loop-dynamic>>";
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum JobId {
     Wakeup,
@@ -36,6 +38,13 @@ struct Job {
     set: i64,
     next: Option<i64>,
     turns: u64,
+}
+
+impl Job {
+    fn expires_before_delivery(&self) -> Option<i64> {
+        let end = self.repeat.as_ref()?.expires;
+        self.next.is_none_or(|next| next < end).then_some(end)
+    }
 }
 
 enum Call {
@@ -168,7 +177,10 @@ impl Schedule {
                 WaitJob {
                     label,
                     next: job.next.map(|time| time / 1000),
-                    ends: job.repeat.as_ref().map(|r| r.expires / 1000),
+                    ends: job
+                        .repeat
+                        .as_ref()
+                        .map(|r| r.expires.max(job.next.unwrap_or_default()) / 1000),
                 }
             })
             .collect();
@@ -204,7 +216,11 @@ impl Schedule {
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| Prompt {
                     fingerprint: Sha256::digest(s).into(),
-                    display: Label::Unchecked(display),
+                    display: if name == "ScheduleWakeup" && s == SELF_PACED_LOOP {
+                        Label::Public("Self-paced loop".into())
+                    } else {
+                        Label::Unchecked(display)
+                    },
                 })
         };
         let call = match name {
@@ -235,6 +251,27 @@ impl Schedule {
             _ => return,
         };
         self.calls.push((id.into(), call));
+    }
+
+    pub(super) fn pending(&self, request: &Value) -> bool {
+        let input = &request["input"];
+        let Some(id) = request["tool_use_id"].as_str() else {
+            return false;
+        };
+        if input["tool_use_id"] != id || input["hook_event_name"] != "PreToolUse" {
+            return false;
+        }
+        let arguments = &input["tool_input"];
+        self.calls.iter().any(|(known, call)| {
+            known == id
+                && match (input["tool_name"].as_str(), call) {
+                    (Some("CronCreate"), Call::Create(prompt)) | (Some("ScheduleWakeup"), Call::Wakeup(prompt)) => {
+                        arguments["prompt"].as_str().is_some_and(|text| prompt.matches(text))
+                    }
+                    (Some("ScheduleWakeup"), Call::StopWakeup) => arguments["stop"] == true,
+                    _ => false,
+                }
+        })
     }
 
     fn forget_older_wakeups(&mut self, before: usize) {
@@ -367,11 +404,7 @@ impl Schedule {
     }
 
     pub(super) fn timeout(&self) -> Option<Duration> {
-        let end = self
-            .jobs
-            .values()
-            .filter_map(|job| job.repeat.as_ref().map(|repeat| repeat.expires))
-            .min()?;
+        let end = self.jobs.values().filter_map(Job::expires_before_delivery).min()?;
         let left = end.saturating_sub(Timestamp::now().as_millisecond()).clamp(0, 60_000);
         Some(Duration::from_millis(left as u64))
     }
@@ -379,7 +412,7 @@ impl Schedule {
     pub(super) fn expire(&mut self, now: i64) {
         let before = self.jobs.len();
         self.jobs
-            .retain(|_, job| job.repeat.as_ref().is_none_or(|repeat| repeat.expires > now));
+            .retain(|_, job| job.expires_before_delivery().is_none_or(|end| end > now));
         if self.jobs.len() != before
             && let Some(wait) = self.wait.clone()
         {
@@ -453,20 +486,23 @@ impl Schedule {
                 (Source::Cron, JobId::Cron(_)) => job.next.is_none_or(|at| at <= now + 1000),
                 _ => false,
             })
-            .filter(|(_, job)| job.prompt.matches(prompt))
+            .filter(|(_, job)| {
+                job.prompt.matches(prompt)
+                    || (matches!(source, Source::Wakeup(_)) && job.prompt.matches(SELF_PACED_LOOP))
+            })
             .min_by_key(|(_, job)| job.next.unwrap_or(i64::MAX))
         else {
             return;
         };
-        let once = job.repeat.is_none();
-        if once {
+        let last = job.repeat.as_ref().is_none_or(|repeat| now >= repeat.expires);
+        if last {
             let key = id.clone();
             self.jobs.remove(&key);
         } else {
             job.next = None;
             job.turns += 1;
         }
-        self.show(thread, once);
+        self.show(thread, last);
     }
 
     pub(super) fn heading(&mut self) -> String {

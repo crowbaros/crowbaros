@@ -47,6 +47,27 @@ impl History {
 }
 
 #[test]
+fn finishing_an_idle_thread_explains_how_to_end_its_native_jobs() {
+    let mut h = History::start();
+    h.finish_target();
+    let id = h.target.clone();
+    let finish = json!({"op":"finish-thread","thread":id,"turns":1,"finished":true});
+    let wait = json!({
+        "wait":"w-book","thread":h.target,"on":"session","what":"Claude Code job",
+        "jobs":[{"label":"Review the book."}]
+    });
+    h.handle.set_session_wait(Some(serde_json::from_value(wait).unwrap()));
+    let refused = h.person(finish.clone());
+    assert_eq!(refused["code"], "working", "{refused}");
+    let reason = refused["message"].as_str().unwrap();
+    assert!(reason.contains("Claude Code") && reason.contains("Stop"), "{reason}");
+    assert_eq!(h.listed(&id).get("finished"), None);
+    h.handle.set_session_wait(None);
+    assert_eq!(h.person(finish)["reply"], "thread-finished");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn finish_thread_is_deliberate_persistent_and_clears_only_on_an_accepted_message() {
     let mut h = History::start();
     let id = h.target.clone();

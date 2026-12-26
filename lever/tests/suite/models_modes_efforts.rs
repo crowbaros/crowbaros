@@ -930,12 +930,6 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     ] {
         expected[tool] = json!({ "*": "allow" });
     }
-    let mut denied = json!({});
-    for action in ["create", "delete", "pause", "resume", "update"] {
-        let tool = format!("automation_{action}");
-        expected[&tool] = json!("deny");
-        denied[&tool] = json!("deny");
-    }
     assert_eq!(permission, &expected);
     assert_eq!(
         content["agent"]["crowbar-ask-first-general"]["permission"]["bash"],
@@ -951,12 +945,9 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     );
     let order: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
     assert_eq!(order, ["*", "rm *"], "the person's rule comes after Ask first's");
-    assert_eq!(
-        content["agent"]["from-env"],
-        json!({ "mode": "primary", "permission":denied })
-    );
-    assert_eq!(content["agent"]["mine"], json!({ "permission":denied }));
-    assert_eq!(content["permission"], denied);
+    assert_eq!(content["agent"]["from-env"], json!({ "mode": "primary" }), "{content}");
+    assert_eq!(content["plugins"], json!(["-opencode.tool.automation"]));
+    assert!(content.get("automations").is_none());
     assert_eq!(content["update"], "disable");
 
     assert_eq!(std::fs::read(config.join("opencode.jsonc")).unwrap(), mine);

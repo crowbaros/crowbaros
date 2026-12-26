@@ -17,7 +17,7 @@ mod scheduled;
 
 pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
-    let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
+    let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string(), dir.to_str().unwrap()]);
     let account = dir.join("account");
     fs::create_dir(&account).unwrap();
     let instance = json!({"id":"real","kind":"claude-code","name":"Real","enabled":true,"program":program,

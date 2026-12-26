@@ -172,6 +172,111 @@ fn tool(id: &str, name: &str, input: Value) -> Value {
 }
 
 #[test]
+fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Timestamp::now().as_millisecond();
+    let mut data = job("a", now + 300_000);
+    data["recurring"] = json!(true);
+    data["maxAgeMs"] = json!(45_000);
+    heard(&mut h, creating("c", "Draft"));
+    heard(&mut h, result("c", data));
+    let first = h.session_wait().unwrap();
+    assert_eq!(first.jobs[0].ends, first.jobs[0].next);
+    h.schedule.expire(now + 46_000);
+    assert_eq!(h.session_wait().as_ref().map(|w| &w.wait), Some(&first.wait));
+    assert!(h.scheduled_session().is_some());
+    assert!(h.next_timeout().is_none());
+    let mut start = lifecycle("last", "started");
+    start["wakeup_source"] = json!("schedule_wakeup");
+    heard(&mut h, start);
+    h.schedule.hook(
+        "t",
+        &hook("last", "UserPromptSubmit", "Draft", Value::Null)["request"],
+        now + 300_000,
+    );
+    assert!(h.session_wait().is_none() && h.scheduled_session().is_none());
+}
+
+#[test]
+fn the_self_paced_loop_consumes_its_expanded_wakeup() {
+    let mut h = idle_claude();
+    send(&mut h, 1);
+    let now = Timestamp::now().as_millisecond();
+    heard(
+        &mut h,
+        tool(
+            "wake",
+            "ScheduleWakeup",
+            json!({
+                "delaySeconds":60,"reason":"Check the draft.","prompt":"<<autonomous-loop-dynamic>>"
+            }),
+        ),
+    );
+    heard(&mut h, result("wake", json!({"scheduledFor":now})));
+    h.schedule_recorded(&|_| true);
+    let first = h.session_wait().unwrap();
+    for (id, time) in [("earlier", now - 1), ("due", now)] {
+        let mut start = lifecycle(id, "started");
+        start["wakeup_source"] = json!("loop_wakeup");
+        start["scheduled_for"] = json!(time);
+        heard(&mut h, start);
+        heard(
+            &mut h,
+            hook(
+                id,
+                "UserPromptSubmit",
+                "Check the draft, then decide whether to continue.",
+                Value::Null,
+            ),
+        );
+        assert_eq!(h.scheduling(), time != now);
+    }
+    assert!(h.session_wait().is_none());
+    assert!(!first.jobs[0].label.contains("<<autonomous-loop-dynamic>>"));
+}
+
+#[test]
+fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
+    for (name, args) in [
+        ("CronCreate", json!({"prompt":"Draft","cron":"12 8 * * *"})),
+        (
+            "ScheduleWakeup",
+            json!({"prompt":"Draft","delaySeconds":90,"reason":"Read again."}),
+        ),
+    ] {
+        let mut h = idle_claude();
+        send(&mut h, 1);
+        let event = |id: &str| {
+            json!({
+                "type":"control_request","request_id":id,
+                "request":{"subtype":"hook_callback","callback_id":"lever-schedule","tool_use_id":id,
+                    "input":{"session_id":"s","hook_event_name":"PreToolUse","tool_use_id":id,
+                             "tool_name": name,"tool_input":args}}
+            })
+        };
+        heard(&mut h, other(tool("child", name, args.clone()), 4));
+        let mut unrelated = event("child");
+        unrelated["request"]["input"]["agent_id"] = json!("helper");
+        heard(&mut h, unrelated);
+        assert!(h.schedule.hooks.is_empty(), "{name} from a helper");
+        assert!(h.scheduled_session().is_none() && !h.scheduling());
+        heard(&mut h, event("unknown"));
+        assert!(h.schedule.hooks.is_empty(), "{name} without a matching call");
+        heard(&mut h, tool("main", name, args.clone()));
+        let mut wrong = event("main");
+        wrong["request"]["input"]["session_id"] = json!("elsewhere");
+        heard(&mut h, wrong);
+        assert!(h.schedule.hooks.is_empty(), "{name} from another session");
+        heard(&mut h, event("main"));
+        assert_eq!(h.schedule.hooks, ["main"]);
+        assert_eq!(h.scheduled_session().is_some(), name == "CronCreate");
+        h.schedule_recorded(&|_| true);
+        assert!(h.schedule.hooks.is_empty());
+    }
+}
+
+#[test]
 fn only_a_matching_wakeup_submission_can_end_the_replacement() {
     let mut h = idle_claude();
     send(&mut h, 1);
