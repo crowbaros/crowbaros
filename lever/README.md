@@ -1446,7 +1446,9 @@ ACP today:
     mutated. `AskUserQuestion` surfaces as `kind: "question"` with structured
     `questions` (`header`, `prompt`, `multi_select`, options with optional
     `preview`, answering via `updatedInput.answers` keyed by verbatim question
-    text). `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
+    text). A [check with two hosted Models](../docs/development/lever-claude-drafts-2026-12-26.md)
+    found the full draft in the answer while the question waited.
+    `ExitPlanMode` surfaces as `kind: "plan"` (`Approve plan` / `Refuse`).
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
   harness one Model Context Protocol (MCP) server named `crowbar` as a stdio
