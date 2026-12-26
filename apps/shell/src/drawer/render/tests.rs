@@ -11138,6 +11138,12 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             saw_summary && saw_details && saw_stop,
             "expected summary, Details, and inline Stop at {width}px"
         );
+        view.read_with(win, |v, _| {
+            let visible = super::controls_on_display(&v.frame.borrow(), 0.);
+            for control in ["waits", "end-wait:w-time-1"] {
+                assert!(visible.iter().any(|c| c.id == control), "{control} at {width}px");
+            }
+        });
         let note = win.debug_bounds("waiting-note-preview").unwrap();
         let when = win.debug_bounds("waiting-condition").unwrap();
         assert!(note.size.width > px(100.) && when.size.width >= note.size.width);
@@ -11478,7 +11484,9 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
+            let visible = super::controls_on_display(&frame, 0.);
             for control in ["end-wait:w-a", "end-wait:w-b", "stop-wait-child:t-child-1"] {
+                assert!(visible.iter().any(|c| c.id == control), "{control} at {width}px");
                 let (_, bounds, _) = frame
                     .controls
                     .iter()

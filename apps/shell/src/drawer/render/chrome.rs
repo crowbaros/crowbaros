@@ -1720,7 +1720,7 @@ impl AgentSurface {
                     })
             })
             .child("Stop")
-            .child(tracked(&self.frame, control_id, true))
+            .child(self.visible_control(control_id))
     }
 
     /// Unified animated `Waiting` row above the message box, covering
@@ -1865,7 +1865,7 @@ impl AgentSurface {
             .child("Details")
             .gap(px(4.))
             .child(disclosure_icon(!folded, p.muted))
-            .child(tracked(&self.frame, "waits".into(), true))
+            .child(self.visible_control("waits".into()))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .map(|button| {
                 activate_with_source(
