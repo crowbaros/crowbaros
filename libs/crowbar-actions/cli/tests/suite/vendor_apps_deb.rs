@@ -617,12 +617,17 @@ fn removing_chrome_takes_its_files_its_link_its_entry_and_icons_and_keeps_its_pr
     let sign_ins = ".local/state/crowbaros/agent-browser/google-chrome/saved/Default/Cookies";
     std::fs::create_dir_all(person.at(sign_ins).parent().unwrap()).unwrap();
     std::fs::write(person.at(sign_ins), "the Agent's").unwrap();
+    let cache = person.at(".cache/google-chrome/Default/Cache");
+    std::fs::create_dir_all(&cache).unwrap();
     let out = person.ok(&["vendor-apps", "remove", "google-chrome"]);
     assert!(out.contains("Removed its launcher entry and icons, 4 files."), "{out}");
     assert!(
-        out.contains("rm -r ~/.config/google-chrome ~/.local/state/crowbaros/agent-browser/google-chrome\n"),
+        out.contains(
+            "rm -r ~/.config/google-chrome ~/.cache/google-chrome ~/.local/state/crowbaros/agent-browser/google-chrome\n"
+        ),
         "{out}"
     );
+    assert!(cache.is_dir());
     assert_eq!(person.files_in_local(), [sign_ins]);
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), "the person's");
 }

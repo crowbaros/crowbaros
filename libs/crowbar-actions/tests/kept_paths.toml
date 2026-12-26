@@ -65,6 +65,7 @@
 ".claude/shell-snapshots" = "the app's own"
 ".claude/stats-cache.json" = "the app's own"
 ".claude/usage-data" = "past sessions"
+".cache/claude-cli-nodejs" = "the app's own"
 
 [claude-desktop]
 ".config/Claude/claude_desktop_config.json" = "settings"
@@ -195,6 +196,7 @@
 
 [google-chrome]
 ".config/google-chrome" = "settings, open tabs, bookmarks, history, passwords, cards, addresses, extensions, website data"
+".cache/google-chrome" = "the app's own"
 ".local/state/crowbaros/agent-browser/google-chrome" = "the Agent's sign-ins"
 
 [kdenlive]
@@ -252,6 +254,8 @@
 ".t3/runtime" = "threads with their pictures and other files"
 ".t3/ssh-launch" = "the app's own"
 ".t3/tools" = "the app's own"
+".cache/t3code" = "the app's own"
+".cache/t3code-updater" = "the app's own"
 
 [telegram]
 ".local/share/TelegramDesktop" = "settings, sign-in, unsent messages, website data, saved pictures and videos"

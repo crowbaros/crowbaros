@@ -6,9 +6,10 @@
 # JSON manifest beside it. Once that file is checked, the program's own
 # install step places it in ~/.local/share/claude and links
 # ~/.local/bin/claude to it, and it updates itself from there. What it
-# keeps is in ~/.claude and ~/.claude.json, which removing it leaves. A git
-# worktree it makes goes in .claude/worktrees of the repository, which is
-# ~/.claude/worktrees for a home that is one.
+# keeps is in ~/.claude and ~/.claude.json, and the logs of its MCP servers in
+# ~/.cache/claude-cli-nodejs, which removing it leaves. A git worktree it makes
+# goes in .claude/worktrees of the repository, which is ~/.claude/worktrees for
+# a home that is one.
 description = "Anthropic's coding agent for the terminal"
 format = "binary"
 updates_itself = true
@@ -80,6 +81,7 @@ keeps = [
     ".claude/shell-snapshots",
     ".claude/stats-cache.json",
     ".claude/usage-data",
+    ".cache/claude-cli-nodejs",
 ]
 work = [".claude/worktrees"]
 holds = "settings, sign-in, plugins, memories, past sessions, plans, attachments, file history, and what you wrote for it, such as agents and skills. Claude Desktop uses them too"
