@@ -413,14 +413,21 @@ fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
     for (at, (says, change)) in changes.into_iter().enumerate() {
         let mut pair = project(FULL);
         repository(&pair.project);
-        held_open(&mut pair, "main", "work", 1);
+        pair.service.hold_copies_for_test(true);
+        pair.begins(request("work", &[copying(&json!({}))]));
+        assert!(pair.until("a copy begins", |pair| !pair.copies().is_empty()).is_empty());
         if at < 3 {
             change(&mut pair);
-            let_copies_go_on(&pair);
+            pair.service.hold_copies_for_test(false);
         } else {
-            let_copies_go_on(&pair);
-            let made = |pair: &Pair| pair.copies().iter().any(|name| !name.starts_with('.'));
-            assert!(pair.until("the copy", made).is_empty());
+            pair.service.hold_copies_for_test(false);
+            let saved = |pair: &Pair| pair.count("project_copies") == 1;
+            assert!(pair.until("the copy is saved", saved).is_empty());
+            let deadline = Instant::now() + LIMIT;
+            while !pair.copies().iter().any(|name| !name.starts_with('.')) {
+                assert!(Instant::now() < deadline, "the copy is not published");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             change(&mut pair);
         }
         refused(&pair.next(), says);
