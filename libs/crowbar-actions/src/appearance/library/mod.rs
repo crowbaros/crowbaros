@@ -260,8 +260,7 @@ impl WorkingTheme {
             left: self.left.clone(),
             ..other.clone()
         };
-        let unselected = self.selected.is_some() && other.selected.is_none();
-        if !back.chosen && (unselected || back.kept != other.kept) {
+        if !back.chosen && (other.selected.is_none() || back.kept != other.kept) {
             back.selected = back.kept_or_first();
         }
         back
