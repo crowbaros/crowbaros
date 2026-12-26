@@ -200,9 +200,8 @@ impl Clock {
         use std::os::unix::fs::MetadataExt;
         std::fs::symlink_metadata(&self.localtime)
             .ok()
-            .filter(|link| link.is_symlink())
-            .map(|link| link.mtime().max(created.saturating_add(1)).min(now))
-            .unwrap_or(now)
+            .filter(std::fs::Metadata::is_symlink)
+            .map_or(now, |link| link.mtime().max(created.saturating_add(1)).min(now))
     }
 
     pub(super) fn refresh(&mut self) -> Result<(), String> {
