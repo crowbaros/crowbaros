@@ -78,7 +78,8 @@ The real Claude Code has checks of the same kind for its
 [delegates](tests/suite/codex/real_claude.rs) and its
 [switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
 [delegates](tests/suite/codex/real_opencode.rs). Both check
-[reminders and scheduled jobs](../docs/development/lever-scheduled-jobs-2026-12-26.md).
+[reminders and scheduled jobs](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and [which schedules belong to a thread](../docs/development/lever-schedule-ownership-2026-12-26.md).
 Pull requests do not run them, so run them by hand when you change
 how Lever starts, checks or sets either harness:
 
@@ -8398,7 +8399,8 @@ can still run. It leaves the automation tools out of OpenCode sessions it
 starts. OpenCode provides all six tools together, including the one that
 lists jobs. To see or change those jobs, open OpenCode outside Lever.
 Use `set_wait` for reminders and work that needs to survive a restart.
-See the [real program checks](../docs/development/lever-scheduled-jobs-2026-12-26.md).
+See the [idle and restart checks](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and the [checks of helper permissions and expiry](../docs/development/lever-schedule-ownership-2026-12-26.md).
 
 #### `end-wait`
 
