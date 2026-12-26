@@ -336,6 +336,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ToggleSubagentFooter(id) => format!("working-footer:{id}"),
         ThreadAction::StopWaitingChild(thread) => format!("stop-wait-child:{thread}"),
         ThreadAction::StopWaitingTurn => "stop-wait-turn".into(),
+        ThreadAction::StopRunning(id) => format!("stop-running:{id}"),
         ThreadAction::HeaderMenu => "thread-more".into(),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
         ThreadAction::EndWait(id) => format!("end-wait:{id}"),

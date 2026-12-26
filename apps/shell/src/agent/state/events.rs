@@ -756,6 +756,8 @@ impl AgentState {
                     return false;
                 }
                 if let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    let mut background = act.state == ActState::Background;
+                    let done = act.state == ActState::Done;
                     // Anchor placeless acts at the current answer offset on first sight so updates stay put.
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
                         act.at = act.at.or(existing_act.at);
@@ -763,16 +765,15 @@ impl AgentState {
                         if act.detail.is_none() && matches!(act.state, ActState::Working | ActState::Pending) {
                             act.detail = existing_act.detail.take();
                         }
-                        let ran_on = existing_act.state == ActState::Background && act.state != ActState::Background;
-                        let done = act.state == ActState::Done;
+                        background |= existing_act.state == ActState::Background;
                         *existing_act = act;
-                        if ran_on && self.active_turn.is_none() {
-                            self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
-                        }
                     } else {
                         act.at = act.at.or(Some(existing_turn.answer_bytes()));
                         act.seq = act.seq.or_else(|| Some(existing_turn.next_local_seq()));
                         existing_turn.acts.push(act);
+                    }
+                    if background && self.active_turn.is_none() {
+                        self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
                     }
                     return true;
                 }
@@ -1048,14 +1049,20 @@ impl AgentState {
                 let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
                     return false;
                 };
+                let mut background = act.state == ActState::Background;
+                let done = act.state == ActState::Done;
                 // Anchor placeless subagent acts at the current answered offset so updates stay put.
                 if let Some(existing_act) = existing_sub.acts.iter_mut().find(|a| a.id == act.id) {
+                    background |= existing_act.state == ActState::Background;
                     act.at = act.at.or(existing_act.at);
                     act.seq = act.seq.or(existing_act.seq);
                     *existing_act = act;
                 } else {
                     act.at = act.at.or(Some(existing_sub.answered_len()));
                     existing_sub.acts.push(act);
+                }
+                if background && self.active_turn.is_none() {
+                    self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
                 }
                 true
             }

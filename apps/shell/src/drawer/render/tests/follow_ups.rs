@@ -211,6 +211,7 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         receive(&view, win, act("background"));
         receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
         assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
         let burst = view.read_with(win, |v, cx| {
             let state = v.model.read(cx).agent.state();
             assert!(state.working() && state.can_send(), "{width}");
@@ -220,5 +221,83 @@ fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppConte
         assert_eq!(shows.label, "In the background");
         receive(&view, win, act("failed"));
         assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+    }
+}
+
+#[gpui::test]
+fn the_drawer_follows_a_late_server_and_a_helpers_command_even_after_their_turn(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"event":"subagent","thread":"source","turn":3,"subagent":"helper","title":"Tests","state":"done"}),
+        );
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        let job = |child: bool, state: &str| {
+            let mut event = json!({"event":"act","thread":"source","turn":3,"act":"server","kind":"command","title":"Server on port 8000","state":state});
+            if child {
+                event["event"] = json!("subagent-act");
+                event["subagent"] = json!("helper");
+                event["act"] = json!("helper-test");
+                event["title"] = json!("cargo test");
+            }
+            if state == "failed" {
+                event["detail"] = json!("Ended with exit code 7.");
+            }
+            event
+        };
+        receive(&view, win, job(true, "background"));
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        receive(&view, win, job(false, "background"));
+        assert_eq!(shown(win, Role::Status, "2 running"), 1, "{width}");
+        receive(&view, win, job(true, "failed"));
+        assert_eq!(shown(win, Role::Status, "Running · Server on port 8000"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        receive(&view, win, job(false, "done"));
+        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+        view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            let helper = &state.turns().last().unwrap().subagents[0];
+            assert_eq!(helper.acts[0].detail.as_deref(), Some("Ended with exit code 7."));
+            assert!(!state.working());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_stop_beside_an_earlier_command_never_selects_the_new_turn(cx: &mut TestAppContext) {
+    use crate::agent::controller::{AgentEffect, AgentIntent, ThreadAction};
+    use crate::agent::types::AgentCommand;
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let job = |state| json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"cargo test","state":state});
+        receive(&view, win, job("background"));
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        receive(
+            &view,
+            win,
+            json!({"event":"message","thread":"source","turn":4,"text":"What changed?"}),
+        );
+        let model = view.read_with(win, |v, _| v.model.clone());
+        let stop = |win: &mut VisualTestContext| {
+            model.update(win, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::StopRunning("check".into())))
+            })
+        };
+        assert_eq!(shown(win, Role::Button, "Stop background work from this turn"), 1);
+        let effects = stop(win);
+        assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Stop {thread, turn:Some(3)}) if thread == "source")));
+        receive(&view, win, job("done"));
+        assert!(
+            !stop(win)
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Stop { .. })))
+        );
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().current_turn(), Some(4))
+        });
     }
 }

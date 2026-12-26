@@ -1719,6 +1719,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         view: WaitingView,
+        move_stop: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -1738,6 +1739,13 @@ impl AgentSurface {
                 });
             }
         }
+        for (_, act) in state.background_commands() {
+            items.push(WaitingItem::Command {
+                act,
+                child_thread: None,
+                unconfirmed: None,
+            });
+        }
         if items.is_empty() {
             return None;
         }
@@ -1746,6 +1754,7 @@ impl AgentSurface {
         let today = chrono::Local::now().date_naive();
         let format = crowbar_ui::time_format::current(cx);
         let folded = controller.waits_folded;
+        let running = |act: &agent::Act| act.state == agent::types::ActState::Background;
         let total = items.len();
         let held = items
             .iter()
@@ -1803,8 +1812,14 @@ impl AgentSurface {
                     unconfirmed: Some(command),
                     ..
                 } => format!("Command · {command}"),
+                WaitingItem::Command { act, .. } if running(act) => format!("Running · {}", act.display_title()),
                 WaitingItem::Command { act, .. } => format!("Waiting · {}", act.display_title()),
             }
+        } else if items
+            .iter()
+            .all(|item| matches!(item, WaitingItem::Command {act,..} if running(act)))
+        {
+            format!("{total} running")
         } else if held > 0 {
             format!("Waiting · {total} waits ({held} held)")
         } else {
@@ -1858,49 +1873,59 @@ impl AgentSurface {
                 )
             });
 
-        let single_stop = (total == 1).then(|| match &items[0] {
-            WaitingItem::Lever(wait) => self.waiting_stop_button(
-                WaitStopSpec {
-                    el_id: format!("end-wait-{}", wait.wait),
-                    control_id: format!("end-wait:{}", wait.wait),
-                    aria: "Stop wait",
-                    action: ThreadAction::EndWait(wait.wait.clone()),
-                    enabled: connected,
-                },
-                p,
-                cx,
-            ),
-            WaitingItem::Command {
-                act,
-                child_thread: Some(child),
-                ..
-            } => self.waiting_stop_button(
-                WaitStopSpec {
-                    el_id: format!("stop-wait-act-{}", act.id),
-                    control_id: format!("stop-wait-child:{child}"),
-                    aria: "Stop delegated task",
-                    action: ThreadAction::StopWaitingChild(child.clone()),
-                    enabled: connected,
-                },
-                p,
-                cx,
-            ),
-            WaitingItem::Command {
-                act,
-                child_thread: None,
-                ..
-            } => self.waiting_stop_button(
-                WaitStopSpec {
-                    el_id: format!("stop-wait-act-{}", act.id),
-                    control_id: "stop-wait-turn".into(),
-                    aria: "Stop waiting command",
-                    action: ThreadAction::StopWaitingTurn,
-                    enabled: can_stop_turn,
-                },
-                p,
-                cx,
-            ),
-        });
+        let stop_command = |act: &agent::Act, control_id: String| {
+            let (action, control_id, aria) = if running(act) {
+                let action = ThreadAction::StopRunning(act.id.clone());
+                let id = super::controls::control_id(&action);
+                (action, id, "Stop background work from this turn")
+            } else {
+                (ThreadAction::StopWaitingTurn, control_id, "Stop waiting command")
+            };
+            WaitStopSpec {
+                el_id: format!("stop-wait-act-{}", act.id),
+                control_id,
+                aria,
+                action,
+                enabled: can_stop_turn,
+            }
+        };
+        let single_stop = if move_stop {
+            Some(self.stop_control(state, true, p, cx))
+        } else {
+            (total == 1).then(|| match &items[0] {
+                WaitingItem::Lever(wait) => self.waiting_stop_button(
+                    WaitStopSpec {
+                        el_id: format!("end-wait-{}", wait.wait),
+                        control_id: format!("end-wait:{}", wait.wait),
+                        aria: "Stop wait",
+                        action: ThreadAction::EndWait(wait.wait.clone()),
+                        enabled: connected,
+                    },
+                    p,
+                    cx,
+                ),
+                WaitingItem::Command {
+                    act,
+                    child_thread: Some(child),
+                    ..
+                } => self.waiting_stop_button(
+                    WaitStopSpec {
+                        el_id: format!("stop-wait-act-{}", act.id),
+                        control_id: format!("stop-wait-child:{child}"),
+                        aria: "Stop delegated task",
+                        action: ThreadAction::StopWaitingChild(child.clone()),
+                        enabled: connected,
+                    },
+                    p,
+                    cx,
+                ),
+                WaitingItem::Command {
+                    act,
+                    child_thread: None,
+                    ..
+                } => self.waiting_stop_button(stop_command(act, "stop-wait-turn".into()), p, cx),
+            })
+        };
 
         let header = div()
             .relative()
@@ -2030,7 +2055,7 @@ impl AgentSurface {
                         child_thread,
                         unconfirmed,
                     } => {
-                        let stop = (total > 1).then(|| match child_thread {
+                        let stop = (total > 1 && !move_stop).then(|| match child_thread {
                             Some(child) => self.waiting_stop_button(
                                 WaitStopSpec {
                                     el_id: format!("stop-wait-act-{}", act.id),
@@ -2049,20 +2074,12 @@ impl AgentSurface {
                                     turn_stop_emitted = true;
                                     "stop-wait-turn".into()
                                 };
-                                self.waiting_stop_button(
-                                    WaitStopSpec {
-                                        el_id: format!("stop-wait-act-{}", act.id),
-                                        control_id: control,
-                                        aria: "Stop waiting command",
-                                        action: ThreadAction::StopWaitingTurn,
-                                        enabled: can_stop_turn,
-                                    },
-                                    p,
-                                    cx,
-                                )
+                                self.waiting_stop_button(stop_command(act, control), p, cx)
                             }
                         });
-                        let status = if unconfirmed.is_some() {
+                        let status = if running(act) {
+                            "In the background"
+                        } else if unconfirmed.is_some() {
                             "Command details"
                         } else if child_thread.is_some() {
                             "Waiting on delegated task"
@@ -2475,7 +2492,13 @@ impl AgentSurface {
         let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
         let tools = folded && self.composer_tools_open();
         let with_children = !is_child && state.attached_work() && controller.pending_question.is_none();
-        let stop_control = (state.can_stop() && !is_child).then(|| {
+        let move_stop = waiting.is_some()
+            && !minimal
+            && !tools
+            && !is_child
+            && state.can_stop()
+            && state.only_background_commands();
+        let stop_control = (state.can_stop() && !is_child && !move_stop).then(|| {
             let tip = if state.attached_work() {
                 "Stop all work in this thread and its attached threads"
             } else {
@@ -2808,7 +2831,7 @@ impl AgentSurface {
                 .when_some(
                     waiting
                         .filter(|_| !minimal && !tools)
-                        .and_then(|w| self.waiting_bar(controller, w, p, cx)),
+                        .and_then(|w| self.waiting_bar(controller, w, move_stop, p, cx)),
                     gpui::ParentElement::child,
                 )
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
