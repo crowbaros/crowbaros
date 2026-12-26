@@ -316,3 +316,34 @@ fn a_fork_keeps_the_sender_of_each_message_in_the_history_it_copies() {
     assert_eq!(record.turns[0].sender.as_ref(), Some(&sender));
     assert_eq!(record.turns[0].steered[0].sender.as_ref(), Some(&second));
 }
+
+#[test]
+fn native_history_cannot_lose_the_sender_of_a_side_or_fork_message() {
+    for sent in [false, true] {
+        let store = store_in_temp("native-sender");
+        project(&store);
+        store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE turns SET sender=?1,answer='Ready',continuation_ref='turn-1' WHERE thread_id='parent'",
+                [sent.then_some(r#"{"thread":"index","title":"Check the book","turn":3}"#)],
+            )
+            .unwrap();
+        let (fork, _) = store.fork_thread(&request('a'), 14).unwrap();
+        open_side(&store, 1);
+        assert_eq!(
+            store.native_side("aside", "claude-code").unwrap().is_some(),
+            !sent,
+            "Side"
+        );
+        assert_eq!(
+            store
+                .native_fork(&fork, 2, "claude-code", crate::excerpts::MAX_HANDOFF_BYTES)
+                .unwrap()
+                .is_some(),
+            !sent,
+            "Fork"
+        );
+    }
+}

@@ -218,6 +218,8 @@ fn ask_first(turn: &TurnRecord, comparing: bool) -> Option<String> {
         "This turn had begun its reply. Retry starts it over.".into()
     } else if *state == TurnState::Interrupted {
         "This turn was cut off, so some of its work may have run. Retry may repeat it.".into()
+    } else if steered.iter().any(|steer| steer.sender.is_some()) {
+        "This turn had taken later messages.".into()
     } else if !steered.is_empty() {
         "This turn had taken your later messages.".into()
     } else {

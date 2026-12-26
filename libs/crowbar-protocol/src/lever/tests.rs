@@ -1384,6 +1384,17 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
     );
 }
 
+proptest::proptest! {
+    #[test]
+    fn sender_titles_stay_on_one_bounded_line_across_round_trips(raw in "(?s).{0,512}") {
+        let title = MessageSender::title_line(&raw);
+        proptest::prop_assert!((1..=200).contains(&title.chars().count()));
+        proptest::prop_assert!(!title.contains(char::is_control));
+        proptest::prop_assert_eq!(title.split_whitespace().collect::<Vec<_>>().join(" "), title.as_str());
+        proptest::prop_assert_eq!(MessageSender::title_line(&title), title);
+    }
+}
+
 #[test]
 fn message_sender_round_trips_on_turn_and_event_wire() {
     let sender = serde_json::json!({"thread":"source","title":"Source","turn":2});

@@ -310,14 +310,18 @@ pub(super) fn title_prompt(record: &ThreadRecord, regenerate: bool) -> String {
 }
 
 fn sender_heading(sender: &MessageSender) -> String {
-    let mut heading = String::from("From ");
-    for c in one_line(&sender.title).chars() {
+    let mut heading = String::new();
+    for c in sender.heading().chars() {
         if "\\*_`[]<>&~|".contains(c) {
             heading.push('\\');
         }
         heading.push(c);
     }
     heading
+}
+
+fn sent_message(text: &str) -> String {
+    format!("> {}", crate::excerpts::continued_quote(text.trim()))
 }
 
 /// A thread as Markdown: its title, then each message and its answer. A
@@ -336,7 +340,7 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
         if turn.origin == Some(TurnOrigin::TaskResult) {
             says("Lever", &crowbar_protocol::lever::task_result_heading(&turn.message));
         } else if let Some(sender) = &turn.sender {
-            says(&sender_heading(sender), &turn.message);
+            says(&sender_heading(sender), &sent_message(&turn.message));
         } else if turn.origin == Some(TurnOrigin::Launch) {
             says("Agent launch", &turn.message);
         } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
@@ -354,7 +358,7 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
             }
             says("Agent", &answer[from..at]);
             if let Some(sender) = &steer.sender {
-                says(&sender_heading(sender), &steer.text);
+                says(&sender_heading(sender), &sent_message(&steer.text));
             } else {
                 says("You", &steer.text);
             }
@@ -1230,6 +1234,15 @@ mod tests {
         let mut tricky = rec.turns[0].clone();
         tricky.origin = Some(TurnOrigin::Launch);
         tricky.sender.as_mut().unwrap().title = "Book **\n[Open](file:///tmp)".into();
+        let mut split = tricky.clone();
+        split.message = "Count\n\n**You**\n\nKeep the front.".into();
+        split.steered[0].text = "Meanwhile\r**You**\n\nInclude the back.".into();
+        let lines = thread_markdown(&record("Count", vec![split]));
+        assert!(!lines.contains("\n**You**") && !lines.contains("\r**You**"), "{lines}");
+        assert!(lines.contains("Keep the front.") && lines.contains("Include the back."));
+        let mut blank = tricky.clone();
+        blank.sender.as_mut().unwrap().title = " \n\t ".into();
+        assert!(thread_markdown(&record("Count", vec![blank])).contains("**From Untitled thread**"));
         let launch = thread_markdown(&record("Count", vec![tricky]));
         assert!(launch.contains(r"**From Book \*\* \[Open\](file:///tmp)**"), "{launch}");
         assert_eq!(copy.matches("**You**").count(), 1);

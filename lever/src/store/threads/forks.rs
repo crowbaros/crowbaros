@@ -268,7 +268,7 @@ impl Store {
              WHERE s.thread_id=?1 AND t.thread_id=?2 AND s.turn_number BETWEEN 1 AND ?3
                AND s.state='done' AND t.ended_at IS NOT NULL AND NOT s.import_pending
                AND s.continuation_ref<>'' AND s.message=t.message AND s.answer=t.answer
-               AND s.shares IS NULL AND s.origin IS NULL
+               AND s.shares IS NULL AND s.origin IS NULL AND s.sender IS NULL AND t.sender IS NULL
                AND s.images IS NULL AND s.documents IS NULL
                AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=s.thread_id AND turn_number=s.turn_number)
                AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=s.thread_id AND turn_number=s.turn_number)

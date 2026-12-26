@@ -1519,7 +1519,7 @@ impl Store {
                 |row| {
                     Ok(MessageSender {
                         thread: row.get(0)?,
-                        title: row.get(1)?,
+                        title: MessageSender::title_line(&row.get::<_, String>(1)?),
                         turn: row.get::<_, i64>(2)? as u64,
                     })
                 },

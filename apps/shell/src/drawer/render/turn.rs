@@ -543,7 +543,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = format!("message-sender:{scope}");
-        let label = format!("From {}", sender.title);
+        let label = sender.heading();
         let Some(enabled) = self.thread_link_enabled(&sender.thread, true, cx) else {
             return div()
                 .id(SharedString::from(id))
@@ -551,13 +551,14 @@ impl AgentSurface {
                 .aria_label(label.clone())
                 .min_w_0()
                 .max_w_full()
+                .self_end()
                 .px(px(5.))
                 .text_size(p.interface.px(style::SMALL))
                 .text_color(rgb(p.muted))
                 .text_ellipsis()
                 .child(label);
         };
-        let link = forks::relation(&id, label, enabled, p).max_w_full();
+        let link = forks::relation(&id, label, enabled, p).max_w_full().self_end();
         if !enabled {
             return link;
         }

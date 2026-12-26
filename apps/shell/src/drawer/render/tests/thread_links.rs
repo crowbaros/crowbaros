@@ -80,6 +80,22 @@ fn messages_link_to_their_sender_and_keep_the_title_without_a_link_after_deletio
         }),
     );
     check_links(win, &["From Check the tables"; 3]);
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let links: Vec<_> = frame
+            .controls
+            .iter()
+            .filter(|(id, _, _)| id.starts_with("message-sender:"))
+            .map(|(_, bounds, _)| *bounds)
+            .collect();
+        assert_eq!(links.len(), 3);
+        for link in &links {
+            assert!(
+                link.left() > px(100.) && link.right() > px(310.) && link.size.width > px(40.),
+                "{links:?}"
+            );
+        }
+    });
     super::projects::deliver(
         &view,
         win,

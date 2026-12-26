@@ -1,3 +1,4 @@
+use crowbar_protocol::lever::MessageSender;
 use std::fmt::Write as _;
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
@@ -65,6 +66,43 @@ pub(crate) fn neutralize_quoted_text(text: &str) -> String {
     neutralize_slash_commands(&neutralize_tags(text))
 }
 
+pub(crate) fn origin_label(sender: Option<&MessageSender>, default: &str) -> String {
+    match sender {
+        Some(sender) => format!(
+            "From thread {} ({} · turn {})",
+            neutralize_quoted_text(&serde_json::json!(sender.title).to_string()),
+            sender.thread,
+            sender.turn
+        ),
+        None => default.to_owned(),
+    }
+}
+
+pub(crate) fn continued_quote(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}'], "\n> ")
+}
+
+fn side_message(
+    text: &str,
+    sender: Option<&MessageSender>,
+    limit: usize,
+    trim: fn(&str, usize) -> String,
+) -> Option<String> {
+    let label = origin_label(sender, "Person");
+    let room = limit.checked_sub(label.len() + 3)?;
+    if room < 4 || text.is_empty() {
+        return None;
+    }
+    let text = neutralize_quoted_text(text);
+    let excerpt = if sender.is_some() {
+        truncate_head(&continued_quote(&text), room)
+    } else {
+        trim(&text, room)
+    };
+    Some(format!("{label}: {excerpt}\n"))
+}
+
 #[derive(Default)]
 pub(crate) struct SideHistory {
     entries: Vec<String>,
@@ -72,32 +110,46 @@ pub(crate) struct SideHistory {
 }
 
 impl SideHistory {
-    pub(crate) fn add(&mut self, number: u64, state: &str, message: &str, answer: &str, steers: &[String]) -> bool {
+    pub(crate) fn add(
+        &mut self,
+        number: u64,
+        state: &str,
+        message: &str,
+        sender: Option<&MessageSender>,
+        answer: &str,
+        steers: &[(String, Option<MessageSender>)],
+    ) -> bool {
         let room = MAX_HANDOFF_BYTES.saturating_sub(self.used + 512);
         if room < 256 {
             return false;
         }
         let mut entry = format!("\nTurn {number} ({state})\n");
-        let question = neutralize_quoted_text(message);
         let reply = neutralize_quoted_text(answer);
-        let body = room - entry.len() - 64;
-        let followups = steers
-            .iter()
-            .map(|s| neutralize_quoted_text(s))
-            .collect::<Vec<_>>()
-            .join("\nPerson: ");
-        let steers = truncate_tail(&followups, body / 4);
-        let remaining = body - steers.len();
-        let question = truncate_head(&question, remaining - reply.len().min(remaining / 2));
-        let reply = truncate_tail(&reply, remaining - question.len());
-        if !question.is_empty() {
-            let _ = writeln!(entry, "Person: {question}");
+        let body = room.saturating_sub(entry.len() + 8);
+        let mut available = body / 4;
+        let mut followups = Vec::new();
+        for (text, source) in steers.iter().filter(|(s, _)| !s.is_empty()) {
+            let Some(line) = side_message(text, source.as_ref(), available, truncate_tail) else {
+                break;
+            };
+            available -= line.len();
+            followups.push(line);
         }
-        if !steers.is_empty() {
-            let _ = writeln!(entry, "Person: {steers}");
+        let mut remaining = body - body / 4 + available;
+        if let Some(line) = side_message(
+            message,
+            sender,
+            remaining - reply.len().min(remaining / 2),
+            truncate_head,
+        ) {
+            remaining -= line.len();
+            entry.push_str(&line);
+        }
+        for line in followups.iter().rev() {
+            entry.push_str(line);
         }
         if !reply.is_empty() {
-            let _ = writeln!(entry, "Agent: {reply}");
+            let _ = writeln!(entry, "Agent: {}", truncate_tail(&reply, remaining));
         }
         self.used += entry.len();
         self.entries.push(entry);

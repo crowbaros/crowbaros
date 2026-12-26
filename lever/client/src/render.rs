@@ -871,7 +871,7 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
 }
 
 fn sender_label(sender: &MessageSender) -> String {
-    format!("[From {} · turn {}]", plain(&sender.title), sender.turn)
+    format!("[{} · turn {}]", plain(&sender.heading()), sender.turn)
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {
@@ -1112,7 +1112,7 @@ mod tests {
     fn a_forwarded_message_line_identifies_its_sender() {
         let sender = MessageSender {
             thread: "source".into(),
-            title: "Source thread".into(),
+            title: "\nSource \tthread\u{1b}".into(),
             turn: 2,
         };
         assert_eq!(

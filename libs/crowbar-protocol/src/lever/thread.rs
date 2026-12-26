@@ -798,6 +798,24 @@ pub struct MessageSender {
     pub turn: u64,
 }
 
+impl MessageSender {
+    pub fn title_line(raw: &str) -> String {
+        let line = on_one_line(raw).split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            return "Untitled thread".to_owned();
+        }
+        if line.chars().nth(200).is_some() {
+            let start = line.chars().take(199).collect::<String>();
+            return format!("{}…", start.trim_end());
+        }
+        line
+    }
+
+    pub fn heading(&self) -> String {
+        format!("From {}", Self::title_line(&self.title))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
