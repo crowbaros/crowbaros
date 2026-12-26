@@ -1,20 +1,21 @@
 use super::real_client::{PLAIN_CALLS, ready_when, real_codex};
 use super::*;
-use crate::common::wait_until;
+use crate::common::{alive, read_pid_file, wait_until, wait_within};
 use std::fs;
 use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
-const LISTENER: &str = r#"import socket, time
+const LISTENER: &str = r#"import os, socket, time
 from pathlib import Path
 
 with socket.socket() as server:
     server.bind(("127.0.0.1", 0))
     server.listen()
+    Path("server").write_text(str(os.getpid()))
     Path("port").write_text(str(server.getsockname()[1]))
     print("Ready", flush=True)
     deadline = time.monotonic() + 160
-    while time.monotonic() < deadline and not Path("finish").exists():
+    while time.monotonic() < deadline and Path("probe.py").exists() and not Path("finish").exists():
         time.sleep(0.05)
     Path("finished").touch()
     raise SystemExit(7)
@@ -110,7 +111,6 @@ fn late_command_exits_and_stop_belong_to_the_original_turn_and_process() {
 
 #[test]
 fn a_harness_acknowledging_stop_cannot_leave_other_children_in_the_group() {
-    use crate::common::{alive, read_pid_file, wait_within};
     let dir = TempDir::new();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
@@ -273,12 +273,22 @@ const LEAVE_LISTENER: &str = "python3 probe.py </dev/null >out 2>&1 & n=0; while
 #[ignore = "needs CROWBAR_OPENCODE and delegated cgroup v2"]
 fn real_opencode_keeps_a_listener_that_outlives_its_shell_until_stop() {
     let group = crate::thread_processes::DelegatedCgroupGuard::try_create().expect("delegated cgroup v2");
+    opencode_listener(Some(&group.root));
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE"]
+fn real_opencode_keeps_a_listener_in_its_private_terminal_session_without_cgroups() {
+    opencode_listener(None);
+}
+
+fn opencode_listener(group: Option<&Path>) {
     let dir = TempDir::new();
     let work = real_opencode::project(&dir.0);
     fs::write(work.join("probe.py"), LISTENER).unwrap();
     let calls = json!([{"name":"shell","arguments":{"command":LEAVE_LISTENER}}]);
     let (_model, instance) = real_opencode::real_opencode(&dir.0, &calls);
-    let lever = quick_idle_in(&dir.0, instance, &group.root);
+    let lever = quick_idle_in(&dir.0, instance, group.unwrap_or(&dir.0.join("no-cgroups")));
     let mut peer = handshake(&lever.person);
     ready_when(&mut peer, &work, "not-signed-in");
     let sent = call(
@@ -289,8 +299,8 @@ fn real_opencode_keeps_a_listener_that_outlives_its_shell_until_stop() {
     let thread = sent["thread"].as_str().unwrap();
     let events = turn_events(&mut peer, thread, 1);
     assert_eq!(events.last().unwrap()["event"], "done");
-    let path = group.root.join("threads").join(thread);
-    assert!(path.is_dir() && listening(&work));
+    let path = group.map(|root| root.join("threads").join(thread));
+    assert!(path.as_ref().is_none_or(|dir| dir.is_dir()) && listening(&work));
     std::thread::sleep(Duration::from_secs(3));
     let record = resume(&mut peer, thread);
     let acts = &record["turns"][0]["acts"];
@@ -298,12 +308,17 @@ fn real_opencode_keeps_a_listener_that_outlives_its_shell_until_stop() {
     let port = fs::read_to_string(work.join("port")).unwrap();
     assert_eq!(acts[1]["title"], format!("Server on port {port}"));
     assert_eq!(acts[1]["state"], "background");
+    assert_eq!(acts.as_array().unwrap().len(), 2);
     assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
     assert!(listening(&work));
+    let pid = read_pid_file(&work.join("server"));
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
-    wait_until("Stop to close the listener and its group", || {
-        !listening(&work) && !path.exists()
-    });
+    wait_within(
+        Duration::from_secs(5),
+        "Stop to close the listener and its group",
+        || !alive(pid) && path.as_ref().is_none_or(|dir| !dir.exists()),
+    );
+    assert!(!listening(&work));
     assert_eq!(resume(&mut peer, thread)["turns"][0]["acts"][1]["detail"], "Stopped.");
 }
 
@@ -354,7 +369,6 @@ fn an_independent_listener_outlives_its_launch_and_holds_only_its_own_harness() 
 
 #[test]
 fn stop_and_archive_end_the_server_and_its_other_children_before_delete() {
-    use crate::common::{alive, read_pid_file, wait_within};
     let dir = TempDir::new();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
@@ -479,6 +493,55 @@ fn launch_listener(peer: &mut UnixStream, work: &Path, script: &str) -> String {
 }
 
 #[test]
+fn only_the_launching_terminal_session_owns_a_server_adopted_in_a_different_process_group() {
+    let dir = TempDir::new();
+    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let mut peer = handshake(&lever.person);
+    let script = format!(
+        r#"import os, time
+from pathlib import Path
+
+os.setsid()
+child = os.fork()
+if child:
+    os.waitpid(child, 0)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and Path("probe.py").exists():
+        time.sleep(0.1)
+    os._exit(0)
+os.setpgid(0, 0)
+if os.fork():
+    os._exit(0)
+while os.getppid() == os.getpgrp():
+    time.sleep(0.01)
+{LISTENER}"#
+    );
+    let threads = ["one", "two"].map(|name| {
+        let work = dir.0.join(name);
+        let thread = launch_listener(&mut peer, &work, &script);
+        wait_until("the server to listen", || listening(&work));
+        (thread, work)
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    for (thread, work) in &threads {
+        let saved = resume(&mut peer, thread);
+        let port = fs::read_to_string(work.join("port")).unwrap();
+        let acts = &saved["turns"][0]["acts"];
+        assert_eq!(acts[0]["title"], format!("Server on port {port}"));
+        assert_eq!(acts[0]["state"], "background");
+        assert_eq!(acts.as_array().unwrap().len(), 1);
+        assert!(listening(work));
+        assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
+        let pid = read_pid_file(&work.join("server"));
+        assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+        wait_within(Duration::from_secs(5), "only this thread’s server to stop", || {
+            !alive(pid)
+        });
+        assert!(!listening(work));
+    }
+}
+
+#[test]
 fn an_active_local_socket_holds_the_harness_without_disclosing_the_path() {
     let dir = TempDir::new();
     let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
@@ -509,7 +572,6 @@ with socket.socket(socket.AF_UNIX) as local:
 
 #[test]
 fn a_listener_that_binds_later_releases_the_harness_when_its_socket_closes() {
-    use crate::common::{alive, read_pid_file};
     let dir = TempDir::new();
     let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
     let work = dir.0.join("work");
@@ -539,7 +601,6 @@ fn a_listener_that_binds_later_releases_the_harness_when_its_socket_closes() {
 
 #[test]
 fn a_server_first_seen_after_stop_cannot_restart_the_stopped_work() {
-    use crate::common::{alive, read_pid_file, wait_within};
     let dir = TempDir::new();
     let lever = start(&dir.0);
     let work = dir.0.join("work");
@@ -557,7 +618,7 @@ fn a_server_first_seen_after_stop_cannot_restart_the_stopped_work() {
 
 #[test]
 fn an_acp_command_can_leave_a_running_job_without_native_background_metadata() {
-    use crate::common::{alive, read_pid_file, write_script};
+    use crate::common::write_script;
     let dir = TempDir::new();
     let pid_file = dir.0.join("job");
     let script = write_script(

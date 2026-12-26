@@ -745,6 +745,43 @@ pub fn has_live_in_process_group(pgid: u32, started: u64, keep_harnesses: &[u32]
     !live_in_process_group(pgid, started, &excluded).is_empty()
 }
 
+fn live_session(pid: u32) -> Option<(u32, u64)> {
+    let stat = read_stat(pid)?;
+    let fields = stat_fields_from(&stat)?;
+    if matches!(*fields.first()?, "Z" | "X") {
+        return None;
+    }
+    Some((
+        fields.get(3)?.parse().ok()?,
+        crowbar_ipc::process::start_time_from(&stat)?,
+    ))
+}
+
+fn include_adopted_children(found: &mut Vec<u32>, started: u64, excluded: &HashSet<u32>) {
+    let leaders: HashSet<_> = found
+        .iter()
+        .copied()
+        .filter(|pid| !excluded.contains(pid))
+        .filter_map(|pid| live_session(pid).filter(|&(session, birth)| session == pid && birth >= started))
+        .collect();
+    if leaders.is_empty() {
+        return;
+    }
+    for child in own_children() {
+        if excluded.contains(&child) || found.contains(&child) {
+            continue;
+        }
+        if let Some((session, birth)) = live_session(child)
+            && let Some(leader) = start_time(session)
+            && leader <= birth
+            && leaders.contains(&(session, leader))
+        {
+            found.push(child);
+            found.extend(descendants(child));
+        }
+    }
+}
+
 /// Every process of a harness's that has not ended: the harness's own tree and
 /// every process in its POSIX process group (`pgid == harness`, including
 /// detached children reparented to Lever), excluding workers and other active
@@ -761,6 +798,7 @@ pub fn live_of_harness(harness: u32, started: u64, keep_harnesses: &[u32]) -> Ve
     {
         found.push(harness);
         found.extend(descendants(harness));
+        include_adopted_children(&mut found, started, &excluded);
     }
     found.extend(live_in_process_group(harness, started, &excluded));
     found.retain(|pid| !excluded.contains(pid) && !matches!(process_state(*pid), None | Some('Z' | 'X')));

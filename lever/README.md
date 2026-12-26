@@ -600,19 +600,24 @@ fallback. It matches listening TCP and Unix sockets to the processes
 that own them. Lever shows the TCP port or says the server uses a local
 socket, keeping the socket path private. It checks again while the
 process lives.
-A command left to Lever as its parent also counts when it runs without
-a socket. The harness itself and Lever's MCP bridge never count. A Stop
-of the thread ends these processes together. Deleting a thread with
-work still running requires stopping it first.
 
-The [OpenCode listener check](tests/suite/codex/running_commands.rs)
-runs a shell that starts a server and exits. Run it with
-`CROWBAR_OPENCODE` set to the installed binary and
+A command left to Lever as its parent also counts when it runs without
+a socket. The harness itself, OpenCode's private terminal daemon and
+Lever's MCP bridge never count. A Stop of the thread ends these processes
+together. Deleting a thread with work still running requires stopping it
+first.
+
+The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
+run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to
+the installed binary and run
 `cargo test --locked -p crowbar-lever --test suite -- --ignored real_opencode_keeps_a_listener`
-where the account has a delegated control group. The control group
-identifies the server even if it starts a new session. On the fallback,
-Lever cannot identify a process that has left both the harness's process
-tree and its recorded process group.
+where a control group is delegated. To check only the fallback, use
+`real_opencode_keeps_a_listener_in_its_private_terminal_session` as the
+filter. A control group identifies the server even if it starts a new
+session. On the fallback, Lever can still follow a child it adopts in a
+private session whose leader runs under the harness. It cannot attribute
+a process that has left the tree, the recorded process group and those
+sessions.
 
 Stopping a harness closes its standard input and returns to Lever's loop at
 once, so no peer waits on it. Lever sees the harness to its end on later wakes:
