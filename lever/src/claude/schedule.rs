@@ -390,7 +390,7 @@ impl Schedule {
             return;
         }
         let before = self.jobs.len();
-        if field == "next_fire_at"
+        let complete_stop = field == "next_fire_at"
             && list.iter().all(|job| {
                 job["prompt"].as_str().is_some_and(|prompt| !prompt.trim().is_empty())
                     && job["schedule"]
@@ -398,8 +398,8 @@ impl Schedule {
                         .is_some_and(|schedule| !schedule.trim().is_empty())
                     && job["recurring"].is_boolean()
                     && milliseconds(&job["next_fire_at"]).is_some()
-            })
-        {
+            });
+        if complete_stop {
             self.jobs.retain(|id, job| match id {
                 JobId::Cron(name) => ids.contains(name.as_str()) || !job.last_run_due(now),
                 JobId::Wakeup => true,
@@ -417,8 +417,11 @@ impl Schedule {
             };
             if item["prompt"].as_str().is_some_and(|prompt| job.prompt.matches(prompt))
                 && let Some(next) = milliseconds(&item[field])
-                && next > now
                 && job.next.is_none_or(|at| next > at)
+                && (next > now
+                    || (complete_stop
+                        && item["recurring"] == true
+                        && job.repeat.as_ref().is_some_and(|repeat| next >= repeat.expires)))
             {
                 job.next = Some(next);
                 changed = true;

@@ -228,6 +228,31 @@ fn the_destination_can_discover_a_move_until_undo_or_a_move_to_no_project() {
 }
 
 #[test]
+fn a_project_change_waits_for_a_schedule_call_to_report_its_result() {
+    for preparing in [false, true] {
+        let mut h = History::start();
+        if preparing {
+            assert!(h.start_make_project("New").is_none());
+        }
+        h.handle.set_pending_schedule(Some(h.caller.clone()));
+        let reply = if preparing {
+            project_reply(&mut h.svc, &mut h.log, 2)
+        } else {
+            h.make_project("New")
+        };
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains("Claude Code"), "{reply}");
+        assert_eq!(h.dir.0.join("New").is_dir(), preparing);
+        assert_eq!(h.person(json!({"op":"projects"}))["projects"], json!([]));
+        h.handle.set_pending_schedule(None);
+        let retry = h.make_project("Ready");
+        assert_eq!(retry["ok"], true, "{retry}");
+        assert!(h.dir.0.join("Ready").is_dir());
+        h.svc.shutdown(&mut h.log).unwrap();
+    }
+}
+
+#[test]
 fn making_a_project_keeps_the_scheduled_job_and_the_folder_in_place() {
     for agent in [true, false] {
         let mut h = History::start();

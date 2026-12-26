@@ -201,7 +201,7 @@ fn a_recurring_job_stays_pending_until_its_last_scheduled_turn() {
 
 #[test]
 fn a_turn_can_cross_the_age_limit_before_the_next_run_is_known() {
-    for pending in [true, false] {
+    for delay in [Some(47_000), Some(46_500), Some(90_000), None] {
         let mut h = idle_claude();
         send(&mut h, 1);
         let now = Timestamp::now().as_millisecond();
@@ -215,8 +215,8 @@ fn a_turn_can_cross_the_age_limit_before_the_next_run_is_known() {
         assert!(h.next_timeout().is_none());
         h.schedule.expire(now + 46_000);
         assert_eq!(h.session_wait().unwrap().wait, first.wait);
-        let next = now + 90_000;
-        let jobs = if pending {
+        let next = delay.map(|ms| now + ms);
+        let jobs = if let Some(next) = next {
             json!([{"id":"a","schedule":"* * * * *","recurring":true,"prompt":"Draft","next_fire_at":next}])
         } else {
             json!([])
@@ -224,11 +224,21 @@ fn a_turn_can_cross_the_age_limit_before_the_next_run_is_known() {
         h.schedule
             .hook("t", &hook("scheduled", "Stop", "", jobs)["request"], now + 47_000);
         h.schedule.expire(now + 48_000);
-        assert_eq!(
-            h.session_wait().as_ref().and_then(|w| w.next),
-            pending.then_some(next / 1000)
-        );
-        assert_eq!(h.scheduled_session().is_some(), pending);
+        assert_eq!(h.session_wait().as_ref().and_then(|w| w.next), next.map(|ms| ms / 1000));
+        assert_eq!(h.scheduled_session().is_some(), next.is_some());
+        if let Some(next) = next {
+            assert_eq!(h.session_wait().unwrap().wait, first.wait);
+            assert!(h.next_timeout().is_none());
+            let at = next.max(now + 48_000);
+            h.schedule.hook(
+                "t",
+                &hook("last", "UserPromptSubmit", "Draft with notice", Value::Null)["request"],
+                at,
+            );
+            h.schedule
+                .hook("t", &hook("last", "Stop", "", json!([]))["request"], at);
+            assert!(h.session_wait().is_none() && h.scheduled_session().is_none());
+        }
     }
 }
 
@@ -374,6 +384,7 @@ fn only_owned_schedule_requests_can_wait_for_acknowledgment() {
         assert_eq!(h.scheduled_session().is_some(), name == "CronCreate");
         h.schedule_recorded(&|_| true);
         assert!(h.schedule.hooks.is_empty());
+        assert!(h.scheduling() && h.session_wait().is_none());
         h.stop_requested = true;
         heard(&mut h, event("main"));
         assert!(h.schedule.hooks.is_empty(), "{name} after Stop");

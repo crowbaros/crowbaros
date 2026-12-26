@@ -107,7 +107,7 @@ impl Service {
                 "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
-        if self.session_wait(thread).is_some() {
+        if self.thread_harness(thread).is_some_and(|harness| harness.scheduling()) {
             return Err((
                 ErrorCode::Working,
                 "Stop the Claude Code jobs in this thread or wait for them to finish before moving it.".into(),

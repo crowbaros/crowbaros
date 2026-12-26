@@ -111,6 +111,7 @@ struct Inner {
     decline_steer: bool,
     background_work: bool,
     session_wait: Option<Arc<WaitWire>>,
+    pending_schedule: Option<String>,
     hurried: usize,
     stopped_commands: Vec<String>,
     confirm_bridge: bool,
@@ -374,6 +375,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn take_stopped_commands(&self) -> Vec<String> {
         std::mem::take(&mut self.inner.lock().unwrap().stopped_commands)
+    }
+
+    pub(crate) fn set_pending_schedule(&self, thread: Option<String>) {
+        self.inner.lock().unwrap().pending_schedule = thread;
     }
 
     pub(crate) fn set_session_wait(&self, wait: Option<WaitWire>) {
@@ -951,6 +956,14 @@ impl Harness for FakeHarness {
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         let mut inner = self.handle.inner.lock().unwrap();
         inner.stopped_commands.push(harness_call_id.to_owned());
+    }
+
+    fn scheduling(&self) -> bool {
+        self.session_wait().is_some()
+            || self
+                .owner
+                .as_ref()
+                .is_some_and(|thread| self.handle.inner.lock().unwrap().pending_schedule.as_ref() == Some(thread))
     }
 
     fn session_wait(&self) -> Option<Arc<WaitWire>> {
