@@ -683,6 +683,12 @@ impl Codex {
             }
             return;
         }
+        if method == "item/completed"
+            && let Some(turn) = turn_id
+            && p.command_finished(sid, turn, &params["item"])
+        {
+            return;
+        }
         let (offline, stopping) = if child {
             match p.child_turns.get_mut(sid) {
                 Some(helper) if turn_id == Some(helper.id.as_str()) => (&mut helper.offline, helper.stopping),
@@ -698,6 +704,9 @@ impl Codex {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
                 let outcome = offline.outcome(&params["turn"], stopping);
+                if let Some(turn) = turn_id {
+                    p.leave_commands_running(sid, turn);
+                }
                 if child {
                     let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
@@ -772,7 +781,7 @@ impl Protocol {
                     if !delta.is_empty() && !self.completed.contains(&key) {
                         self.events.push(Event::ActOutput {
                             thread_id: self.thread.clone(),
-                            harness_call_id: id.into(),
+                            harness_call_id: self.command_id(sid, id),
                             text: delta.into(),
                         });
                     }
@@ -977,12 +986,17 @@ impl Protocol {
             Vec::new()
         };
         let thread_id = self.thread.clone();
+        let harness_call_id = if ty == "commandExecution" {
+            self.note_command(sid, child, item, done)
+        } else {
+            id.into()
+        };
         self.events.push(if child {
             Event::SubagentAct {
                 thread_id,
                 harness_subagent_id: sid.into(),
                 subagent_title: None,
-                harness_call_id: id.into(),
+                harness_call_id,
                 kind: Some(kind.into()),
                 title: Some(title),
                 state: Some(state.into()),
@@ -991,7 +1005,7 @@ impl Protocol {
         } else {
             Event::Act {
                 thread_id,
-                harness_call_id: id.into(),
+                harness_call_id,
                 is_new: !done,
                 kind: Some(kind.into()),
                 title: Some(title),

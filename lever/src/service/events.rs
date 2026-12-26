@@ -1740,9 +1740,17 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
+        let moved = state.is_some_and(|state| {
+            self.turns
+                .note_moved_command(thread_id, turn, Some(&sub.id), harness_call_id, state)
+        });
         if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
+        }
+        if moved {
+            broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
+            self.work_beside_a_turn_ended(thread_id);
         }
         Effects {
             broadcasts,
@@ -1821,11 +1829,21 @@ impl Service {
         } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
-        let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
-            return Effects::default();
+        let background = if is_new {
+            None
+        } else {
+            self.turns.command_turn(thread_id, harness_call_id, None)
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
-        broadcasts.extend(self.record().break_thought(thread_id, turn, log));
+        let turn = if let Some(turn) = background {
+            turn
+        } else {
+            let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
+                return Effects::default();
+            };
+            broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+            broadcasts.extend(self.record().break_thought(thread_id, turn, log));
+            turn
+        };
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: "",
@@ -1878,14 +1896,17 @@ impl Service {
             thread_id,
             turn_number: turn,
             harness_call_id,
-            is_new,
+            is_new: is_new || background.is_some(),
             kind,
             title,
             state,
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| self.turns.note_moved_command(thread_id, turn, harness_call_id, state));
+        let moved = state.is_some_and(|state| {
+            self.turns
+                .note_moved_command(thread_id, turn, None, harness_call_id, state)
+        });
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);

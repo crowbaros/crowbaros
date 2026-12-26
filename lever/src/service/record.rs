@@ -3697,17 +3697,31 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn end_moved_commands(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (call_id, turn, stop_asked) in self.turns.take_moved_commands(thread_id) {
+        for (call_id, turn, subagent, stop_asked) in self.turns.take_moved_commands(thread_id) {
             let why = if stop_asked {
                 "Stopped."
             } else {
                 "The harness ended before the command did."
             };
+            if let Some(subagent_id) = subagent {
+                let ended = SubagentActPatch {
+                    subagent_id: &subagent_id,
+                    thread_id,
+                    harness_call_id: &call_id,
+                    kind: None,
+                    title: None,
+                    state: Some(&ActState::Failed),
+                    detail: Some(why),
+                    replace_detail: true,
+                };
+                broadcasts.extend(self.subagent_harness_act(&ended, turn, log).map(|(_, event)| event));
+                continue;
+            }
             let ended = ActPatch {
                 thread_id,
                 turn_number: turn,
                 harness_call_id: &call_id,
-                is_new: false,
+                is_new: true,
                 kind: None,
                 title: None,
                 state: Some(&ActState::Failed),

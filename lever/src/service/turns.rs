@@ -379,6 +379,7 @@ impl PendingDelete {
 
 struct MovedCommand {
     turn: u64,
+    subagent: Option<String>,
     stop_asked: Option<Instant>,
 }
 
@@ -872,20 +873,47 @@ impl TurnTracker {
         self.working_subagents.remove(subagent_id)
     }
 
-    pub(super) fn note_moved_command(&mut self, thread_id: &str, turn: u64, call_id: &str, state: &ActState) -> bool {
+    pub(super) fn command_turn(&self, thread_id: &str, call_id: &str, subagent: Option<&str>) -> Option<u64> {
+        let command = self.moved_commands.get(thread_id)?.get(call_id)?;
+        (command.subagent.as_deref() == subagent).then_some(command.turn)
+    }
+
+    pub(super) fn note_moved_command(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent: Option<&str>,
+        call_id: &str,
+        state: &ActState,
+    ) -> bool {
         if *state == ActState::Background {
-            let stop_asked = self.working_turn(thread_id).and_then(|active| active.stop_asked);
+            let stop_asked = self
+                .working_turn(thread_id)
+                .filter(|active| active.turn == turn)
+                .and_then(|active| active.stop_asked);
             let commands = self.moved_commands.entry(thread_id.to_owned()).or_default();
-            let known = commands.contains_key(call_id);
-            commands
-                .entry(call_id.to_owned())
-                .or_insert(MovedCommand { turn, stop_asked });
-            return !known;
+            if let hash_map::Entry::Vacant(slot) = commands.entry(call_id.to_owned()) {
+                slot.insert(MovedCommand {
+                    turn,
+                    subagent: subagent.map(str::to_owned),
+                    stop_asked,
+                });
+                return true;
+            }
+            return false;
+        }
+        if !matches!(state, ActState::Done | ActState::Failed) {
+            return false;
         }
         let Some(commands) = self.moved_commands.get_mut(thread_id) else {
             return false;
         };
-        let ended = commands.remove(call_id).is_some();
+        let ended = commands
+            .get(call_id)
+            .is_some_and(|command| command.turn == turn && command.subagent.as_deref() == subagent);
+        if ended {
+            commands.remove(call_id);
+        }
         if commands.is_empty() {
             self.moved_commands.remove(thread_id);
         }
@@ -903,12 +931,14 @@ impl TurnTracker {
         calls
     }
 
-    pub(super) fn take_moved_commands(&mut self, thread_id: &str) -> Vec<(String, u64, bool)> {
+    pub(super) fn take_moved_commands(
+        &mut self,
+        thread_id: &str,
+    ) -> impl Iterator<Item = (String, u64, Option<String>, bool)> + use<> {
         let commands = self.moved_commands.remove(thread_id).unwrap_or_default();
         commands
             .into_iter()
-            .map(|(call_id, command)| (call_id, command.turn, command.stop_asked.is_some()))
-            .collect()
+            .map(|(call_id, command)| (call_id, command.turn, command.subagent, command.stop_asked.is_some()))
     }
 
     fn ask_moved_commands_to_stop(&mut self, thread_id: &str, turn: Option<u64>, now: Instant) -> Vec<String> {

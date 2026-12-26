@@ -1102,6 +1102,31 @@ for line in sys.stdin:
             emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta="tick\n")
             if text == "late answer":
                 emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Here again")
+        elif text == "leave a helper command":
+            emit("thread/started", thread={"id":"worker", "parentThreadId":sid, "agentNickname":"Helper"})
+            emit("turn/started", threadId="worker", turn={"id":"work"})
+            emit("item/started", threadId="worker", turnId="work", item={
+                "type":"commandExecution", "id":"test", "processId":"500", "command":"check", "status":"inProgress"})
+            emit("turn/completed", threadId="worker", turn={"id":"work", "status":"completed"})
+            done("Testing.")
+        elif text == "finish the helper command":
+            emit("item/completed", threadId="worker", turnId="work", item={
+                "type":"commandExecution", "id":"test", "processId":"500", "status":"completed", "exitCode":0})
+            done("Passed.")
+        elif text == "leave two commands":
+            for item_id, process in (("build", "100"), ("serve", "200")):
+                emit("item/started", turnId=str(turn), item={"type":"commandExecution", "id":item_id,
+                     "command":item_id, "processId":process, "source":"unifiedExecStartup", "status":"inProgress"})
+            done("Started both.")
+        elif text == "check the build":
+            item = {"type":"commandExecution", "id":"build", "command":"check", "processId":"300"}
+            emit("item/started", turnId=str(turn), item={**item, "status":"inProgress"})
+            old = {**item, "command":"build", "status":"failed", "exitCode":7, "aggregatedOutput":"build failed"}
+            emit("item/completed", turnId="1", item={**old, "processId":"999"})
+            emit("item/completed", turnId="1", item={**old, "processId":"100"})
+            emit("item/completed", turnId="1", item={**old, "processId":"100", "exitCode":9})
+            emit("item/completed", turnId=str(turn), item={**item, "status":"completed", "exitCode":0})
+            done("Checked.")
         elif text == "refused by the Model":
             emit("turn/completed", turn={"id": str(turn), "status": "failed", "error": json.loads((home / "turn-error").read_text())})
         elif text == "broken":
@@ -1131,6 +1156,11 @@ for line in sys.stdin:
             with (home / "samples").open("a") as samples:
                 samples.write("cancelled\n")
             send(id=slow_sample, result={"sourceTurnId": str(turn), "text": "Stale suggestion"})
+    elif method == "thread/backgroundTerminals/terminate":
+        assert params == {"threadId":sid, "processId":"200"}
+        (home / "terminated").touch()
+        emit("item/completed", turnId="1", item={"type":"commandExecution", "id":"serve",
+             "processId":"200", "command":"serve", "status":"failed", "exitCode":-1})
     elif method == "turn/interrupt":
         with (home / "interrupts").open("a") as interrupts:
             print("helper" if params["threadId"] == "worker" else "parent", file=interrupts)
