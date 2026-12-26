@@ -251,6 +251,10 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         WaitTone::Held
     );
     assert_eq!(
+        wait_line(&wait("window_opened", true, None, None, 1, true), today, twelve),
+        ("Came. Waiting to start a turn.".into(), WaitTone::Came)
+    );
+    assert_eq!(
         wait_line(&wait("window_opened", false, None, None, 0, true), today, twelve).1,
         WaitTone::Came
     );

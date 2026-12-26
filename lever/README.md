@@ -1948,7 +1948,9 @@ ACP today:
   - A repeating event wait starts turns **at least a minute apart**. When
     more matches come within that minute, Lever keeps the latest one and
     starts a single turn when the minute is up. The pending match survives
-    a restart. Stop discards it.
+    a restart. Lever saves whole seconds, so after a restart it can wait
+    an extra second. If the clock moved back past the last start, Lever
+    waits one minute from the restart. Stop discards the pending match.
   - Each event wait can start **12 turns an hour**. If the next turn would
     be the 13th in the past hour, Lever holds the wait
     (`"held":"too-often"`) until the person's next message in the thread.
@@ -8132,7 +8134,8 @@ Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
 waits on in words, whether it waits again after its turn (`repeat`), when it
 was `set` and how many `turns` it has started, and when present: why it is
 `held` (`stop`, `moved`, `too-often`, or `passed`), when a schedule comes `next`, and `came`
-when its event came and its turn starts once the thread is free. Times are in
+when its event came and its turn has yet to start. The thread may be busy
+or a repeating wait may be inside the minute between turns. Times are in
 seconds since 1970.
 
 Errors: `invalid-request`, `storage-error`.

@@ -585,7 +585,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
             None => {}
         }
         if wait.came {
-            how.push("came: its turn starts when the thread is free".to_string());
+            how.push("came, waiting to start a turn".to_string());
         }
         if let (Some(next), None) = (wait.next, wait.held.as_ref()) {
             how.push(format!("next {}", from_now(next, now)));

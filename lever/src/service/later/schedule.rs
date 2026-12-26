@@ -15,7 +15,7 @@ pub(super) const MAX_WAITS_PER_THREAD: usize = 8;
 /// Most waits that outlast their turn on the machine.
 pub(super) const MAX_WAITS: usize = 64;
 /// Least time between two turns one wait starts.
-pub(super) const MIN_TURN_GAP_SECS: i64 = 60;
+pub(super) const MIN_TURN_GAP: Duration = Duration::from_secs(60);
 /// Most turns one wait starts in an hour.
 pub(super) const MAX_TURNS_PER_HOUR: usize = 12;
 /// Least time between two times of a schedule.
@@ -62,7 +62,7 @@ pub(super) struct Live {
     pub(super) thread_id: String,
     pub(super) on: On,
     pub(super) repeat: bool,
-    /// Window events up to this sequence number have been looked at.
+    /// Events up to this sequence number have been looked at.
     pub(super) seen_seq: u64,
     /// For a wait on a process, the process.
     pub(super) pidfd: Option<PidFd>,
@@ -75,6 +75,7 @@ pub(super) struct Live {
     /// while that turn works adds nothing to it: the turn is already
     /// looking, and its own edits would start the next.
     pub(super) started_turn: Option<u64>,
+    pub(super) event_ready_at: Instant,
 }
 
 /// Lever's waits that outlast their turn, as it watches them.
@@ -581,31 +582,21 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TurnTiming {
-    Ready,
-    Delay(Duration),
-    Hold,
+pub(super) fn gap_after_restart(kind: &str, fired: &[i64], now: i64) -> Duration {
+    let Some(&last) = fired.last().filter(|_| kind != "time") else {
+        return Duration::ZERO;
+    };
+    let whole_seconds = now.saturating_sub(last).saturating_sub(1).max(0);
+    MIN_TURN_GAP.saturating_sub(Duration::from_secs(whole_seconds as u64))
 }
 
-pub(super) fn turn_timing(kind: &str, fired: &[i64], now: i64) -> TurnTiming {
+pub(super) fn hour_full(kind: &str, fired: &[i64], now: i64) -> bool {
     const {
-        assert!(MIN_EVERY_SECS >= MIN_TURN_GAP_SECS && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR);
+        assert!(
+            MIN_EVERY_SECS >= MIN_TURN_GAP.as_secs() as i64 && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR
+        );
     }
-    if kind == "time" {
-        return TurnTiming::Ready;
-    }
-    if let Some(last) = fired.last() {
-        let elapsed = now.saturating_sub(*last).max(0);
-        if elapsed < MIN_TURN_GAP_SECS {
-            return TurnTiming::Delay(Duration::from_secs((MIN_TURN_GAP_SECS - elapsed) as u64));
-        }
-    }
-    if fired.iter().filter(|&&at| at > now.saturating_sub(3600)).count() >= MAX_TURNS_PER_HOUR {
-        TurnTiming::Hold
-    } else {
-        TurnTiming::Ready
-    }
+    kind != "time" && fired.iter().filter(|&&at| at > now.saturating_sub(3600)).count() >= MAX_TURNS_PER_HOUR
 }
 
 /// The next time of a schedule after `now`, from the one that came at `at`.
@@ -634,37 +625,44 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn event_turns_wait_out_the_minute_then_count_only_starts_in_the_last_hour(
+        fn a_restart_keeps_the_minute_between_turns_and_counts_the_hour_when_a_turn_can_start(
             now in 10_000_i64..4_000_000_000,
-            age in -60_i64..=120,
+            age in proptest::prop_oneof![-7200_i64..=0, 1_i64..=120],
             gap in 60_i64..=600,
             count in 1_i64..=12,
+            fraction in 0_u32..1_000_000_000,
         ) {
             let starts = (0..count).rev().map(|n| now - age - n * gap).collect::<Vec<_>>();
             let kind = "window_opened";
-            let timing = turn_timing(kind, &starts, now);
-            let due = now.max(starts.last().unwrap() + 60);
-            if due > now {
-                let left = (due - now).min(60) as u64;
-                proptest::prop_assert_eq!(timing, TurnTiming::Delay(Duration::from_secs(left)));
+            let delay = gap_after_restart(kind, &starts, now);
+            proptest::prop_assert!(delay <= Duration::from_secs(60));
+            if age <= 0 {
+                proptest::prop_assert_eq!(delay, Duration::from_secs(60));
+            } else {
+                let elapsed = Duration::from_secs(age as u64)
+                    .checked_sub(Duration::from_nanos(fraction.into()))
+                    .unwrap();
+                proptest::prop_assert!(elapsed + delay >= Duration::from_secs(60));
+                proptest::prop_assert!(delay.is_zero() || elapsed + delay <= Duration::from_secs(61));
             }
+            let due = now + delay.as_secs() as i64;
             let allowed = count < 12 || starts[0] <= due - 3600;
-            let expected = if allowed { TurnTiming::Ready } else { TurnTiming::Hold };
-            proptest::prop_assert_eq!(turn_timing(kind, &starts, due), expected);
-            proptest::prop_assert_eq!(turn_timing("time", &starts, now), TurnTiming::Ready);
+            proptest::prop_assert_eq!(hour_full(kind, &starts, due), !allowed);
+            proptest::prop_assert_eq!(gap_after_restart("time", &starts, now), Duration::ZERO);
+            proptest::prop_assert!(!hour_full("time", &starts, now));
         }
     }
 
     #[test]
     fn the_hour_is_counted_when_a_delayed_turn_can_start() {
         let starts = (0..12).map(|n| n * 320).collect::<Vec<_>>();
-        assert_eq!(turn_timing("file_changed", &[], 0), TurnTiming::Ready);
+        assert_eq!(gap_after_restart("file_changed", &[], 0), Duration::ZERO);
         assert_eq!(
-            turn_timing("file_changed", &starts, 3550),
-            TurnTiming::Delay(Duration::from_secs(30))
+            gap_after_restart("file_changed", &starts, 3550),
+            Duration::from_secs(31)
         );
-        assert_eq!(turn_timing("file_changed", &starts, 3580), TurnTiming::Hold);
-        assert_eq!(turn_timing("file_changed", &starts, 3600), TurnTiming::Ready);
+        assert!(hour_full("file_changed", &starts, 3581));
+        assert!(!hour_full("file_changed", &starts, 3600));
     }
 
     #[test]

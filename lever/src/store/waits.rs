@@ -26,8 +26,8 @@ pub struct WaitRecord {
     pub lifted_at: Option<i64>,
     /// For a wait on the clock, when it next comes.
     pub next_at: Option<i64>,
-    /// An event that came while the thread worked, as JSON. Its turn starts
-    /// once the thread is free.
+    /// The event kept as JSON until the thread is free and the minute
+    /// between turns has passed.
     pub pending: Option<String>,
     /// When it started a turn, within the last hour.
     pub fired: Vec<i64>,

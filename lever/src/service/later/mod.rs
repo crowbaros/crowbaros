@@ -6,9 +6,9 @@
 //! thread's record, through a restart of Lever or the machine.
 //!
 //! - **Bounds.** A thread has at most [`MAX_WAITS_PER_THREAD`] waits, and the
-//!   machine [`MAX_WAITS`]. A wait starts at most one turn in
-//!   `MIN_TURN_GAP_SECS` and `MAX_TURNS_PER_HOUR` in an hour. A
-//!   schedule is bounded where it is set: it comes no more often than every
+//!   machine [`MAX_WAITS`]. A repeating event wait keeps the newest match
+//!   during the minute between turns. A 13th turn in an hour holds the
+//!   wait as `too-often`. A schedule comes no more often than every
 //!   `MIN_EVERY_SECS`, and its times stay on their grid.
 //! - **A Stop holds every wait** of the threads it stops (`stop`), until the
 //!   person's next message to that thread. A message from inside a thread's
@@ -21,12 +21,14 @@
 //!   event on each change, and `end-wait` ends one.
 
 mod schedule;
+#[cfg(test)]
+mod tests;
 
 pub(super) use schedule::LaterWaits;
 use schedule::{
-    CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
-    TurnTiming, WATCHER_RETRY, file_what, format_utc, next_after, parse_on, parse_set_wait, state_of, turn_timing,
-    wait_event, wait_wire,
+    CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, MIN_TURN_GAP, On,
+    START_RETRY, WATCHER_RETRY, file_what, format_utc, gap_after_restart, hour_full, next_after, parse_on,
+    parse_set_wait, state_of, wait_event, wait_wire,
 };
 
 use super::Service;
@@ -200,6 +202,7 @@ impl Service {
                 came: false,
                 unsaved: None,
                 started_turn: None,
+                event_ready_at: Instant::now() + gap_after_restart(&record.kind, &record.fired, unix_now()),
             },
         );
         // Re-watch file waits on startup (changes while Lever was stopped are unknown).
@@ -343,16 +346,7 @@ impl Service {
             {
                 take(at.saturating_duration_since(Instant::now()));
             } else if self.ready_for_machine_turn(&live.thread_id) {
-                let timing = self
-                    .store
-                    .wait(id)
-                    .ok()
-                    .flatten()
-                    .map(|record| turn_timing(&record.kind, &record.fired, now));
-                take(match timing {
-                    Some(TurnTiming::Delay(delay)) => delay,
-                    _ => Duration::ZERO,
-                });
+                take(live.event_ready_at.saturating_duration_since(Instant::now()));
             }
         }
         earliest
@@ -519,7 +513,9 @@ impl Service {
             }
             Err(err) => {
                 store_failed(log, &err);
-                if let Some(live) = self.later.live.get_mut(id) {
+                if let Some(live) = self.later.live.get_mut(id)
+                    && !self.later.stopped.contains(&live.thread_id)
+                {
                     live.unsaved = Some(event);
                 }
                 return Vec::new();
@@ -540,7 +536,8 @@ impl Service {
         if record.pending.is_some() && !record.repeat {
             return Vec::new();
         }
-        if let Err(err) = self.store.set_wait_pending(id, Some(&event.to_string())) {
+        let data = event.to_string();
+        if let Err(err) = self.store.set_wait_pending(id, Some(&data)) {
             store_failed(log, &err);
             if let Some(live) = self.later.live.get_mut(id) {
                 live.unsaved = Some(event);
@@ -548,10 +545,12 @@ impl Service {
             return Vec::new();
         }
         self.later.pending.insert(id.to_string());
-        match self.store.wait(id) {
-            Ok(Some(record)) => vec![wait_event(&record, state_of(&record), None)],
-            _ => Vec::new(),
+        if record.pending.is_some() {
+            return Vec::new();
         }
+        let mut came = record;
+        came.pending = Some(data);
+        vec![wait_event(&came, state_of(&came), None)]
     }
 
     fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
@@ -625,7 +624,11 @@ impl Service {
         log: &mut Log,
     ) -> Option<LaterTurn> {
         if self.later.start_retry.get(id).is_some_and(|at| Instant::now() < *at)
-            || self.later.live.get(id).is_some_and(|live| live.unsaved.is_some())
+            || self
+                .later
+                .live
+                .get(id)
+                .is_some_and(|live| live.unsaved.is_some() || live.event_ready_at > Instant::now())
         {
             return None;
         }
@@ -680,22 +683,18 @@ impl Service {
             return None;
         }
         let now = unix_now();
-        match turn_timing(&record.kind, &record.fired, now) {
-            TurnTiming::Ready => {}
-            TurnTiming::Delay(_) => return None,
-            TurnTiming::Hold => {
-                self.later.pending.remove(id);
-                match self.record().wait_held(id, HELD_FOR_TOO_OFTEN, now) {
-                    Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
-                    Ok(None) => {}
-                    Err(err) => store_failed(log, &err),
-                }
-                let _ = log.write(
-                    crate::log::Event::Harness,
-                    &format!("held wait {id} of {}: it came too often", record.thread_id),
-                );
-                return None;
+        if hour_full(&record.kind, &record.fired, now) {
+            self.later.pending.remove(id);
+            match self.record().wait_held(id, HELD_FOR_TOO_OFTEN, now) {
+                Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
             }
+            let _ = log.write(
+                crate::log::Event::Harness,
+                &format!("held wait {id} of {}: it came too often", record.thread_id),
+            );
+            return None;
         }
         let ends = !record.repeat;
         let text = format!(
@@ -736,6 +735,9 @@ impl Service {
         if record.repeat {
             if let Some(live) = self.later.live.get_mut(&record.id) {
                 live.started_turn = Some(turn);
+                if matches!(live.on, On::Event(_)) {
+                    live.event_ready_at = Instant::now() + MIN_TURN_GAP;
+                }
             }
             broadcasts.push(wait_event(&record, "waiting", None));
         } else {
@@ -1004,14 +1006,13 @@ impl Service {
         let mut broadcasts = Vec::new();
         // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
         for record in &held {
-            let on = self.later.live.get(&record.id).map(|l| &l.on);
-            let gone = match on {
-                Some(On::Time { every: None }) => record.next_at.is_none_or(|at| at <= now),
-                Some(On::Process { .. }) => self
-                    .later
-                    .live
-                    .get(&record.id)
-                    .is_none_or(|l| l.came || l.pidfd.as_ref().is_none_or(PidFd::has_exited)),
+            let Some(live) = self.later.live.get_mut(&record.id) else {
+                continue;
+            };
+            live.unsaved = None;
+            let gone = match live.on {
+                On::Time { every: None } => record.next_at.is_none_or(|at| at <= now),
+                On::Process { .. } => live.came || live.pidfd.as_ref().is_none_or(PidFd::has_exited),
                 _ => false,
             };
             if gone {
@@ -1024,7 +1025,7 @@ impl Service {
                 }
                 continue;
             }
-            if let (Some(On::Time { every: Some(every) }), Some(at)) = (on, record.next_at)
+            if let (On::Time { every: Some(every) }, Some(at)) = (&live.on, record.next_at)
                 && at <= now
             {
                 let next = next_after(at, *every, now);

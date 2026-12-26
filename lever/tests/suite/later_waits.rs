@@ -384,14 +384,6 @@ fn a_burst_keeps_the_latest_match_until_the_minute_is_up_even_across_a_restart()
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
 
     let db = rusqlite::Connection::open(lever.database()).unwrap();
-    let elapsed = |seconds| {
-        db.execute(
-            "UPDATE waits SET fired = ?1",
-            [json!([now_secs() - seconds]).to_string()],
-        )
-        .unwrap();
-    };
-    elapsed(30);
     let (mut watcher, _) = watch_waits(&lever.person);
     fulcrum.open_window("0x5", "foot", "second", 1);
     let event = next_wait_event(&mut watcher, "waiting");
@@ -412,17 +404,27 @@ fn a_burst_keeps_the_latest_match_until_the_minute_is_up_even_across_a_restart()
     drop(watcher);
     lever.signal(libc::SIGTERM);
     lever.wait();
-    elapsed(57);
+    db.execute("UPDATE waits SET fired = ?1", [json!([now_secs() - 57]).to_string()])
+        .unwrap();
     let mut lever = start_lever(&dir.0, &script, Some(&fulcrum.socket));
+    wait_until("the saved match to start and finish its turn", || {
+        db.query_row(
+            "SELECT state FROM turns WHERE thread_id = ?1 AND turn_number = 3",
+            [&tid],
+            |row| row.get::<_, String>(0),
+        )
+        .is_ok_and(|state| state == "done")
+    });
     let mut peer = handshake(&lever.person);
-    resume(&mut peer, &tid);
-    let message = next_wait_turn(&mut peer, &tid);
-    let text = message["text"].as_str().unwrap();
+    let thread = resume(&mut peer, &tid);
+    let turns = thread["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[2]["origin"], "wait");
+    let text = turns[2]["message"].as_str().unwrap();
     assert!(
         text.contains("latest") && !text.contains("second") && !text.contains("unrelated"),
         "{text}"
     );
-    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
     let starts: String = db.query_row("SELECT fired FROM waits", [], |row| row.get(0)).unwrap();
     let starts: Vec<i64> = serde_json::from_str(&starts).unwrap();
     assert_eq!(starts.len(), 2);
@@ -469,11 +471,6 @@ fn a_thread_has_at_most_eight_waits_and_a_thirteenth_turn_in_an_hour_holds_a_wai
     let repeat = tool_result(&events, "REPEAT=");
 
     fulcrum.wait_thread_told(&tid);
-    fulcrum.open_window("0x4", "foot", "one", 1);
-    let message = next_wait_turn(&mut peer, &tid);
-    assert_eq!(message["wait"], repeat["wait"]);
-    turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
-
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     let now = now_secs();
     let starts = (1..=12).rev().map(|n| now - n * 90).collect::<Vec<_>>();
@@ -482,7 +479,7 @@ fn a_thread_has_at_most_eight_waits_and_a_thirteenth_turn_in_an_hour_holds_a_wai
         [json!(starts).to_string().as_str(), repeat["wait"].as_str().unwrap()],
     )
     .unwrap();
-    fulcrum.open_window("0x5", "foot", "two", 1);
+    fulcrum.open_window("0x4", "foot", "thirteenth", 1);
     let held = next_wait_event(&mut watcher, "held");
     assert_eq!(held["wait"]["wait"], repeat["wait"]);
     assert_eq!(held["wait"]["held"], "too-often");
