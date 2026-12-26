@@ -3366,6 +3366,12 @@ task at once. So does a harness that Lever ended for what it did in a
 read-only session. Once the record shows that a prompt may have been sent,
 only the person can [send it again](#recover-tasks).
 
+When Claude Code reports a startup failure, the thread shows its reason.
+A broken configuration file, required organization settings that were
+refused or unavailable, and an organization sign-in that ended all stop
+an assignment on the first attempt. The parent gets a short explanation
+and a next step. Claude Code’s own details stay in the child thread.
+
 The task keeps its child, turn, brief, conditions, harness, Model and effort,
 and stays `working`. Lever checks the harness's settings before each start and
 the folder, access, limits and Model again before it sends the brief. Messages
