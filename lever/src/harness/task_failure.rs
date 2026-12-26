@@ -8,6 +8,12 @@ pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Ch
 pub(crate) const SANDBOX: &str =
     "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
 pub(crate) const START: &str = "Claude Code exited before the read-only session began. Check its sign-in and the sandbox tools before trying again.";
+pub(crate) const CONFIG_FILE: &str =
+    "Claude Code could not read its configuration file. Fix the file before trying again.";
+pub(crate) const ORG_SETTINGS: &str = "Claude Code could not load your organization’s required settings. Check your connection or ask your administrator.";
+pub(crate) const ORG_REFUSED: &str =
+    "Your organization refused Claude Code access to its settings. Sign in again or ask your administrator.";
+pub(crate) const ORG_SIGN_IN: &str = "Your organization’s Claude Code sign-in ended. Sign in again in Lever Settings.";
 pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
 pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
@@ -82,6 +88,14 @@ pub(crate) fn for_the_parent(reason: &str) -> String {
 }
 
 fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
+    if never_sent
+        && let Some(summary) = error.and_then(|message| message.lines().next())
+        && let Some(advice) = [CONFIG_FILE, ORG_SETTINGS, ORG_REFUSED, ORG_SIGN_IN]
+            .into_iter()
+            .find(|&advice| advice == summary)
+    {
+        return Some(advice);
+    }
     Some(match error {
         Some(TOOLS) => TOOLS,
         Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,

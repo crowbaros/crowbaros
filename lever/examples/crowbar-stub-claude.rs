@@ -309,6 +309,8 @@ struct Script {
     #[serde(default)]
     init_error: Option<String>,
     #[serde(default)]
+    startup_result: Option<Value>,
+    #[serde(default)]
     init_exit_after_error: bool,
     #[serde(default)]
     lists_tools: bool,
@@ -1807,6 +1809,13 @@ fn main() -> ExitCode {
     );
 
     let out = Arc::new(Mutex::new(io::BufWriter::new(io::stdout())));
+
+    if !cli.no_session_persistence
+        && let Some(result) = &script.startup_result
+    {
+        emit(&out, result);
+        return ExitCode::FAILURE;
+    }
 
     let transcript = if cli.no_session_persistence {
         None

@@ -173,3 +173,89 @@ fn what_claude_code_reports_becomes_the_cause_and_is_never_taken_for_the_reply()
         assert_eq!(end["retry"], json!({}), "{end}");
     }
 }
+
+fn startup(reason: &str) -> Value {
+    json!({"version":"2.1.358","startup_result":{
+        "type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,
+        "session_id":"internal-session","startup_failure_reason":reason,
+        "errors":["  ", "Private startup detail for internal-session", "What to do next"]}})
+}
+
+#[test]
+fn claude_startup_refusals_reach_both_clients_and_only_the_advice_reaches_the_parent() {
+    for (reason, advice) in [
+        ("config_file_invalid", "Fix the file"),
+        ("org_config_required_unavailable", "required settings"),
+        ("org_config_refused", "refused"),
+        ("org_signin_ended", "Sign in again"),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut peer) = configured_parent_with_args(
+            &dir.0,
+            json!({"version":"2.1.358"}),
+            &["--start-again-ms".into(), "20".into()],
+        );
+        let cwd = dir.0.join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let parent = start_delegate_parent(&mut peer, &cwd);
+        common::write_script(&dir.0, &startup(reason));
+        let mut drawer = handshake(&lever.surface);
+        for access in ["parent", "files-only"] {
+            let receipt = give_with_access(&mut peer, &parent, access, access);
+            let child = receipt["tasks"][0]["child"].as_str().unwrap();
+            let event = read_until(&mut peer, |v| {
+                v["event"] == "task" && v["task"]["child"]["thread"] == child && v["task"]["ended"].is_number()
+            });
+            let task = &event["task"];
+            assert_eq!(task["state"], "failed", "{task}");
+            assert!(task["retry"].is_null(), "{task}");
+            let summary = task["error"].as_str().unwrap();
+            assert!(summary.contains(advice), "{reason} {summary}");
+            assert!(!task.to_string().contains("Private startup detail"), "{task}");
+            let turn = resume(&mut drawer, child)["turns"][0].clone();
+            assert_eq!(turn["state"], "failed", "{turn}");
+            let error = turn["error"].as_str().unwrap();
+            assert_eq!(error.lines().next(), Some(summary));
+            assert!(
+                error.contains("Private startup detail") && error.contains("What to do next"),
+                "{error}"
+            );
+            assert!(!error.contains("internal-session"));
+            assert_eq!(resume(&mut peer, child)["turns"][0]["error"], error);
+        }
+        let starts = live_log_entries(&dir.0.join("log"))
+            .iter()
+            .filter(|entry| entry["event"] == "spawn" && entry["no_session_persistence"] == false)
+            .count();
+        assert_eq!(starts, 3, "{reason}");
+        let terminal = std::process::Command::new(common::built_example("terminal-client"))
+            .env("CROWBAR_LEVER_SOCKET", &lever.person)
+            .args(["--harness", "claude-code", "Check the count"])
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(terminal.stderr).unwrap();
+        assert!(!terminal.status.success());
+        assert!(
+            error.contains(advice) && error.contains("Private startup detail"),
+            "{error}"
+        );
+        assert!(!error.contains("internal-session"));
+    }
+}
+
+#[test]
+fn claude_starts_a_delegate_again_when_a_startup_failure_can_pass() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    common::write_script(&dir.0, &startup("worktree_unverified"));
+    give_with_access(&mut peer, &parent, "again", "parent");
+    let wait = read_until(&mut peer, |v| {
+        v["event"] == "task" && (v["task"]["retry"]["state"] == "waiting" || v["task"]["ended"].is_number())
+    });
+    assert_eq!(wait["task"]["retry"]["state"], "waiting", "{wait}");
+    common::write_script(&dir.0, &json!({"version":"2.1.358"}));
+    let end = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(end["task"]["state"], "done", "{end}");
+    assert_eq!(end["task"]["retry"]["attempt"], 2, "{end}");
+}

@@ -1,8 +1,8 @@
 //! What Claude Code's own errors say about why a turn was not answered. The
 //! names are those of its `api_retry`, `assistant` and `result` messages.
 
-use crate::harness::Failure;
-use crowbar_protocol::lever::FailureCause;
+use crate::harness::{Failure, task_failure};
+use crowbar_protocol::lever::{FailureCause, StartFailure};
 use serde_json::Value;
 
 const TRIES_BEFORE_GIVING_UP: u64 = 5;
@@ -76,4 +76,39 @@ fn cause(message: &Value) -> Option<FailureCause> {
         404 if message["api_error_type"] == "not_found_error" => Some(FailureCause::ModelUnavailable),
         _ => None,
     }
+}
+
+pub(super) fn result_error(result: &Value) -> String {
+    let errors = result["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    if errors.is_empty() {
+        result["result"].as_str().unwrap_or_default().trim().to_string()
+    } else {
+        errors.join("; ")
+    }
+}
+
+pub(super) fn startup(reason: Option<&str>, detail: String) -> Failure {
+    let advice = match reason {
+        Some("config_file_invalid") => task_failure::CONFIG_FILE,
+        Some("org_config_required_unavailable") => task_failure::ORG_SETTINGS,
+        Some("org_config_refused") => task_failure::ORG_REFUSED,
+        Some("org_signin_ended") => task_failure::ORG_SIGN_IN,
+        _ => return Failure::passing(detail, StartFailure::Exited),
+    };
+    let message = if detail.is_empty() {
+        advice.to_owned()
+    } else {
+        format!("{advice}\n{detail}")
+    };
+    Failure::new(
+        message,
+        (reason == Some("org_signin_ended")).then_some(FailureCause::NotSignedIn),
+    )
 }

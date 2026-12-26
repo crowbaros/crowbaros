@@ -609,7 +609,7 @@ impl Harness for ClaudeHarness {
             self.handle_message(msg, &mut events);
         }
         let retried_during_messages = !retried_before && self.retried_fresh;
-        if eof && !retried_during_messages {
+        if eof && self.transport.is_some() && !retried_during_messages {
             self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerAnswered {

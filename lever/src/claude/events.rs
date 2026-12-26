@@ -78,6 +78,9 @@ impl ClaudeHarness {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
         };
+        if msg_type == "result" && !self.session_initialized && self.startup_result(&value, events) {
+            return;
+        }
         if self.limited.is_some() && self.handle_limited(&value, events) {
             return;
         }
@@ -136,7 +139,6 @@ impl ClaudeHarness {
                 catalog,
             }) => {
                 if let Some(spawn) = self.pending_session.take() {
-                    self.session_initialized = true;
                     self.resuming_existing = false;
                     self.session_current_effort.insert(session_id.clone(), effort);
                     let start = PendingSessionStart {
@@ -195,7 +197,53 @@ impl ClaudeHarness {
         format!("Claude Code did not say which switches are on. Nothing was sent.{reason}")
     }
 
-    fn start_failed(&mut self, thread_id: String, turn: u64, message: String, events: &mut Vec<HarnessEvent>) {
+    fn startup_result(&mut self, result: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+        let probe = self.is_probe_slot && !self.initialized && self.transport.is_some();
+        let reason = result["startup_failure_reason"].as_str();
+        if !probe && self.pending_session.is_none()
+            || result["is_error"] != true && result["subtype"] != "error_during_execution"
+            || self.limited.is_some() && reason.is_none()
+        {
+            return false;
+        }
+        let detail = failure::result_error(result);
+        if (reason == Some("resume_target_not_found") || reason.is_none() && is_missing_session_text(&detail))
+            && self.perform_missing_resume_retry(events)
+        {
+            return true;
+        }
+        let mut ids = self.known_ids(self.options.thread_id.as_deref());
+        ids.extend(result["session_id"].as_str());
+        ids.extend(self.pending_controls.values().filter_map(|control| match control {
+            PendingControl::InitializeThread { session_id, .. } => Some(session_id.as_str()),
+            PendingControl::StartSession(_, start) => Some(start.session_id.as_str()),
+            _ => None,
+        }));
+        let detail = super::format::redact_claude_text(&detail, ids);
+        let failure = failure::startup(reason, detail);
+        if failure.message.is_empty() {
+            return false;
+        }
+        self.pending_controls.clear();
+        self.caller.close();
+        if let Some(spawn) = self.pending_session.take() {
+            self.start_failed(spawn.thread_id, spawn.turn, failure, events);
+        } else {
+            if let Some(transport) = self.transport.take() {
+                self.depart(transport);
+            }
+            events.push(HarnessEvent::InitializeFailed { failure });
+        }
+        true
+    }
+
+    fn start_failed(
+        &mut self,
+        thread_id: String,
+        turn: u64,
+        message: impl Into<Failure>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
         self.pending_session = None;
         self.resuming_existing = false;
         if let Some(transport) = self.transport.take() {
@@ -430,9 +478,7 @@ impl ClaudeHarness {
                     self.start_failed(thread_id, turn, msg, events);
                     return;
                 }
-                self.pending_session = None;
                 self.resuming_existing = false;
-                self.session_initialized = true;
                 self.caller
                     .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
@@ -634,6 +680,8 @@ impl ClaudeHarness {
             catalog,
             mode,
         } = start;
+        self.pending_session = None;
+        self.session_initialized = true;
         self.cached_catalog = Some(catalog.clone());
         self.thread_to_session.insert(thread_id.clone(), session_id.clone());
         self.session_to_thread.insert(session_id.clone(), thread_id.clone());
@@ -1738,24 +1786,6 @@ impl ClaudeHarness {
             self.own_turn = OwnTurn::None;
             return;
         }
-        let errors: Vec<String> = value
-            .get("errors")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-
-        if !self.session_initialized
-            && errors.iter().any(|e| is_missing_session_text(e))
-            && self.perform_missing_resume_retry(events)
-        {
-            return;
-        }
-
         let own_turn = std::mem::take(&mut self.own_turn);
         let (turn, thread_id) = match self.active_turn.take() {
             Some((turn, thread_id)) => (Some(turn), thread_id),
@@ -1788,18 +1818,13 @@ impl ClaudeHarness {
         let outcome = if was_stopped {
             TurnOutcome::Stopped
         } else if is_error || subtype != "success" {
-            let raw_msg = if !errors.is_empty() {
-                errors.join("; ")
+            let detail = failure::result_error(value);
+            let raw_msg = if detail.is_empty() {
+                "Claude Code did not finish the turn."
             } else {
-                value
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Claude Code did not finish the turn.")
-                    .to_string()
+                &detail
             };
-            let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
+            let message = self.redact_for_thread(Some(&thread_id), raw_msg);
             TurnOutcome::Failed(self.api_failure.end(value, message))
         } else {
             TurnOutcome::Done
