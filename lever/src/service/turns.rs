@@ -3617,7 +3617,9 @@ impl Service {
         };
         let mut active = WorkingTurn::harness(turn, meta, dispatch);
         active.stop_asked = held.then(Instant::now);
-        self.begin_process_tracking(thread_id, turn);
+        if !held {
+            self.begin_process_tracking(thread_id, turn);
+        }
         self.turns.begin_working_turn(thread_id.to_string(), active);
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),

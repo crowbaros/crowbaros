@@ -88,10 +88,12 @@ pub(super) fn process_arguments(raw: &[u8], name: Option<&str>) -> Vec<[u8; 32]>
         return matches;
     };
     let rest = &raw[end + 1..];
-    if let Some(title) = name
-        && title.as_bytes() == &raw[..end]
+    const COMM_BYTES: usize = 15;
+    if let Some(name) = name
+        && name.as_bytes() == &raw[..end.min(COMM_BYTES)]
         && !rest.is_empty()
         && rest.iter().all(|&byte| byte == 0)
+        && let Ok(title) = str::from_utf8(&raw[..end])
         && let Some(script) = title.strip_prefix("npm run ")
         && !script.is_empty()
         && !script.contains(char::is_whitespace)

@@ -190,6 +190,26 @@ mod tests {
     }
 
     #[test]
+    fn the_full_npm_script_name_must_match_even_when_the_kernel_shortens_the_title() {
+        let command = Invocation::parse(1, 1, None, "npm run start:dev").unwrap();
+        for (args, name, matched) in [
+            ("npm run start:dev\0\0\0", "npm run start:d", true),
+            ("npm run start:demo\0\0\0", "npm run start:d", false),
+            ("npm run start:dev\0\0\0", "npm run start:t", false),
+            ("npm run start:dev\0\0\0", "npm run start:", false),
+            ("npm run start:dev\0x\0", "npm run start:d", false),
+            ("npm run start:dev\0", "npm run start:d", false),
+        ] {
+            let seen = super::super::scan::process_arguments(args.as_bytes(), Some(name));
+            assert_eq!(
+                seen.iter().any(|args| command.arguments.contains(args)),
+                matched,
+                "{args:?} {name}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_real_pipe_splits_a_command() {
         let first = arguments(&["serve".into()]);
         let pipeline = Invocation::parse(1, 1, None, "serve | cat").unwrap();

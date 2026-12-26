@@ -375,6 +375,7 @@ impl Processes {
         &mut self,
         families: &Families<'_>,
         roots: &HashSet<ProcessId>,
+        owners: &mut HashMap<ProcessId, Owner>,
         listed: &mut HashSet<ProcessId>,
         changes: &mut Vec<ProcessChange>,
     ) {
@@ -405,6 +406,13 @@ impl Processes {
                 .extract_if(|_, job| job.owner.turn == turn && job.covered_by(&branch))
                 .collect();
             if let Some(command) = self.running.get_mut(&call) {
+                for id in &branch {
+                    if let Some(owner) = owners.get_mut(id)
+                        && owner.turn == turn
+                    {
+                        owner.helper.clone_from(&command.owner.helper);
+                    }
+                }
                 for (name, server) in servers {
                     command.inherit_stop(server);
                     changes.push(ProcessChange::listed_with(name, Some(call.clone())));
@@ -480,7 +488,7 @@ impl Processes {
         let mut listed = terminals::listed(&families, &owners, &self.terminals);
         let previous = std::mem::replace(&mut self.terminal_members, listed.clone());
         reported.extend(&pending);
-        self.link_servers(&families, &reported, &mut listed, changes);
+        self.link_servers(&families, &reported, &mut owners, &mut listed, changes);
         listed.extend(families.branch(pending.iter().copied().collect(), &reported));
         let stopping = self.stopping_members(&families);
         children.retain(|child| {
@@ -1058,6 +1066,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_listener_keeps_the_verified_helper_after_its_shell_exits() {
+        use std::process::{Command, Stdio};
+
+        let mut processes = Processes::default();
+        processes.begin(1);
+        processes.command(1, Some("first"));
+        processes.command(1, Some("second"));
+        let [mut shell, mut worker] = [0, 1].map(|_| Command::new("cat").stdin(Stdio::piped()).spawn().unwrap());
+        let owner = Owner {
+            turn: 1,
+            helper: Some("first".into()),
+        };
+        let pid = shell.id();
+        let child_pid = worker.id();
+        let snapshot = |running| {
+            let mut found = children(if running { vec![pid, child_pid] } else { vec![child_pid] }, &[]);
+            for child in &mut found {
+                if child.process.id.pid == child_pid {
+                    child.sockets.insert(1, Listener::Tcp(8080));
+                    child.parent = Some(if running { pid } else { std::process::id() });
+                } else {
+                    child.parent = None;
+                }
+            }
+            found
+        };
+        processes.reported("shell".into(), pid, owner.clone());
+        checking(&mut processes).send(snapshot(true)).ok().unwrap();
+        assert!(processes.changes().is_empty());
+        drop(shell.stdin.take());
+        assert!(shell.wait().unwrap().success());
+        checking(&mut processes).send(snapshot(false)).ok().unwrap();
+        let changes = processes.changes();
+        drop(worker.stdin.take());
+        assert!(worker.wait().unwrap().success());
+        let server = changes.iter().find_map(|change| change.start.as_ref()).unwrap();
+        assert_eq!(server, &(owner, "Server on port 8080".into()));
     }
 
     #[test]

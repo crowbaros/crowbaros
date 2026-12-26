@@ -1604,9 +1604,7 @@ impl Service {
     }
 
     pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
-        if !self.recorded().stop_stands(thread)
-            && let Some(processes) = self.thread_processes(thread)
-        {
+        if let Some(processes) = self.thread_processes(thread) {
             processes.begin(turn);
         }
     }
@@ -2525,6 +2523,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     struct StubHarness {
+        session: Option<String>,
         pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
@@ -2555,6 +2554,7 @@ mod tests {
             let ensure_sessions = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
+                    session: None,
                     pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
@@ -2644,7 +2644,7 @@ mod tests {
             HarnessCapabilities::default()
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
-            None
+            self.session.as_deref()
         }
         fn thread_for_session(&self, _: &str) -> Option<&str> {
             None
@@ -2831,6 +2831,16 @@ mod tests {
         let (mut service, dir) = test_service("held");
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let thread = "t-held";
+        service
+            .store
+            .create_discovered_thread(thread, "Book", "/tmp", "inst", "OpenCode", "book", "ask-first", 1, 1)
+            .unwrap();
+        service.store.begin_harness_turn(thread, 1).unwrap();
+        service
+            .store
+            .finish_turn(thread, 1, &crowbar_protocol::lever::TurnState::Done, None, 2)
+            .unwrap();
+        service.turns.note_subagent_thread(thread.into());
         let key = HarnessKey::Thread(thread.into());
         let (mut harness, _) = StubHarness::new(Some("store:a"));
         let mut leader = std::process::Command::new("cat")
@@ -2838,6 +2848,7 @@ mod tests {
             .spawn()
             .unwrap();
         harness.pid = Some(leader.id());
+        harness.session = Some("book".into());
         service
             .harnesses
             .slots
@@ -2854,7 +2865,11 @@ mod tests {
         service
             .turns
             .note_moved_command(thread, 1, None, "one", &crowbar_protocol::lever::ActState::Stopped);
-        service.begin_process_tracking(thread, 2);
+        assert_eq!(
+            service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
+            Some(2)
+        );
+        assert!(service.turns.take_working_turn(thread).unwrap().stop_asked.is_some());
         service
             .turns
             .note_moved_command(thread, 1, None, "two", &crowbar_protocol::lever::ActState::Stopped);
