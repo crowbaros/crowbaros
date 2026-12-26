@@ -18,7 +18,7 @@ pub(super) struct Tree {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Row {
+pub(super) struct Row {
     child: String,
     turn: i64,
     group: String,
@@ -273,7 +273,7 @@ impl Tree {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    fn rows(&self) -> BTreeMap<String, Row> {
+    pub(super) fn rows(&self) -> BTreeMap<String, Row> {
         self.store
             .conn
             .prepare(
@@ -1540,10 +1540,13 @@ pub(super) fn check_nothing_is_lost(tree: &Tree, brought_back: &BTreeSet<String>
     }
 }
 
-fn brought_back_after_the_answer(tree: &Tree, before: &BTreeMap<String, Row>) -> BTreeSet<String> {
+pub(super) fn brought_back_after_the_answer(tree: &Tree, before: &BTreeMap<String, Row>) -> BTreeSet<String> {
     let rows = tree.rows();
     let resumed = |id: &String, row: &Row| row.open() && before.get(id).is_some_and(|was| !was.open());
-    let answered = |row: &Row| row.within.as_ref().is_some_and(|giver| !rows[giver].open());
+    let answered = |row: &Row| {
+        let giver = row.within.as_ref().map(|giver| rows[giver].state.as_str());
+        matches!(giver, Some("done" | "failed"))
+    };
     let found = rows.iter().filter(|(id, row)| resumed(id, row) && answered(row));
     found.map(|(id, _)| id.clone()).collect()
 }

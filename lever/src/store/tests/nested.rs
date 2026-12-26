@@ -1,4 +1,4 @@
-use super::branches::{Tree, check_every_wait_is_shown, check_nothing_is_lost, folder};
+use super::branches::{Tree, brought_back_after_the_answer, check_every_wait_is_shown, check_nothing_is_lost, folder};
 use super::*;
 use crate::observation::Observation;
 use crate::store::threads::ANY_WAITING;
@@ -1397,7 +1397,10 @@ fn work_brought_back_after_its_reader_answered(case: BroughtBack, report: &TaskR
         let action = RecoveryAction::for_task(&tree.summary(&given[0])).unwrap();
         recover(tree, reader, &given[0], &action).unwrap();
     };
+    let before = tree.rows();
     again(&tree);
+    let brought_back = brought_back_after_the_answer(&tree, &before);
+    assert_eq!(brought_back, BTreeSet::from([given[0].clone()]), "{said}");
     if case.independent {
         assert!(!tree.store.promote(reader, &task).unwrap().is_empty());
     }
@@ -1408,7 +1411,7 @@ fn work_brought_back_after_its_reader_answered(case: BroughtBack, report: &TaskR
     tree.settle();
     assert_eq!(tree.arrival(&given[0]), "on-hold", "{said}");
     assert!(tree.deliver(reader).is_none(), "{said}");
-    check_nothing_is_lost(&tree, &BTreeSet::from([given[0].clone()]));
+    check_nothing_is_lost(&tree, &brought_back);
     if case.sent_again {
         again(&tree);
         answer(&tree, "one", "Found.");
@@ -1447,6 +1450,66 @@ fn work_brought_back_after_its_reader_answered_waits_there_for_the_person_after_
             };
             for report in [TaskReport::Each, TaskReport::Group] {
                 work_brought_back_after_its_reader_answered(case, &report);
+            }
+        }
+    }
+}
+
+fn work_brought_back_before_its_giver(levels: usize, independent: bool, ended: bool, report: &TaskReport) {
+    let said = format!("{levels} {independent} {ended} {report:?}");
+    let mut tree = Tree::new("nested-brought-back-first");
+    tree.limited = true;
+    let mut task = tree.give("top", &["m"]).remove(0);
+    let (mut above, mut giver) = ("top", "m");
+    if levels == 2 {
+        task = tree.give("m", &["giver"]).remove(0);
+        answer(&tree, "m", "Waiting.");
+        (above, giver) = ("m", "giver");
+    }
+    let given = tree.try_give(giver, &["one"], report).unwrap();
+    tree.keep_sessions();
+    tree.end("one", &TurnState::Interrupted);
+    tree.end(giver, &TurnState::Interrupted);
+    assert_eq!(tree.state(&task), "interrupted", "{said}");
+    let mut brought_back = BTreeSet::new();
+    for (parent, task) in [(giver, &given[0]), (above, &task)] {
+        let before = tree.rows();
+        let action = RecoveryAction::for_task(&tree.summary(task)).unwrap();
+        recover(&tree, parent, task, &action).unwrap();
+        brought_back.extend(brought_back_after_the_answer(&tree, &before));
+    }
+    assert_eq!(brought_back, BTreeSet::new(), "{said}");
+    if independent {
+        assert!(!tree.store.promote(giver, &task).unwrap().is_empty());
+    }
+    answer(&tree, giver, "Waiting.");
+    if ended {
+        answer(&tree, "one", "Found.");
+    }
+    assert_eq!(tree.state(&task), "working", "{said}");
+    tree.reopen();
+    tree.settle();
+    assert_eq!(tree.state(&task), "working", "{said}");
+    assert_eq!(tree.arrival(&given[0]), "on-hold", "{said}");
+    assert!(tree.deliver(giver).is_none(), "{said}");
+    check_nothing_is_lost(&tree, &brought_back);
+    close_group(&tree, giver, &given[0]).unwrap();
+    assert_eq!(tree.deliver(giver), Some((3, given)), "{said}");
+    answer(&tree, giver, "With it.");
+    assert_eq!(
+        (tree.state(&task).as_str(), tree.child(&task).turn),
+        ("done", 3),
+        "{said}"
+    );
+    tree.close();
+}
+
+#[test]
+fn a_task_brought_back_after_the_work_under_it_still_waits_for_that_work_after_a_restart() {
+    for (levels, independent) in [(1, false), (1, true), (2, false), (2, true)] {
+        for ended in [false, true] {
+            for report in [TaskReport::Each, TaskReport::Group] {
+                work_brought_back_before_its_giver(levels, independent, ended, &report);
             }
         }
     }
