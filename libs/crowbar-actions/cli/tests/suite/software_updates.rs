@@ -357,9 +357,10 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
             .collect()
     };
     assert_eq!(names(&result["updated"]), ["good", "mine", "needy", "mesa", "nss"]);
-    assert_eq!(names(&result["failed"]), ["altered", "rooted", "broken"]);
+    assert_eq!(names(&result["failed"]), ["altered", "broken"]);
+    assert_eq!(names(&result["alone"]), ["rooted"]);
     assert_eq!(labels(&result["updated"]), ["Fine Tool", "Mine (mine)", "Needy"]);
-    assert_eq!(labels(&result["failed"]), ["Altered (altered)", "Rooted", "Broken"]);
+    assert_eq!(labels(&result["failed"]), ["Altered (altered)", "Broken"]);
     assert_eq!(result["failed"][0]["kind"], "held");
     let held = ReadyUpdates::read(&machine.jobs()).held;
     let told: Vec<_> = held
@@ -367,13 +368,26 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
         .map(|app| (app.name.as_str(), app.message.as_deref()))
         .collect();
     assert_eq!(told, [("altered", result["failed"][0]["message"].as_str())]);
-    assert_eq!(result["failed"][1]["kind"], "app");
+    let alone = &result["alone"][0];
+    let why = "Its recipe runs a command as root, so update it on its own.";
+    assert_eq!((&alone["version"], &alone["release"]), (&json!("1.0"), &json!("v2.0")));
     assert_eq!(
-        result["failed"][1]["message"],
-        "Its recipe runs a command as root. Update it by itself."
+        (&alone["status"], &alone["message"]),
+        (&json!("available"), &json!(why))
     );
+    let looked_up = found["apps"].as_array().unwrap();
+    let told: Vec<_> = looked_up.iter().map(|app| app["message"] == why).collect();
+    assert_eq!(told, [false, false, false, false, false, true]);
+    let waits = ReadyUpdates::read(&machine.jobs());
+    let waits: Vec<_> = waits
+        .apps
+        .iter()
+        .map(|app| (app.name.as_str(), app.is_updated_alone()))
+        .collect();
+    assert_eq!(waits, [("broken", false), ("rooted", true)]);
+    assert_eq!(result["failed"][1]["kind"], "app");
     assert!(
-        result["failed"][2]["message"]
+        result["failed"][1]["message"]
             .as_str()
             .unwrap()
             .contains("does not match its SHA-256")
@@ -394,6 +408,13 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     assert!(told.contains("Not updated: Broken:"), "{told}");
     let left = "Not updated: Altered (altered): Its recipe has changed since you installed it";
     assert!(told.contains(left), "{told}");
+    let alone = format!("Not in an update of everything: Rooted: {why} Run: crowbar vendor-apps update rooted");
+    for told in [
+        &told,
+        &String::from_utf8(machine.run(&["software", "check"]).stdout).unwrap(),
+    ] {
+        assert!(told.lines().any(|line| line == alone), "{told}");
+    }
     assert!(
         told.contains("Restart to use the new kernel, the new graphics driver and the new C library:"),
         "{told}"

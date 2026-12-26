@@ -35,7 +35,8 @@ pub struct ReadyUpdates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind_since: Option<u64>,
     pub packages: Vec<PendingPackage>,
-    /// The apps with a newer release.
+    /// The apps with a newer release, those that an update of everything
+    /// [leaves out](VendorAppCheckItem::is_updated_alone) among them.
     pub apps: Vec<VendorAppCheckItem>,
     /// The apps that no update takes until the person installs them again or
     /// gives them a recipe that can be used, each with the reason as its
@@ -74,14 +75,20 @@ impl ReadyUpdates {
         self.behind_since.is_some()
     }
 
-    /// Whether a look found that nothing waits, and nothing says otherwise
-    /// since.
+    /// Whether a look found nothing for an update of everything to bring, and
+    /// nothing says otherwise since. An app that is updated alone may wait.
     pub fn is_up_to_date(&self) -> bool {
-        self.count() == 0 && self.checked_at > 0 && !self.is_behind()
+        self.count_of_everything() == 0 && self.checked_at > 0 && !self.is_behind()
     }
 
     pub fn count(&self) -> usize {
         self.packages.len() + self.apps.len()
+    }
+
+    /// How many of them an update of everything brings.
+    pub fn count_of_everything(&self) -> usize {
+        let is_brought = |app: &&VendorAppCheckItem| !app.is_updated_alone();
+        self.packages.len() + self.apps.iter().filter(is_brought).count()
     }
 
     pub(super) fn found(jobs: &Jobs, found: &UpdatesFound) -> Result<(), ActionError> {

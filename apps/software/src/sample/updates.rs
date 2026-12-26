@@ -61,6 +61,15 @@ pub fn left(checked_at: u64) -> ReadyUpdates {
     left
 }
 
+/// An app whose files root puts in place, so that it is updated alone.
+pub fn alone() -> Vec<VendorAppCheckItem> {
+    serde_json::from_value(json!([{
+        "name": "1password", "label": "1Password", "status": "available", "version": "8.12.48", "release": "8.12.50",
+        "download": 198_141_252_u64, "message": "Only root can change its files, so update it on its own.",
+    }]))
+    .unwrap_or_default()
+}
+
 /// An app of the person's own recipe that no update takes.
 pub fn held() -> Vec<VendorAppCheckItem> {
     serde_json::from_value(json!([{
@@ -146,7 +155,7 @@ mod tests {
         let download = ready.apps.iter().filter_map(|app| app.download).sum::<u64>()
             + ready.packages.iter().map(|package| package.download).sum::<u64>();
         assert_eq!(crowbar_actions::text::size(download), "758 MB");
-        assert_eq!(held().len(), 1);
+        assert_eq!((alone().len(), held().len()), (1, 1));
         for scene in [Scene::Updating, Scene::Result, Scene::Stopped, Scene::UpToDate] {
             assert!(report(scene, 1, 2).job.is_some(), "{scene:?}");
         }

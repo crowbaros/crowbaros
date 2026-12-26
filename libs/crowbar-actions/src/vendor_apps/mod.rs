@@ -675,6 +675,8 @@ pub struct VendorAppCheckItem {
     /// The version the installed app reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Why there is no release for it, or why an update of everything leaves
+    /// the one available to an update of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// For an app with a release available, its own processes running now,
@@ -696,6 +698,14 @@ pub fn label(title: &str, name: &str, is_shipped: bool) -> String {
         title.to_string()
     } else {
         format!("{title} ({name})")
+    }
+}
+
+impl VendorAppCheckItem {
+    /// Whether an update of everything leaves its release to an update of its
+    /// own, as its `message` says why.
+    pub fn is_updated_alone(&self) -> bool {
+        self.status == VendorAppCheckStatus::Available && self.message.is_some()
     }
 }
 
@@ -847,9 +857,13 @@ pub trait PlannedUpdates: Sync {
     /// installed one or not.
     fn reached_a_vendor(&self) -> bool;
 
-    /// The apps whose vendor was out of reach, or whose newer release cannot
-    /// be put in place by an update of everything.
+    /// The apps whose vendor was out of reach, whose newer release cannot be
+    /// used, or that no update takes.
     fn missed(&self) -> &[VendorAppCheckItem];
+
+    /// The apps with a newer release that
+    /// [an update of everything leaves out](VendorAppCheckItem::is_updated_alone).
+    fn alone(&self) -> &[VendorAppCheckItem];
 
     /// Notes the [`packages`](PlannedApp::packages) of the app at `app` in
     /// [`Self::apps`], as the root helper begins to install them. An act that
