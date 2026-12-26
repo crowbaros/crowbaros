@@ -6720,13 +6720,14 @@ outside projects and a project’s primary path for a move into it.
 
 Lever verifies the destination and checks that the reviewed thread,
 turn count and registered folders still match. Finish outstanding work,
-project actions, requests and queued messages first. A delegated,
+project actions, requests and queued messages first. Stop the thread’s
+[Claude Code jobs](#claude-code-jobs) or let them finish. A delegated,
 promoted or Side thread keeps the folder it was given. Archive an attached
 Side or make it independent before moving its parent. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
-allowances end. Active waits are held as `moved` until the person’s next
-message. Lever stops the thread’s harness so it cannot reuse cached folder
+allowances end. Lever holds active saved waits as `moved` until the person’s
+next message. It stops the thread’s harness so it cannot reuse cached folder
 instructions. The next turn checks the new working folder and starts a
 fresh session with a bounded handoff. An old link confers no access.
 

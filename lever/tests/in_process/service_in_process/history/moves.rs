@@ -228,6 +228,29 @@ fn the_destination_can_discover_a_move_until_undo_or_a_move_to_no_project() {
 }
 
 #[test]
+fn moving_an_idle_thread_names_the_scheduled_jobs_that_prevent_the_move() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let job = json!({
+        "wait":"w-scheduled","thread":h.target,"on":"session","what":"Claude Code job",
+        "jobs":[{"label":"Read the draft.","next":1234}],"next":1234
+    });
+    h.handle.set_session_wait(Some(serde_json::from_value(job).unwrap()));
+    let refused = h.person(request.clone());
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    let reason = refused["message"].as_str().unwrap();
+    assert!(reason.contains("Claude Code") && reason.contains("Stop"), "{reason}");
+    h.assert_at(&request["from"]);
+    let pending = h.person(json!({"op":"waits","thread":h.target}));
+    assert_eq!(pending["waits"][0]["wait"], "w-scheduled");
+    h.handle.set_session_wait(None);
+    h.project(request.clone());
+    h.assert_at(&request["to"]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_move_requires_the_person_an_idle_thread_and_the_reviewed_destination() {
     let mut h = History::start();
     let request = h.move_request();
