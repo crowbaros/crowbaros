@@ -111,8 +111,13 @@ fn sources(dir: &Path, home: &Path, level: Option<&str>) -> Vec<Source> {
 }
 
 fn person(lever: &RunningLever) -> UnixStream {
-    let peer = handshake(&lever.person);
+    let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(real_client::PATIENCE)).unwrap();
+    crate::common::wait_within(real_client::PATIENCE, "Lever to learn who is signed in", || {
+        let known = call(&mut peer, json!({"op":"instances"}));
+        let known = known["instances"].as_array().unwrap();
+        known.iter().all(|instance| instance["state"] != "not-signed-in")
+    });
     peer
 }
 
