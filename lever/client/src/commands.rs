@@ -1145,8 +1145,12 @@ fn in_the_terminals_words(refusal: &str) -> (&str, Vec<&'static str>) {
     let mut ways = Vec::new();
     let lever_chose = refusal.strip_suffix(SHARE_INSTEAD);
     let not_made = refusal.starts_with("A copy could not be made.");
-    if not_made && lever_chose.is_none() {
-        ways.push("To leave part of a large folder out of the copy, use --exclude PATH.");
+    if not_made {
+        ways.push(if lever_chose.is_some() {
+            "To leave part of a large folder out of the copy, use --copy current --exclude PATH."
+        } else {
+            "To leave part of a large folder out of the copy, use --exclude PATH."
+        });
     }
     if not_made || lever_chose.is_some() {
         ways.push("To share the thread’s folder instead, use --copy none.");
@@ -2054,12 +2058,13 @@ mod tests {
     #[test]
     fn a_copy_that_was_not_made_is_explained_with_the_options_of_the_terminal() {
         let exclude = "To leave part of a large folder out of the copy, use --exclude PATH.";
+        let copy_without = "To leave part of a large folder out of the copy, use --copy current --exclude PATH.";
         let share = "To share the thread’s folder instead, use --copy none.";
         let failed = "A copy could not be made. No space. Nothing was sent.";
         let changed = "This thread works in /work/Book/art.";
         for (refusal, said, ways) in [
             (failed.to_owned(), failed, vec![exclude, share]),
-            (format!("{failed} {SHARE_INSTEAD}"), failed, vec![share]),
+            (format!("{failed} {SHARE_INSTEAD}"), failed, vec![copy_without, share]),
             (format!("{changed} {SHARE_INSTEAD}"), changed, vec![share]),
             (changed.to_owned(), changed, vec![]),
         ] {

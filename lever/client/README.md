@@ -378,8 +378,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   If the copy can't be made, nothing is sent and the client says
   [why](../README.md#what-refuses-a-copy). Use `--exclude PATH` to leave out
-  part of a large folder, or `--copy none` to share the parent's folder. If Lever
-  chose the copy, only `--copy none` helps. Leave `--copy` out with `--child`. A child with read-only access gets no copy.
+  part of a large folder, or `--copy none` to share the parent's folder.
+  `--exclude` goes with `--copy`, so if Lever chose the copy, use
+  `--copy current --exclude PATH`. Leave `--copy` out with `--child`. A child
+  with read-only access gets no copy.
 
   The work stays in the copy until you or the parent [brings it
   over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`

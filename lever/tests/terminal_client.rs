@@ -3000,6 +3000,37 @@ fn a_copy_that_cannot_be_made_gives_no_task_and_names_the_ways_on() {
 }
 
 #[test]
+fn a_copy_that_lever_chose_and_cannot_make_is_made_with_the_options_the_terminal_names() {
+    let mut gives = GivesCopies::new();
+    rusqlite::Connection::open(database_in(&gives.lab.state()))
+        .unwrap()
+        .execute("UPDATE projects SET default_workspace='copy'", [])
+        .unwrap();
+    let film = fs::File::create(gives.book.join("film")).unwrap();
+    film.set_len(2 << 30).unwrap();
+    let refused = Ran::of(run(gives.delegate(&[]), ""));
+    assert_eq!((refused.status, refused.out.as_str()), (1, ""), "{refused:?}");
+    assert!(refused.err.contains("A copy could not be made. "), "{refused:?}");
+    assert!(!refused.err.contains("workspace as root"), "{refused:?}");
+    assert_eq!((gives.children(), gives.copies()), (0, 0));
+    let options = refused
+        .err
+        .lines()
+        .find_map(|line| line.strip_prefix("To leave part of a large folder out of the copy, use "))
+        .unwrap_or_else(|| panic!("{refused:?}"));
+    let options: Vec<_> = options
+        .trim_end_matches('.')
+        .split(' ')
+        .map(|word| if word == "PATH" { "film" } else { word })
+        .collect();
+    let given = Ran::of(run(gives.delegate(&options), ""));
+    assert_eq!(given.status, 0, "{given:?}");
+    let head = given.out.lines().next().unwrap_or_default();
+    assert!(head.ends_with(" · Full access · own copy"), "{given:?}");
+    assert_eq!((gives.children(), gives.copies()), (1, 1));
+}
+
+#[test]
 fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
     let mut gives = GivesCopies::new();
     let held = gives.book.join(".git/index.lock");
