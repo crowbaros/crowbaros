@@ -6,6 +6,7 @@ mod navigation;
 mod pages;
 mod presses;
 mod unread;
+mod website;
 
 use super::updates::{Calls, Updates};
 use super::*;
@@ -117,6 +118,7 @@ fn every_page_opens_from_its_link_and_names_its_controls(cx: &mut TestAppContext
             "Remove Google Chrome?",
         ),
         (Some("crowbar-packages://package/notion"), "notion"),
+        (Some("crowbar-packages://website"), "Add a website"),
     ] {
         let page = shown(crowbaros_software::model::links::opening(link), cx);
         assert_window_tree(page.win).assert_visible(Role::Heading, heading);

@@ -10,6 +10,7 @@
 //! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].
 
 pub mod catalog;
+pub mod drawing;
 pub mod recipe;
 
 use crate::error::ActionError;
@@ -119,6 +120,15 @@ pub struct VendorAppsAddWebsiteArgs {
     /// A PNG or SVG file to use in place of the site's icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<PathBuf>,
+}
+
+/// A website as the person was shown it before it is added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShownWebsite<'a> {
+    pub address: &'a str,
+    pub name: &'a str,
+    /// Its icon as a PNG. Without one its app has the symbol for websites.
+    pub icon: Option<&'a [u8]>,
 }
 
 /// One vendor app entry returned by `vendor-apps list`. What it has none of is
@@ -637,6 +647,14 @@ pub trait VendorAppsPort {
     fn add_website(
         &self,
         args: &VendorAppsAddWebsiteArgs,
+        on: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError>;
+
+    /// Installs a website as the person was shown it, and asks its site for
+    /// nothing.
+    fn add_shown_website(
+        &self,
+        shown: &ShownWebsite<'_>,
         on: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError>;
 

@@ -30,7 +30,8 @@ pub struct Shelf {
     pub updates: ReadyUpdates,
     /// The job for one app that runs, or the last one until its result is left.
     pub job: Option<JobView>,
-    /// The removal the person confirmed, until its job is there.
+    /// The removal the person confirmed or the website they added, until its
+    /// job is there.
     pub asked: Option<JobView>,
     /// How far an update of everything is, while one runs.
     pub updating: Option<Underway>,
@@ -373,7 +374,7 @@ impl Shelf {
         self.updating.is_some() || self.job.as_ref().is_some_and(|job| job.ended.is_none())
     }
 
-    /// The job for one app that runs, or the removal that is about to.
+    /// The job for one app that runs, or the one that is about to.
     pub fn under_way(&self) -> Option<&JobView> {
         let runs = self.job.as_ref().filter(|job| job.ended.is_none());
         runs.or(self.asked.as_ref())
@@ -411,7 +412,7 @@ impl Shelf {
     pub fn line_with_apps(&self, app: &AppItem, query: &str) -> String {
         let row = match &app.id {
             ItemId::Package(name) => self.row(name),
-            ItemId::App(_) => None,
+            ItemId::App(_) | ItemId::Website(_) => None,
         };
         row.map_or_else(|| app.line.clone(), |row| row.line_with_apps(query))
     }
@@ -420,7 +421,7 @@ impl Shelf {
     /// so is read.
     pub fn is_gone(&self, id: &ItemId) -> bool {
         let is_read = match id {
-            ItemId::App(_) => true,
+            ItemId::App(_) | ItemId::Website(_) => true,
             ItemId::Package(_) => self.packages.ready().is_some() && self.void.ready().is_some(),
         };
         is_read && self.item(id).is_none()

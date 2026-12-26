@@ -91,7 +91,7 @@ pub(super) struct Title<'a> {
     pub(super) icon: &'a IconRef,
 }
 
-fn back(view: &View<'_>, w: &Window, cx: &mut App) -> Stateful<Div> {
+pub(super) fn back(view: &View<'_>, w: &Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let p = pen.p;
     let focus = pen.focus(BACK, cx);
@@ -189,7 +189,7 @@ fn choices(view: &View<'_>, buttons: &[Button], w: &Window, cx: &mut App) -> Div
     actions().flex_none().children(drawn)
 }
 
-fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App) -> Stateful<Div> {
+pub(super) fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let p = pen.p;
     let focus = pen.focus(MAIN, cx);
@@ -239,7 +239,7 @@ fn under_way(view: &View<'_>, job: &JobView, w: &Window, cx: &mut App) -> Statef
     }
 }
 
-fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> Div {
+pub(super) fn said(view: &View<'_>, at: usize, shown: Panel, w: &Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let p = pen.p;
     let (icon, ink, role) = if shown.is_alert {

@@ -10,7 +10,8 @@ use crowbar_actions::software::updates::ReadyUpdates;
 use crowbar_actions::vendor_apps::recipe::Group;
 use crowbar_ui::crowbar_theme::{builtin_themes, typography::TextSize};
 use crowbar_ui::{UiPalette, sync_component_theme};
-use crowbaros_software::model::act::{Listed, Route};
+use crowbar_vendor_apps::{LookedUp, Website};
+use crowbaros_software::model::act::{Act, FormAct, Listed, Route, Tab};
 use crowbaros_software::model::failure;
 use crowbaros_software::model::item::{ItemId, Mine, State};
 use crowbaros_software::model::job::{Doing, Ended, How, JobView, Underway};
@@ -22,6 +23,10 @@ use gpui::{AppContext, Context, Window};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+const CALENDAR: &str = "calendar.google.com";
+const NOT_ENCRYPTED: &str = "http://example.org";
+const DISCORD: &str = "discord.com/app";
+const PRINTER: &str = "printer.home.arpa";
 const DISK_IS_FULL: &str = "ERROR: Transaction aborted due to insufficient disk space (need 214KB, got 96KB free).";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +37,7 @@ pub(crate) struct Picture {
     pub(crate) icons: PathBuf,
 }
 
-pub(crate) const SCENES: [&str; 36] = [
+pub(crate) const SCENES: [&str; 48] = [
     "discover",
     "search",
     "no-match",
@@ -69,6 +74,18 @@ pub(crate) const SCENES: [&str; 36] = [
     "added-collection-found",
     "remove-named",
     "installed-named",
+    "web-apps",
+    "own-web-apps",
+    "add-website",
+    "website-empty",
+    "website-typed",
+    "website-looking",
+    "website-refused",
+    "website-known",
+    "website-unread",
+    "website-adding",
+    "website-failed",
+    "website-offered",
 ];
 
 impl Picture {
@@ -163,11 +180,41 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
                 },
             );
         }
-        "own-website" => {
+        "own-website" | "own-web-apps" => {
             let mut apps = sample::catalog(icons);
             apps.push(sample::own_website());
             let warnings = Vec::new();
             machine.set(Part::Catalog, Reading::Catalog { apps, warnings });
+        }
+        "add-website" | "website-adding" | "website-failed" => {
+            let site = sample::website(icons);
+            machine.has_site(CALENDAR, vec![Ok(LookedUp::New(site))]);
+            if scene != "add-website" {
+                let app = Some(job(scene));
+                machine.set(Part::Job, Reading::Job { app, updating: None });
+            }
+        }
+        "website-looking" => {
+            let mut site = sample::website(icons);
+            site.icon = None;
+            machine.finds_later(CALENDAR, vec![Ok(LookedUp::Reading(site))]);
+        }
+        "website-refused" => {
+            let why = "A web app needs an address that starts with https://. This one isn't encrypted.";
+            machine.has_site(NOT_ENCRYPTED, vec![Err(why.into())]);
+        }
+        "website-known" => {
+            let name = "discord".into();
+            machine.has_site(DISCORD, vec![Ok(LookedUp::Known { name })]);
+        }
+        "website-unread" => {
+            let site = Website {
+                address: "https://printer.home.arpa/".into(),
+                name: "Home Printer".into(),
+                icon: None,
+                unread: Some("It is on a private network, where CrowbarOS reads no page by itself.".into()),
+            };
+            machine.has_site(PRINTER, vec![Ok(LookedUp::New(site))]);
         }
         "install-failed" | "failure-details" | "removing" => machine.set(
             Part::Job,
@@ -239,6 +286,20 @@ fn machine(scene: &str, icons: &Path) -> Scripted {
 }
 
 fn job(scene: &str) -> JobView {
+    if scene == "website-adding" {
+        return sample::adding();
+    }
+    if scene == "website-failed" {
+        return JobView {
+            ended: Some(Ended {
+                how: How::Failed,
+                why: Some(failure::why("No space left on device", "")),
+                notes: Vec::new(),
+                printed: Some("No space left on device".into()),
+            }),
+            ..sample::adding()
+        };
+    }
     if scene == "removing" {
         return JobView {
             item: sample::app("google-chrome"),
@@ -261,12 +322,24 @@ fn job(scene: &str) -> JobView {
     }
 }
 
+fn typed(scene: &str) -> Option<&'static str> {
+    match scene {
+        "add-website" | "website-typed" | "website-looking" | "website-adding" | "website-failed" => Some(CALENDAR),
+        "website-refused" => Some(NOT_ENCRYPTED),
+        "website-known" => Some(DISCORD),
+        "website-unread" => Some(PRINTER),
+        _ => None,
+    }
+}
+
 fn route(scene: &str) -> Route {
     let app = |name| ItemId::App(String::from(name));
     match scene {
         "app-page" | "installing" | "install-failed" | "failure-details" => Route::Item(app("spotify")),
         "own-recipe" => Route::Item(app("localsend")),
-        "discover-chat" => Route::Discover(Some(Group::Chat)),
+        "web-apps" | "own-web-apps" => Route::Discover(Some(Tab::WebApps)),
+        "website-empty" => Route::Website,
+        "discover-chat" => Route::Discover(Some(Tab::Group(Group::Chat))),
         "web-app" => Route::Item(app("discord")),
         "own-website" => Route::Item(app("website-news.ycombinator.com")),
         "remove" => Route::Remove(app("google-chrome")),
@@ -318,12 +391,20 @@ pub(crate) fn window(picture: &Picture, w: &mut Window, cx: &mut Context<Softwar
         updates.update(cx, |page, cx| page.pose(report, ready(scene), snapshots, cx));
     }
     updates.update(cx, |page, _| page.wear(palette));
+    if let Some(address) = typed(scene) {
+        software.act(Act::Form(FormAct::Begin(address.into())), w, cx);
+        if scene == "website-typed" {
+            software.site.update(cx, |site, cx| site.stop(w, cx));
+        }
+        return software;
+    }
     let query = match scene {
         "search" => "notion",
         "void-away" => "spot",
         "no-match" => "localsend",
         "search-named" => "c",
         "added-collection-found" => "black box",
+        "website-offered" => CALENDAR,
         _ => return software,
     };
     software.search.update(cx, |field, cx| field.set_value(query, w, cx));

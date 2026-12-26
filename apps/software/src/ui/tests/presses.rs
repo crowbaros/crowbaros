@@ -6,7 +6,7 @@ use crowbaros_software::model::page::remove_package_button;
 use crowbaros_software::sample;
 use gpui::{Modifiers, MouseButton, MouseUpEvent};
 
-fn press(page: &mut Shown<'_>, on: &TreeControl, click_count: usize) {
+pub(super) fn press(page: &mut Shown<'_>, on: &TreeControl, click_count: usize) {
     let scale = page.win.update(|w, _| w.scale_factor());
     let (position, modifiers, button) = (on.center_logical(scale).unwrap(), Modifiers::none(), MouseButton::Left);
     page.win.simulate_mouse_move(position, None, modifiers);

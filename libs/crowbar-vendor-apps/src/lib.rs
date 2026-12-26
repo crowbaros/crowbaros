@@ -39,12 +39,13 @@ use crowbar_actions::error::ActionError;
 use crowbar_actions::job::{OnProgress, text_alone};
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, CatalogWatcher};
+use crowbar_actions::vendor_apps::drawing::{self, Drawing};
 use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_actions::vendor_apps::{
-    PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
-    VendorAppList, VendorAppNextResult, VendorAppProcess, VendorAppRemoveResult, VendorAppSaveArgs,
-    VendorAppSaveResult, VendorAppSummary, VendorAppUpdateResult, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs,
-    VendorAppsNextArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
+    PlannedUpdates, ShownWebsite, VendorAppCheckResult, VendorAppDetails, VendorAppDiscardResult,
+    VendorAppInstallResult, VendorAppList, VendorAppNextResult, VendorAppProcess, VendorAppRemoveResult,
+    VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary, VendorAppUpdateResult, VendorAppsAddWebsiteArgs,
+    VendorAppsInstallArgs, VendorAppsNextArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs,
 };
 use crowbar_actions::watch::WatchHandle;
 use crowbar_ipc::root_helper::OutputStream;
@@ -112,6 +113,14 @@ impl VendorAppsPort for Engine {
         on: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError> {
         install::add_website(&Context::from_env()?, args, &Output::Reported(on))
+    }
+
+    fn add_shown_website(
+        &self,
+        shown: &ShownWebsite<'_>,
+        on: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError> {
+        install::add_shown_website(&Context::from_env()?, shown, &Output::Reported(on))
     }
 
     fn remove(
@@ -238,9 +247,12 @@ pub struct Website {
     pub unread: Option<String>,
 }
 
-/// What [`look_up_site`] found at an address.
+/// What [`look_up_site`] tells of an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookedUp {
+    /// A new website whose page is being read. Its name is made from its
+    /// address, and it can be added as it is.
+    Reading(Website),
     New(Website),
     /// An app of the catalog or of the person's own has this website already.
     Known {
@@ -249,21 +261,52 @@ pub enum LookedUp {
     },
 }
 
+/// Reads what a person typed as the address of a website, as `vendor-apps
+/// add-website` takes it and a browser writes it. An error says in words what
+/// is wrong with it.
+pub fn website_address(typed: &str) -> Result<String, ActionError> {
+    website::address_of(typed).map_err(ActionError::invalid_input)
+}
+
 /// Looks up what a person typed as a website's address, for them to see before
-/// `vendor-apps add-website` adds it, which reads the site again. It reads the
-/// network, and an error says in words what is wrong with the address.
-pub fn look_up_site(typed: &str) -> Result<LookedUp, ActionError> {
-    let address = website::address_of(typed).map_err(ActionError::invalid_input)?;
-    if let Some(name) = install::known(&Context::from_env()?, &address, &Output::Discard)? {
-        return Ok(LookedUp::Known { name });
+/// it is added. A job adds it as they saw it and reads the site no second time.
+/// It tells what is known without the network, and then, for a new website,
+/// what its page gave. That can take most of a minute: nothing more is asked of
+/// the site once `goes_on` is false. An error is that of [`website_address`].
+pub fn look_up_site(typed: &str, tell: &dyn Fn(LookedUp), goes_on: &dyn Fn() -> bool) -> Result<(), ActionError> {
+    install::look_up_site(&Context::from_env()?, &website::Online::new(), typed, tell, goes_on)
+}
+
+/// Draws the file a person chose as a website's icon, as `vendor-apps
+/// add-website` does: a PNG, 256 pixels a side. A small SVG can take minutes
+/// or all of the memory, so the `crowbar` command draws it in a process of its
+/// own with a limit to both, which ends once `goes_on` is false. An invalid
+/// input says in words why the file cannot be the icon.
+pub fn website_icon(file: &Path, goes_on: &dyn Fn() -> bool) -> Result<Vec<u8>, ActionError> {
+    icon_of(file, drawing::draw(file, goes_on)?)
+}
+
+fn icon_of(file: &Path, drawing: Drawing) -> Result<Vec<u8>, ActionError> {
+    match drawing {
+        Drawing::Drawn(png) => Ok(png),
+        Drawing::Refused(why) => Err(ActionError::invalid_input(why)),
+        Drawing::TooMuch => {
+            let why = "it takes too much time or memory to draw.";
+            Err(ActionError::invalid_input(website::cannot_be_one(file, why)))
+        }
     }
-    let site = website::look_up(&website::Online::new(), &address);
-    Ok(LookedUp::New(Website {
-        address,
-        name: site.name,
-        icon: site.icon,
-        unread: site.unread,
-    }))
+}
+
+/// Carries out what [`website_icon`] asks of the `crowbar` command, and limits
+/// this process for good.
+pub fn draw_website_icon() -> Result<(), ActionError> {
+    drawing::carry_out(website::from_file)
+}
+
+/// Whether an app has a name that `vendor-apps add-website` gives, which
+/// tells a website of the person's own even once its recipe is gone.
+pub fn is_named_for_a_website(name: &str) -> bool {
+    name.starts_with(install::NAMED_FOR_A_WEBSITE)
 }
 
 /// Identifies the recipe from which an install confirmation was prepared.
@@ -331,5 +374,17 @@ mod tests {
         assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 5), Some(100004));
         assert_eq!(outside_id("1 100000 65536\n", 0), None);
         assert_eq!(outside_id("garbage\n", 0), None);
+    }
+
+    #[test]
+    fn a_file_that_takes_too_much_to_draw_is_refused_by_its_name() {
+        let file = Path::new("/home/alex/bomb.svg");
+        let refused = icon_of(file, Drawing::TooMuch).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "“bomb.svg” can't be the icon: it takes too much time or memory to draw."
+        );
+        let why = icon_of(file, Drawing::Refused("It is a list.".into())).unwrap_err();
+        assert_eq!((why.kind, why.message.as_str()), (refused.kind, "It is a list."));
     }
 }

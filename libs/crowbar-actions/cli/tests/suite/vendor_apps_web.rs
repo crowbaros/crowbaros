@@ -2,10 +2,12 @@ use super::vendor_apps_actions::TempDir;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
 const ENTRIES: &str = ".local/share/applications";
@@ -720,4 +722,48 @@ fn an_installed_website_is_shown_at_the_address_it_opens_whatever_its_recipe_say
     assert_eq!(shown["toml"], SITE);
     let gone = person.json(&["vendor-apps", "remove", "figma"]);
     assert_eq!(gone["removed_recipe"], recipe.to_str().unwrap());
+}
+
+fn drawn(person: &Person, file: &Path) -> (Option<i32>, Value) {
+    let mut child = person
+        .command(&["vendor-apps", "draw-icon"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let path = file.as_os_str().as_bytes();
+    child.stdin.take().unwrap().write_all(path).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        serde_json::from_slice(&out.stdout).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn a_file_is_drawn_for_a_form_in_a_process_that_ends_before_it_takes_all_of_the_memory() {
+    let person = Person::new("draws");
+    let draw = |name: &str, text: &str| {
+        let file = person.dir.0.join(name);
+        fs::write(&file, text).unwrap();
+        drawn(&person, &file)
+    };
+    let (code, plain) = draw("mine.svg", &svg(r#"<rect width="8" height="8"/>"#));
+    let png: Vec<u8> = serde_json::from_value(plain["drawn"].clone()).unwrap();
+    assert!(code == Some(0) && png.starts_with(b"\x89PNG"));
+    let (_, refused) = draw("notes.txt", "Buy milk");
+    let why = refused["refused"].as_str().unwrap();
+    assert!(why.starts_with("“notes.txt” can't be the icon"), "{why}");
+    let shape = |fill: &str| format!(r##"<path fill="#fff" d="M0 0h8v8H0z"{fill}/>"##);
+    let within = |mask: usize| shape(&format!(r#" mask="url(#m{mask})""#));
+    let doubled: String = (1..28)
+        .map(|at| format!(r#"<mask id="m{at}">{0}{0}</mask>"#, within(at - 1)))
+        .collect();
+    let bomb = format!(r#"<mask id="m0">{}</mask>{doubled}{}"#, shape(""), within(27));
+    assert_eq!(draw("bomb.svg", &svg(&bomb)), (None, Value::Null));
+}
+
+fn svg(shapes: &str) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{shapes}</svg>"#)
 }

@@ -7,8 +7,8 @@ use crowbar_actions::vendor_apps::recipe::Group;
 /// A page of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// The catalog, all of it or one group.
-    Discover(Option<Group>),
+    /// The catalog, all of it or what one tab shows.
+    Discover(Option<Tab>),
     /// What the search field finds.
     Search,
     Installed,
@@ -18,6 +18,40 @@ pub enum Route {
     Item(ItemId),
     /// The question that removes it, on the same page.
     Remove(ItemId),
+    /// The form that adds a website, and that website while it is added.
+    Website,
+}
+
+impl Route {
+    /// The page that shows `item`, and the job for it.
+    pub fn of(item: &ItemId) -> Self {
+        match item {
+            ItemId::App(_) | ItemId::Package(_) => Self::Item(item.clone()),
+            ItemId::Website(_) => Self::Website,
+        }
+    }
+}
+
+/// A tab of Discover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Group(Group),
+    /// The websites the person added, those of the catalog, and the way to add
+    /// another.
+    WebApps,
+}
+
+impl Tab {
+    pub fn all() -> impl Iterator<Item = Self> {
+        Group::ALL.into_iter().map(Self::Group).chain([Self::WebApps])
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Group(group) => group.label(),
+            Self::WebApps => "Web apps",
+        }
+    }
 }
 
 /// Which packages System packages lists.
@@ -42,6 +76,15 @@ pub enum Act {
     },
     /// Discards the person's own recipe of an app that is not installed.
     Discard(String),
+    /// Adds the website at `address` as an app, with this PNG for its icon or
+    /// with none.
+    AddWebsite {
+        address: String,
+        name: String,
+        icon: Option<Vec<u8>>,
+    },
+    /// What the controls of the form that adds a website do.
+    Form(FormAct),
     /// Calls off the job under way.
     Cancel,
     /// Leaves the result of the last job.
@@ -60,9 +103,24 @@ impl Act {
     pub const fn changes_the_machine(&self) -> bool {
         matches!(
             self,
-            Self::Install(_) | Self::Update(_) | Self::Remove { .. } | Self::Discard(_)
+            Self::Install(_) | Self::Update(_) | Self::Remove { .. } | Self::Discard(_) | Self::AddWebsite { .. }
         )
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormAct {
+    /// Opens the form with this address in it, and looks it up.
+    Begin(String),
+    LookUp,
+    /// Calls off the look-up.
+    Stop,
+    /// Asks for a file to have as the icon.
+    ChooseIcon,
+    /// Goes back to the icon the site gives.
+    UseSitesIcon,
+    /// Empties the form and leaves it.
+    Cancel,
 }
 
 /// What a page keeps closed until it is asked for.

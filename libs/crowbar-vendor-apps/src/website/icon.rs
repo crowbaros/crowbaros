@@ -1,5 +1,6 @@
 use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, draw_icon_at};
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
+use crowbar_fs::ReadError;
 use image::{ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 use std::io::Cursor;
 use std::path::Path;
@@ -12,7 +13,7 @@ const MARK_EDGE: u32 = 184;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ICO: &[u8] = b"\0\0\x01\0";
 
-pub(super) fn from_site(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn from_site(bytes: &[u8]) -> Option<Vec<u8>> {
     let pixels = if bytes.starts_with(PNG) {
         draw_icon_at(bytes, false, EDGE)
     } else if bytes.starts_with(ICO) {
@@ -33,10 +34,22 @@ fn largest_of(ico: &[u8]) -> Option<Vec<u8>> {
     written(&reader.decode().ok()?.into_rgba8())
 }
 
+pub(crate) fn cannot_be_one(path: &Path, why: &str) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    format!("“{}” can't be the icon: {why}", super::shortened(&name))
+}
+
 pub(crate) fn from_file(path: &Path) -> Result<Vec<u8>, String> {
-    let cannot = |why: &str| format!("{} can't be the icon: {why}", path.display());
-    let bytes = crowbar_fs::read_regular_bounded(path, MAX_PNG_ICON_BYTES)
-        .map_err(|e| cannot(&format!("it could not be read: {e}")))?;
+    let cannot = |why: &str| cannot_be_one(path, why);
+    let bytes = crowbar_fs::read_regular_bounded(path, MAX_PNG_ICON_BYTES).map_err(|error| {
+        cannot(match error {
+            ReadError::NotFound(_) => "it isn't there.",
+            ReadError::PermissionDenied(_) => "you aren't allowed to read it.",
+            ReadError::NotRegularFile => "it isn't a file.",
+            ReadError::TooLarge { .. } => "a PNG is at most 1 MiB, and an SVG at most 256 KiB.",
+            ReadError::Io(_) => "it can't be read right now.",
+        })
+    })?;
     let is_svg = !bytes.starts_with(PNG);
     if is_svg && bytes.len() as u64 > MAX_SVG_ICON_BYTES {
         return Err(cannot("an SVG is at most 256 KiB."));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crowbaros_software::model::act::Tab;
 use crowbaros_software::model::item::State;
 use crowbaros_software::model::job::{Doing, Ended, How};
 use crowbaros_software::model::shelf::{InstalledPackages, VoidRow};
@@ -165,6 +166,8 @@ fn assert_it_is_somewhere(page: &mut Shown<'_>, before: &FocusHandle, at: &str) 
 fn assert_the_focus_outlives_every_change(width: f32, cx: &mut TestAppContext) {
     for route in [
         Route::Discover(None),
+        Route::Discover(Some(Tab::WebApps)),
+        Route::Website,
         Route::Search,
         Route::Installed,
         Route::Updates,

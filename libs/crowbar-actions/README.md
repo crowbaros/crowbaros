@@ -1463,6 +1463,10 @@ The steps of each request, in order:
 | `AddWebsite` | `look`, `install` | `install` |
 | `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
 
+An `AddWebsite` holds the name and the PNG that the person was shown. Without a PNG
+the app has the symbol for websites. The job asks the site for nothing, and its file
+leaves the picture out.
+
 `app_job::cancel` calls one off. When the person's yes came in the same moment, it
 says that the job had begun and names the Void packages that the root helper still
 installs or removes. For an app, `app.packages` in the job's file has them from

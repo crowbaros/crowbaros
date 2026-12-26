@@ -6,7 +6,7 @@ use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, S
 use crate::model::shelf::{InstalledApp, Reading};
 use crowbar_actions::apps::{entry_files, personal_application_dir};
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
-use crowbar_actions::vendor_apps::recipe::{AppKind, Source};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Source, WebApp};
 use crowbar_actions::vendor_apps::{VendorAppList, VendorAppSummary};
 use crowbar_vendor_apps::{Catalog, RecipeRevision};
 
@@ -71,7 +71,7 @@ fn item(known: &CatalogApp) -> AppItem {
             },
         ),
         Source::Void(app) => (app.entry.clone(), found.entry.description.clone(), From::Void),
-        Source::Web(web) if found.mine => (Some(its_own()), web.description(), From::Web(shown(&web.address))),
+        Source::Web(web) if found.mine => (Some(its_own()), web.description(), From::address(&web.address)),
         Source::Web(web) => (Some(its_own()), found.entry.description.clone(), From::Web(web.host())),
     };
     let opens = entry.filter(|_| known.present);
@@ -112,21 +112,21 @@ fn item(known: &CatalogApp) -> AppItem {
 }
 
 fn with_no_recipe(app: &VendorAppSummary) -> AppItem {
-    let is_refused = app.recipe_path.is_some();
+    let what = if app.recipe_path.is_some() {
+        "Its recipe can't be used"
+    } else {
+        "Its recipe is gone"
+    };
+    let web = app.address.clone().map(|address| WebApp { address });
     let from = match &app.address {
-        Some(address) => From::Web(shown(address)),
+        Some(address) => From::address(address),
         None if app.kind == AppKind::Void => From::Void,
         None => From::Place(place(app.origin.as_deref().unwrap_or_default())),
     };
     AppItem {
         id: ItemId::App(app.name.clone()),
         name: app.title.clone(),
-        line: if is_refused {
-            "Its recipe can't be used"
-        } else {
-            "Its recipe is gone"
-        }
-        .into(),
+        line: web.map_or_else(|| what.into(), |web| format!("{} · {what}", web.description())),
         icon: IconRef {
             picture: app.entry.clone().map(Picture::Entry),
             symbol: symbol(&from),
@@ -150,11 +150,6 @@ const fn symbol(from: &From) -> Symbol {
         From::Web(_) => Symbol::Website,
         From::Maker(_) | From::Place(_) | From::Void => Symbol::App,
     }
-}
-
-fn shown(address: &str) -> String {
-    let rest = address.strip_prefix("https://").unwrap_or(address);
-    rest.strip_suffix('/').unwrap_or(rest).to_owned()
 }
 
 fn place(origin: &str) -> String {
@@ -291,7 +286,7 @@ fast-web = "fast-web.AppImage"
         assert_eq!(shipped.from, From::Web("app.notion.com".into()));
         assert_eq!(shipped.spoken(), "Notion, Notes, docs and team projects, Web app");
         let own = item(&website("notes", true, false));
-        assert_eq!(own.from, From::Web("app.notion.com/x".into()));
+        assert_eq!(own.from, From::Web("app.notion.com/x/".into()));
         assert_eq!(own.spoken(), "Notion, Website at app.notion.com, Web app");
         assert_eq!(own.label(), "Notion (notes)");
         let mut replacing = website("notion", true, false);
@@ -321,12 +316,14 @@ fast-web = "fast-web.AppImage"
                 used_by: Vec::new(),
             }];
             app.removes_packages = vec!["libnotify".into()];
-            question(&item, &Loaded::Ready(Details::App(app)), true, &Shelf::default())
+            let asked = question(&item, &Loaded::Ready(Details::App(app)), true, &Shelf::default());
+            (item.line, asked)
         };
-        let download = asked("download", None);
+        let (_, download) = asked("download", None);
         assert_eq!((download.says, download.offer.unwrap().is_ticked), (None, true));
         assert_eq!(download.notes, ["Also removes libnotify."]);
-        let website = asked("web", Some("https://localsend.org/"));
+        let (line, website) = asked("web", Some("https://localsend.org/"));
+        assert_eq!(line, "Website at localsend.org · Its recipe can't be used");
         assert!(website.says.unwrap().contains("Your browser keeps"));
         assert_eq!((website.offer, website.notes), (None, Vec::new()));
     }

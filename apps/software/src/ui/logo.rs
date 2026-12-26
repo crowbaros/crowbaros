@@ -67,3 +67,15 @@ pub(super) fn logo(icon: &IconRef, edge: f32, p: UiPalette, w: &mut Window, cx: 
         ),
     }
 }
+
+pub(super) fn forget(picture: &Picture, cx: &mut App) {
+    for pixels in 1..=LARGEST as u32 {
+        cx.remove_asset::<Logo>(&(picture.clone(), pixels));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn first_pixel(picture: &Picture, pixels: u32, cx: &mut App) -> Option<Vec<u8>> {
+    let drawn = cx.fetch_asset::<Logo>(&(picture.clone(), pixels))?.ok()?;
+    Some(drawn.as_bytes(0)?[..4].to_vec())
+}

@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: MIT
 
+use super::address::host;
 use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use crowbar_actions::vendor_apps::recipe::Group;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-/// Names an app of the catalog, or a Void package, for as long as it is on a
-/// page.
+/// Names an app of the catalog, a Void package, or a website that is being
+/// added, for as long as it is on a page.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ItemId {
     App(String),
     Package(String),
+    /// The website at this address, until its app is there.
+    Website(String),
 }
 
 impl ItemId {
     pub fn name(&self) -> &str {
         match self {
-            Self::App(name) | Self::Package(name) => name,
+            Self::App(name) | Self::Package(name) | Self::Website(name) => name,
         }
     }
 
@@ -24,6 +28,7 @@ impl ItemId {
         match self {
             Self::App(name) => format!("app-{name}"),
             Self::Package(name) => format!("package-{name}"),
+            Self::Website(address) => format!("website-{address}"),
         }
     }
 }
@@ -76,7 +81,7 @@ impl AppItem {
     pub fn stands_for(&self) -> impl Iterator<Item = &str> {
         let itself = match &self.id {
             ItemId::Package(name) => Some(name),
-            ItemId::App(_) => None,
+            ItemId::App(_) | ItemId::Website(_) => None,
         };
         itself.into_iter().chain(&self.packages).map(String::as_str)
     }
@@ -89,6 +94,20 @@ impl AppItem {
     /// Whether it is a website in a window of its own.
     pub const fn is_web(&self) -> bool {
         matches!(self.from, From::Web(_))
+    }
+
+    /// Whether its line names the host of its website, whose end says whose it
+    /// is and is never cut off.
+    pub const fn names_its_host(&self) -> bool {
+        self.is_web() && (self.has_no_recipe() || !matches!(self.mine, Mine::No))
+    }
+
+    /// The host of its website where its line names that.
+    pub fn named_host(&self) -> Option<String> {
+        match &self.from {
+            From::Web(site) if self.names_its_host() => Some(host(site)),
+            _ => None,
+        }
     }
 
     /// The words that tell the person's own recipe from one that CrowbarOS
@@ -113,7 +132,7 @@ impl AppItem {
     pub fn package(&self) -> Option<&str> {
         match &self.id {
             ItemId::Package(package) if *package != self.name => Some(package),
-            ItemId::Package(_) | ItemId::App(_) => None,
+            ItemId::Package(_) | ItemId::App(_) | ItemId::Website(_) => None,
         }
     }
 
@@ -173,6 +192,14 @@ pub enum From {
 }
 
 impl From {
+    /// The website at `address`, as one that CrowbarOS does not ship is shown:
+    /// no two addresses alike.
+    pub fn address(address: &str) -> Self {
+        let rest = address.strip_prefix("https://").unwrap_or(address);
+        let host = rest.strip_suffix('/').filter(|host| !host.contains('/'));
+        Self::Web(host.unwrap_or(rest).to_owned())
+    }
+
     pub fn words(&self) -> String {
         match self {
             Self::Maker(name) | Self::Place(name) => format!("From {name}"),
@@ -228,6 +255,8 @@ pub enum Picture {
     File { path: PathBuf, plate: bool },
     /// The icon the launcher entry of this ID names.
     Entry(String),
+    /// A PNG that is in no file yet.
+    Read(Arc<[u8]>),
 }
 
 /// A symbol in place of an app's own icon, which the window draws as one of

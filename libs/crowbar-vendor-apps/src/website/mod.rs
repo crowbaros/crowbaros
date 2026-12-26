@@ -4,7 +4,7 @@ mod page;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use icon::{from_catalog, from_file};
+pub(crate) use icon::{cannot_be_one, from_catalog, from_file, from_site};
 pub(crate) use net::Online;
 
 use crowbar_actions::apps::{check_address, end_of_host};
@@ -147,6 +147,20 @@ pub(crate) fn look_up(reader: &dyn Reader, address: &str) -> Found {
     }
 }
 
+pub(crate) struct WhileWanted<'a> {
+    pub(crate) reader: &'a dyn Reader,
+    pub(crate) goes_on: &'a dyn Fn() -> bool,
+}
+
+impl Reader for WhileWanted<'_> {
+    fn get(&self, url: &Url, accept: &str, most: u64, within: Duration) -> Result<Answer, String> {
+        if !(self.goes_on)() {
+            return Err("It was called off.".into());
+        }
+        self.reader.get(url, accept, most, within)
+    }
+}
+
 fn page_patience() -> Duration {
     Duration::from_secs(20)
 }
@@ -202,11 +216,11 @@ fn is_its_own(asked: &Url, at: &Url) -> bool {
     let (Some(one), Some(other)) = (asked.host_str(), at.host_str()) else {
         return false;
     };
-    let is_below = |one: &str, other: &str| one.strip_suffix(other).is_some_and(|before| before.ends_with('.'));
+    let is_part_of = |one: &str, other: &str| one.strip_suffix(other).is_some_and(|before| before.ends_with('.'));
     let is_sign_in = other.split('.').next().is_some_and(|label| SIGN_IN.contains(&label));
     let are_named = asked.domain().is_some() && at.domain().is_some();
-    let is_one_owner = is_below(one, other) || is_below(other, one) || owner(one) == owner(other);
-    one == other || (are_named && is_one_owner && !is_sign_in)
+    let is_one_site = is_part_of(one, other) || is_part_of(other, one);
+    one == other || (are_named && is_one_site && !is_sign_in)
 }
 
 const UNDER_A_COUNTRY: &[&str] = &[
@@ -228,6 +242,10 @@ fn usable_name(name: &str) -> Option<String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let is_shown_whole = !name.contains(char::REPLACEMENT_CHARACTER) && check_app_name(&name).is_ok();
     is_shown_whole.then_some(name)
+}
+
+pub(crate) fn name_from(address: &str) -> String {
+    Url::parse(address).map_or_else(|_| address.to_string(), |asked| name_of_host(&asked))
 }
 
 fn name_of_host(asked: &Url) -> String {

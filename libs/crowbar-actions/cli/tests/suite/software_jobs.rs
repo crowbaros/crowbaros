@@ -25,6 +25,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+const ICONS: &str = ".local/share/icons/hicolor/256x256/apps";
 const SOON: Duration = Duration::from_secs(20);
 const WITH_BOTH: &str = "ii mesa-2_1 Drawing\nii nss-3_1 Keys\nii nspr-4_1 Runtime\n";
 const NEEDS_TWO: &str = "\n[root]\npackages = [\"nss\", \"nspr\"]\n";
@@ -235,14 +236,7 @@ fn an_app_that_needs_nothing_of_root_installs_with_no_ask() {
 #[test]
 fn a_website_is_added_as_a_job_with_no_ask() {
     let machine = Machine::new();
-    let icon = machine.dir.0.join("icon.svg");
-    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
-    fs::write(&icon, svg).unwrap();
-    let request = JobRequest::AddWebsite {
-        address: "notes.example.org".into(),
-        name: Some("Notes".into()),
-        icon: Some(icon),
-    };
+    let request = shown_website("notes.example.org", None);
     let result = finish(&machine, start(&machine, &request));
     assert_eq!((result.outcome, result.error), (AppOutcome::Done, None));
     let (done, _) = job(&machine);
@@ -254,6 +248,50 @@ fn a_website_is_added_as_a_job_with_no_ask() {
     let again = finish(&machine, start(&machine, &request));
     assert_eq!(again.outcome, AppOutcome::Failed);
     assert!(again.error.unwrap().message.contains("is this website already"));
+}
+
+#[test]
+fn a_website_is_added_as_the_person_was_shown_it_with_an_icon_or_none_and_its_site_is_asked_for_nothing() {
+    let machine = Machine::new();
+    web_app(&machine, "site");
+    let png = fs::read(home(&machine, &format!("{ICONS}/site.png"))).unwrap();
+    for (host, png, icon) in [
+        ("with.example.org", Some(&png), "website-with.example.org"),
+        ("without.example.org", None, "applications-internet"),
+    ] {
+        let request = shown_website(host, png.map(|png| &png[..]));
+        let result = finish(&machine, start(&machine, &request));
+        assert_eq!((result.outcome, result.error), (AppOutcome::Done, None));
+        let name = format!("website-{host}");
+        assert_eq!(
+            jobs(&machine).log(JobKind::App),
+            format!("Notes ({name}) opens in a window of its own and is in the launcher.\n"),
+            "nothing is read of the site"
+        );
+        let entry = home(&machine, &format!(".local/share/applications/{name}.desktop"));
+        let entry = fs::read_to_string(entry).unwrap();
+        assert!(entry.contains(&format!("\nIcon={icon}\n")), "{entry}");
+        assert_eq!(
+            fs::read(home(&machine, &format!("{ICONS}/{name}.png"))).ok().as_ref(),
+            png
+        );
+        let JobRequest::AddWebsite { icon, .. } = job(&machine).0.request else {
+            panic!("it adds a website");
+        };
+        assert_eq!(icon, None, "the job's file holds no picture");
+    }
+    let broken = shown_website("other.example.org", Some(b"no picture"));
+    let broken = finish(&machine, start(&machine, &broken));
+    assert_eq!(broken.outcome, AppOutcome::Failed);
+    assert_eq!(broken.error.unwrap().message, "The icon can't be drawn.");
+}
+
+fn shown_website(host: &str, icon: Option<&[u8]>) -> JobRequest {
+    JobRequest::AddWebsite {
+        address: host.into(),
+        name: "Notes".into(),
+        icon: icon.map(<[u8]>::to_vec),
+    }
 }
 
 fn web_app(machine: &Machine, name: &str) {

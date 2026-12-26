@@ -2,7 +2,7 @@
 
 use crate::model::item::Picture;
 use crowbar_actions::appearance::{self, AppearancePaths};
-use crowbar_actions::apps::{IconFolders, draw_icon_at_path, entry_files, main_group_pairs};
+use crowbar_actions::apps::{IconFolders, draw_icon_at, draw_icon_at_path, entry_files, main_group_pairs};
 use std::path::PathBuf;
 
 /// Draws an app's icon `edge` pixels on a side as straight RGBA, or `None`
@@ -15,6 +15,7 @@ pub fn draw(picture: &Picture, edge: u32) -> Option<Vec<u8>> {
             let (_, text) = entry_files(id).into_iter().next()?;
             folders()?.draw_at(&named(&text)?, edge)
         }
+        Picture::Read(png) => draw_icon_at(png, false, edge),
     }
 }
 

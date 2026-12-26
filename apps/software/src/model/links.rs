@@ -31,6 +31,7 @@ pub fn opening(link: Option<&str>) -> Opening {
         Some(SoftwareLink::Installed) => Opening::At(Route::Installed),
         Some(SoftwareLink::Updates) => Opening::At(Route::Updates),
         Some(SoftwareLink::System) => Opening::At(Route::System(Listed::Installed)),
+        Some(SoftwareLink::AddWebsite) => Opening::At(Route::Website),
         Some(SoftwareLink::App(name)) => Opening::At(Route::Item(ItemId::App(name))),
         Some(SoftwareLink::RemoveApp(name)) => Opening::At(Route::Remove(ItemId::App(name))),
         Some(SoftwareLink::Package(name)) => Opening::At(Route::Item(ItemId::Package(name))),
