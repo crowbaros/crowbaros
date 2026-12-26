@@ -483,19 +483,15 @@ impl Store {
             }
             let row = self
                 .conn
-                .query_row(
-                    "SELECT title,cwd,coalesce(mode,'') FROM threads WHERE id=?1",
-                    [thread],
-                    |row| {
-                        Ok(ThreadAtWork {
-                            title: row.get(0)?,
-                            cwd: row.get(1)?,
-                            mode: row.get(2)?,
-                            thread: (*thread).clone(),
-                            files,
-                        })
-                    },
-                )
+                .query_row("SELECT title,cwd,mode FROM threads WHERE id=?1", [thread], |row| {
+                    Ok(ThreadAtWork {
+                        title: row.get(0)?,
+                        cwd: row.get(1)?,
+                        mode: row.get(2)?,
+                        thread: (*thread).clone(),
+                        files,
+                    })
+                })
                 .map_err(failed)?;
             found.push((writers.first().map(|writer| writer.id), row));
         }

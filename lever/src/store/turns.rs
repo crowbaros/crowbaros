@@ -412,7 +412,7 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE threads SET session_instance = harness_instance \
-                 WHERE id = ?1 AND session_instance IS NULL AND harness_instance IS NOT NULL",
+                 WHERE id = ?1 AND session_instance IS NULL",
                 params![thread_id],
             )
             .map_err(|e| format!("could not initialize thread session instance: {e}"))?;

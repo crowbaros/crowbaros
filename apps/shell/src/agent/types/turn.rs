@@ -2192,9 +2192,8 @@ impl Turn {
     /// an act follows them. A turn that ended on an act has the last words
     /// before it as its answer, so it never ends with none shown.
     ///
-    /// A turn none of whose acts has a place, as one from a record kept
-    /// before Lever marked them, has its acts as its work and every word as
-    /// its answer.
+    /// A turn none of whose acts has a place, as one read from the harness's
+    /// own history, has its acts as its work and every word as its answer.
     pub(crate) fn parts(&self) -> TurnParts<'_> {
         if self.acts.iter().all(|act| act.at.is_none()) {
             return TurnParts {
