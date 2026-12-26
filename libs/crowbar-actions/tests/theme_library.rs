@@ -1513,6 +1513,14 @@ fn going_back_to_no_selected_wallpaper_follows_a_desktop_that_changed_since() {
         (false, &arrived, &saved),
         (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &saved),
         (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &applied),
+        (false, &arrived, &applied),
+        (true, &[Act::Plain(Plain::Solid), Act::Arrive], &applied),
+        (false, &[Act::Plain(Plain::Solid), Act::Reopen], &applied),
+        (
+            false,
+            &[Act::Plain(Plain::Solid), Act::Reopen, Act::Elsewhere(0)],
+            &applied[1..],
+        ),
     ] {
         let acts = [start, then].concat();
         if let Err(error) = counts_as_applied_exactly_when_applying_changes_nothing(bare, acts.clone()) {
