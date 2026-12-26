@@ -20,8 +20,9 @@ use records::{Kept, Records, Release, UnderWay};
 use serde_json::Value;
 use staged::Staged;
 use std::collections::BTreeSet;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -745,6 +746,32 @@ impl SystemFiles {
                 Ok(None) => {}
                 Err((_, message)) => log(&name, &format!("error:{message}")),
             }
+        }
+    }
+
+    pub(super) fn program_in_place(&self, name: &str, program: &str) -> Result<Metadata, String> {
+        let kept = self.records.load(name).map_err(|(_, why)| why)?;
+        let Kept {
+            folder,
+            release,
+            under_way,
+            ..
+        } = kept.ok_or("root has put none of its files in place")?;
+        if under_way.is_some() {
+            return Err("root is changing its files".into());
+        }
+        let mut listed = release.iter().flat_map(|release| &release.files);
+        let listed = listed
+            .find(|file| file.path == program && file.mode != SystemFileMode::File)
+            .ok_or("it is no program that root put in place")?;
+        let meta = self
+            .tree
+            .file(&format!("{folder}/{program}"))
+            .map_err(|error| format!("{folder}/{program} cannot be trusted: {error}"))?;
+        if meta.permissions().mode() & 0o7777 == listed.mode.bits() {
+            Ok(meta)
+        } else {
+            Err(format!("{folder}/{program} has other permissions than root gave it"))
         }
     }
 

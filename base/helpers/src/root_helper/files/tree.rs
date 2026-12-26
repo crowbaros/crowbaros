@@ -11,7 +11,7 @@
 use super::edits::{Edit, Held};
 use crate::sys;
 use crowbar_ipc::root_helper::{applied_attributes, applied_owner};
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
@@ -64,6 +64,16 @@ impl Tree {
             folder = self.folder_at(&entry(&folder, part))?;
         }
         Ok((folder, name))
+    }
+
+    pub(in crate::root_helper) fn file(&self, path: &str) -> io::Result<Metadata> {
+        let (folder, name) = self.folder(path)?;
+        let meta = std::fs::symlink_metadata(entry(&folder, name))?;
+        if meta.is_file() && meta.uid() == self.owner.0 {
+            Ok(meta)
+        } else {
+            Err(io::Error::other("it is not root's own file"))
+        }
     }
 
     /// Whether the file at `path` is exactly `expected`: root's, with one

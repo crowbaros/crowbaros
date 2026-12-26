@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The socket between the identity service, `crowbar-identity`, and Base's
-//! unlock helper: one line of JSON in and one line out ([`crate::line`]).
+//! unlock helper: one line of JSON in, a [`Request`], and one line out
+//! ([`crate::line`]).
 //!
 //! An app such as 1Password asks the system whether the person is at the
 //! machine. The identity service hears it on the system bus and asks the
@@ -8,13 +9,12 @@
 //! person's password, and answers with a [`CheckReply`] once they gave it or
 //! would not. The password never reaches the identity service.
 //!
-//! [`Action`] is every check there is. Each belongs to one program, and both
-//! ends take the list from here.
+//! [`Action`] is every check there is. Each belongs to one program of an app
+//! whose [system files](crate::root_helper::SystemFilesRule) root puts in
+//! place, and both ends take the list from here. Whether that program is in
+//! place only the unlock helper says ([`Offered`]).
 
 use serde::{Deserialize, Serialize};
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
 
 /// Where the unlock helper listens for the identity service.
 pub const SOCKET: &str = "/run/crowbar-identity/socket";
@@ -22,6 +22,14 @@ pub const SOCKET: &str = "/run/crowbar-identity/socket";
 /// The account the identity service runs as, the only one the helper answers
 /// at [`SOCKET`].
 pub const ACCOUNT: &str = "crowbar-identity";
+
+/// The most checks that wait for the person at once, the one they are asked
+/// about among them.
+pub const MOST_WAITING: usize = 8;
+
+/// The longest reply the identity service reads, newline included. An
+/// [`Offered`] with every [`Action`] fits.
+pub const MAX_REPLY: usize = 4096;
 
 /// The most characters of a request's words that are passed on.
 pub const MAX_SAYS: usize = 300;
@@ -67,9 +75,15 @@ impl Action {
         "1Password"
     }
 
-    /// The one program that may ask for it.
-    pub fn program(self) -> &'static Path {
-        Path::new("/opt/1Password/1password")
+    /// The app's system files, by the name of their rule.
+    pub fn system_files(self) -> &'static str {
+        "1password"
+    }
+
+    /// The one program that may ask for it, as a path in the folder of those
+    /// files.
+    pub fn program(self) -> &'static str {
+        "1password"
     }
 
     /// What a yes allows, for the person to read.
@@ -100,7 +114,26 @@ pub struct CheckRequest {
     pub says: Option<String>,
 }
 
-/// The helper's answer.
+/// What the identity service sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Request {
+    /// Has the person asked, and is answered with a [`CheckReply`].
+    Check(CheckRequest),
+    /// Asks which actions there are now, and is answered with an [`Offered`]
+    /// at once.
+    Offered,
+}
+
+/// The actions whose program root has in place now. No other has the person
+/// asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Offered {
+    pub actions: Vec<Action>,
+}
+
+/// The helper's answer to a check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "kebab-case")]
 pub enum CheckReply {
@@ -112,42 +145,10 @@ pub enum CheckReply {
     Refused,
 }
 
-/// Whether the program that `action` belongs to is installed as only root
-/// can have installed it: a regular file, reached through folders and no
-/// links, each of them root's and none writable by another account.
-pub fn is_installed(action: Action) -> bool {
-    installed_program(action.program()).is_some()
-}
-
-/// The program's own file, where [`is_installed`] holds for it.
-pub fn installed_program(program: &Path) -> Option<Metadata> {
-    held_by(Path::new("/"), program.strip_prefix("/").ok()?, 0)
-}
-
-fn held_by(top: &Path, below: &Path, owner: u32) -> Option<Metadata> {
-    let is_owners = |found: &Metadata| found.uid() == owner && found.mode() & 0o022 == 0;
-    let mut path = top.to_path_buf();
-    let mut found = path.symlink_metadata().ok()?;
-    for component in below.components() {
-        let Component::Normal(name) = component else {
-            return None;
-        };
-        if !(found.is_dir() && is_owners(&found)) {
-            return None;
-        }
-        path.push(name);
-        found = path.symlink_metadata().ok()?;
-    }
-    (found.is_file() && is_owners(&found)).then_some(found)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
     use serde_json::json;
-    use std::fs::{Permissions, create_dir, set_permissions, write};
-    use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
     fn an_action_has_one_name_on_the_bus_and_on_the_socket() {
@@ -160,15 +161,36 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_offers_every_action_is_read() {
+        let mut reply = Vec::new();
+        let actions = Action::ALL.to_vec();
+        crate::line::write_json_line(&mut reply, &Offered { actions }).unwrap();
+        assert!(reply.len() <= MAX_REPLY, "{} bytes", reply.len());
+    }
+
+    #[test]
     fn the_request_and_the_replies_are_written_as_both_ends_read_them() {
-        let request = CheckRequest {
+        let check = Request::Check(CheckRequest {
             action: Action::OnePasswordUnlock,
             pid: 812,
             says: None,
+        });
+        for (request, written) in [
+            (
+                check,
+                json!({"check": {"action": "com.1password.1Password.unlock", "pid": 812}}),
+            ),
+            (Request::Offered, json!("offered")),
+        ] {
+            assert_eq!(serde_json::to_value(&request).unwrap(), written);
+            assert_eq!(serde_json::from_value::<Request>(written).unwrap(), request);
+        }
+        let offered = Offered {
+            actions: vec![Action::OnePasswordSshAgent],
         };
-        let written = json!({"action": "com.1password.1Password.unlock", "pid": 812});
-        assert_eq!(serde_json::to_value(&request).unwrap(), written);
-        assert_eq!(serde_json::from_value::<CheckRequest>(written).unwrap(), request);
+        let written = json!({"actions": ["com.1password.1Password.authorizeSshAgent"]});
+        assert_eq!(serde_json::to_value(&offered).unwrap(), written);
+        assert_eq!(serde_json::from_value::<Offered>(written).unwrap(), offered);
         for (reply, word) in [
             (CheckReply::Passed, "passed"),
             (CheckReply::Cancelled, "cancelled"),
@@ -183,37 +205,9 @@ mod tests {
             json!({"action": "com.1password.1Password.unlock", "pid": 812, "password": "crowbar"}),
             json!({"action": "com.1password.1Password.unlock"}),
         ] {
-            assert!(serde_json::from_value::<CheckRequest>(wrong).is_err());
+            assert!(serde_json::from_value::<Request>(json!({ "check": wrong })).is_err());
         }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(128))]
-        #[test]
-        fn only_a_file_no_other_account_could_have_put_there_is_a_program(
-            modes in proptest::array::uniform3(0_u32..0o1000),
-            link in proptest::option::of(0_usize..3),
-            ours in any::<bool>(),
-        ) {
-            let dir = tempfile::TempDir::new().unwrap();
-            let top = dir.path().join("top");
-            create_dir(&top).unwrap();
-            set_permissions(&top, Permissions::from_mode(0o755)).unwrap();
-            let steps = [top.join("opt"), top.join("opt/App"), top.join("opt/App/app")];
-            for (index, step) in steps.iter().enumerate() {
-                let real = if link == Some(index) { dir.path().join(format!("real{index}")) } else { step.clone() };
-                if index == 2 { write(&real, "").unwrap() } else { create_dir(&real).unwrap() }
-                if link == Some(index) { symlink(&real, step).unwrap() }
-            }
-            for (step, mode) in steps.iter().zip(modes).rev() {
-                let folders_open = if step.ends_with("app") { mode } else { mode | 0o700 };
-                set_permissions(step, Permissions::from_mode(folders_open)).unwrap();
-            }
-            let owner = if ours { crate::current_euid() } else { crate::current_euid() + 1 };
-            let safe = ours && link.is_none() && modes.iter().all(|mode| mode & 0o022 == 0);
-            prop_assert_eq!(held_by(&top, Path::new("opt/App/app"), owner).is_some(), safe);
-            prop_assert!(held_by(&top, Path::new("opt/App"), owner).is_none());
-            prop_assert!(held_by(&top, Path::new("opt/../opt/App/app"), owner).is_none());
-        }
+        assert!(serde_json::from_value::<CheckReply>(json!({"actions": []})).is_err());
+        assert!(serde_json::from_value::<Offered>(json!({"answer": "passed"})).is_err());
     }
 }

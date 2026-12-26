@@ -5,6 +5,7 @@ use crowbar_ipc::root_helper::{
     MAX_SYSTEM_FILES, RootAct, ServiceAct, SystemFile, SystemFileMode,
 };
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
@@ -127,6 +128,7 @@ impl Machine {
                 packages: BTreeMap::from([(
                     "example".to_string(),
                     ListedPackage {
+                        version: version.into(),
                         path: "example.deb".into(),
                         sha256: "0".repeat(64),
                         bytes: 1,
@@ -903,6 +905,80 @@ fn a_group_another_app_uses_stays_and_one_that_is_gone_is_not_named() {
 }
 
 const INSIDE: &str = "SYSTEM_FILES_TEST_APART";
+
+#[test]
+fn only_a_listed_program_in_a_folder_of_root_s_with_nothing_under_way_is_in_place() {
+    let machine = Machine::new();
+    let in_place = |files: &SystemFiles, program: &str| files.program_in_place("example", program);
+    assert!(
+        in_place(&machine.files, "example")
+            .unwrap_err()
+            .contains("none of its files")
+    );
+    machine.put("1", FIRST);
+    fs::write(machine.target().join("added"), "").unwrap();
+    fs::set_permissions(machine.target().join("added"), Permissions::from_mode(0o755)).unwrap();
+    assert!(in_place(&machine.files, "../Example/example").is_err());
+    let done = fs::read(machine.record("example.json")).unwrap();
+    cut_short(&machine, "2", SECOND, 0);
+    let changing = fs::read(machine.record("example.json")).unwrap();
+    let set_mode = |path: &Path, mode| fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    let harm = (
+        proptest::array::uniform3(proptest::option::weighted(0.4, 0_u32..0o1000)),
+        proptest::option::weighted(0.3, 0_usize..3),
+        proptest::bool::weighted(0.2),
+        proptest::bool::weighted(0.8),
+        proptest::sample::select(vec![
+            ("example", 0o755, true),
+            ("helper", 0o2755, true),
+            ("lib/a/one.so", 0o644, false),
+            ("added", 0o755, false),
+        ]),
+    );
+    let checked = TestRunner::default().run(&harm, |(modes, link, is_changing, ours, (program, mode, is_listed))| {
+        fs::write(
+            machine.record("example.json"),
+            if is_changing { &changing } else { &done },
+        )
+        .unwrap();
+        let mut files = SystemFiles::under(machine.dir.path());
+        files.tree.owner.0 += u32::from(!ours);
+        let opt = machine.target().parent().unwrap().to_path_buf();
+        let steps = [opt, machine.target(), machine.target().join(program)];
+        let had = [0o755, 0o755, mode];
+        let moved = link.map(|index| (&steps[index], machine.dir.path().join("real")));
+        if let Some((step, real)) = &moved {
+            fs::rename(step, real).unwrap();
+            std::os::unix::fs::symlink(real, step).unwrap();
+        }
+        let now = [
+            modes[0].map(|mode| mode | 0o700),
+            modes[1].map(|mode| mode | 0o700),
+            modes[2],
+        ];
+        for (step, mode) in steps.iter().zip(now).rev() {
+            mode.into_iter().for_each(|mode| set_mode(step, mode));
+        }
+        let found = in_place(&files, program).ok().map(|meta| meta.ino());
+        for (step, mode) in steps.iter().zip(had) {
+            set_mode(step, mode);
+        }
+        if let Some((step, real)) = &moved {
+            fs::remove_file(step).unwrap();
+            fs::rename(real, step).unwrap();
+        }
+        let is_as_put = now.iter().zip(had).all(|(now, had)| now.is_none_or(|now| now == had));
+        let is_there = is_as_put && link.is_none() && !is_changing && ours && is_listed;
+        prop_assert_eq!(found, is_there.then(|| fs::metadata(&steps[2]).unwrap().ino()));
+        Ok(())
+    });
+    checked.unwrap();
+    let program = machine.target().join("example");
+    fs::rename(&program, machine.dir.path().join("real")).unwrap();
+    fs::create_dir(&program).unwrap();
+    set_mode(&program, 0o755);
+    assert!(in_place(&machine.files, "example").is_err(), "a folder is no program");
+}
 
 fn skip(why: &str) {
     assert!(std::env::var_os("CROWBAR_ISOLATION_TESTS").is_none(), "{why}");

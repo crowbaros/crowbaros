@@ -57,11 +57,10 @@ both, [the layers](../../docs/architecture.md)).
   No JSON text holds `0x1e`, so a frame of JSON is never taken for a part.
   (`compositor/src/frames.rs` stays independent and zero-`serde`.)
 - **`identity_check`**: What Base's identity service asks of its unlock helper
-  (`CheckRequest`, `CheckReply`, `SOCKET`, the service's `ACCOUNT`), and `Action`,
+  (`Request`, `CheckReply`, `Offered`, `SOCKET`, the service's `ACCOUNT`), and `Action`,
   the list of every [identity check](../../base/README.md#identity-checks) there is:
-  its name on the bus, the one program it belongs to, and the sentence the person
-  reads. `installed_program` says whether that program is there as only root can
-  have put it.
+  its name on the bus, the one program of an app's system files it belongs to, and
+  the sentence the person reads.
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers

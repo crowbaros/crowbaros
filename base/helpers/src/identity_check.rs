@@ -1,7 +1,8 @@
 use crate::password::{self, Password};
+use crate::root_helper::program_in_place;
 use crate::sys;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
-use crowbar_ipc::identity_check::{ACCOUNT, Action, CheckReply, CheckRequest, SOCKET, installed_program};
+use crowbar_ipc::identity_check::{ACCOUNT, Action, CheckReply, CheckRequest, MOST_WAITING, Offered, Request, SOCKET};
 use crowbar_ipc::line;
 use serde::{Deserialize, Serialize};
 use std::fs::Metadata;
@@ -9,6 +10,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
@@ -19,7 +22,7 @@ const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 const FOREVER: i32 = -1;
 const OUT_OF_PLACE: &str = "the compositor's reply is out of place";
 
-type FindAsker = Box<dyn Fn(u32, Action) -> Result<Asker, String> + Send>;
+type FindProgram = Box<dyn Fn(Action) -> Result<Metadata, String> + Send>;
 
 struct Asker {
     pid: u32,
@@ -34,11 +37,14 @@ impl Asker {
             process: sys::process(pid).map_err(|error| error.to_string())?,
             program: (installed.dev(), installed.ino()),
         };
-        asker.still_runs_its_program()?;
+        asker.still_runs(installed)?;
         Ok(asker)
     }
 
-    fn still_runs_its_program(&self) -> Result<(), String> {
+    fn still_runs(&self, installed: &Metadata) -> Result<(), String> {
+        if (installed.dev(), installed.ino()) != self.program {
+            return Err("root has put another program in its place".into());
+        }
         let ended = || "the program that asked has ended".to_string();
         let running = std::fs::metadata(format!("/proc/{}/exe", self.pid)).map_err(|_| ended())?;
         if (running.dev(), running.ino()) != self.program {
@@ -72,7 +78,7 @@ impl Pause {
 
 struct Checks {
     compositor: PathBuf,
-    asker: FindAsker,
+    in_place: FindProgram,
     stored_hash: Box<dyn Fn() -> Option<Vec<u8>> + Send>,
     wrong: Box<dyn Fn() + Send>,
     pause: Option<Pause>,
@@ -151,9 +157,9 @@ impl Checks {
         if self.pause.is_some_and(|pause| Instant::now() < pause.until) {
             return Err("one ended without the password a moment ago".into());
         }
-        let asker = (self.asker)(request.pid, request.action)?;
+        let asker = Asker::running(request.pid, &(self.in_place)(request.action)?)?;
         let mut card = Card::open(&self.compositor, request.action, request.says.as_deref())?;
-        let answer = self.ask_the_person(&asker, service, &mut card);
+        let answer = self.ask_the_person(request.action, &asker, service, &mut card);
         if answer == Ok(CheckReply::Passed) {
             self.pause = None;
         } else if !card.was_refused {
@@ -162,7 +168,13 @@ impl Checks {
         answer
     }
 
-    fn ask_the_person(&self, asker: &Asker, service: &UnixStream, card: &mut Card) -> Result<CheckReply, String> {
+    fn ask_the_person(
+        &self,
+        action: Action,
+        asker: &Asker,
+        service: &UnixStream,
+        card: &mut Card,
+    ) -> Result<CheckReply, String> {
         loop {
             match sys::first_ready(&[asker.process.as_fd(), service.as_fd(), card.stream.as_fd()], FOREVER)
                 .map_err(|error| error.to_string())?
@@ -177,7 +189,7 @@ impl Checks {
                 _ => return Err(OUT_OF_PLACE.into()),
             };
             let matches = password::matches(&password, (self.stored_hash)().as_deref(), &self.wrong);
-            asker.still_runs_its_program()?;
+            asker.still_runs(&(self.in_place)(action)?)?;
             if !matches {
                 card.tell(&ToCompositor::CheckAgain)?;
                 continue;
@@ -191,52 +203,86 @@ impl Checks {
         }
     }
 
-    fn answer(&mut self, asker: &mut UnixStream, identity_uid: u32) -> CheckReply {
-        let request = sys::peer_uid(asker)
-            .map_err(|error| error.to_string())
-            .and_then(|peer| {
-                if peer == identity_uid {
-                    read_request(asker)
-                } else {
-                    Err("only the identity service may ask".into())
-                }
-            });
-        let action = request.as_ref().map_or("none", |request| request.action.id());
-        match request
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|request| self.check(request, asker))
-        {
+    fn answer(&mut self, waiting: Waiting) {
+        let Waiting {
+            mut service,
+            request,
+            place,
+        } = waiting;
+        let action = request.action.id();
+        let reply = match self.check(&request, &service) {
             Ok(reply) => {
                 println!("IDENTITY action={action} answer={reply:?}");
                 reply
             }
-            Err(error) => {
-                println!("IDENTITY action={action} answer=Refused: {error}");
-                CheckReply::Refused
-            }
-        }
+            Err(error) => refused(action, &error),
+        };
+        drop(place);
+        let _ = line::write_json_line(&mut service, &reply);
     }
+}
 
-    fn serve_one(&mut self, listener: &UnixListener, identity_uid: u32) {
-        let Ok((mut asker, _)) = listener.accept() else {
+struct Waiting {
+    service: UnixStream,
+    request: CheckRequest,
+    place: Arc<()>,
+}
+
+struct Door {
+    listener: UnixListener,
+    identity_uid: u32,
+    in_place: FindProgram,
+    checks: Sender<Waiting>,
+    places: Arc<()>,
+}
+
+impl Door {
+    fn serve_one(&self) {
+        let Ok((mut service, _)) = self.listener.accept() else {
             return;
         };
-        let _ = asker.set_read_timeout(Some(REQUEST_WAIT));
-        let _ = asker.set_write_timeout(Some(REQUEST_WAIT));
-        let reply = self.answer(&mut asker, identity_uid);
-        let _ = line::write_json_line(&mut asker, &reply);
+        let _ = service.set_read_timeout(Some(REQUEST_WAIT));
+        let _ = service.set_write_timeout(Some(REQUEST_WAIT));
+        let refusal = match self.request(&mut service) {
+            Ok(Request::Offered) => {
+                let is_there = |action: &Action| (self.in_place)(*action).is_ok();
+                let actions = Action::ALL.into_iter().filter(is_there).collect();
+                let _ = line::write_json_line(&mut service, &Offered { actions });
+                return;
+            }
+            Ok(Request::Check(request)) if Arc::strong_count(&self.places) > MOST_WAITING => {
+                refused(request.action.id(), "too many wait")
+            }
+            Ok(Request::Check(request)) => {
+                let place = Arc::clone(&self.places);
+                let _ = self.checks.send(Waiting {
+                    service,
+                    request,
+                    place,
+                });
+                return;
+            }
+            Err(error) => refused("none", &error),
+        };
+        let _ = line::write_json_line(&mut service, &refusal);
+    }
+
+    fn request(&self, service: &mut UnixStream) -> Result<Request, String> {
+        if sys::peer_uid(service).map_err(|error| error.to_string())? != self.identity_uid {
+            return Err("only the identity service may ask".into());
+        }
+        let request = line::read_request_line(service, line::MAX_REQUEST)?;
+        serde_json::from_slice(&request).map_err(|error| error.to_string())
     }
 }
 
-fn read_request(asker: &mut UnixStream) -> Result<CheckRequest, String> {
-    let request = line::read_request_line(asker, line::MAX_REQUEST)?;
-    serde_json::from_slice(&request).map_err(|error| error.to_string())
+fn refused(action: &str, why: &str) -> CheckReply {
+    println!("IDENTITY action={action} answer=Refused: {why}");
+    CheckReply::Refused
 }
 
-fn asker(pid: u32, action: Action) -> Result<Asker, String> {
-    let installed = installed_program(action.program()).ok_or("its program is not installed for the whole machine")?;
-    Asker::running(pid, &installed)
+fn in_place(action: Action) -> Result<Metadata, String> {
+    program_in_place(action.system_files(), action.program())
 }
 
 pub(crate) fn start(compositor: &Path) -> Result<(), String> {
@@ -244,16 +290,28 @@ pub(crate) fn start(compositor: &Path) -> Result<(), String> {
     let listener = sys::listen_as(Path::new(SOCKET), 0, identity.gid).map_err(|error| error.to_string())?;
     let mut checks = Checks {
         compositor: compositor.to_path_buf(),
-        asker: Box::new(asker),
+        in_place: Box::new(in_place),
         stored_hash: Box::new(password::stored_hash),
         wrong: Box::new(password::pause),
         pause: None,
     };
+    let (sender, waiting) = channel();
+    let door = Door {
+        listener,
+        identity_uid: identity.uid,
+        in_place: Box::new(in_place),
+        checks: sender,
+        places: Arc::default(),
+    };
+    std::thread::Builder::new()
+        .name("identity-check".into())
+        .spawn(move || waiting.into_iter().for_each(|check| checks.answer(check)))
+        .map_err(|error| error.to_string())?;
     std::thread::Builder::new()
         .name("identity".into())
         .spawn(move || {
             loop {
-                checks.serve_one(&listener, identity.uid);
+                door.serve_one();
             }
         })
         .map(drop)
@@ -269,8 +327,8 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io::{Read, Write};
     use std::process::{Child, ChildStdin, Command, Stdio};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::Receiver;
     use std::thread::JoinHandle;
 
     const PASSWORD: &str = "correct \"horse\"";
@@ -338,12 +396,13 @@ mod tests {
             while program(child.id()).ino() == program(std::process::id()).ino() {
                 std::thread::yield_now();
             }
+            let installed = program(child.id());
             let pauses = Arc::new(AtomicUsize::new(0));
             let paused = pauses.clone();
             let stored = crypt::hash(PASSWORD.as_bytes());
             let checks = Checks {
                 compositor: dir.path().join("compositor"),
-                asker: Box::new(|pid, _| Asker::running(pid, &program(pid))),
+                in_place: Box::new(move |_| Ok(installed.clone())),
                 stored_hash: Box::new(move || stored.clone()),
                 wrong: Box::new(move || {
                     paused.fetch_add(1, Ordering::Relaxed);
@@ -592,6 +651,33 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_root_takes_away_or_changes_while_the_password_is_compared_gets_no_yes() {
+        for (after, expected) in [
+            (
+                Err("root has put none of its files in place"),
+                "root has put none of its files in place",
+            ),
+            (Err("root is changing its files"), "root is changing its files"),
+            (Ok(std::process::id()), "root has put another program in its place"),
+        ] {
+            let mut rig = Rig::new();
+            let pid = rig.child.id();
+            let is_compared = Arc::new(AtomicBool::new(false));
+            let compared = is_compared.clone();
+            rig.while_the_password_is_compared(move |_, _| compared.store(true, Ordering::Relaxed));
+            rig.checks.in_place = Box::new(move |_| match after {
+                Err(why) if is_compared.load(Ordering::Relaxed) => Err(why.into()),
+                Ok(new) if is_compared.load(Ordering::Relaxed) => Ok(program(new)),
+                _ => Ok(program(pid)),
+            });
+            let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
+            assert_eq!(rig.ask().unwrap_err(), expected);
+            assert_eq!(fulcrum.join().unwrap().len(), 1, "the card was told how it went");
+            rig.no_card_comes();
+        }
+    }
+
+    #[test]
     fn the_card_goes_when_the_program_ends_or_the_identity_service_hangs_up() {
         for ends in [true, false] {
             let mut rig = Rig::new();
@@ -616,41 +702,107 @@ mod tests {
         }
     }
 
-    fn ask_over_the_socket(rig: &mut Rig, identity_uid: u32) -> Option<Value> {
-        let path = rig.dir.path().join("identity");
-        let listener = UnixListener::bind(&path).unwrap();
-        let request = rig.request();
-        let service = std::thread::spawn(move || {
-            let mut stream = UnixStream::connect(path).unwrap();
-            line::write_json_line(&mut stream, &request).ok()?;
-            let mut reply = String::new();
-            stream.read_to_string(&mut reply).ok()?;
-            Some(serde_json::from_str(&reply).unwrap())
-        });
-        rig.checks.serve_one(&listener, identity_uid);
-        service.join().unwrap()
+    struct AtTheDoor {
+        door: Door,
+        path: PathBuf,
+        waiting: Receiver<Waiting>,
+    }
+
+    impl AtTheDoor {
+        fn of(rig: &Rig, identity_uid: u32) -> Self {
+            let path = rig.dir.path().join("identity");
+            let (checks, waiting) = channel();
+            let door = Door {
+                listener: UnixListener::bind(&path).unwrap(),
+                identity_uid,
+                in_place: Box::new(|action| match action {
+                    Action::OnePasswordCommandLine => Err("it is not there".into()),
+                    _ => Ok(program(std::process::id())),
+                }),
+                checks,
+                places: Arc::default(),
+            };
+            Self { door, path, waiting }
+        }
+
+        fn send(&self, request: &Request) -> JoinHandle<Option<Value>> {
+            let mut stream = UnixStream::connect(&self.path).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let sent = line::write_json_line(&mut stream, request);
+            let service = std::thread::spawn(move || {
+                sent.ok()?;
+                let mut reply = String::new();
+                stream.read_to_string(&mut reply).ok()?;
+                serde_json::from_str(&reply).ok()
+            });
+            self.door.serve_one();
+            service
+        }
     }
 
     #[test]
     fn over_the_socket_the_identity_service_is_answered() {
         let mut rig = Rig::new();
         let fulcrum = rig.compositor(vec![typed(PASSWORD), passed()]);
-        assert_eq!(
-            ask_over_the_socket(&mut rig, sys::uid()),
-            Some(json!({ "answer": "passed" }))
-        );
+        let there = AtTheDoor::of(&rig, sys::uid());
+        let answered = there.send(&Request::Check(rig.request()));
+        rig.checks.answer(there.waiting.try_recv().unwrap());
+        assert_eq!(answered.join().unwrap(), Some(json!({ "answer": "passed" })));
         fulcrum.join().unwrap();
     }
 
     #[test]
     fn over_the_socket_no_other_account_has_the_person_asked() {
+        let rig = Rig::new();
+        let there = AtTheDoor::of(&rig, sys::uid() + 1);
+        for request in [Request::Check(rig.request()), Request::Offered] {
+            let answered = there.send(&request);
+            assert!(there.waiting.try_recv().is_err(), "a check of another account waits");
+            if let Some(reply) = answered.join().unwrap() {
+                assert_eq!(reply, json!({ "answer": "refused" }));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_offered_is_told_while_as_many_checks_wait_as_may_and_one_more_is_refused() {
+        let rig = Rig::new();
+        let there = AtTheDoor::of(&rig, sys::uid());
+        let check = Request::Check(rig.request());
+        let waiting: Vec<_> = (0..MOST_WAITING).map(|_| there.send(&check)).collect();
+        let refused = there.send(&check).join().unwrap();
+        assert_eq!(refused, Some(json!({ "answer": "refused" })));
+        let offered = there.send(&Request::Offered).join().unwrap();
+        let there_now = [Action::OnePasswordUnlock.id(), Action::OnePasswordSshAgent.id()];
+        assert_eq!(offered, Some(json!({ "actions": there_now })));
+        assert!(waiting.iter().all(|check| !check.is_finished()));
+    }
+
+    #[test]
+    fn the_check_the_person_is_asked_about_is_one_of_those_that_wait() {
+        let rig = Rig::new();
+        let there = AtTheDoor::of(&rig, sys::uid());
+        let check = Request::Check(rig.request());
+        let first = there.send(&check);
+        let asked_about = there.waiting.try_recv().unwrap();
+        let others: Vec<_> = (1..MOST_WAITING).map(|_| there.send(&check)).collect();
+        let refused = Some(json!({ "answer": "refused" }));
+        assert_eq!(there.send(&check).join().unwrap(), refused);
+        drop(asked_about);
+        assert_eq!(first.join().unwrap(), None);
+        let next = there.send(&check);
+        assert!(others.iter().chain([&next]).all(|check| !check.is_finished()));
+    }
+
+    #[test]
+    fn a_program_that_root_has_not_in_place_brings_no_card() {
         let mut rig = Rig::new();
+        rig.checks.in_place = Box::new(|_| Err("root has put none of its files in place".into()));
         let compositor = UnixListener::bind(rig.dir.path().join("compositor")).unwrap();
         compositor.set_nonblocking(true).unwrap();
-        if let Some(reply) = ask_over_the_socket(&mut rig, sys::uid() + 1) {
-            assert_eq!(reply, json!({ "answer": "refused" }));
-        }
+        assert_eq!(rig.ask().unwrap_err(), "root has put none of its files in place");
         assert!(compositor.accept().is_err(), "the compositor was asked");
+        assert_eq!(rig.checks.pause, None);
     }
 
     #[test]
