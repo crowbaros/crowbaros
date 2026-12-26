@@ -1563,6 +1563,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     }
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
+    let stop_command = blocks.iter().find(|v| v["op"] == "stop-command").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let requests: Vec<_> = blocks.iter().filter(|b| b["op"] == "delegate").cloned().collect();
     let [request, continued] = <[Value; 2]>::try_from(requests).unwrap();
@@ -1626,7 +1627,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..39 {
+        for turn_case in 0..40 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1769,6 +1770,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (33, "stop-group") => {
                     assert_eq!(req, stop_group);
+                    write_framed(&mut stream, &reply_ok);
+                }
+                (39, "stop-command") => {
+                    assert_eq!(req, stop_command);
                     write_framed(&mut stream, &reply_ok);
                 }
                 (34, "agent-home") => {
@@ -2200,6 +2205,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         (0, "fast  Fast  Uses more credits.\n"),
         "{offered:?}"
     );
+    let stopped = lab.run(&["stop-command", "t-01a2b3c4d5e6", "act-0123456789ab"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert_eq!(stopped.err, "Asked the Agent to stop the command.\n");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }
