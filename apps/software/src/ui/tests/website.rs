@@ -908,3 +908,25 @@ fn an_app_keeps_its_picture_when_its_page_is_opened_and_left_whether_or_not_a_jo
     }
     assert_eq!(widths, [[Some(72.)], [Some(36.)]].repeat(6));
 }
+
+#[gpui::test(iterations = 32)]
+fn an_app_s_first_picture_is_the_one_that_loads_first_and_no_symbol_follows_it(cx: &mut TestAppContext) {
+    use crowbaros_software::model::item::Picture;
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str, plate| {
+        let path = folder.path().join(name);
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+        std::fs::write(&path, svg).unwrap();
+        Picture::File { path, plate }
+    };
+    let mut own = sample::own_website();
+    own.icon.picture = Some(file("own.svg", false));
+    own.icon.or_else = Some(file("logo.svg", true));
+    let mut page = shown(Opening::At(Route::Item(own.id.clone())), cx);
+    page.machine
+        .set(Part::Catalog, catalog_with(std::slice::from_ref(&own)));
+    let widths = widths_in_each_frame(&mut page);
+    let drawn = &widths[widths.iter().take_while(|width| width.is_none()).count()..];
+    let (on_a_plate, whole) = (Some(52.), Some(72.));
+    assert!([&[whole][..], &[on_a_plate, whole]].contains(&drawn), "{widths:?}");
+}
