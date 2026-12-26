@@ -7,7 +7,7 @@ Usage: model_stub.py claude CALLS
 Prints its loopback port. A session told to `Make the calls` makes each tool
 call in CALLS, a JSON list of `{"name", "arguments"}`, one per request. Its
 answer is then a JSON list of what each tool said, with the names of the tools
-it was offered last. A tool that finds others says their names. Every other request is answered with `ready`.
+it was offered last. A tool that finds others says their names.
 
 For Claude Code it is the address in ANTHROPIC_BASE_URL. OpenCode has the
 address of its provider built in, so for it this is an HTTPS proxy that answers
@@ -16,12 +16,14 @@ every other name.
 """
 import gzip
 import http.server
+import itertools
 import json
 import ssl
 import subprocess
 import sys
 
 STYLE = sys.argv[1]
+MESSAGES = itertools.count(1)
 CALLS = json.loads(sys.argv[2])
 HOSTS = ("opencode.ai", "models.opencode.ai")
 MODEL = {"id": "example-free", "name": "Example Free", "attachment": False, "reasoning": True, "tool_call": True,
@@ -64,6 +66,39 @@ def reminder(request, tools):
     return None, said[-1]
 
 
+def asked(message, prompt):
+    if message["role"] != "user":
+        return False
+    content = message["content"]
+    if isinstance(content, str):
+        return content.strip() == prompt
+    return any(part["type"] == "text" and part["text"].strip() == prompt for part in content)
+
+
+def inspect_jobs(messages, tools):
+    start = next((i for i in reversed(range(len(messages)))
+                  if asked(messages[i], "Check for scheduled jobs.")), None)
+    if start is None:
+        return None, "No inspection prompt"
+    if len(messages) - start > 8:
+        return None, "CronList was unavailable after tool search"
+    inspected = False
+    for message in messages[start:]:
+        if not isinstance(message["content"], list):
+            continue
+        for part in message["content"]:
+            if message["role"] == "assistant" and part["type"] == "tool_use":
+                inspected = part["id"] == "inspect_jobs" and part["name"] == "CronList"
+            if (inspected and message["role"] == "user" and part["type"] == "tool_result"
+                    and part["tool_use_id"] == "inspect_jobs" and not part.get("is_error")):
+                return None, text(part["content"])
+    if inspected:
+        return None, "No result for the inspection"
+    if "CronList" not in tools:
+        return {"id": "load_list", "name": "ToolSearch", "arguments": {"query": "select:CronList"}}, None
+    return {"id": "inspect_jobs", "name": "CronList", "arguments": {}}, None
+
+
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
@@ -77,11 +112,20 @@ def step(request):
                     "trigger:{type:'at',at:'in 24 hours'},action:{type:'prompt',prompt:'Check the notes.'}})")
             return {"id": "outside", "name": "execute", "arguments": {"code": code}}, None
         return None, said[-1]
+    if STYLE == "claude" and tools and "Check for scheduled jobs." in body:
+        return inspect_jobs(request["messages"], tools)
+    if STYLE == "claude" and tools:
+        user = next((message for message in reversed(request["messages"]) if message["role"] == "user"), None)
+        if user and asked(user, "Read the next draft."):
+            return None, "The next draft is ready."
     if not tools or "Make the calls" not in body:
         return None, "ready"
     said = list(results(request["messages"]))
     if len(said) < len(CALLS):
-        return {"id": f"call_{len(said)}", **CALLS[len(said)]}, None
+        call = {"id": f"call_{len(said)}", **CALLS[len(said)]}
+        if call["name"] == "CronDelete" and call["arguments"]["id"] == "$listed":
+            call["arguments"] = {"id": said[-1].split(" — ")[0]}
+        return call, None
     return None, json.dumps([*said, json.dumps(sorted(tools))])
 
 
@@ -94,7 +138,7 @@ def claude(request):
         block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": answer}
     for event in (
         {"type": "message_start", "message": {
-            "id": "msg_1", "type": "message", "role": "assistant", "model": request["model"], "content": [],
+            "id": f"msg_{next(MESSAGES)}", "type": "message", "role": "assistant", "model": request["model"], "content": [],
             "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
         {"type": "content_block_start", "index": 0, "content_block": block},
         {"type": "content_block_delta", "index": 0, "delta": delta},

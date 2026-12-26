@@ -13,6 +13,8 @@ use crate::projects::copies::{git, repo};
 use std::fs;
 use std::io::Write;
 
+mod scheduled;
+
 pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
     let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
