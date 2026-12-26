@@ -571,7 +571,6 @@ impl Service {
                 .into_iter()
                 .filter(|wait| wait.held.is_none())
                 .map(|wait| wait.id)
-                .chain(self.session_wait(thread).map(|wait| wait.wait.clone()))
                 .collect(),
         )
     }

@@ -2176,3 +2176,54 @@ fn check_idle_project_mode(copy: bool) {
         "[\"Check the draft.\"]\n"
     );
 }
+
+#[test]
+fn stop_approval_distinguishes_session_jobs_from_held_waits() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let wakeup = json!({"step":"tool_call","tool":"ScheduleWakeup","id":"wake","ask":false,
+        "input":{"delaySeconds":300,"reason":"Check the notes.","prompt":"Read the notes."},
+        "tool_use_result":{"scheduledFor":chrono::Utc::now().timestamp_millis()+300_000}});
+    let script = crate::common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.354","rules":[{"contains":"Chapter","steps":[wakeup]}]}),
+    );
+    let claude = crate::thread_moves::claude_instance("claude", "Claude Code", &dir.0.join("account"), &script, None);
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![claude]);
+    let mut peer = handshake(&lever.person);
+    let mut person = handshake(&lever.surface);
+    let project = open(&mut peer, &book);
+    let parent = send_in_mode(&mut peer, &book, "workspace-write", "Index");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude","cwd":book,"mode":"ask-first","text":"Chapter"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let chapter = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, chapter, 1).last().unwrap()["event"], "done");
+    for thread in [&parent, chapter] {
+        wait_for_project(&mut person, thread, &project);
+    }
+    let waits = |peer: &mut UnixStream| call(peer, json!({"op":"waits","thread":chapter}))["waits"].clone();
+    assert_eq!(waits(&mut person)[0]["on"], "session");
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":chapter}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([stop]));
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(event["state"], "waiting", "{event}");
+    let detail = event["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("hold 0 waits") && detail.contains("ends all Claude Code jobs"),
+        "{detail}"
+    );
+    let answer = call(
+        &mut person,
+        json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+    );
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["stopped"], true);
+    assert_eq!(waits(&mut person), json!([]));
+}

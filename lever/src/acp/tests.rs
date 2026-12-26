@@ -220,7 +220,7 @@ fn a_thread_action_permission_shows_the_target_and_message_in_full() {
         (
             "crowbar_stop_thread",
             json!({"thread_id":"chapter"}),
-            "drop its queue and hold its waits.",
+            "drop its queue, hold saved waits and end any Claude Code jobs.",
         ),
     ] {
         let fields: ToolCallUpdateFields = serde_json::from_value(json!({

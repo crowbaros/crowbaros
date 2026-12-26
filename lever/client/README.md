@@ -527,7 +527,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   turn works stops that turn and then them. A turn the harness began
   itself after a subagent reported begins with `[the Agent went on after a
   subagent reported]` in place of a message: the line-at-a-time mode follows
-  it, and `--resume ID` shows it. When Lever runs `/compact` on an idle
+  it, and `--resume ID` shows it. A scheduled turn begins with
+  `[Claude Code started a scheduled turn]`. When Lever runs `/compact` on an idle
   thread, the turn begins with `[background compaction]`.
   An act that ends after a later turn began is still shown. On a
   terminal, an act that comes in the middle of a line of the answer ends that

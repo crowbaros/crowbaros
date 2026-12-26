@@ -639,7 +639,7 @@ pub(crate) fn thread_action_request(tool: &str, input: &Value) -> Option<String>
     let thread = args.thread_id;
     let Some(message) = args.message else {
         return Some(format!(
-            "Ask Lever to stop thread {thread}, drop its queue and hold its waits."
+            "Ask Lever to stop thread {thread}, drop its queue, hold saved waits and end any Claude Code jobs."
         ));
     };
     let delivery = match args.delivery {
@@ -678,7 +678,7 @@ pub(crate) fn thread_action_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_STOP_THREAD,
-            "description":"Stop another independent thread in this project, including subagents. Drop queued messages and hold waits. Return the link verbatim.",
+            "description":"Stop another independent thread in this project, including subagents. Drop queued messages, hold saved waits and end any Claude Code jobs. Return the link verbatim.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["thread_id"],"properties":{"thread_id":id}},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         }),
@@ -930,7 +930,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds all waits. The person's next message lifts the hold. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts the hold. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1490,7 +1490,7 @@ pub fn tool_definitions() -> Value {
         set_wait_definition(),
         {
             "name": TOOL_LIST_WAITS,
-            "description": "List this thread's saved waits, including their IDs, notes, conditions, schedules and whether they repeat or are held.",
+            "description": "List this thread's saved waits and any group of Claude Code jobs, with their IDs, notes, conditions, schedules and whether they repeat or are held.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

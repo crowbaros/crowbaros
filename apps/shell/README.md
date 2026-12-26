@@ -1508,7 +1508,8 @@ exercise the choices and verify which prompts reach the harness.
   waits while a subagent's request does: Lever says to answer it, or stop the thread, first.
   When the harness goes on by itself after a subagent reported, its turn shows a quiet line,
   `The Agent went on after a subagent reported`, in place of a message, and a message sent
-  meanwhile takes that turn over. Automatic `/compact` turns render as an inline compaction
+  meanwhile takes that turn over. A job that starts a turn shows
+  `Claude Code started a scheduled turn`. Automatic `/compact` turns render as an inline compaction
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
   The brief of a delegate folds the same way in the child thread (`brief:<turn>`). The row says
@@ -2258,8 +2259,9 @@ exercise the choices and verify which prompts reach the harness.
   individually. When several waits are active together, the collapsed row omits
   an ambiguous bulk **Stop** and expanding **Details** offers a scoped **Stop**
   on each entry. Each thread's details in the list still show how many
-  durable waits it has and how many are held. The shell asks Lever for every
-  wait when it connects, and follows each change. A turn a wait started shows
+  waits it has and how many are held. Claude Code jobs count as one group.
+  The shell asks Lever for every wait when it connects, and follows each
+  change. A turn a saved wait started shows
   what came, with a clock, where the person's message would be, and offers no
   **Retry**.
 - **Running** above the message box identifies a command or server still

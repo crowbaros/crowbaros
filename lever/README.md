@@ -1200,10 +1200,12 @@ ACP today:
   the background reports back after the turn ends, and Claude Code goes on
   with no prompt. It sends `init` at the start of such a run, which opens a
   turn with `"origin":"harness"`, and one `result` at its end, which ends the
-  turn. Quiet never does, and each report is a turn of its own. The harness is
-  not idle while such a turn works or while `background_tasks_changed` lists
-  work that is not ambient. A settings change waits for both, until the
-  person's next message. Claude Code clears that list a moment before it sends
+  turn. Quiet never does, and each report is a turn of its own. A
+  [scheduled job](#claude-code-jobs) starts its turn the same way.
+  The harness stays busy while such a turn works, a session job is pending
+  or `background_tasks_changed` lists work that is not ambient. A settings
+  change waits for this work to finish and for the person's next message.
+  Claude Code clears that list a moment before it sends
   `init`, so the change also waits until the harness has been idle for
   `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
   `set-free-models` does not wait for that, because Lever refuses the whole
@@ -2072,8 +2074,10 @@ ACP today:
     keeps the latest match. A one-time wait keeps the first. Two waits
     of one thread start their turns one after the other.
 
-  **A Stop holds every wait.** A `stop` holds the waits of the thread it
-  stops, whether or not a turn works, and `stop-all` holds every thread's.
+  **A Stop holds every saved wait.** A `stop` holds the saved waits of the
+  thread it stops, whether or not a turn works, and `stop-all` holds every
+  thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
+  they stop.
   Held (`"held":"stop"`), a wait starts no turn, and what comes while it is
   held starts none later: a schedule moves past its times, and a wait for once
   whose time passed, or whose process ended, while it was held stays listed,
@@ -5445,9 +5449,9 @@ Use the returned link verbatim in a reply.
 ```
 
 `stop_thread` takes only `thread_id`. It uses the thread's Stop, including
-attached work, subagents and background commands, drops queued messages and holds
-waits.
-The result includes `thread_id`, `link`, `state` and `stopped`. A true
+attached work, subagents and background commands. It drops queued messages,
+holds saved waits and ends all [Claude Code jobs](#claude-code-jobs) in that
+thread. The result includes `thread_id`, `link`, `state` and `stopped`. A true
 `stopped` means there was work to stop. The state can still be `stopping`
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
@@ -7876,9 +7880,11 @@ chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 `queued` ID, its `text`, and a `state`
-of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
-`"origin":"harness"` and an empty `"message"`. An idle compaction has the
-same origin with `"message":"/compact"`. A thread's `"working"` is `true`
+of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`).
+A turn the harness began itself carries `"origin":"harness"`. Its `message`
+is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+for an idle compaction and empty for a background report.
+A thread's `"working"` is `true`
 while any of its turns or subagents still works, a background command runs
 or a server listens.
 
@@ -8086,8 +8092,9 @@ that waits, whether or not a turn is working, and with `turn`, only that
 turn's. A message sent to a thread whose history Lever is still reading from
 the harness is not sent after a Stop: it is answered `working` once the
 history is read. A thread with no turn working is answered `ok` too.
-A Stop holds the thread's waits until the person's next message to it, and
-keeps them (see [the harness](#the-harness)).
+Stopping the thread ends its [Claude Code jobs](#claude-code-jobs) and
+holds its saved waits until the person's next message to it
+(see [the harness](#the-harness)).
 
 Omit `turn` to stop the whole thread. A parent Stop then reaches all its
 attached children, including their follow-ups, even while the parent is
@@ -8419,9 +8426,10 @@ in a resumed thread. The person's messages omit it.
   A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
-  A turn the harness began itself, or one Lever ended when it went quiet and
-  that works again, comes with `"text":""` and `"origin":"harness"`.
-  An idle compaction carries `"text":"/compact"` and `"origin":"harness"`.
+  A turn the harness began itself carries `"origin":"harness"`. Its `text`
+  is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+  for an idle compaction and empty for a background report, including one
+  that works again after going quiet.
 
 - **`prompt-suggestion`** offers a draft for the latest completed turn.
   A null `text` withdraws it. Starting another turn clears it. While the
@@ -8763,7 +8771,9 @@ Pushed to every connection that sent `waits` with `watch`:
   is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
   it. An ended wait says `why`: `came` (it was for once and its turn
   started), `ended` (the person or the Agent ended it), or `thread` (its
-  thread was deleted).
+  thread was deleted). A group of Claude Code jobs reports `ended` when
+  its ID leaves the list. If jobs remain under a new ID, a `waiting`
+  event follows for that group.
 
   ```json
   {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}
