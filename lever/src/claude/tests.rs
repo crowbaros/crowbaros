@@ -2898,3 +2898,50 @@ fn each_run_of_a_subagent_gives_its_own_prompt_and_one_run_gives_it_once() {
         }
     }
 }
+
+#[test]
+fn claudes_own_background_command_tracks_its_task_from_the_result_to_the_notification() {
+    use crate::harness::HarnessEvent;
+    for immediately in [true, false] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        heard(
+            &mut harness,
+            json!({"type":"assistant", "message":{"role":"assistant","content":[
+            {"type":"tool_use", "id":"call","name":"Bash","input":{"command":"make","description":"Build"}}]}}),
+        );
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_started","task_id":"build",
+            "tool_use_id":"call","task_type":"local_bash","is_backgrounded":immediately}),
+        );
+        if !immediately {
+            heard(
+                &mut harness,
+                json!({"type":"system","subtype":"task_updated","task_id":"build",
+                "patch":{"is_backgrounded":true}}),
+            );
+        }
+        let result = heard(
+            &mut harness,
+            json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"call","content":"Task output file","is_error":false}]}}),
+        );
+        assert!(result.iter().any(|event|matches!(event, HarnessEvent::Act {
+            harness_call_id, state:Some(state), detail:Some(detail), ..
+        } if harness_call_id=="call" && state=="background" && !detail.contains("your message") && !detail.contains("file"))),"{result:?}");
+        let finished = json!({"type":"system","subtype":"task_notification","task_id":"build",
+            "tool_use_id":"call","status":"failed","summary":"Build failed with exit code 7"});
+        let mut unrelated = finished.clone();
+        unrelated["task_id"] = json!("other");
+        assert!(heard(&mut harness, unrelated).is_empty());
+        let result = heard(&mut harness, finished.clone());
+        assert!(
+            matches!(result.as_slice(), [HarnessEvent::Act {
+            harness_call_id, state:Some(state), detail:Some(detail), ..
+        }] if harness_call_id=="call" && state=="failed" && detail.contains("exit code 7")),
+            "{result:?}"
+        );
+        assert!(heard(&mut harness, finished).is_empty());
+    }
+}

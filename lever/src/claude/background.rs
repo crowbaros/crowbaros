@@ -12,11 +12,17 @@ const OUTPUT_BYTES: u64 = 16 * 1024;
 
 #[derive(Default)]
 pub(super) struct StepWork {
-    waited_on: HashMap<String, String>,
+    waited_on: HashMap<String, Waiting>,
     moved: HashMap<String, Moved>,
 }
 
+struct Waiting {
+    task_id: String,
+    command: bool,
+}
+
 struct Moved {
+    reason: &'static str,
     task_id: String,
     stop_asked: bool,
 }
@@ -29,15 +35,50 @@ pub(super) struct EndedCommand {
 
 impl StepWork {
     pub(super) fn started(&mut self, task: &Value) {
-        if task["is_backgrounded"] == false
+        let Some(call) = task["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(task_id) = task["task_id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let command = task["task_type"] == "local_bash";
+        if command && task["is_backgrounded"] == true {
+            self.in_background(call, task_id);
+        } else if task["is_backgrounded"] == false
             && task["owned_by_subagent"] != true
             && task["parent_task_id"].is_null()
-            && let (Some(call_id), Some(task_id)) = (task["tool_use_id"].as_str(), task["task_id"].as_str())
-            && !call_id.is_empty()
-            && !task_id.is_empty()
         {
-            self.waited_on.insert(call_id.to_owned(), task_id.to_owned());
+            self.waited_on.insert(
+                call.to_owned(),
+                Waiting {
+                    task_id: task_id.to_owned(),
+                    command,
+                },
+            );
         }
+    }
+
+    pub(super) fn updated(&mut self, task: &Value) {
+        if task["patch"]["is_backgrounded"] != true {
+            return;
+        }
+        let Some(id) = task["task_id"].as_str() else { return };
+        if let Some(call) = self
+            .waited_on
+            .iter()
+            .find_map(|(call, work)| (work.command && work.task_id == id).then(|| call.clone()))
+        {
+            self.in_background(&call, id);
+        }
+    }
+
+    fn in_background(&mut self, call: &str, task: &str) {
+        self.waited_on.remove(call);
+        self.moved.entry(call.to_owned()).or_insert_with(|| Moved {
+            reason: "Running in the background. Its output shows here once it ends.",
+            task_id: task.to_owned(),
+            stop_asked: false,
+        });
     }
 
     pub(super) fn answered(&mut self, call_id: &str) {
@@ -49,16 +90,26 @@ impl StepWork {
     }
 
     pub(super) fn take_waited_on(&mut self) -> Vec<(String, String)> {
-        self.waited_on.drain().collect()
+        self.waited_on
+            .drain()
+            .map(|(call, work)| (call, work.task_id))
+            .collect()
     }
 
     pub(super) fn moved(&mut self, call_id: String, task_id: String) {
         let stop_asked = false;
-        self.moved.insert(call_id, Moved { task_id, stop_asked });
+        self.moved.insert(
+            call_id,
+            Moved {
+                task_id,
+                stop_asked,
+                reason: RUNS_ON,
+            },
+        );
     }
 
-    pub(super) fn runs_on(&self, call_id: &str) -> bool {
-        self.moved.contains_key(call_id)
+    pub(super) fn reason(&self, call_id: &str) -> Option<&'static str> {
+        self.moved.get(call_id).map(|task| task.reason)
     }
 
     pub(super) fn take_to_stop(&mut self, only: Option<&str>) -> Vec<String> {
@@ -75,6 +126,9 @@ impl StepWork {
             .moved
             .iter()
             .find_map(|(call_id, moved)| (moved.task_id == task_id).then(|| call_id.clone()))?;
+        if notification["tool_use_id"].as_str().is_some_and(|id| id != call_id) {
+            return None;
+        }
         self.moved.remove(&call_id);
         let output = notification["output_file"]
             .as_str()
@@ -184,7 +238,7 @@ mod tests {
                 ("call", done, detail)
             );
             assert!(work.ended(&told).is_none());
-            assert!(!work.runs_on("call"));
+            assert!(work.reason("call").is_none());
         }
         std::fs::remove_file(&file).unwrap();
     }
