@@ -307,6 +307,12 @@ fn running_commands_and_waits_stay_distinct_with_keyboard_access_to_both_stops(c
         let command_stop = "Stop command";
         assert_eq!(shown(win, Role::Button, command_stop), 1, "{width}");
         assert_eq!(shown(win, Role::Button, "Stop wait"), 1, "{width}");
+        view.read_with(win, |v, _| {
+            let visible = crate::drawer::controls_on_display(&v.frame.borrow(), 0.);
+            for control in ["waits", "end-wait:time", "stop-running:check"] {
+                assert!(visible.iter().any(|c| c.id == control), "{control} at {width}px");
+            }
+        });
         super::forks::tab_to(win, command_stop);
         let model = view.read_with(win, |v, _| v.model.clone());
         let (sender, commands) = crate::agent::CommandSender::capture_commands();
