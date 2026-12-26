@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-use super::{Output, TempHome, Value, fs};
+use super::{Output, TempHome, Value, fs, write_script};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 
 const STATUS: &str = "Audio
  ├─ Sinks:
@@ -13,9 +12,8 @@ const STATUS: &str = "Audio
 
 fn scripted() -> TempHome {
     let home = TempHome::new("sound");
-    let program = home.root.join("wpctl");
-    fs::write(
-        &program,
+    write_script(
+        &home.root.join("wpctl"),
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/calls"
 if [ "$1" = status ]; then
@@ -25,10 +23,9 @@ if [ "$1" = status ]; then
 else
     : > "$HOME/changed"
 fi
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(program, fs::Permissions::from_mode(0o700)).unwrap();
+"#
+        .into(),
+    );
     fs::write(home.root.join("before"), STATUS).unwrap();
     home
 }
