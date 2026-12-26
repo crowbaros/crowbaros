@@ -8,6 +8,7 @@
 //! launcher service with the icons entries name, already drawn into pixels, and take the place of a
 //! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
+use crowbar_protocol::launcher::AppOffer;
 use crowbar_ui::Icon;
 use gpui::{App, Global};
 use serde::Serialize;
@@ -20,7 +21,7 @@ use std::{
 };
 
 use crate::channel::Sender;
-use crate::launcher_client::{LauncherClient, PersonEntry, entries};
+use crate::launcher_client::{LauncherClient, PersonEntry, Software, entries};
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub(crate) struct AppEntry {
@@ -81,6 +82,13 @@ pub(crate) fn project_icon(icon: &crowbar_protocol::lever::ProjectIcon) -> Icon 
     }
 }
 
+pub(crate) fn symbol_named(icon: &str) -> Icon {
+    match icon {
+        actions_apps::WEBSITE_ICON => Icon::Browser,
+        _ => Icon::Application,
+    }
+}
+
 impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
@@ -90,10 +98,12 @@ impl AppEntry {
 
     /// The symbol drawn when no picture stands for the app.
     pub(crate) fn symbol(&self) -> Icon {
-        self.builtin_icon().unwrap_or(match self.icon_name.as_str() {
-            actions_apps::WEBSITE_ICON => Icon::Browser,
-            _ => Icon::Application,
-        })
+        self.builtin_icon().unwrap_or_else(|| symbol_named(&self.icon_name))
+    }
+
+    pub(crate) fn is_of(&self, offer: &AppOffer) -> bool {
+        self.id.strip_suffix(".desktop") == Some(offer.name.as_str())
+            || self.name.to_lowercase() == offer.title.to_lowercase()
     }
 
     pub(crate) fn matches_class(&self, class: &str) -> bool {
@@ -158,6 +168,7 @@ pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str)
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Catalog {
     pub(crate) apps: Vec<AppEntry>,
+    pub(crate) software: Software,
     /// Each icon's straight RGBA pixels, by the `Icon=` value that names it.
     pub(crate) icons: HashMap<String, Arc<Vec<u8>>>,
 }
@@ -263,13 +274,15 @@ pub(crate) fn refresh(client: LauncherClient, tx: Sender<Catalog>) {
             };
             let apps = merge(&person.entries, system, &locale());
             log::info!(
-                "SHELL apps total={} person={} icons={}",
+                "SHELL apps total={} person={} icons={} offers={}",
                 apps.len(),
                 person.entries.len(),
-                person.icons.len()
+                person.icons.len(),
+                person.software.offers.len()
             );
             let catalog = Catalog {
                 apps,
+                software: person.software,
                 icons: person.icons,
             };
             if tx.send(catalog).is_err() {

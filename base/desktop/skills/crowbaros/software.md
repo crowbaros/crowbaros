@@ -1,4 +1,4 @@
-# Packages and vendor apps
+# Software: Void packages and vendor apps
 
 Search Void's repositories with `crowbar software search <query>` or
 `xbps-query -Rs <name>`. The first also finds a package by the name of an app
@@ -9,7 +9,8 @@ before an install or removal say what the package is from its `description`. Its
 `other_apps` come and go with it: say so too. Use `crowbar software install <pkg>`
 or `crowbar software remove <pkg>` for changes, always with the package's `name`,
 since packages can share an app's name, as `firefox` and `firefox-esr` do.
-A removal takes the named packages alone. These actions go through
+A removal takes the named packages alone. The person does the same in the
+Software app. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
 To bring the machine up to date, use `crowbar software update-everything`. It
@@ -40,12 +41,30 @@ with `used_by` stays, since those apps use it too. With a `trash_error` it is
 not known what may go: do not offer the move or delete the paths another way.
 The move is refused
 while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
-removes a recipe you or the person saved, once the app is not installed.
+moves a recipe you or the person saved to the Trash, once the app is not
+installed.
 Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
 one action, such as `save` for every recipe key.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
+
+Some apps come from Void's packages and need setup, such as Tailscale. The list marks
+them with `kind` `void`. Install and remove them with `vendor-apps`, never with
+`software`: one ask then covers the packages, their services and their setup. A
+removal turns off the services it turned on and takes the packages. When its result
+has `stays`, tell the person: that is still on the machine, such as a sign-in. Where
+the list says `setup_unfinished`, `vendor-apps install` does what is left. When the
+result has a `next`, tell the person what it says and run `crowbar vendor-apps next
+<name> --begin` for the `link` where they go on. Open it for them or give it to them.
+The sign-in is theirs: never do it, and never open the link in a browser of your own.
+`crowbar vendor-apps next <name>` says when it is done. If `--begin` fails and says
+to install the app again, do that and begin once more. If it fails the same way
+again, tell the person what it said.
+
+For any other package with a service, `crowbar services enable <name>` turns it on,
+now and each time the machine starts. Do so only when the person asked for the
+service to run. `crowbar services disable <name>` turns it off again.
 
 A website can be an app too, with its own window and launcher entry. The list
 marks those it has with `kind` `web`: install and remove them like any other. For

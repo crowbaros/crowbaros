@@ -219,8 +219,22 @@ impl<'a> Lookup<'a> {
             return None;
         }
         self.lookups -= 1;
+        let (found, pixels) = self.first_drawn(self.places.icons.candidates(value));
+        if named && !found {
+            remember(&MISSING, value.to_string(), self.version);
+        }
+        pixels
+    }
+
+    pub(super) fn file(&mut self, path: &Path) -> Option<Vec<u8>> {
+        let (folder, name) = path.parent().zip(path.file_name())?;
+        self.lookups = self.lookups.checked_sub(1)?;
+        self.first_drawn(vec![(folder.to_path_buf(), name.into(), true)]).1
+    }
+
+    fn first_drawn(&mut self, candidates: Vec<(PathBuf, PathBuf, bool)>) -> (bool, Option<Vec<u8>>) {
         let mut found = false;
-        for (folder, relative, system) in self.places.icons.candidates(value) {
+        for (folder, relative, system) in candidates {
             #[cfg(test)]
             PROBES.with(|probes| probes.set(probes.get() + 1));
             let Ok((file, info)) = IconFolders::open(&folder, &relative, system, None) else {
@@ -229,12 +243,15 @@ impl<'a> Lookup<'a> {
             found = true;
             let stamp = Stamp::of(&info);
             let key = folder.join(&relative);
-            let (left, slot) = match self.claim_draw(&key, stamp)? {
-                Claim::Hit(Some(pixels)) => return Some(pixels),
+            let Some(claim) = self.claim_draw(&key, stamp) else {
+                return (true, None);
+            };
+            let (left, slot) = match claim {
+                Claim::Hit(Some(pixels)) => return (true, Some(pixels)),
                 Claim::Hit(None) => continue,
                 Claim::Deferred => {
                     self.deferred += 1;
-                    return None;
+                    return (true, None);
                 }
                 Claim::Start { left, slot } => (left, slot),
             };
@@ -250,18 +267,15 @@ impl<'a> Lookup<'a> {
                 slot,
             };
             match self.draw(job) {
-                Drawing::Done(Some(pixels)) => return Some(pixels),
+                Drawing::Done(Some(pixels)) => return (true, Some(pixels)),
                 Drawing::Done(None) => {}
                 Drawing::Late | Drawing::NotStarted => {
                     self.deferred += 1;
-                    return None;
+                    return (true, None);
                 }
             }
         }
-        if named && !found {
-            remember(&MISSING, value.to_string(), self.version);
-        }
-        None
+        (found, None)
     }
 
     fn claim_draw(&self, key: &Path, stamp: Stamp) -> Option<Claim> {

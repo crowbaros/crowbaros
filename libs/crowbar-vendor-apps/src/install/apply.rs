@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::claims::{self, For, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, packages,
-    refuse_systems_root, reported_version, run_unmet_root_acts, web, write_start,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, installed, kept_appimage, kept_program, label, next_step,
+    packages, refuse_systems_root, reported_version, run_unmet_root_acts, void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -16,7 +16,7 @@ use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, laun
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
+use crowbar_actions::vendor_apps::recipe::{AppKind, Format, Found, with_version};
 use crowbar_actions::vendor_apps::{VendorAppInstallResult, VendorAppsInstallArgs};
 
 /// Typed `vendor-apps install`: carries out the recipe. The release is
@@ -42,8 +42,17 @@ pub(crate) fn install_app(
             "The {name} recipe changed. Review it again before installing."
         )));
     }
+    if let Some(record) = installed::now(cx, name)?
+        && [record.kind(), found.entry.source.kind()].contains(&AppKind::Void)
+    {
+        installed::check_kind(&found.entry, &record).map_err(ActionError::conflict)?;
+    }
     if let Some(web) = found.entry.web().cloned() {
         return web::install(cx, found, &web, out);
+    }
+    if let Some(app) = found.entry.void() {
+        let done = void_app::install(cx, root_helper_socket, &found, app, out)?;
+        return Ok(with_the_step_left(cx, &found, done));
     }
     let recipe = found.download().map_err(ActionError::invalid_input)?;
     recipe.check_supported().map_err(ActionError::invalid_input)?;
@@ -62,14 +71,22 @@ pub(crate) fn install_app(
             .and_then(|lock| put_in_place(cx, &found, &release, &lock, &as_root, &fetched, out))
             .map_err(|e| as_root.naming_what_stays(classify_install_error(e)))
     };
-    carry_out().inspect_err(|_| {
+    let done = carry_out().inspect_err(|_| {
         if was_installed
             && cx.home.is_gone(name)
             && let Err(e) = packages::forget_if_removed(cx, name)
         {
             out.err_line(&format!("crowbar vendor-apps: {e}"));
         }
-    })
+    })?;
+    Ok(with_the_step_left(cx, &found, done))
+}
+
+fn with_the_step_left(cx: &Context, found: &Found, done: VendorAppInstallResult) -> VendorAppInstallResult {
+    VendorAppInstallResult {
+        next: next_step::left_after_install(cx, found),
+        ..done
+    }
 }
 
 #[derive(Clone)]
@@ -429,6 +446,7 @@ pub(super) fn put_in_place(
     }
     let mut record = Record {
         web: None,
+        void: None,
         recipe: found.path.clone(),
         origin: release.origin.clone(),
         asset: asset.name.clone(),
@@ -523,11 +541,12 @@ pub(super) fn put_in_place(
         asset: Some(asset.name.clone()),
         sha256: Some(got.sha256),
         sha512: Some(got.sha512),
-        installed_path: installed_folder.display().to_string(),
+        installed_path: Some(installed_folder.display().to_string()),
         version: reported,
         links: linked.iter().map(|p| p.display().to_string()).collect(),
         desktop_entries,
         root_acts_ran: as_root.acts,
+        next: None,
     })
 }
 

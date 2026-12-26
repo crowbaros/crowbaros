@@ -37,8 +37,12 @@ use crate::{
     model::ask_act::{AskAct, Sent, root_allowance_words, yolo_words},
     model::yolo::{Recorded, Yolo, YoloDuration},
 };
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use identity_check::IdentityCheckTestState;
 
 mod authority;
+mod identity_check;
 mod input;
 mod lifecycle;
 mod look;

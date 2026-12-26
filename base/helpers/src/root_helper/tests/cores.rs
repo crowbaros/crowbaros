@@ -27,7 +27,7 @@ fn the_ask_names_the_core_its_program_its_size_where_the_copy_goes_and_what_a_co
         [AskAct::One(ActWords {
             title: "Copy a core dump".into(),
             sentence: Some(
-                "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.".into()
+                "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.".into()
             ),
             rows: vec![
                 ActRow::machine("Core", CORE),

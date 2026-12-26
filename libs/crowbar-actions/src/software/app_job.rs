@@ -11,16 +11,17 @@ use super::updates::{ReadyUpdates, UpdateResult, updated_since};
 use super::{installed_versions, pending_install, validate_packages};
 use crate::error::ActionError;
 use crate::job::{
-    self, AppNotes, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, Progress, Started, Step,
-    StepName, StepState, Tether, Tie, Writer, now,
+    self, AppNotes, AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, NewJob, NextStep, Progress,
+    Started, Step, StepName, StepState, Tether, Tie, Writer, now,
 };
 use crate::root_helper;
+use crate::vendor_apps::recipe::AppKind;
 use crate::vendor_apps::{
     VendorAppUpdateItem, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
 };
 use crowbar_ipc::root_helper::{RootAct, RootReply};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The words of the `crowbar` command that carries out the request on its
 /// input for [`start`]. It is no action: nothing but [`start`] runs it.
@@ -30,7 +31,7 @@ pub const COMMAND: [&str; 2] = ["software", "job"];
 /// this program, and answers its job's ID once it has begun. Another job under
 /// way is a conflict that names it.
 pub fn start(request: &JobRequest) -> Result<String, ActionError> {
-    steps_of(request)?;
+    steps_of(request, None)?;
     match job::start(&COMMAND, Some(request), Tie::Free)? {
         Started::Alone(id) => Ok(id),
         Started::Over | Started::TakenBack(_) => Err(ActionError::internal("It ended before it began.")),
@@ -94,9 +95,10 @@ fn had_begun(job: &Job<AppResult>) -> ActionError {
     error
 }
 
-fn steps_of(request: &JobRequest) -> Result<&'static [StepName], ActionError> {
-    use StepName::{Ask, Download, Install, Look, Remove};
+fn steps_of(request: &JobRequest, kind: Option<AppKind>) -> Result<&'static [StepName], ActionError> {
+    use StepName::{Ask, Download, Install, Look, Remove, SetUp};
     match request {
+        JobRequest::Install { .. } if kind == Some(AppKind::Void) => Ok(&[Look, Ask, Download, Install, SetUp]),
         JobRequest::Install { .. } | JobRequest::Update { .. } => Ok(&[Look, Download, Ask, Install]),
         JobRequest::InstallPackages { packages } => {
             validate_packages(packages, "software install").map(|()| &[Look, Ask, Download, Install][..])
@@ -146,6 +148,7 @@ struct Machine<'a> {
 struct Teller<'a> {
     writer: Arc<Writer<AppResult>>,
     tether: Option<&'a Tether>,
+    packages: Mutex<Option<UpdateOutput>>,
 }
 
 impl Machine<'_> {
@@ -161,7 +164,11 @@ impl Machine<'_> {
     }
 
     fn carry_out(&self, request: &JobRequest) -> Result<(), ActionError> {
-        let steps = steps_of(request)?.to_vec();
+        let kind = match request {
+            JobRequest::Install { name, .. } => self.vendor_apps.kind(name),
+            _ => None,
+        };
+        let steps = steps_of(request, kind)?.to_vec();
         let writer = self.jobs.hold()?.begin(
             JobKind::App,
             NewJob {
@@ -174,6 +181,7 @@ impl Machine<'_> {
         let tell = Teller {
             writer: Arc::new(writer),
             tether: self.tether,
+            packages: Mutex::default(),
         };
         if let Some(tether) = self.tether {
             tether.begun(&tell.writer);
@@ -182,7 +190,7 @@ impl Machine<'_> {
         if let Err(e) = self.settle_updates(request, went.is_ok()) {
             tell.writer.log(&format!("{e}\n"));
         }
-        tell.finish(went.as_ref().err());
+        tell.finish(&went);
         drop(tell);
         if let Ok(Went::Updated(item)) = went
             && let Err(e) = self.note_update(&item)
@@ -215,7 +223,8 @@ impl Machine<'_> {
                     name: name.clone(),
                     revision: Some(revision.clone()),
                 };
-                vendor_apps.install(socket, &args, &on)?;
+                let installed = vendor_apps.install(socket, &args, &on)?;
+                return Ok(Went::Installed(installed.next));
             }
             JobRequest::Update { name } => {
                 let went = vendor_apps.update(socket, std::slice::from_ref(name), &on)?;
@@ -269,26 +278,13 @@ impl Machine<'_> {
 
     fn install_packages(&self, packages: &[String], tell: &Teller<'_>) -> Result<(), ActionError> {
         tell.begin(StepName::Look);
-        let pending = pending_install(packages)?;
-        let mut output = UpdateOutput::of(&pending);
+        tell.follow(packages)?;
         self.as_root(
             &RootAct::software_install(packages, None),
             StepName::Download,
             tell,
             |text| {
-                output.push(text);
-                if tell.is_waiting(StepName::Install) {
-                    let far = output.download();
-                    tell.writer
-                        .progress(StepName::Download, far.done, far.total, output.now());
-                    if !output.has_downloaded() {
-                        return;
-                    }
-                    tell.begin(StepName::Install);
-                }
-                let far = output.packages();
-                tell.writer
-                    .progress(StepName::Install, far.done, far.total, output.now());
+                tell.follow_text(text);
             },
         )
     }
@@ -316,13 +312,17 @@ impl Machine<'_> {
 
 enum Went {
     Done,
+    Installed(Option<NextStep>),
     Updated(VendorAppUpdateItem),
 }
 
 impl Teller<'_> {
     fn report(&self, progress: Progress<'_>) {
         match progress {
-            Progress::Text(_, text) => self.writer.log(text),
+            Progress::Text(_, text) => {
+                self.writer.log(text);
+                self.follow_text(text);
+            }
             Progress::Step(step) => self.begin(step),
             Progress::Bytes { done, total } => {
                 if let Some(total) = total {
@@ -335,12 +335,54 @@ impl Teller<'_> {
                     noted: noted.to_vec(),
                 };
                 self.writer.keep(|job| job.app = Some(asked));
+                if self.is_waiting(StepName::Download)
+                    && self.is_waiting(StepName::SetUp)
+                    && let Err(e) = self.follow(packages)
+                {
+                    self.writer.log(&format!("{e}\n"));
+                }
             }
+        }
+    }
+
+    fn follow(&self, packages: &[String]) -> Result<(), ActionError> {
+        let output = UpdateOutput::of(&pending_install(packages)?);
+        *self.packages.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
+        Ok(())
+    }
+
+    fn follow_text(&self, text: &str) {
+        let mut following = self.packages.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(output) = following.as_mut() else {
+            return;
+        };
+        if self.is_waiting(StepName::Ask) || self.is_running(StepName::Ask) || self.is_running(StepName::SetUp) {
+            return;
+        }
+        output.push(text);
+        if self.is_waiting(StepName::Install) {
+            let far = output.download();
+            self.writer
+                .progress(StepName::Download, far.done, far.total, output.now());
+            if !output.has_downloaded() {
+                return;
+            }
+            self.begin(StepName::Install);
+        }
+        let far = output.packages();
+        self.writer
+            .progress(StepName::Install, far.done, far.total, output.now());
+        if far.done == far.total && self.is_waiting(StepName::SetUp) {
+            self.begin(StepName::SetUp);
         }
     }
 
     fn is_waiting(&self, name: StepName) -> bool {
         self.writer.job().step(name).map(|step| step.state) == Some(StepState::Waiting)
+    }
+
+    fn is_running(&self, name: StepName) -> bool {
+        self.writer.job().step(name).map(|step| step.state) == Some(StepState::Running)
     }
 
     fn begin(&self, name: StepName) {
@@ -367,7 +409,8 @@ impl Teller<'_> {
         }
     }
 
-    fn finish(&self, error: Option<&ActionError>) {
+    fn finish(&self, went: &Result<Went, ActionError>) {
+        let error = went.as_ref().err();
         self.writer.keep(|job| {
             job.can_stop = false;
             let ended = error.map_or(StepState::Done, |_| StepState::Failed);
@@ -382,6 +425,10 @@ impl Teller<'_> {
                     Some(_) => AppOutcome::Failed,
                 },
                 error: error.cloned(),
+                next: match went {
+                    Ok(Went::Installed(next)) => next.clone(),
+                    _ => None,
+                },
             });
         });
     }

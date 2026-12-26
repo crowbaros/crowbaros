@@ -6,7 +6,7 @@ use super::software_updates::{Machine, says};
 use super::vendor_apps_install::Daemon;
 use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
 use crowbar_actions::software::app_job;
-use crowbar_actions::vendor_apps::VendorAppsPort;
+use crowbar_actions::vendor_apps::{OWN_STILL_RUN, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppsPort};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
     AskRefusal, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
@@ -52,7 +52,7 @@ fn jobs(machine: &Machine) -> Jobs {
     machine.jobs()
 }
 
-fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
+pub(super) fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
     jobs(machine).read(JobKind::App).unwrap().unwrap()
 }
 
@@ -60,7 +60,7 @@ fn state_of(job: &Job<AppResult>, name: StepName) -> StepState {
     job.step(name).unwrap().state
 }
 
-fn start(machine: &Machine, request: &JobRequest) -> Child {
+pub(super) fn start(machine: &Machine, request: &JobRequest) -> Child {
     let mut child = machine
         .command(&["software", "job"])
         .env("CROWBAR_SOFTWARE_JOB", "1")
@@ -72,7 +72,7 @@ fn start(machine: &Machine, request: &JobRequest) -> Child {
     child
 }
 
-fn finish(machine: &Machine, child: Child) -> AppResult {
+pub(super) fn finish(machine: &Machine, child: Child) -> AppResult {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let (job, state) = job(machine);
@@ -85,7 +85,7 @@ fn revision(machine: &Machine, name: &str) -> String {
     format!("{:x}", Sha256::digest(shown["toml"].as_str().unwrap()))
 }
 
-fn install(machine: &Machine, name: &str) -> JobRequest {
+pub(super) fn install(machine: &Machine, name: &str) -> JobRequest {
     JobRequest::Install {
         name: name.into(),
         revision: revision(machine, name),
@@ -1485,10 +1485,7 @@ fn a_removal_stopped_after_the_yes_leaves_the_app_and_no_note_of_the_packages_th
     reader.kill().unwrap();
     reader.wait().unwrap();
     let message = result.error.unwrap().message;
-    assert!(
-        message.ends_with("What it needed root for is done already."),
-        "{message}"
-    );
+    assert!(message.ends_with(ROOT_PART_IS_DONE), "{message}");
     assert_eq!(machine.version("tool"), "tool 1.0");
     assert!(home(&machine, ".config/tool/file").exists());
     assert_eq!(added(&machine), Value::Null);
@@ -1829,6 +1826,78 @@ fn an_app_whose_data_could_not_go_leaves_the_updates_that_wait_and_a_trash_that_
     assert_eq!(waits(), 0);
 }
 
+const IS_IN_USE: &str = "SOFTWARE_APP_IN_USE";
+
+#[test]
+fn a_process_that_says_what_is_in_use() {
+    if let Ok(app) = std::env::var(IS_IN_USE) {
+        let in_use = crowbar_vendor_apps::in_use(&app).unwrap();
+        println!("\nin use: {}", json!([in_use.running, in_use.trash_waits_for]));
+    }
+}
+
+fn in_use(machine: &Machine, app: &str) -> Value {
+    let asks = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "software_jobs::a_process_that_says_what_is_in_use",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", machine.dir.0.join("home"))
+        .env("CROWBAR_INSTALL_SHIPPED_RECIPES", machine.dir.0.join("shipped"))
+        .env(IS_IN_USE, app)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(asks.stdout).unwrap();
+    let said = out.lines().find_map(|line| line.strip_prefix("in use: "));
+    serde_json::from_str(said.unwrap_or_else(|| panic!("{out}"))).unwrap()
+}
+
+#[test]
+fn what_is_in_use_is_told_as_the_whole_answer_tells_it_and_starts_nothing_of_the_app() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let program = fs::canonicalize(home(&machine, ".local/bin/tool")).unwrap();
+    let (own, started) = (program.with_file_name("sleep"), home(&machine, "started"));
+    let counts = format!("#!/bin/sh\necho >> {}\necho tool 1.0\n", started.display());
+    let written = Command::new("/bin/sh")
+        .args(["-c", "cp /usr/bin/sleep \"$0\" && printf %s \"$1\" > \"$2\""])
+        .args([own.as_os_str(), counts.as_ref(), program.as_os_str()])
+        .status();
+    assert!(written.unwrap().success());
+    let mut own = Command::new(own).arg("600").spawn().unwrap();
+    let mut other = Command::new("/usr/bin/tail")
+        .args(["-f", "/dev/null"])
+        .stdin(fs::File::open(home(&machine, ".config/tool/file")).unwrap())
+        .spawn()
+        .unwrap();
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    let starts = || fs::read(&started).unwrap().len();
+    let before = starts();
+    let told = in_use(&machine, "tool");
+    let after = starts();
+    for child in [&mut own, &mut other] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert_eq!(told, json!([shown["running"], shown["trash_waits_for"]]));
+    let pids = |of: &Value| -> Vec<u64> {
+        of.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|one| one["pid"].as_u64())
+            .collect()
+    };
+    assert_eq!(pids(&told[0]), [u64::from(own.id())]);
+    let mut both = [own.id(), other.id()].map(u64::from);
+    both.sort_unstable();
+    assert_eq!(pids(&told[1]), both);
+    assert!(before > 0);
+    assert_eq!(after, before);
+    assert_eq!(in_use(&machine, "tool"), json!([[], []]));
+}
+
 #[test]
 fn the_trash_is_refused_with_nothing_removed_while_a_program_uses_the_app_s_folders() {
     let machine = Machine::new();
@@ -1838,9 +1907,13 @@ fn the_trash_is_refused_with_nothing_removed_while_a_program_uses_the_app_s_fold
         .stdin(fs::File::open(home(&machine, ".config/tool/file")).unwrap())
         .spawn()
         .unwrap();
+    let show = || machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    let waits_for = json!([{"pid": reader.id(), "command": "/usr/bin/tail -f /dev/null"}]);
+    assert_eq!(show()["trash_waits_for"], waits_for);
     let out = machine.run(&["vendor-apps", "remove", "tool", "--trash"]);
     reader.kill().unwrap();
     reader.wait().unwrap();
+    assert_eq!(show().get("trash_waits_for"), None);
     assert_eq!(out.status.code(), Some(3));
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
@@ -1962,11 +2035,14 @@ fn only_a_recipe_of_the_person_s_own_that_is_not_installed_is_discarded_with_its
     fs::write(own("mine.svg"), "<svg/>").unwrap();
     assert!(machine.run(&["vendor-apps", "install", "mine"]).status.success());
     assert_eq!(machine.run(&["vendor-apps", "discard", "mine"]).status.code(), Some(3));
-    assert!(own("mine.toml").exists());
+    let written = fs::read_to_string(own("mine.toml")).unwrap();
     machine.json(&["vendor-apps", "remove", "mine", "--json"]);
     let discarded = machine.json(&["vendor-apps", "discard", "mine", "--json"]);
     assert_eq!(discarded, json!({"name": "mine", "path": own("mine.toml")}));
     assert!(!own("mine.toml").exists() && !own("mine.svg").exists());
+    let trashed = |file: &str| home(&machine, ".local/share/Trash/files").join(file);
+    assert_eq!(fs::read_to_string(trashed("mine.svg")).unwrap(), "<svg/>");
+    assert_eq!(fs::read_to_string(trashed("mine.toml")).unwrap(), written);
 
     machine.json(&["vendor-apps", "discard", "shipped", "--json"]);
     let shown = machine.json(&["vendor-apps", "show", "shipped", "--json"]);
@@ -2072,6 +2148,41 @@ fn a_failed_update_tried_again_as_a_job_leaves_the_list_of_failures_and_what_wai
     assert_eq!(report["job"]["result"]["updated"][0]["name"], "tool");
     let ready = fs::read(home(&machine, ".local/state/crowbaros/software/ready.json")).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&ready).unwrap()["apps"], json!([]));
+}
+
+#[test]
+fn an_app_that_is_running_is_shown_so_and_its_update_and_removal_say_that_it_still_runs() {
+    let machine = Machine::new();
+    machine.install("tool");
+    let running = || machine.json(&["vendor-apps", "show", "tool", "--json"])["running"].clone();
+    let log = |request: &JobRequest| {
+        let result = finish(&machine, start(&machine, request));
+        assert_eq!(result.outcome, AppOutcome::Done, "{result:?}");
+        jobs(&machine).log(JobKind::App)
+    };
+    let update = JobRequest::Update { name: "tool".into() };
+    let remove = JobRequest::Remove {
+        name: "tool".into(),
+        trash: false,
+    };
+    let says = |log: &str, what: &str| log.lines().any(|line| line.strip_suffix(what) == Some("tool"));
+
+    assert_eq!(running(), Value::Null);
+    machine.publish("tool", "2.0");
+    assert!(!says(&log(&update), RUNS_ITS_OLD_VERSION));
+
+    let daemon = Daemon::start_under(&app_file(&machine, "tool"));
+    assert_eq!(running()[0]["pid"], daemon.pid);
+    machine.publish("tool", "3.0");
+    let updated = log(&update);
+    assert!(says(&updated, RUNS_ITS_OLD_VERSION), "{updated}");
+    assert_eq!(machine.version("tool"), "tool 3.0");
+    drop(daemon);
+
+    let _daemon = Daemon::start_under(&app_file(&machine, "tool"));
+    let removed = log(&remove);
+    assert!(says(&removed, OWN_STILL_RUN), "{removed}");
+    assert!(!app_file(&machine, "tool").exists());
 }
 
 #[test]

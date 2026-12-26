@@ -266,12 +266,16 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::VendorAppsShow
         | ActionId::VendorAppsInstall
         | ActionId::VendorAppsRemove
+        | ActionId::VendorAppsNext
         | ActionId::VendorAppsDiscard => {
             let name = |name: &String| !name.starts_with('-');
             match flags {
                 [app] if name(app) => Ok(json!({ "name": app })),
                 [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsShow && flag == "--release" => {
                     Ok(json!({ "name": app, "release": true }))
+                }
+                [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsNext && flag == "--begin" => {
+                    Ok(json!({ "name": app, "begin": true }))
                 }
                 [app, flag] | [flag, app] if name(app) && id == ActionId::VendorAppsRemove && flag == "--trash" => {
                     Ok(json!({ "name": app, "trash": true }))
@@ -350,15 +354,18 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 id.act()
             ))),
         },
-        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
-            match flags {
-                [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
-                _ => Err(ActionError::invalid_input(format!(
-                    "Usage: crowbar services {} <name>",
-                    id.act()
-                ))),
-            }
-        }
+        ActionId::ServicesShow
+        | ActionId::ServicesStart
+        | ActionId::ServicesStop
+        | ActionId::ServicesRestart
+        | ActionId::ServicesEnable
+        | ActionId::ServicesDisable => match flags {
+            [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+            _ => Err(ActionError::invalid_input(format!(
+                "Usage: crowbar services {} <name>",
+                id.act()
+            ))),
+        },
         ActionId::TimeZoneList => match flags {
             [] => Ok(json!({})),
             words if words.iter().all(|word| !word.starts_with('-')) => Ok(json!({ "search": words.join(" ") })),

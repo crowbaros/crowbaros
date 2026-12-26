@@ -885,3 +885,27 @@ proptest! {
         prop_assert!(count == packages.len() || bytes(&with(count + 1)) > most);
     }
 }
+
+#[test]
+fn a_file_s_owner_is_the_package_xbps_names_beside_that_very_path() {
+    let owner = |text: &str| xbps::parse_owner(text, Path::new("/usr/share/applications/foot.desktop"));
+    for (text, name) in [
+        (
+            "foot-1.29.0_1: /usr/share/applications/foot.desktop (regular file)\n",
+            Some("foot"),
+        ),
+        (
+            "font-util-1.4.1_1: /usr/share/applications/foot.desktop -> /opt/foot.desktop (link)\n",
+            Some("font-util"),
+        ),
+        (
+            "foot-1.29.0_1: /usr/share/applications/foot.desktop.old (regular file)\n",
+            None,
+        ),
+        ("", None),
+    ] {
+        assert_eq!(owner(text).unwrap().as_deref(), name, "{text:?}");
+    }
+    let unreadable = owner("foot: /usr/share/applications/foot.desktop (regular file)").unwrap_err();
+    assert_eq!(unreadable.kind, ErrorKind::CorruptState);
+}

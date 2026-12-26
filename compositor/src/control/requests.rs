@@ -3,13 +3,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{error_reply, ok_reply};
+use super::{MAX_FRAME, error_reply, ok_reply};
 use crate::{
     State,
     event_loop::TimerKey,
     json::{Value, parse_object, quote},
     lock::LOCK_SHOWN_WITHIN,
     model::{
+        identity_check::CheckWords,
         ids::{SurfaceId, parse_window_id, window_id},
         layer::ScreenshotOutput,
         window_placement::{AppRule, Placement, WindowPlacementConfig},
@@ -19,30 +20,61 @@ use crate::{
 
 mod displays;
 
+const MAX_APP_BYTES: usize = 20;
+const MAX_SENTENCE_BYTES: usize = 512;
+
+fn check_words(mut fields: BTreeMap<String, Value>) -> Result<CheckWords, String> {
+    let mut take = |field: &str, most: usize| match fields.remove(field) {
+        None => Ok(None),
+        Some(Value::String(words)) if !words.is_empty() && words.len() <= most => Ok(Some(words)),
+        Some(_) => Err(format!("{field} is a string of 1 to {most} bytes")),
+    };
+    let words = CheckWords {
+        app: take("app", MAX_APP_BYTES)?.ok_or("check names its app")?,
+        sentence: take("sentence", MAX_SENTENCE_BYTES)?.ok_or("check has a sentence")?,
+        says: take("says", MAX_FRAME)?,
+    };
+    match fields.keys().next() {
+        Some(field) => Err(format!("check takes no field {field:?}")),
+        None => Ok(words),
+    }
+}
+
+fn replied(result: Result<(), String>) -> String {
+    result.map_or_else(|message| error_reply(&message), |()| ok_reply())
+}
+
 impl State {
-    /// A request on the unlock authority's connection: `lock` or `unlock`.
-    pub(super) fn authority_request(&mut self, id: u64, request: &str) -> String {
-        let op = match parse_object(request) {
-            Ok(request) if request.len() == 1 => match request.get("op") {
-                Some(Value::String(op)) => op.clone(),
-                _ => return error_reply("a request names its op, and nothing else"),
-            },
-            Ok(_) => return error_reply("a request names its op, and nothing else"),
-            Err(error) => return error_reply(&format!("not a request: {error}")),
+    /// A request on the unlock authority's connection: `lock`, `unlock`, or
+    /// one of an identity check's. `None` while its reply waits for the
+    /// person.
+    pub(super) fn authority_request(&mut self, id: u64, request: &str) -> Option<String> {
+        let mut request = match parse_object(request) {
+            Ok(request) => request,
+            Err(error) => return Some(error_reply(&format!("not a request: {error}"))),
+        };
+        let Some(Value::String(op)) = request.remove("op") else {
+            return Some(error_reply("a request names its op"));
         };
         let result = match op.as_str() {
+            "check" => check_words(request).and_then(|words| self.open_identity_check(id, words)),
+            _ if !request.is_empty() => Err(format!("{op} is a request's op, and nothing else")),
+            "check_again" => self.identity_check_was_wrong(id),
+            "check_passed" => return Some(replied(self.identity_check_passed(id))),
             "lock" => {
                 self.lock("authority");
                 self.hold_until_lock_shown(id);
-                Ok(())
+                return Some(ok_reply());
             }
             "unlock" => {
                 self.unlock();
-                Ok(())
+                return Some(ok_reply());
             }
-            _ => Err(format!("the unlock authority may lock and unlock, and not {op:?}")),
+            _ => Err(format!(
+                "the unlock authority may lock, unlock, and check who the person is, and not {op:?}"
+            )),
         };
-        result.map_or_else(|message| error_reply(&message), |()| ok_reply())
+        result.err().map(|message| error_reply(&message))
     }
 
     pub(super) fn control_request(&mut self, id: u64, message: &str) -> String {

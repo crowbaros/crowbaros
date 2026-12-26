@@ -29,10 +29,10 @@ A program the person runs on the desktop. Every app runs as the person's account
 _Avoid_: Compartment, principal, Tool
 
 **Command Launcher**:
-The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation.
+The shell's search menu. Super+Space opens it to pending Agent requests and recent choices. The person can search for apps, commands and projects, or type a calculation. It also offers apps of the catalog that are not installed.
 
 **Applications**:
-The shell's grid of every installed app, from A to Z. The dock's and the bar's Applications buttons open it, and so does the Applications row in the Command Launcher.
+The shell's grid of every installed app, from A to Z, with **Get more apps** at its end. The dock's and the bar's Applications buttons open it, and so does the Applications row in the Command Launcher.
 _Avoid_: App menu, app drawer, start menu
 
 **Launcher service**:
@@ -40,6 +40,14 @@ The Base service that starts apps as the person and handles requests from the sh
 
 **Default apps**:
 The handful of apps CrowbarOS installs. Studio Settings is the first, and Files, the file manager, the second.
+
+**Software**:
+The app that finds, installs, opens, updates and removes apps, and lists every Void package. Its links begin with `crowbar-packages://`.
+_Avoid_: Packages, app store
+
+**Catalog**:
+The apps Software offers, each described by a recipe: those CrowbarOS ships, and the person's own.
+_Avoid_: Store, repository
 
 **Vendor app**:
 A program the person installs that Void's repositories do not carry, taken from its vendor's own release. It may have a window, or be a tool with none.
@@ -49,8 +57,12 @@ _Avoid_: Third-party app, external app
 A website the person installs as an app, with its own window, icon and launcher entry. It opens in their default browser when that is built on Chromium, and otherwise in Chromium. The browser holds its sign-in and data. The catalog has some, and any `https` address can be one.
 _Avoid_: PWA, site shortcut, webapp
 
+**Void app**:
+An app from Void's packages that the catalog has, with the setup that makes it ready to use, such as a service turned on. XBPS installs it, as root, and updates it with the system. Its setup is unfinished while any of it is missing or no longer holds, whoever installed the packages.
+_Avoid_: System app, native app
+
 **Recipe**:
-The file that describes one app of the catalog. For a web app it is what people see of it and its address. For a vendor app it is what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
+The file that describes one app of the catalog. For a web app it is what people see of it and its address. For a Void app, which only CrowbarOS ships, it is what people see of it, its packages, the services to turn on and any root commands that set it up, all behind one ask, and the step left to the person. For a vendor app it is what people see of it, where its releases come from, which file to take, how the download is checked, what the app keeps in the home, and any optional root acts to run through Base's root helper behind one ask, once the download is checked.
 _Avoid_: Manifest, formula, package
 
 **Update snapshot**:
@@ -377,6 +389,10 @@ _Avoid_: Prompt, approval, confirmation dialog
 **Yes**:
 The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's Yes button that the compositor saw come from a real pointer. It counts only after the ask has been shown, unchanged and uncovered, for half a second, wherever a long act is scrolled to. Escape or the ask's No button is a no. Nothing an app or the Agent's pointer does counts.
 _Avoid_: Approval, consent
+
+**Identity check**:
+A question whether it is the person at the machine, asked for one of the few apps Base knows, such as 1Password when it unlocks. The compositor draws it on a card of its own and takes the person's password, which only the unlock helper sees and checks. The person's CrowbarOS password belongs only on the compositor's own cards, an ask as root or an identity check. It allows nothing on the machine, so it is no ask: it has no yes, never wears the authority mark, and neither YOLO mode nor a root allowance answers it.
+_Avoid_: Authentication prompt, polkit prompt
 
 **Confirm chord**:
 Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing once ready, and with none showing it does nothing.

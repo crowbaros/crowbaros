@@ -273,6 +273,15 @@ pub(crate) fn entry_texts(
     }))
 }
 
+/// The files that supply the launcher entry `id` to this person, each with
+/// its text, in the order they are tried: their own, then the system's.
+pub fn entry_files(id: &str) -> Vec<(PathBuf, String)> {
+    let Some(home) = personal_home_dir().filter(|_| valid_id(id)) else {
+        return Vec::new();
+    };
+    entry_texts(&home, &system_application_dirs(), crowbar_ipc::peer::current_euid(), id).collect()
+}
+
 /// Discovers startable desktop entries across the person's applications
 /// directory (if any) and system `applications` directories in XDG precedence
 /// order, sharing the same personal-entry selection, `TryExec`, and merge

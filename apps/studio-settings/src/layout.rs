@@ -92,12 +92,3 @@ pub(crate) fn small(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful
 pub(crate) fn quiet(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful<Div> {
     crowbar_ui::compact::quiet_action(button, p).h(p.grow(32.))
 }
-
-pub(crate) fn disclosure(p: crate::theme::Palette, expanded: bool) -> impl IntoElement {
-    let chevron = if expanded {
-        crowbar_ui::Icon::ChevronUp
-    } else {
-        crowbar_ui::Icon::ChevronDown
-    };
-    p.icon(chevron, p.text, 12.).flex_none()
-}

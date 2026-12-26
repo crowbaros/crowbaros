@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+mod identity_check;
+
 use super::{look::colour, *};
 use crate::{
     State,
@@ -97,8 +99,11 @@ impl State {
         if self.asks.shows_thread_ask() {
             return self.thread_ask_output_info();
         }
+        self.whole_output_info(self.asks.active().and_then(|active| active.output_number))
+    }
+
+    fn whole_output_info(&self, shown_on: Option<u64>) -> Option<AskOutputInfo> {
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
-        let shown_on = self.asks.active().and_then(|active| active.output_number);
         let output = self
             .outputs()
             .iter()
@@ -493,9 +498,13 @@ fn lay_out_card(
     let (mut body_texts, mut panels) = (body.texts, body.panels);
 
     let allow = thread && active.own.is_none();
-    let mut foot = lay_out_foot(shaper, width, pad, narrow, allow);
+    let answers = Answers {
+        no: (look::NO_WORD, look::NO_KEY),
+        yes: (look::YES_WORD, look::YES_KEY),
+    };
+    let mut foot = lay_out_foot(shaper, width, pad, narrow, &answers, allow);
     if narrow && allow && head_height + content_height + foot.height > max_height {
-        foot = lay_out_foot(shaper, width, pad, narrow, false);
+        foot = lay_out_foot(shaper, width, pad, narrow, &answers, false);
     }
     let natural = head_height + content_height + foot.height;
     let (height, foot, viewport, head_scrolls, content_height) = if natural <= max_height {
@@ -798,27 +807,32 @@ fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
     CardButton { rect, texts }
 }
 
+struct Answers {
+    no: (&'static str, &'static str),
+    yes: (&'static str, &'static str),
+}
+
 /// The foot: No and Yes at its right, each key beside its word, or under it
 /// where they cannot sit side by side so; and "Let this thread act as
 /// root…" at its left, on the same row where there is room, or else on a
 /// row of its own below the answers.
-fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool) -> Foot {
+fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, answers: &Answers, allow: bool) -> Foot {
     let inner = (width - pad * 2).max(1);
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
     let gap = if narrow { look::NARROW_FOOT_GAP } else { look::FOOT_GAP };
     let (no_texts, no_width, no_under) = button_texts(
         shaper,
-        look::NO_WORD,
-        look::NO_KEY,
+        answers.no.0,
+        answers.no.1,
         shaper.palette.no_text,
         shaper.palette.no_key,
     );
     let (yes_texts, yes_width, yes_under) =
-        button_texts(shaper, look::YES_WORD, look::YES_KEY, colour::YES_TEXT, colour::YES_KEY);
-    let answers = no_width + look::BUTTON_GAP + yes_width;
-    let side_by_side = answers <= inner;
+        button_texts(shaper, answers.yes.0, answers.yes.1, colour::YES_TEXT, colour::YES_KEY);
+    let answers_width = no_width + look::BUTTON_GAP + yes_width;
+    let side_by_side = answers_width <= inner;
     let room = if side_by_side {
-        inner - answers - look::BUTTON_GAP
+        inner - answers_width - look::BUTTON_GAP
     } else {
         0
     };

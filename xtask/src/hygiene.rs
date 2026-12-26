@@ -34,7 +34,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/helpers/src/sys.rs",
-        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, and init and a process group are sent signals",
+        "a command takes its account in its child before it runs, which only `pre_exec` can do, a descriptor is kept across exec, a process is held and waited on by a descriptor, and init and a process group are sent signals",
     ),
     (
         "base/launcher/src/sys.rs",
@@ -573,11 +573,6 @@ const OUTSIDE_NAMES_STILL_SPELLED: &[(&str, &str)] = &[];
 /// an entry whose function starts nothing so must leave the list.
 const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
     (
-        "apps/software/src/transactions.rs",
-        "preview",
-        "the program of the dry run `crowbar_actions::software` builds",
-    ),
-    (
         "base/helpers/src/root_helper/exec.rs",
         "run_root_act_within",
         "the program of the root act it runs: one `acts.rs` names by its path, or the one an explicit command names",
@@ -659,8 +654,8 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
     ),
     (
         "libs/crowbar-vendor-apps/src/install/mod.rs",
-        "run_before_removal",
-        "the installed app a record's step before removal names",
+        "step_command",
+        "the installed app that a step of its record or of its recipe names",
     ),
     (
         "libs/crowbar-vendor-apps/src/step.rs",

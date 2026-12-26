@@ -1,4 +1,4 @@
-use super::updates::vendor_check_item_schema;
+use super::updates::{processes_schema, vendor_check_item_schema};
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::vendor_apps::recipe::Group;
 use serde_json::{Value, json};
@@ -13,6 +13,7 @@ pub(super) enum Action {
     Check,
     Discard,
     AddWebsite,
+    Next,
 }
 
 fn vendor_app_name_schema() -> Value {
@@ -72,23 +73,25 @@ fn vendor_app_summary_schema() -> Value {
             "name": { "type": "string" },
             "title": { "type": "string" },
             "description": { "type": "string" },
-            "kind": { "type": "string", "enum": ["download", "web"] },
+            "kind": { "type": "string", "enum": ["download", "void", "web"] },
             "group": { "type": "string", "enum": group_names() },
             "maker": { "type": "string" },
             "format": { "type": "string", "enum": ["tarball", "appimage", "binary", "deb"] },
             "updates_itself": { "type": "boolean" },
-            "needs_root": { "type": "boolean" },
+            "needs_root": { "type": "boolean", "description": "Given where it is true: part of its install or removal needs root." },
             "source": source_schema(),
-            "replaces_shipped": { "type": "boolean" },
-            "recipe_path": { "type": "string" },
-            "origin": { "type": "string" },
+            "replaces_shipped": { "type": "boolean", "description": "Given where it is true." },
+            "recipe_path": { "type": "string", "description": "Given unless CrowbarOS ships the recipe." },
+            "origin": { "type": "string", "description": "Where a download's releases are, or a web app's host." },
+            "packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages that are the app (kind void)." },
             "address": { "type": "string", "description": "The page a web app opens at." },
             "entry": { "type": "string" },
             "installed": { "type": "boolean" },
+            "setup_unfinished": { "type": "boolean", "description": "Given where it is true: installed, and vendor-apps install does what is left of its setup." },
             "version": { "type": "string" },
             "version_error": { "type": "string" }
         },
-        "required": ["name", "title", "description", "kind", "needs_root", "source", "replaces_shipped", "installed"],
+        "required": ["name", "title", "description", "kind", "source", "installed"],
         "additionalProperties": false
     })
 }
@@ -119,6 +122,34 @@ fn latest_schema() -> Value {
     })
 }
 
+fn setup_schema() -> Value {
+    let names = |says: &str| json!({ "type": "array", "items": { "type": "string" }, "description": says });
+    json!({
+        "type": ["object", "null"],
+        "description": "What an app of Void's packages (kind void) needs of the system besides them.",
+        "properties": {
+            "unfinished": { "type": "boolean", "description": "Installed, and part of this is not done. vendor-apps install does what is left, behind one ask." },
+            "services": names("The services an install turns on."),
+            "services_off": names("Those that are off, or on and not running."),
+            "turns_off": names("Those removing the app turns off."),
+            "needed_by": names("Why it cannot be removed: the packages that need it, or CrowbarOS."),
+            "stays": { "type": ["string", "null"], "description": "What a removal leaves on the machine outside the home, such as a sign-in. Tell the person." }
+        },
+        "required": ["unfinished", "services", "services_off", "turns_off", "needed_by", "stays"],
+        "additionalProperties": false
+    })
+}
+
+fn next_step_schema(says: &str) -> Value {
+    json!({
+        "type": ["object", "null"],
+        "description": says,
+        "properties": { "label": { "type": "string" }, "says": { "type": "string" } },
+        "required": ["label", "says"],
+        "additionalProperties": false
+    })
+}
+
 fn vendor_app_details_schema() -> Value {
     json!({
         "type": "object",
@@ -126,7 +157,7 @@ fn vendor_app_details_schema() -> Value {
             "name": { "type": "string" },
             "title": { "type": "string" },
             "description": { "type": "string" },
-            "kind": { "type": "string", "enum": ["download", "web"] },
+            "kind": { "type": "string", "enum": ["download", "void", "web"] },
             "group": group_or_null_schema(),
             "maker": { "type": ["string", "null"] },
             "about": { "type": ["string", "null"] },
@@ -138,7 +169,7 @@ fn vendor_app_details_schema() -> Value {
             "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
             "recipe_path": { "type": ["string", "null"] },
-            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path is refused. Correct that file; do not write a new one over it." },
+            "recipe_error": { "type": ["string", "null"], "description": "Why the recipe at recipe_path cannot be used. Correct a mistake in that file; do not write a new one over it." },
             "toml": { "type": ["string", "null"] },
             "origin": { "type": ["string", "null"] },
             "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
@@ -146,6 +177,7 @@ fn vendor_app_details_schema() -> Value {
             "installed": { "type": "boolean" },
             "version": { "type": ["string", "null"] },
             "version_error": { "type": ["string", "null"] },
+            "running": processes_schema("An installed app's own processes running now, which an update would replace the program of."),
             "installed_path": { "type": ["string", "null"] },
             "links": { "type": "object", "additionalProperties": { "type": "string" } },
             "creates": { "type": "array", "items": { "type": "string" } },
@@ -153,12 +185,16 @@ fn vendor_app_details_schema() -> Value {
             "root_install": { "type": "array", "items": root_command_schema() },
             "root_remove": { "type": "array", "items": root_command_schema() },
             "missing_packages": { "type": "array", "items": { "type": "string" }, "description": "The root_packages that are not installed, which an install adds." },
+            "missing_packages_bytes": { "type": ["integer", "null"], "minimum": 0, "description": "The room those take once installed, with what they need. Given with release true, where Void's index says it." },
             "removes_packages": { "type": "array", "items": { "type": "string" }, "description": "The Void packages removing the app takes too: installed for it, and needed by nothing else." },
             "removes_packages_error": { "type": ["string", "null"], "description": "Why it is not known which packages go, so none does." },
             "keeps": { "type": "array", "items": keeps_schema() },
             "trash_error": { "type": ["string", "null"], "description": "Why remove with trash is refused, such as a recipe that cannot be read. Do not offer it, and do not delete the paths another way." },
+            "trash_waits_for": processes_schema("What must be closed before remove with trash, which is refused until then."),
             "work": { "type": "array", "items": { "type": "string" }, "description": "Folders where the person's own work can be, such as git worktrees. Never offer to delete them with the app." },
             "holds": { "type": ["string", "null"] },
+            "setup": setup_schema(),
+            "next": next_step_schema("The step left to the person once it is installed, such as signing in. vendor-apps next says whether it is done."),
             "latest": latest_schema(),
             "latest_error": { "type": ["string", "null"], "description": "Why the release asked for cannot be had." }
         },
@@ -192,12 +228,15 @@ fn vendor_app_details_schema() -> Value {
             "root_install",
             "root_remove",
             "missing_packages",
+            "missing_packages_bytes",
             "removes_packages",
             "removes_packages_error",
             "keeps",
             "trash_error",
             "work",
             "holds",
+            "setup",
+            "next",
             "latest",
             "latest_error"
         ],
@@ -211,15 +250,16 @@ fn install_result_schema() -> Value {
         "properties": {
             "name": { "type": "string" },
             "origin": { "type": "string" },
-            "release": { "type": ["string", "null"], "description": "Null for a web app, as are the file and its checksums." },
+            "release": { "type": ["string", "null"], "description": "Null for any app but a download, as are the file and its checksums." },
             "asset": { "type": ["string", "null"] },
             "sha256": { "type": ["string", "null"] },
             "sha512": { "type": ["string", "null"] },
-            "installed_path": { "type": "string" },
+            "installed_path": { "type": ["string", "null"], "description": "Null for an app of Void's packages." },
             "version": { "type": ["string", "null"] },
             "links": { "type": "array", "items": { "type": "string" } },
             "desktop_entries": { "type": "array", "items": { "type": "string" } },
-            "root_acts_ran": { "type": "integer", "minimum": 0 }
+            "root_acts_ran": { "type": "integer", "minimum": 0 },
+            "next": next_step_schema("The step left to the person now. Tell them, and run vendor-apps next with begin=true for the page it goes on at.")
         },
         "required": [
             "name",
@@ -443,7 +483,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::List => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "List known vendor-app recipes and which are installed.".to_string(),
+            summary: "List the apps CrowbarOS and the person have recipes for, and which are installed.".to_string(),
             description: format!("List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/{}/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — with its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
             mutates: false,
             needs_root: false,
@@ -489,7 +529,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Create or update a person's vendor-app recipe.".to_string(),
-            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Packages can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            description: format!("Validate and save a vendor-app recipe in ~/{}/recipes/<name>.toml so vendor-apps install, update, remove, and Software can manage the app. Pass either a structured 'recipe' object (matching the schema below) or raw 'toml' text, never both. Set check_release=true to verify the upstream release, asset for this machine, and its checksum (a SHA-256, or the SHA-512 a release manifest gives) against the vendor's origin before saving. A person's recipe takes precedence over a shipped recipe of the same name. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: vendor_app_save_input_schema(),
@@ -523,7 +563,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
-            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). A web app (kind web) gets a window of its own in the person's browser and downloads at most its icon. Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
+            description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). A web app (kind web) gets a window of its own in the person's browser and downloads at most its icon. An app of Void's packages (kind void), such as tailscale, is installed by XBPS, its services are turned on and its setup commands run, all behind one Fulcrum ask, and next in the result is the step left to the person. Where setup_unfinished is true, installing it again does what is left and no more. For any other app, downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, those still needed go to Base's root helper behind one Fulcrum ask once the file is downloaded and checked, before anything in home changes. A refusal runs nothing. Void packages already installed are left out. With no root act left, there is no ask.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -561,11 +601,38 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             }),
             output_schema: install_result_schema(),
         },
+        Action::Next => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "See whether the step after an app's install is done, or begin it.".to_string(),
+            description: "Some apps leave one step to the person once they are installed, such as Tailscale's sign-in (next in vendor-apps show). This says whether that step is done. With begin=true, and the step not done, it also begins it and returns the page's address in link. Give the person the link or open it for them. The step is theirs: never sign in for them. It is done once this says so. Runs a program of the app as the person, with no root and no ask, and can take up to 30 seconds. An app that is not installed, or whose setup is unfinished, has to be installed first. Where beginning fails and says to install it again, vendor-apps install repeats its setup.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": vendor_app_name_schema(),
+                    "begin": { "type": "boolean", "description": "Begin the step where it is not done, for its link." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "done": { "type": "boolean" },
+                    "link": { "type": ["string", "null"], "description": "The https address the step goes on at, once begun." }
+                },
+                "required": ["name", "done", "link"],
+                "additionalProperties": false
+            }),
+        },
         Action::Remove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings unless told otherwise. Removal may require acts as root.".to_string(),
-            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed app. For a web app its launcher entry and icon go, and a recipe the person had of it, while the browser keeps the site's data and sign-in: tell the person. For an app of Void's packages, the services it turned on are turned off and its packages removed, behind one ask. What was there before stays, and stays in the result says what else is left on the machine, such as a sign-in: tell the person. It is refused while another package needs the app. For any other, remove its files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. Void packages installed for it that nothing else needs go too. They and any root removal commands it recorded run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. With trash=true what it keeps goes to the Trash instead, once the rest is gone, except what another app uses too (used_by). That is refused while the app runs. Pass it only when the person chose it, after telling them what holds says. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -584,25 +651,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string" },
-                    "removed_path": { "type": "string" },
+                    "removed_path": { "type": ["string", "null"], "description": "Null for an app of Void's packages." },
                     "removed_links": { "type": "array", "items": { "type": "string" } },
                     "removed_creates": { "type": "array", "items": { "type": "string" } },
                     "removed_desktop_files": { "type": "integer", "minimum": 0 },
                     "removed_recipe": { "type": ["string", "null"], "description": "The person's own recipe of a web app, which went with it." },
                     "root_acts_ran": { "type": "integer", "minimum": 0 },
-                    "still_running": {
-                        "type": "array",
-                        "description": "The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "pid": { "type": "integer", "minimum": 1 },
-                                "command": { "type": "string" }
-                            },
-                            "required": ["pid", "command"],
-                            "additionalProperties": false
-                        }
-                    },
+                    "still_running": processes_schema("The app's own processes still running, from its folder or what it alone keeps. With a kept_error, from its folder only. Nothing stops them."),
                     "kept": {
                         "type": "array",
                         "description": "What the app keeps of its own in the home, left there, with its size.",
@@ -635,6 +690,12 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "description": "The Void packages that went with the app.",
                         "items": { "type": "string" }
                     },
+                    "turned_off": {
+                        "type": "array",
+                        "description": "The services that were turned off.",
+                        "items": { "type": "string" }
+                    },
+                    "stays": { "type": "string", "description": "What is left on the machine outside the home, such as a sign-in. Tell the person." },
                     "trashed": {
                         "type": "array",
                         "description": "What was moved to the Trash, by the full path it had.",
@@ -664,7 +725,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped, and a web app has nothing to update. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped, a web app has nothing to update, and an app of Void's packages updates with the system. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -689,7 +750,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "name": { "type": "string" },
                                 "status": {
                                     "type": "string",
-                                    "enum": ["updated", "up_to_date", "updates_itself", "nothing_to_update", "skipped", "failed"]
+                                    "enum": ["updated", "up_to_date", "updates_itself", "nothing_to_update", "with_system", "skipped", "failed"]
                                 },
                                 "release": { "type": ["string", "null"] },
                                 "version": { "type": ["string", "null"] },
@@ -708,8 +769,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Discard => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove a recipe of the person's own that is not installed.".to_string(),
-            description: format!("Remove a recipe saved in ~/{}/recipes and its icon, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            summary: "Move a recipe of the person's own that is not installed to the Trash.".to_string(),
+            description: format!("Move a recipe saved in ~/{}/recipes and its icon to the Trash, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -734,7 +795,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Check installed vendor apps for newer releases, installing nothing.".to_string(),
-            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), it is a website with nothing to update (only when named), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
+            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), it is a website with nothing to update or an app of Void's packages, which updates with the system (each only when named), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({

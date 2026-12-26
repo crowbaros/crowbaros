@@ -158,11 +158,35 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
             ),
         ),
         (
+            service(ServiceAct::Enable),
+            words(
+                "Turn on a service",
+                Some("The service starts now and each time the machine starts."),
+                &[
+                    ("Service", "sshd", true),
+                    ("Links", "/var/service/sshd -> /etc/sv/sshd", true),
+                    ("Command", "/usr/bin/sv start /var/service/sshd", true),
+                ],
+            ),
+        ),
+        (
+            service(ServiceAct::Disable),
+            words(
+                "Turn off a service",
+                Some("The service stops now and no longer starts with the machine."),
+                &[
+                    ("Service", "sshd", true),
+                    ("Removes", "/var/service/sshd", true),
+                    ("Command", "/usr/bin/sv stop /var/service/sshd", true),
+                ],
+            ),
+        ),
+        (
             core,
             words(
                 "Copy a core dump",
                 Some(
-                    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
+                    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
                 ),
                 &[
                     ("Core", "core.crowbar-lever.812.1765300000", true),
@@ -188,7 +212,7 @@ fn each_kind_of_act_is_asked_with_the_title_sentence_and_rows_of_its_kind() {
     let AskAct::Batch(batch) = ResolvedPlan::Batch(cases.iter().map(|(act, _)| act.clone()).collect()).ask_act() else {
         panic!("a list is asked as a batch");
     };
-    assert_eq!(batch.title, "13 acts as root");
+    assert_eq!(batch.title, "15 acts as root");
     assert_eq!(
         batch.acts,
         cases.iter().map(|(_, words)| words.clone()).collect::<Vec<_>>()

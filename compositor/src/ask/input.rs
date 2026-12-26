@@ -124,6 +124,10 @@ impl State {
         if !self.ask_live() {
             return;
         }
+        if self.identity_check_shows() {
+            self.identity_check_pointer_motion();
+            return;
+        }
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
         let scrollbar_target = self.asks.active().and_then(|active| {
             if !active.dragging_scrollbar {
@@ -158,6 +162,10 @@ impl State {
     /// Handles a real human pointer button event while an ask is active.
     pub(crate) fn ask_pointer_button(&mut self, button: u32, pressed: bool) {
         if !self.ask_live() || button != BTN_LEFT {
+            return;
+        }
+        if self.identity_check_shows() {
+            self.identity_check_pointer_button(pressed);
             return;
         }
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);

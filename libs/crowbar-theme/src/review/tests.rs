@@ -19,7 +19,7 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
             "Viewer",
             "Monitor",
             "Calculator",
-            "Packages",
+            "Software",
             "Theme Studio",
             "Lever Settings",
             "Chromium",

@@ -1896,7 +1896,7 @@ fn delegate_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
 }
 
 fn sandbox_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
-    let (lever, mut peer) = configured_parent_in(dir, json!({"version":"2.1.353"}), &dir.join("account"), &[]);
+    let (lever, mut peer) = configured_parent_in(dir, json!({"version":"2.1.353"}), &dir.join("account"), &[], &[]);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
     let parent = start_delegate_parent(&mut peer, &cwd);
@@ -2026,10 +2026,16 @@ fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
 }
 
 fn configured_parent_with_args(dir: &Path, config: Value, extra: &[String]) -> (RunningLever, UnixStream) {
-    configured_parent_in(dir, config, dir, extra)
+    configured_parent_in(dir, config, dir, extra, &[])
 }
 
-fn configured_parent_in(dir: &Path, config: Value, fixture: &Path, extra: &[String]) -> (RunningLever, UnixStream) {
+fn configured_parent_in(
+    dir: &Path,
+    config: Value,
+    fixture: &Path,
+    extra: &[String],
+    env: &[(&str, &str)],
+) -> (RunningLever, UnixStream) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
     let script = common::write_script(fixture, &config);
@@ -2042,7 +2048,7 @@ fn configured_parent_in(dir: &Path, config: Value, fixture: &Path, extra: &[Stri
         args.extend(["--stop-timeout-ms".into(), "300".into()]);
     }
     args.extend_from_slice(extra);
-    let lever = RunningLever::start_raw(dir, my_uid(), my_uid(), &args, &[]);
+    let lever = RunningLever::start_raw(dir, my_uid(), my_uid(), &args, env);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "claude-code", "signed-in");
     (lever, peer)
@@ -3234,6 +3240,25 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         }
         assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
     }
+}
+
+#[test]
+fn claude_session_has_all_its_tools_when_lever_inherits_a_setting_to_wait_for_them() {
+    let dir = TempDir::new();
+    let (_lever, mut peer) = configured_parent_in(
+        &dir.0,
+        json!({"version":"2.1.345","lists_tools":true}),
+        &dir.0,
+        &[],
+        &[("MCP_CONNECTION_NONBLOCKING", "0")],
+    );
+    let (parent, turn) = send_to(&mut peer, None, Some("claude-code"), "Start", &dir.0);
+    assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    let log = live_log_entries(&dir.0.join("log"));
+    let listed: Vec<_> = log.iter().filter(|v| v["event"] == "tools").collect();
+    assert_eq!(listed.len(), 1, "{log:?}");
+    let names = listed[0]["names"].as_array().unwrap();
+    assert!(names.contains(&json!("delegate")), "{names:?}");
 }
 
 #[test]

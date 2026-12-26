@@ -277,7 +277,7 @@ impl Controls<'_> {
                             .child(caption),
                     ),
             )
-            .child(layout::disclosure(p, open));
+            .child(crowbar_ui::compact::disclosure(p, open));
         let focus = row.trigger.clone();
         let trigger = choices::activate(trigger, enabled, cx, move |this, w, cx| {
             let page = &mut this.pages.network;

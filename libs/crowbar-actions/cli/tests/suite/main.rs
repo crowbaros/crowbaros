@@ -9,5 +9,6 @@ mod vendor_apps_appimage;
 mod vendor_apps_deb;
 mod vendor_apps_install;
 mod vendor_apps_shipped;
+mod vendor_apps_void;
 mod vendor_apps_web;
 mod windows;

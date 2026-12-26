@@ -911,8 +911,8 @@ tool = "bin/tool"
 }
 
 #[test]
-fn a_list_of_forty_five_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
-    let dir = TempDir::new("forty");
+fn a_list_of_sixty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
+    let dir = TempDir::new("sixty");
     let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(&shipped).unwrap();
@@ -920,7 +920,7 @@ fn a_list_of_forty_five_apps_is_short_enough_for_every_harness_to_pass_it_on_who
     let mut recipes: Vec<PathBuf> = recipes.map(|entry| entry.unwrap().path()).collect();
     recipes.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
     recipes.sort();
-    for (at, recipe) in recipes.iter().cycle().take(45).enumerate() {
+    for (at, recipe) in recipes.iter().cycle().take(60).enumerate() {
         let name = recipe.file_stem().unwrap().to_str().unwrap();
         fs::copy(recipe, shipped.join(format!("{name}-{at}.toml"))).unwrap();
     }
@@ -929,7 +929,7 @@ fn a_list_of_forty_five_apps_is_short_enough_for_every_harness_to_pass_it_on_who
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
     let apps = listed["apps"].as_array().unwrap();
-    assert_eq!(apps.len(), 45);
+    assert_eq!(apps.len(), 60);
     for app in apps {
         assert!(app.as_object().unwrap().values().all(|value| !value.is_null()), "{app}");
     }

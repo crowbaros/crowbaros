@@ -1559,6 +1559,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-identity"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "crowbar-ipc",
+ "crowbar-person",
+ "proptest",
+ "serde",
+ "tempfile",
+ "zbus 5.19.0",
+ "zvariant",
+]
+
+[[package]]
 name = "crowbar-ipc"
 version = "0.1.0"
 dependencies = [
@@ -1806,6 +1820,7 @@ dependencies = [
  "libc",
  "liblzma",
  "proptest",
+ "roxmltree",
  "rustix",
  "ruzstd",
  "serde",
@@ -1982,7 +1997,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "crowbar-actions",
- "crowbar-ipc",
+ "crowbar-protocol",
  "crowbar-ui",
  "crowbar-vendor-apps",
  "crowbaros-software",
@@ -1990,6 +2005,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "proptest",
  "roxmltree",
  "rustix",
  "serde_json",

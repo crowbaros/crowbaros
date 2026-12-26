@@ -5,9 +5,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install};
 use super::claims::For;
-use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
+use super::lifecycle::{Lookup, Missed, Newer, look_up, put};
 use super::side_by_side::side_by_side;
-use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages, void_apps_but};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
@@ -15,11 +15,8 @@ use crate::{journal, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::OnProgress;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::{
-    PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess,
-};
+use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
-use crowbar_ipc::process::start_time;
 
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
 
@@ -172,31 +169,17 @@ impl PlannedUpdates for Planned {
 
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError> {
         let ready = &self.ready[app];
-        let found = &ready.newer.found;
-        let ran: Vec<(VendorAppProcess, Option<u64>)> = running_now(&self.cx, found, &ready.record)
-            .into_iter()
-            .map(|process| {
-                let began = start_time(process.pid);
-                (process, began)
-            })
-            .collect();
         let fetched = self.fetched().remove(&app);
         let fetched = fetched.ok_or_else(|| ActionError::internal("It was not downloaded."))?;
-        let item = put_if_unchanged(
+        put(
             &self.cx,
-            found,
+            &ready.newer.found,
             &ready.newer.release,
             &ready.record,
             &AsRoot::default(),
             &fetched,
             &Output::Reported(on),
-        )?;
-        let still_running = ran
-            .into_iter()
-            .filter(|(process, began)| began.is_some() && start_time(process.pid) == *began)
-            .map(|(process, _)| process)
-            .collect();
-        Ok(PutInPlace { item, still_running })
+        )
     }
 
     fn uses(&self, packages: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, ActionError> {
@@ -247,6 +230,8 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
             AppImageVersion::Release(_) => {}
         }
     }
+    let void_apps = void_apps_but(cx, None).map_err(ActionError::io)?;
+    used.extend(void_apps.iter().flat_map(|found| found.entry.void_packages().to_vec()));
     used.extend(search.used());
     used.retain(|package| unneeded.contains_key(package));
     Ok(used)
@@ -412,6 +397,26 @@ mod tests {
         assert!(apps.in_use().unwrap_err().starts_with("site: "));
         fs::remove_file(&recipe).unwrap();
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
+    }
+
+    #[test]
+    fn a_package_that_is_an_app_or_that_one_names_is_in_use_while_the_app_is_there() {
+        let mut apps = Apps::new();
+        apps.cx.home = apps.cx.home.on_system(&apps.cx.home.join(Path::new("system")));
+        let recipe = "description = \"An app\"\n[void]\npackages = [\"tool\", \"named\"]\n";
+        fs::write(apps.cx.places.shipped.join("app.toml"), recipe).unwrap();
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
+        let database = apps.cx.home.join(Path::new("system/var/db/xbps"));
+        fs::create_dir_all(&database).unwrap();
+        fs::write(database.join(".tool-files.plist"), "").unwrap();
+        assert_eq!(apps.in_use().unwrap(), ["named", "tool"]);
+        let own = apps.cx.places.person.join("app.toml");
+        for replaced in [RECIPE, "broken = "] {
+            fs::write(&own, replaced).unwrap();
+            assert_eq!(apps.in_use().unwrap(), ["named", "tool"], "{replaced}");
+        }
+        fs::write(apps.cx.places.shipped.join("app.toml"), "[void]\nbroken = ").unwrap();
+        assert!(apps.in_use().unwrap_err().contains("is refused"));
     }
 
     #[test]

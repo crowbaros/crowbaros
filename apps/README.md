@@ -12,7 +12,7 @@ assets, and pinned dependencies carry forward to Void.
 | [files/](files/README.md) | Default file manager: Columns, List, and Grid views, inspector preview, quick preview, Trash, and safe file operations |
 | [editor/](editor/README.md) | Text, Markdown, and configuration editor |
 | [viewer/](viewer/README.md) | Image and PDF viewer with zoom, image rotation, page navigation, and text search |
-| [software/](software/README.md) | Browse Void repositories and review, install, update, or remove packages |
+| [software/](software/README.md) | Find, install, open, update and remove apps, and every Void package |
 | [theme-studio/](theme-studio/README.md) | Image-derived palettes, installed themes, and multi-background bundles |
 | [transfer/](transfer/README.md) | Send files, folders and text to nearby LocalSend devices, review incoming transfers and manage trusted devices |
 | [studio-settings/](studio-settings/README.md) | Themes, wallpapers, style and text that apply at once with Undo, and the settings of the machine |

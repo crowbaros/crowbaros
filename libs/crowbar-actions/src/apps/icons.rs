@@ -25,11 +25,15 @@ const MAX_ALIASES: usize = 4;
 /// The hicolor theme's PNG sizes, in the order they are looked for: the
 /// drawn size and up, then larger, then smaller.
 pub fn hicolor_png_sizes() -> impl Iterator<Item = u32> {
+    png_sizes_for(ICON_EDGE)
+}
+
+fn png_sizes_for(edge: u32) -> impl Iterator<Item = u32> {
     let sizes = HICOLOR_PNG_SIZES.iter().copied();
     sizes
         .clone()
-        .filter(|size| *size >= ICON_EDGE)
-        .chain(sizes.rev().filter(|size| *size < ICON_EDGE))
+        .filter(move |size| *size >= edge)
+        .chain(sizes.rev().filter(move |size| *size < edge))
 }
 
 /// The folders an icon is looked for in.
@@ -112,6 +116,10 @@ impl IconFolders {
     /// pack, then in the person's icon folder, then the system's, in the hicolor theme, then as a file of
     /// its own, then among the system's unthemed icons.
     pub fn candidates(&self, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
+        self.candidates_for(value, ICON_EDGE)
+    }
+
+    fn candidates_for(&self, value: &str, edge: u32) -> Vec<(PathBuf, PathBuf, bool)> {
         let image = |name: &str| {
             Path::new(name)
                 .extension()
@@ -150,7 +158,7 @@ impl IconFolders {
                 format!("hicolor/scalable/apps/{value}.svg").into(),
                 *system,
             ));
-            for size in hicolor_png_sizes() {
+            for size in png_sizes_for(edge) {
                 found.push((
                     folder.clone(),
                     format!("hicolor/{size}x{size}/apps/{value}.png").into(),
@@ -197,21 +205,39 @@ impl IconFolders {
     /// that is small enough and can be drawn, opened as [`open`](Self::open) says.
     #[cfg(feature = "icons")]
     pub fn draw(&self, value: &str) -> Option<Vec<u8>> {
-        self.candidates(value)
+        self.draw_at(value, ICON_EDGE)
+    }
+
+    /// The icon as [`draw`](Self::draw) finds it, drawn `edge` pixels on a side.
+    #[cfg(feature = "icons")]
+    pub fn draw_at(&self, value: &str, edge: u32) -> Option<Vec<u8>> {
+        self.candidates_for(value, edge)
             .into_iter()
             .find_map(|(folder, relative, system)| {
-                draw_icon_file(&relative, ICON_EDGE, |most| {
+                draw_icon_file(&relative, edge, |most| {
                     Self::open(&folder, &relative, system, Some(most))
                 })
             })
     }
 }
 
+/// The icon file at `path`, drawn `edge` pixels on a side as
+/// [`draw_icon_at`] draws. None for a link, for one too large to read, and for
+/// one that cannot be drawn.
+#[cfg(feature = "icons")]
+pub fn draw_icon_at_path(path: &Path, edge: u32) -> Option<Vec<u8>> {
+    let (folder, file) = path.parent().zip(path.file_name())?;
+    let file = Path::new(file);
+    draw_icon_file(file, edge, |most| {
+        crowbar_fs::open_regular_beneath_nofollow(folder, file, Some(most))
+    })
+}
+
 /// The icon file named `name`, which `open` opens when it is no larger than
 /// the size it is given, drawn `edge` pixels on a side. None for one too
 /// large to read or that cannot be drawn.
 #[cfg(feature = "icons")]
-pub(crate) fn draw_icon_file(
+fn draw_icon_file(
     name: &Path,
     edge: u32,
     open: impl FnOnce(u64) -> Result<(fs::File, fs::Metadata), crowbar_fs::ReadError>,

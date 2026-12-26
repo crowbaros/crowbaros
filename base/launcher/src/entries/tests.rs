@@ -1,7 +1,9 @@
 use super::icon_cache::{DRAWN, Known, PROBES};
+use super::offers::MAX_OFFERS;
 use super::*;
 use crate::sys;
 use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
+use crowbar_fs::inotify::{Event, Inotify};
 use crowbar_theme::icons::{AppIcons, PackName};
 use serde_json::json;
 use std::os::fd::AsRawFd;
@@ -40,12 +42,19 @@ impl Fixture {
             home: self.home(),
             uid: sys::uid(),
             system_uid: sys::uid(),
-            system_applications: vec![self.dir.path().join("system/applications")],
+            system_applications: vec![
+                self.dir.path().join("local/applications"),
+                self.dir.path().join("system/applications"),
+            ],
+            package_applications: self.dir.path().join("system/applications"),
             icons: IconFolders::in_places(
                 self.home(),
                 vec![self.dir.path().join("system/icons")],
                 self.dir.path().join("pixmaps"),
             ),
+            recipes: self.dir.path().join("recipes"),
+            base_apps: self.dir.path().join("base-apps"),
+            system: self.dir.path().join("root"),
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
             // Each fixture its own, so one test's late drawings hold up no other's.
@@ -160,6 +169,8 @@ fn the_reply_is_this_json() {
                 "mine": {"width": 48, "height": 48, "rgba": square([0, 0, 255, 255])},
                 "sys": {"width": 48, "height": 48, "rgba": square([255, 0, 0, 255])},
             },
+            "offers": [],
+            "removable": [],
             "omitted": 0,
             "deferred": 0,
         })
@@ -175,7 +186,7 @@ fn no_folder_of_entries_is_no_entries() {
     std::fs::remove_dir(home.home().join(".local/share/applications")).unwrap();
     assert_eq!(
         home.reply(),
-        json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0})
+        json!({"ok": true, "entries": [], "icons": {}, "offers": [], "removable": [], "omitted": 0, "deferred": 0})
     );
 }
 
@@ -1584,4 +1595,318 @@ fn desktop_action_icons_follow_app_icons_within_the_reply_limit() {
     assert_eq!(icons.len(), MAX_ICONS);
     assert!(icons.contains_key("viewer"));
     assert!(!icons.contains_key("a-action"));
+}
+
+const DOWNLOAD: &str = r#"
+description = "Fast code editor"
+format = "appimage"
+updates_itself = false
+
+[app]
+name = "Harbor Code"
+words = ["ide", "programming"]
+plate = true
+
+[origin]
+github = "example/harbor"
+
+[assets]
+x86_64 = "harbor.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[links]
+harbor = "harbor.AppImage"
+
+[desktop]
+entry = "org.example.HarborCode.desktop"
+"#;
+
+const WEB: &str = r#"
+description = "Notes and docs"
+
+[app]
+name = "Lantern"
+
+[web]
+address = "https://lantern.example/"
+"#;
+
+const RECORD: &str = "home/.local/share/crowbaros/apps/harbor/.crowbar-install.json";
+
+fn catalog() -> Fixture {
+    let home = Fixture::new();
+    home.write("recipes/harbor.toml", DOWNLOAD);
+    home.write("recipes/lantern.toml", WEB);
+    home
+}
+
+fn offered(home: &Fixture) -> Vec<String> {
+    let reply = home.reply();
+    let offers = reply["offers"].as_array().unwrap().iter();
+    offers
+        .map(|offer| offer["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_app_of_the_catalog_that_is_not_installed_is_offered_with_its_icon_drawn() {
+    let home = catalog();
+    home.write("recipes/harbor.svg", RED_SVG);
+    let reply = home.reply();
+    assert_eq!(
+        reply["offers"],
+        json!([
+            {
+                "name": "harbor",
+                "title": "Harbor Code",
+                "line": "Fast code editor",
+                "words": "ide programming",
+                "icon": "catalog:harbor",
+                "plate": true,
+            },
+            {
+                "name": "lantern",
+                "title": "Lantern",
+                "line": "Notes and docs",
+                "words": "",
+                "icon": "applications-internet",
+                "plate": false,
+            },
+        ])
+    );
+    assert_eq!(centre(&pixels(&reply, "catalog:harbor")), [255, 0, 0, 255]);
+    assert_eq!(reply["icons"].as_object().unwrap().len(), 1);
+}
+
+#[test]
+fn an_app_is_offered_until_it_is_there_however_it_came() {
+    let entry = |more: &str| format!("[Desktop Entry]\nType=Application\nExec=true\n{more}");
+    for (file, text, is_there) in [
+        (RECORD, "{}".into(), true),
+        (
+            "home/.local/share/applications/harbor.desktop",
+            entry("Name=Another\n"),
+            true,
+        ),
+        ("system/applications/harbor.desktop", entry("Name=Another\n"), true),
+        (
+            "system/applications/org.example.Harbor.desktop",
+            entry("Name=harbor code\n"),
+            true,
+        ),
+        (
+            "system/applications/kept.desktop",
+            entry("Name=Harbor Code\nNoDisplay=true\n"),
+            true,
+        ),
+        (
+            "system/applications/gone.desktop",
+            entry("Name=Harbor Code\nHidden=true\n"),
+            false,
+        ),
+        (
+            "system/applications/lost.desktop",
+            entry("Name=Harbor Code\nTryExec=no-such-program\n"),
+            false,
+        ),
+        ("system/applications/other.desktop", entry("Name=Harbor\n"), false),
+        (
+            "system/applications/org.example.HarborCode.desktop",
+            entry("Name=Harbor\n"),
+            true,
+        ),
+        (
+            "home/.local/share/crowbaros/apps/harbor/harbor.AppImage",
+            "half".into(),
+            false,
+        ),
+        ("home/.config/crowbaros/recipes/harbor.toml", DOWNLOAD.into(), true),
+        ("home/.config/crowbaros/recipes/own.toml", DOWNLOAD.into(), false),
+    ] {
+        let home = catalog();
+        home.write(file, &text);
+        let expected: &[&str] = if is_there { &["lantern"] } else { &["harbor", "lantern"] };
+        assert_eq!(offered(&home), expected, "{file}: {text}");
+    }
+}
+
+#[test]
+fn a_void_app_is_offered_until_its_own_package_is_installed() {
+    let home = Fixture::new();
+    home.write(
+        "recipes/mesh.toml",
+        "description = \"A private network\"\n[void]\npackages = [\"mesh\", \"more\"]\nservices = [\"meshd\"]\n",
+    );
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write("root/var/db/xbps/.more-files.plist", "");
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write("root/var/db/xbps/.mesh-files.plist", "");
+    assert_eq!(offered(&home), [""; 0]);
+}
+
+#[test]
+fn an_app_installed_as_a_download_is_not_offered_when_its_recipe_is_for_a_void_app_now() {
+    let home = Fixture::new();
+    home.write(
+        "recipes/mesh.toml",
+        "description = \"A private network\"\n[void]\npackages = [\"mesh\"]\n",
+    );
+    assert_eq!(offered(&home), ["mesh"]);
+    home.write(&RECORD.replace("harbor", "mesh"), "{}");
+    assert_eq!(offered(&home), [""; 0]);
+}
+
+#[test]
+fn every_app_the_image_ships_a_recipe_for_is_offered_and_each_icon_is_drawn() {
+    let home = Fixture::new();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-actions/recipes");
+    let mut places = home.places();
+    places.recipes.clone_from(&shipped);
+    let reply = reply(&places, PATH);
+    let is_recipe = |file: &std::fs::DirEntry| file.path().extension().is_some_and(|kind| kind == "toml");
+    let recipes = std::fs::read_dir(&shipped).unwrap().flatten().filter(is_recipe).count();
+    let offers = reply["offers"].as_array().unwrap();
+    assert_eq!(offers.len(), recipes);
+    assert!(
+        recipes + 10 < MAX_OFFERS,
+        "raise MAX_OFFERS, or the last apps of the alphabet are never offered"
+    );
+    for offer in offers {
+        let icon = offer["icon"].as_str().unwrap();
+        assert_eq!(icon.starts_with("catalog:"), !reply["icons"][icon].is_null(), "{offer}");
+    }
+}
+
+#[test]
+fn an_offers_icon_takes_no_place_from_an_installed_apps() {
+    let home = catalog();
+    home.write("recipes/harbor.svg", RED_SVG);
+    for n in 0..MAX_ICONS {
+        home.write(
+            &format!("system/applications/s{n:03}.desktop"),
+            format!("[Desktop Entry]\nIcon=s{n:03}\n"),
+        );
+        home.write(&format!("pixmaps/s{n:03}.svg"), RED_SVG);
+    }
+    let reply = home.reply();
+    let icons = reply["icons"].as_object().unwrap();
+    assert_eq!(icons.len(), MAX_ICONS + 1);
+    assert!(icons.contains_key("s127") && icons.contains_key("catalog:harbor"));
+}
+
+#[test]
+fn an_entry_can_be_removed_when_software_installed_it_or_a_package_brought_it_after_the_image() {
+    let home = catalog();
+    let system = |folder: &str, id: &str| {
+        home.write(
+            &format!("{folder}/{id}"),
+            format!("[Desktop Entry]\nType=Application\nName={id}\nExec=true\n"),
+        );
+    };
+    home.entry("harbor.desktop", "");
+    home.entry("made-by-hand.desktop", "");
+    home.entry("krita.desktop", "");
+    home.write(RECORD, "{}");
+    for id in [
+        "com.crowbaros.New.desktop",
+        "foot.desktop",
+        "krita.desktop",
+        "kde4/okular.desktop",
+        "built.desktop",
+    ] {
+        system("system/applications", id);
+    }
+    for id in ["built.desktop", "made.desktop"] {
+        system("local/applications", id);
+    }
+    home.entry("notes.desktop", "NoDisplay=true\n");
+    home.write(&RECORD.replace("harbor", "notes"), "{}");
+    home.write(
+        "system/applications/handler.desktop",
+        "[Desktop Entry]\nType=Application\nName=Handler\nExec=true\nNoDisplay=true\n",
+    );
+    system("system/applications", "put-away.desktop");
+    home.entry("put-away.desktop", "NoDisplay=true\n");
+    assert_eq!(home.reply()["removable"], json!(["harbor.desktop"]));
+    home.write("base-apps", "chromium.desktop\nfoot.desktop\n");
+    assert_eq!(
+        home.reply()["removable"],
+        json!(["harbor.desktop", "kde4-okular.desktop", "krita.desktop"])
+    );
+}
+
+#[test]
+fn the_persons_recipes_are_neither_listed_nor_opened_and_no_link_to_or_in_their_folder_is_followed() {
+    let own = "home/.config/crowbaros/recipes";
+    let home = catalog();
+    let elsewhere = home.write("elsewhere/harbor.toml", DOWNLOAD);
+    std::fs::create_dir_all(home.home().join(".config/crowbaros")).unwrap();
+    let recipes = home.dir.path().join(own);
+    std::os::unix::fs::symlink(elsewhere.parent().unwrap(), &recipes).unwrap();
+    assert_eq!(offered(&home), ["harbor", "lantern"]);
+    std::fs::remove_file(&recipes).unwrap();
+    home.write(&format!("{own}/lantern.toml"), "refused = ");
+    home.write(&format!("{own}/mine.toml"), WEB);
+    let inotify = Inotify::new().unwrap();
+    let looks = || {
+        let events = inotify.read(1 << 20).events.into_iter();
+        let is_a_look = |event: &Event| event.name.is_some() || event.mask & libc::IN_ACCESS != 0;
+        events.filter(is_a_look).count()
+    };
+    inotify.add_watch(&recipes, libc::IN_OPEN | libc::IN_ACCESS).unwrap();
+    assert_eq!(offered(&home), ["harbor"]);
+    std::os::unix::fs::symlink("gone.toml", recipes.join("harbor.toml")).unwrap();
+    assert_eq!(offered(&home), [""; 0]);
+    assert_eq!(looks(), 0);
+    std::fs::read(recipes.join("mine.toml")).unwrap();
+    std::fs::read_dir(&recipes).unwrap().count();
+    assert!(looks() > 1);
+}
+
+#[test]
+fn an_app_whose_own_entry_a_package_brought_under_another_name_is_not_offered() {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-actions/recipes");
+    let mut tried = 0;
+    for file in std::fs::read_dir(&shipped).unwrap().flatten().map(|file| file.path()) {
+        let Some(name) = file.file_name().unwrap().to_str().unwrap().strip_suffix(".toml") else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&file).unwrap();
+        let Some(entry) = text.lines().find_map(|line| line.strip_prefix("entry = ")) else {
+            continue;
+        };
+        let id = entry.trim_matches('"').rsplit('/').next().unwrap();
+        let home = Fixture::new();
+        home.write(&format!("recipes/{name}.toml"), &text);
+        assert_eq!(offered(&home), [name]);
+        home.write(
+            &format!("system/applications/{id}"),
+            "[Desktop Entry]\nType=Application\nName=Another\nExec=true\n",
+        );
+        assert_eq!(offered(&home), [""; 0], "{id}");
+        tried += 1;
+    }
+    assert!(tried > 5);
+}
+
+#[test]
+fn a_website_whose_picture_does_not_come_names_the_browsers_symbol() {
+    let home = catalog();
+    home.write("recipes/lantern.svg", "not a drawing");
+    let reply = home.reply();
+    let icons = reply["offers"].as_array().unwrap().iter().map(|offer| &offer["icon"]);
+    assert_eq!(icons.collect::<Vec<_>>(), ["", "applications-internet"]);
+    assert_eq!(reply["icons"], json!({}));
+}
+
+#[test]
+fn the_length_of_a_picture_is_what_it_takes_in_the_reply() {
+    for bytes in [0, 1, 2, 3, (ICON_EDGE * ICON_EDGE * 4) as usize] {
+        let icon = wire_icon(&vec![255; bytes]);
+        let written = serde_json::to_string(&BTreeMap::from([("mine", &icon)])).unwrap();
+        assert!(icon_length("mine", &icon) >= written.len());
+        assert!(icon_length("mine", &icon) <= written.len() + 64);
+    }
 }

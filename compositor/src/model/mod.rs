@@ -20,6 +20,7 @@ pub(crate) mod globals;
 pub(crate) mod grabs;
 pub(crate) mod human_holds;
 pub(crate) mod icons;
+pub(crate) mod identity_check;
 pub(crate) mod idle_inhibit;
 pub(crate) mod ids;
 pub(crate) mod launches;

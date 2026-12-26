@@ -109,6 +109,10 @@ leaves such characters out of what it writes. An icon whose file name has one,
 starts with a dot or does not end in `.png` counts as none. Nothing opens an
 icon here: who draws one gets its path.
 
+[Software](../../apps/software/README.md) searches these names in memory and draws
+the icons. An app of the catalog keeps the catalog's name and icon, and a package it
+[stands for](../../apps/software/README.md) has no row of its own.
+
 A package with one app is known by that app, whatever either is called. Most
 often that is right, as "Passwords and Keys" is for `seahorse`. It can also be a
 small part of the package: the only app of `nvidia`, the graphics driver, is

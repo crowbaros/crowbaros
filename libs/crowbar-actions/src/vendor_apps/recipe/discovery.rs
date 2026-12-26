@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::entry::{Entry, MAX_RECIPE_BYTES};
+use super::entry::{AppKind, Entry, MAX_RECIPE_BYTES};
 use super::model::Recipe;
 use super::validate::check_name;
 
@@ -29,10 +29,23 @@ pub struct Found {
 
 impl Found {
     /// Refuses what only a recipe CrowbarOS ships may ask for. A recipe of
-    /// the person's own may add Void packages, and runs no command as root.
+    /// the person's own may add Void packages, and runs no command as root. It
+    /// is no app of Void's packages alone, and names no next step.
     pub fn allowed(&self) -> Result<(), String> {
+        if !self.mine {
+            return Ok(());
+        }
+        if let Some(void) = self.entry.void() {
+            return Err(format!(
+                "Void's packages need no recipe of your own. Install them with `crowbar software install {}`",
+                void.packages.join(" ")
+            ));
+        }
+        if self.entry.next.is_some() {
+            return Err("only a recipe that comes with CrowbarOS names a next step (`[next]`)".into());
+        }
         match self.entry.download().and_then(|recipe| recipe.root.as_ref()) {
-            Some(root) if self.mine && !(root.install.is_empty() && root.remove.is_empty()) => Err(
+            Some(root) if !(root.install.is_empty() && root.remove.is_empty()) => Err(
                 "a recipe of your own may add Void packages (`root.packages`), and runs no other command as root"
                     .into(),
             ),
@@ -43,9 +56,13 @@ impl Found {
     /// The recipe of an app that is downloaded from its maker, or why there is
     /// none.
     pub fn download(&self) -> Result<&Recipe, String> {
-        self.entry
-            .download()
-            .ok_or_else(|| format!("{} is a web app, which has no release to download", self.name))
+        self.entry.download().ok_or_else(|| {
+            let is = match self.entry.source.kind() {
+                AppKind::Void => "comes from Void's repositories",
+                AppKind::Download | AppKind::Web => "is a web app",
+            };
+            format!("{} {is}, and has no release of a maker's to download", self.name)
+        })
     }
 
     /// What the command says about where the recipe came from.
@@ -70,6 +87,59 @@ pub struct RecipeFile {
     pub mine: bool,
     /// The shipped recipe a person's takes the place of.
     pub replaces: Option<PathBuf>,
+}
+
+impl RecipeFile {
+    fn shipped(folder: &Path, name: &str) -> Self {
+        Self {
+            path: folder.join(format!("{name}.toml")),
+            mine: false,
+            replaces: None,
+        }
+    }
+
+    /// The recipe in this file, for the app of this name.
+    fn read(self, name: &str) -> Result<Found, String> {
+        let toml = self.text()?;
+        self.checked(name, toml)
+    }
+
+    fn text(&self) -> Result<String, String> {
+        let unread = |e: String| format!("cannot read the recipe {}: {e}", self.path.display());
+        let bytes =
+            crowbar_fs::read_regular_bounded(&self.path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| unread(e.to_string()))
+    }
+
+    fn checked(self, name: &str, toml: String) -> Result<Found, String> {
+        let Self { path, mine, replaces } = self;
+        let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
+        let entry = Entry::parse(name, &toml).map_err(refused)?;
+        let found = Found {
+            name: name.to_string(),
+            path: path.clone(),
+            toml,
+            entry,
+            mine,
+            replaces,
+        };
+        found.allowed().map_err(refused)?;
+        Ok(found)
+    }
+}
+
+/// The recipes in the folder `shipped`, by name, but those of the names
+/// `is_left_out` answers for. It reads no other folder, and passes over a
+/// recipe that is refused.
+pub(in crate::vendor_apps) fn shipped_recipes(shipped: &Path, is_left_out: impl Fn(&str) -> bool) -> Vec<Found> {
+    let mut names = BTreeSet::new();
+    let _ = add_names(shipped, &mut names);
+    let read = |name: String| RecipeFile::shipped(shipped, &name).read(&name).ok();
+    names
+        .into_iter()
+        .filter(|name| !is_left_out(name))
+        .filter_map(read)
+        .collect()
 }
 
 /// Where the command looks for recipes: the person's folder first, then
@@ -113,24 +183,31 @@ impl Places {
     /// of their own may, is an error, never passed over.
     pub fn find(&self, name: &str) -> Result<Option<Found>, String> {
         check_name(name)?;
-        let Some(RecipeFile { path, mine, replaces }) = self.file(name) else {
+        self.file(name).map(|file| file.read(name)).transpose()
+    }
+
+    /// The Void app of this name that CrowbarOS ships, whatever the person has
+    /// under that name. A recipe that cannot be used is an error where its text
+    /// may be a Void app's.
+    pub fn void_app(&self, name: &str) -> Result<Option<Found>, String> {
+        check_name(name)?;
+        let file = RecipeFile::shipped(&self.shipped, name);
+        let is_missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        if std::fs::symlink_metadata(&file.path).is_err_and(is_missing) {
             return Ok(None);
-        };
-        let unread = |e: String| format!("cannot read the recipe {}: {e}", path.display());
-        let bytes = crowbar_fs::read_regular_bounded(&path, MAX_RECIPE_BYTES).map_err(|e| unread(e.to_string()))?;
-        let toml = String::from_utf8(bytes).map_err(|e| unread(e.to_string()))?;
-        let refused = |e: String| format!("the recipe {file} is refused: {e}", file = path.display());
-        let entry = Entry::parse(name, &toml).map_err(refused)?;
-        let found = Found {
-            name: name.to_string(),
-            path: path.clone(),
-            toml,
-            entry,
-            mine,
-            replaces,
-        };
-        found.allowed().map_err(refused)?;
-        Ok(Some(found))
+        }
+        let toml = file.text()?;
+        if !toml.contains("void") {
+            return Ok(None);
+        }
+        Ok(Some(file.checked(name, toml)?).filter(|found| found.entry.void().is_some()))
+    }
+
+    /// The name of every recipe CrowbarOS ships.
+    pub fn shipped_names(&self) -> Result<BTreeSet<String>, String> {
+        let mut names = BTreeSet::new();
+        add_names(&self.shipped, &mut names)?;
+        Ok(names)
     }
 
     /// Lists every valid recipe known across the person's folder and
@@ -141,26 +218,8 @@ impl Places {
         let mut names = BTreeSet::new();
         let mut warnings = Vec::new();
         for dir in [&self.person, &self.shipped] {
-            let entries = match std::fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    warnings.push(format!("cannot list recipes in {}: {e}", dir.display()));
-                    continue;
-                }
-            };
-            for entry in entries {
-                let Ok(entry) = entry else { continue };
-                let file_name = entry.file_name();
-                let Some(file_str) = file_name.to_str() else {
-                    continue;
-                };
-                let Some(stem) = file_str.strip_suffix(".toml") else {
-                    continue;
-                };
-                if check_name(stem).is_ok() {
-                    names.insert(stem.to_string());
-                }
+            if let Err(why) = add_names(dir, &mut names) {
+                warnings.push(why);
             }
         }
         let mut found = Vec::new();
@@ -173,4 +232,24 @@ impl Places {
         }
         (found, warnings)
     }
+}
+
+fn add_names(dir: &Path, names: &mut BTreeSet<String>) -> Result<(), String> {
+    let unread = |e: std::io::Error| format!("cannot list recipes in {}: {e}", dir.display());
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(unread)?,
+    };
+    let mut every_one = Ok(());
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let file = entry.file_name();
+                let name = file.to_str().and_then(|file| file.strip_suffix(".toml"));
+                names.extend(name.filter(|name| check_name(name).is_ok()).map(str::to_string));
+            }
+            Err(e) => every_one = Err(unread(e)),
+        }
+    }
+    every_one
 }

@@ -161,6 +161,36 @@ class SharedInstallDesktop(unittest.TestCase):
         self.assertIn('pub const VOID_APPS: &str = "/usr/share/crowbaros/void-apps";', reader)
 
 
+    def list_base_apps(self, root):
+        return subprocess.run(
+            ["sh", str(rootfs.HERE / "host/install-desktop.sh"), str(root), "base-apps"],
+            capture_output=True, text=True,
+        )
+
+    def test_the_image_lists_the_launcher_entries_it_comes_with_and_a_running_system_never_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            for entry in ("share/applications/foot.desktop", "share/applications/kde4/old.desktop",
+                          "share/applications/mimeinfo.cache", "local/share/applications/foot.desktop"):
+                (stage / "usr" / entry).parent.mkdir(parents=True, exist_ok=True)
+                (stage / "usr" / entry).touch()
+            (stage / "usr/share/applications/linked.desktop").symlink_to("foot.desktop")
+            self.assertEqual(self.list_base_apps(stage).returncode, 0)
+            listed = stage / "usr/share/crowbaros/base-apps"
+            self.assertEqual(listed.read_text(encoding="utf-8").splitlines(),
+                             ["foot.desktop", "kde4-old.desktop", "linked.desktop"])
+            self.assertEqual(listed.stat().st_mode & 0o777, 0o644)
+            linked = stage / "linked-root"
+            linked.symlink_to("/")
+            for root in ("/", "//", "/.", "/usr/..", linked):
+                refused = self.list_base_apps(root)
+                self.assertEqual(refused.returncode, 2, root)
+                self.assertIn("a running system", refused.stderr, root)
+        image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
+        last = image_sh.rindex("install-desktop.sh")
+        self.assertTrue(image_sh[last:].startswith('install-desktop.sh" "$R" assets base-apps\n'))
+
+
 class SystemServices(unittest.TestCase):
     """The system services an image enables are the ones a live apply offers a machine."""
 
@@ -419,13 +449,13 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         self.assertIn("crowbar-apps", plan["staged"])
         self.assertIn("crowbar-compositor", plan["staged"])
         self.assertIn("crowbar-launcher", plan["staged"])
-        self.assertEqual(len(all_planned), 14)
+        self.assertEqual(len(all_planned), 15)
 
         forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
         self.assertIn("crowbar-pipewire", forced["immediate"])
         self.assertIn("crowbar-apps", forced["immediate"])
 
-    def test_a_live_apply_of_the_services_makes_the_groups_an_older_image_lacks(self):
+    def test_a_live_apply_of_the_services_makes_the_groups_and_accounts_an_older_image_lacks(self):
         for present in (True, False):
             calls = []
 
@@ -437,6 +467,9 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
                 crowbar_dev.ensure_service_groups()
             made = [argv for argv in calls if argv[0] == "groupadd"]
             self.assertEqual(made, [] if present else [["groupadd", "-r", "crowbar-recorder"]])
+            made = [argv for argv in calls if argv[0] == "useradd"]
+            self.assertEqual(made, [] if present else [
+                ["useradd", "-r", "-M", "-d", "/var/empty", "-s", "/usr/bin/nologin", "crowbar-identity"]])
         root = inspect.getsource(crowbar_dev.run_apply_root)
         self.assertLess(root.index("ensure_service_groups()"), root.index("install-desktop.sh"))
 

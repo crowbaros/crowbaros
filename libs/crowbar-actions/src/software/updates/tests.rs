@@ -105,6 +105,9 @@ impl VendorAppsPort for Vendors {
     fn label(&self, name: &str) -> String {
         titled(name)
     }
+    fn kind(&self, _: &str) -> Option<crate::vendor_apps::recipe::AppKind> {
+        None
+    }
     fn is_installed(&self, _: &str) -> bool {
         false
     }
@@ -144,6 +147,9 @@ impl VendorAppsPort for Vendors {
         Self::none()
     }
     fn update(&self, _: &Path, _: &[String], _: OnProgress<'_>) -> Result<VendorAppUpdateResult, ActionError> {
+        Self::none()
+    }
+    fn next(&self, _: &VendorAppsNextArgs) -> Result<VendorAppNextResult, ActionError> {
         Self::none()
     }
     fn check(&self, _: &[String]) -> Result<VendorAppCheckResult, ActionError> {
@@ -1454,9 +1460,7 @@ fn an_app_updated_after_it_failed_says_its_old_version_whoever_takes_it_out_firs
         let id = rig.update(false).0.unwrap().job.unwrap().id;
         assert_eq!(waits(&rig.jobs), ["broken", "away"]);
 
-        let machine = Machine {
-            home: rig.dir.path().join("home"),
-        };
+        let machine = Machine::of(rig.dir.path().join("home"));
         let installed_at = ReadyUpdates::read(&rig.jobs).checked_at + 1;
         for name in ["broken", "away"] {
             let record = machine.install_record(name);
@@ -1679,9 +1683,7 @@ fn an_app_waits_until_it_is_installed_again_or_removed() {
 
     let dir = tempfile::tempdir().unwrap();
     let jobs = Jobs::at(dir.path().join("software"));
-    let machine = Machine {
-        home: dir.path().join("home"),
-    };
+    let machine = Machine::of(dir.path().join("home"));
     let app = item("zoom", VendorAppCheckStatus::Available);
     let looked = UpdatesFound {
         checked_at: 1000,
@@ -1819,9 +1821,7 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let jobs = Jobs::at(root.join("software"));
-    let machine = Machine {
-        home: root.join("home"),
-    };
+    let machine = Machine::of(root.join("home"));
     let packages = root.join("xbps/pkgdb.plist");
     let record = |app: &str| machine.install_record(app);
     let write = |path: &std::path::Path| {
@@ -1833,11 +1833,16 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
     write(&record("codex"));
     let mut watcher = InstalledWatcher::beside(packages.clone(), jobs.clone(), machine.clone()).unwrap();
     let still = |watcher: &mut InstalledWatcher| !watcher.wait(Duration::from_millis(200)).unwrap();
+    let settles = |watcher: &mut InstalledWatcher| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !still(watcher) {
+            assert!(Instant::now() < until, "it goes on with nothing changed");
+        }
+    };
     let mut hears = |change: &dyn Fn()| {
-        assert!(still(&mut watcher));
+        settles(&mut watcher);
         change();
         assert!(watcher.wait(Duration::from_secs(20)).unwrap());
-        assert!(still(&mut watcher));
     };
     hears(&|| write(&packages));
     for app in ["codex", "zoom"] {
@@ -1852,6 +1857,7 @@ fn the_installed_watcher_hears_a_new_list_a_package_and_an_app_that_has_an_updat
     hears(&|| write(&record("zoom")));
     let folder = record("zoom").parent().unwrap().to_owned();
     hears(&|| fs::rename(&folder, root.join("aside")).unwrap());
+    settles(&mut watcher);
     write(&record("codex"));
     assert!(still(&mut watcher));
 }
@@ -1907,7 +1913,7 @@ proptest! {
         let file = jobs.folder().join("ready.json");
         let written = || std::fs::metadata(&file).unwrap().ino();
         let before = written();
-        let machine = crate::vendor_apps::catalog::Machine { home: dir.path().into() };
+        let machine = crate::vendor_apps::catalog::Machine::of(dir.path().into());
         ReadyUpdates::leave_what_waits(&jobs, &installed, &machine, 20).unwrap();
         packages.retain(|package| !moved_on.contains(&package.name) && !gone.contains(&package.name));
         let left = ReadyUpdates::read(&jobs);

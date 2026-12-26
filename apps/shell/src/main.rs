@@ -442,6 +442,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
+                    m.software = catalog.software;
                     model::reconcile_dock(m);
                     let gone = icons::next_icons(&mut m.icons, catalog.icons);
                     let packed = m.palette().icons.packed;

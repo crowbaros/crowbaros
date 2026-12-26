@@ -22,6 +22,8 @@ fn numbered(count: usize) -> Vec<AppEntry> {
         .collect()
 }
 
+const MORE: &str = "Get more apps";
+
 fn grid(apps: Vec<AppEntry>, cx: &mut TestAppContext) -> (Entity<Model>, WindowHandle<Launcher>, VisualTestContext) {
     cx.update(|cx| {
         crowbar_ui::bind_text_input_keys(cx);
@@ -46,6 +48,7 @@ fn shown(win: &mut VisualTestContext) -> Vec<String> {
         .into_iter()
         .filter(|control| control.role == Role::ListBoxOption)
         .map(|control| control.name)
+        .filter(|name| name != MORE)
         .collect()
 }
 
@@ -137,16 +140,22 @@ fn the_arrows_reach_every_app_in_both_directions(cx: &mut TestAppContext) {
         for width in [400., 800.] {
             resize(&mut win, width, 600.);
             let (columns, rows) = handle.read_with(cx, |v, _| v.layout.shape()).unwrap();
-            let at = |i: usize| format!("App {i:02}");
-            let lines = count.div_ceil(columns);
-            for i in 0..count {
+            let at = |i: usize| {
+                if i == count {
+                    MORE.to_owned()
+                } else {
+                    format!("App {i:02}")
+                }
+            };
+            let lines = (count + 1).div_ceil(columns);
+            for i in 0..=count {
                 assert_eq!(selected(&mut win), at(i), "{count} apps, {columns} columns");
                 assert!(shown(&mut win).len() <= rows * columns);
                 win.simulate_keystrokes("right");
             }
             assert_eq!(selected(&mut win), at(0));
             win.simulate_keystrokes("left");
-            assert_eq!(selected(&mut win), at(count - 1));
+            assert_eq!(selected(&mut win), MORE);
             win.simulate_keystrokes("right");
             for line in 1..lines {
                 win.simulate_keystrokes("down");
@@ -540,6 +549,7 @@ fn a_pack_chosen_while_the_grid_is_open_draws_each_app_it_has_and_goes_with_the_
                 icons: ["files", "chromium", "signal"]
                     .map(|name| (name.into(), Arc::new(vec![shade; ICON_EDGE * ICON_EDGE * 4])))
                     .into(),
+                ..Default::default()
             };
             if handle_events(&model, vec![Event::Apps(catalog)], cx) {
                 cx.refresh_windows();

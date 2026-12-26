@@ -44,7 +44,7 @@ fn core_dump() -> String {
     act_json(
         "Copy a core dump",
         Some(
-            "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
+            "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, Fulcrum, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
         ),
         &[
             ("Core", "core.crowbar-lever.812.1765300000", true),

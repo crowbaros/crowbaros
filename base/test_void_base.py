@@ -18,6 +18,7 @@ import time
 import tomllib
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import boot_checks
 import image
@@ -700,7 +701,7 @@ class Desktop(BuildFixture):
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
-            'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
+            'crowbar-launcher', 'crowbar-identity', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
             'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-recorder',
             'crowbar-vendor-updates', 'crowbar-zone-suggestions'])
         self.assertEqual(args[1::2], image.workspace_programs())
@@ -2143,14 +2144,14 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
+            'for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
         self.assertRegex(script, r'\nSYSTEM_SERVICES="[^"]*\bseatd\b')
         command = next(command for name, command, *_ in boot_checks.CHECKS
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
-                        'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
+                        'crowbar-unlock', 'crowbar-identity', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
                         'crowbar-recorder', 'crowbar-vendor-updates', 'crowbar-zone-suggestions'):
             self.assertIn(f'/var/service/{service}', command)
@@ -4190,6 +4191,62 @@ class MachineIdAtBoot(unittest.TestCase):
         self.assertFalse(check('etc \ndbus \n'))
         self.assertFalse(check(good.replace('0123456789abcdef', '0123456789ABCDEF')))
         self.assertFalse(check(''))
+
+
+class IdentityService(unittest.TestCase):
+    """The identity service answers in polkit's place as an account of its own."""
+    ACCOUNT = 'useradd -r -M -d /var/empty -s /usr/bin/nologin crowbar-identity'
+
+    def test_the_image_installs_the_service_its_account_and_what_the_system_bus_lets_it_hold(self):
+        self.assertEqual(image.PROGRAMS['crowbar-identity'], 'base/identity')
+        scripts = image_install_scripts()
+        self.assertIn(f'chroot "$R" {self.ACCOUNT}\n', (rootfs.HERE / 'host/image.sh').read_text())
+        self.assertIn('install -D -m 644 "$DESKTOP/crowbar-identity.conf" '
+                      '"$R/usr/share/dbus-1/system.d/crowbar-identity.conf"', scripts)
+        self.assertIn('install -m 644 "$REPO_ROOT/base/system/05-crowbar-system-bus.sh" '
+                      '"$R/etc/runit/core-services/05-crowbar-system-bus.sh"', scripts)
+        policy = ElementTree.parse(rootfs.HERE / 'desktop/crowbar-identity.conf').getroot()
+        owners = [(group.attrib, allow.attrib['own']) for group in policy for allow in group if 'own' in allow.attrib]
+        self.assertEqual(owners, [({'user': 'crowbar-identity'}, 'org.freedesktop.PolicyKit1')])
+        run = (rootfs.HERE / 'desktop/identity-run').read_text()
+        self.assertIn('exec chpst -u crowbar-identity:crowbar-identity env -i ', run)
+        self.assertIn(self.ACCOUNT, run)
+
+    def test_the_unlock_helper_starts_with_or_without_the_account(self):
+        for present in (True, False):
+            tools = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            for name, body in {'getent': 'exit 0' if present else 'exit 2', 'install': 'echo "install $*"'}.items():
+                (tools / name).write_text(f'#!/bin/sh\n{body}\n')
+                (tools / name).chmod(0o755)
+            script = (rootfs.HERE / 'desktop/unlock-run').read_text().replace('exec /usr/local/bin/', 'echo started ')
+            run = subprocess.run(['sh', '-c', script], text=True, capture_output=True,
+                                 env={'PATH': f'{tools}:/usr/bin:/bin'})
+            self.assertEqual(run.returncode, 0, run.stdout)
+            self.assertIn('started crowbar-unlock', run.stdout)
+            made = 'install -d -o root -g crowbar-identity -m 0750 /run/crowbar-identity\n'
+            self.assertEqual(made in run.stdout, present)
+
+    def test_a_system_bus_folder_that_cannot_be_made_only_warns(self):
+        script = (rootfs.HERE / 'system/05-crowbar-system-bus.sh').read_text()
+        self.assertIn('install -d -o root -g root -m 0755 /run/dbus ', script)
+        for code in (0, 1):
+            run = subprocess.run(['sh', '-ec', f'install() {{ return {code}; }}; msg_warn() {{ echo warned; }}; '
+                                  f'{script}echo ended'], text=True, capture_output=True)
+            self.assertEqual(run.stdout.split(), ['warned', 'ended'] if code else ['ended'])
+
+    def test_the_boot_check_wants_polkits_name_held_by_the_service_alone(self):
+        command, passes = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                               if name == "only the identity service answers in polkit's place")
+        self.assertEqual(subprocess.run(['sh', '-n'], input=command, text=True).returncode, 0)
+        good = ('folder root root 755\nholder crowbar-identity\ntaken refused\n'
+                'unknown ((false, false, @a{ss} {}),)\ndirectory root crowbar-identity 750\n'
+                'socket root crowbar-identity 660\nmembers 0\n')
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('folder root root', 'folder dbus dbus'), ('holder crowbar-identity', 'holder polkitd'),
+                             ('taken refused', 'taken yes'), ('((false,', '((true,'), ('750', '755'), ('660', '666'),
+                             ('members 0', 'members 1')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
 
 
 class ZramSwap(unittest.TestCase):

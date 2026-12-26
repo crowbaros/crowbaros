@@ -53,6 +53,16 @@ impl DirFileWatcher {
         Ok(Self { watcher })
     }
 
+    pub(crate) fn of(targets: Vec<Target>) -> io::Result<Self> {
+        let (watcher, unplaced) = DirWatcher::replacing(targets, TARGET_MASK)?;
+        report(&unplaced);
+        Ok(Self { watcher })
+    }
+
+    pub(crate) fn follow(&mut self, targets: Vec<Target>) {
+        report(&self.watcher.replace_targets(targets));
+    }
+
     pub fn fd(&self) -> RawFd {
         self.watcher.raw_fd()
     }

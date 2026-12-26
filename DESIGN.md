@@ -258,6 +258,40 @@ setup. Keep Ctrl+Enter for sending and Shift+Ctrl+Enter for a draft.
 **Ask Agent about…** names the selected item in an unsent draft.
 Sharing its contents requires an explicit choice.
 
+Offer an app of the catalog that is not installed last, under everything
+that is there, and at most three of them. Title the row **Install Spotify**
+and begin its second line with **Not installed**. Enter opens the app's page
+in Software and never installs anything. Give the row the app's own icon, on
+a light plate where a dark theme would hide it, and the symbol for a website
+or an app where it has none. Two letters of its name or of its search words
+bring it up, never its description. Leave it out of Home. When its name has a
+word that starts with what was typed, **Ask Agent** does not come before it.
+
+Enter opens the app that was typed, so move the offers up by what was typed of
+a name:
+
+- its whole name: under the titles with a word that starts with what was typed,
+  and above everything else. A search word, a part of a word, letters found in
+  order and earlier choices do not hold it back.
+- one or more whole words of it: under the titles with a word or a part of a
+  word that matches, a match by a search word and a result chosen lately for the
+  same text. Titles that only have the letters in order come below the offers,
+  however close together the letters are.
+- the start of a word of it: first when there are only weak matches, such as
+  letters scattered through a long title or a word in a description, and
+  otherwise last.
+
+The results may change while the person looks at them. An offer that comes never
+takes the selection from the row that was there, **Ask Agent** included, whether
+or not a key was pressed. The selection goes with a row that moves once the
+person has moved it, or once it is not on the first row, and always with an
+offer. If such a row is gone, or an offer would take the place of the row that
+was selected, select nothing and say **Results changed**, or what happened where
+that is known. Until then the first row is selected, whichever result it is.
+When the app of the selected offer is installed meanwhile, select the app, or
+nothing and say **App installed** if the person had moved the selection or the
+app is not among the results.
+
 Use palette swatches for installed themes, a quiet **Theme** label
 and separate **Active** and **Favorite** cues. Enter or Tab on
 **Themes →** filters the list to installed themes. There, the design
@@ -322,6 +356,15 @@ arrows move by tile and by row, with or without text in the field. Tab,
 Shift+F10, Menu and right-click open the launcher's actions for an app in
 the same panel. Escape clears the text, then closes. Do not list commands,
 Settings pages, windows or threads here.
+
+End the grid with **Get more apps**, a plus drawn as a CrowbarOS app's symbol
+is, which opens Discover in Software. It is not counted as an app and goes
+while there is text in the field.
+
+Put **Remove…** after the dock choice in an app's actions where Software can
+remove the app. It opens the question in Software and removes nothing itself.
+An app that comes with CrowbarOS has none, and neither has one that was put on
+the machine without Software or a package.
 
 Sort names by their letters without accents, so É stands among the E's.
 When apps are installed or removed, keep the selection on its app. When
@@ -527,6 +570,26 @@ Let the marketplace in Import fill the window like the gallery of Appearance: ca
 
 Never ask when a person opens another theme. Keep the unsaved work and mark its row. Prefer a step that Undo takes back to a question. Ask only before work is gone for good, in a card over the dimmed window with the safe choice in focus.
 
+### Software
+
+Use the 176px sidebar with **Discover**, **Installed** and **Updates** at the top and **System packages** at the bottom. The search field stays above every page. Content is at most 896px wide, 28px between its parts and 8px between a heading and its list. In a narrow or short window a 34px bar holds the page's name, a chevron and how many updates wait. It opens the page list in place, and the page's own heading goes.
+
+Give each view one filled button at most. In a list, **Install** is a 32px button with a 1px edge and **Open** has no edge, so that what is not there yet stands out. On an app's page the same action is the primary one, beside a 72px icon, the name and one line. Put facts below in two columns, the label 132px wide, or stack them in a narrow window.
+
+Draw an app's own icon at 36px in a list and 28px in the result of an update. Set one that a dark theme would hide at 72% of its place in both themes, on a light plate in the dark one. An app with no icon of its own gets the shared symbol on a surface tile of the same size, and a web app the globe.
+
+Show a Void package that has an app by that app's name and icon, with the package's own name beside it in the technical type, small and muted. When there is little room, shorten the app's name first, and the package's only when it does not fit alone. Say below what the package is, in Void's words. Draw these icons at 28px, as the symbol of the packages between them, so that the names line up. Keep a package's own name and symbol when it has several apps and is named for none. In a search, name the other apps in it that match first. List the other apps in a package at the end of its page, each with its icon at 28px, its name and one line, and with a quiet **Open** once it is installed. Name the package, never its app, wherever something installs or removes it.
+
+Mark a web app with **Web app**, small and muted, beside its name in a list. Where a line would name a version and a maker, **Web app** stands in their place. Show no version, size or offer of the Trash for one, since the browser holds all of it.
+
+Show progress where the button was: the step in words, the percentage, a 6px bar and **Cancel**. Repeat it in the sidebar, where it leads back to the app, and in short in a narrow window's bar. An update of everything stands there too on every page but Updates. Leave the bar out while nobody can say how far a step is. Keep the focus in that place from **Install** to **Open**. When a control goes and nothing takes its place, move the focus to the page's name.
+
+Say a failure on the app's page in a panel under the head: what happened and what to do, with what the programs printed folded under **Details**. On every other page one strip says it, with **Details** and **Dismiss** at its end.
+
+Ask before a removal in a bordered panel on the app's page, never in a dialog. **Cancel** has the focus. Say what goes, what stays and how much room each folder takes, and leave the offer to move them to the Trash unticked. For a web app, say that the browser keeps the site's data and sign-in.
+
+Separate rows with a hairline at 38% of the line color. Set versions, sizes and percentages in figures of equal width, and package names in the technical type. Say that the machine is offline in one strip under the search field, and disable only what needs the network. In a window less than 440px high the strips scroll with the page, so that it keeps its room.
+
 ### Style & Text
 
 Put every choice that holds for all themes on one page in this order: Style, Density, Fine-tune, Text, Icons, Cursor, Motion. Beside them, or as a 176px strip above them where the page is narrower than 660px, keep a piece of the desktop in view at its real size with the bar, two windows, the dock and the pointer, so that a choice and its effect are never on different screens. Behind them, show the middle of a 16∶9 display with the wallpaper fitted, dimmed and tinted as it is there. Beside the choices it uses the height it has, up to 720px. Its windows end on a whole row or line and stand at least 12px apart, and the dock drops items before it touches the edge. It stays while the choices scroll. A focused control is never under it, and shows its label above it and 24px of room below. A shortcut to a section puts the section's heading at the top and the focus on the choice in force. On a page with 1040px for the choices, set them in two columns. A label takes a 132px column where there is room and sits above its control otherwise.
@@ -607,6 +670,22 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 **Elevation.** The ask card is the one surface with an authored shadow, a soft drop 24px around it, so it stands above the Agent's own cards.
 
 **The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. No app may use the amber mark, its keyhole or the card’s layout.
+
+### The identity check
+
+Fulcrum also draws the card that asks for the person's password when an app such as 1Password wants to know that it is them. It uses the ask's palettes, type, shadow and scrim, and must never pass for an ask, since the two are answered in different ways.
+
+| An ask | An identity check |
+| --- | --- |
+| The amber line and the keyhole | Neither. A plain 1px edge all round, and a 36px round person mark at the title's left |
+| Yes, with Ctrl+Alt+Enter, and never a password | A password field, **Continue** on Enter and **Cancel** on Esc |
+| A green or an amber Yes | Continue in the title's color on the card's, with no green and no amber |
+
+- **Words.** The title is always "1Password wants to check that it's you", with the app's name. The sentence under it is fixed for each thing the app asks for, and says that nothing changes on the machine. The words that came with the request stand in a well under "The request says", never under the app's name, since another program can have chosen them. They show as a caller's words do in an ask: escaped, on no line of their own making, and cut at 160 characters.
+- **The field.** Its label is above it: "Your CrowbarOS password". A 2px ring in the title's color says that it has the keyboard. It shows one 8px dot for each character, 22 at most. Room kept free below it, enough for the longest of these at the card's width, says "Wrong password. Try again.", "Caps Lock is on.", "Checking…" or "1Password stopped asking.", so nothing moves. What went wrong is red, #FF8A80 on dark and #B3261E on light, and always in words.
+- **Continue** is a quiet wash until something is typed.
+- **When the app stops asking**, the card says so and stays until Esc, Enter or 3 seconds with no key, and 10 seconds at most, so the rest of a password does not land in the window beneath. A card nobody has seen yet goes without a word.
+- **Size.** 520 wide, on the display with the pointer. It never scrolls. Where it has too little height it takes the narrow ask's spacing, then leaves out the request's words, then the sentence. The title, the field and both buttons always show.
 
 ## Do's and Don'ts
 

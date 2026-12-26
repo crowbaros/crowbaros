@@ -2,8 +2,8 @@
 
 use super::{Launcher, PAGE_SIZE, Page, enter_hint, inset};
 use crate::{
-    catalog::AppEntry,
     icons::{Icons, app_icon, picture},
+    launcher::{Hit, LauncherItem},
     theme::Palette,
     ui::{LayerArea, scroll_thumb},
 };
@@ -56,8 +56,9 @@ impl Tiles {
         self.rows as f32 * self.stride()
     }
 
-    fn icon(self, app: &AppEntry, icons: &Icons, p: Palette) -> Div {
-        let pictured = picture(app, icons, p.ui.icons.packed).is_some();
+    fn icon(self, item: &LauncherItem, icons: &Icons, p: Palette) -> Div {
+        let app = item.app();
+        let pictured = app.is_some_and(|app| picture(app, icons, p.ui.icons.packed).is_some());
         let (frame, size) = match (self.beside, pictured) {
             (true, _) => (20., 20.),
             (false, true) => (PICTURE, PICTURE),
@@ -69,15 +70,23 @@ impl Tiles {
             .flex()
             .items_center()
             .justify_center()
-            .when(pictured, |d| d.debug_selector(|| format!("Picture of {}", app.name)))
+            .when(pictured, |d| d.debug_selector(|| format!("Picture of {}", item.title)))
             .when(!self.beside && !pictured, |d| d.rounded(px(11.)).bg(rgb(p.surface)))
-            .child(app_icon(app, icons, p.ui, p.text, size))
+            .child(match app {
+                Some(app) => app_icon(app, icons, p.ui, p.text, size),
+                None => p.icon(item.kind.icon(), p.text, size).into_any_element(),
+            })
     }
 }
 
 impl Launcher {
+    fn apps_shown(&self) -> usize {
+        let is_app = |hit: &&Hit| self.items[hit.index].app().is_some();
+        self.matches.iter().filter(is_app).count()
+    }
+
     fn count_label(&self) -> String {
-        match self.matches.len() {
+        match self.apps_shown() {
             1 => "1 app".into(),
             count => format!("{count} apps"),
         }
@@ -120,7 +129,7 @@ impl Launcher {
         for start in (first..last).step_by(tiles.columns) {
             let mut line = div().flex().gap(px(GAP));
             for i in start..(start + tiles.columns).min(last) {
-                line = line.children(self.tile(i, tiles, page, p, cx));
+                line = line.child(self.tile(i, tiles, page, p, cx));
             }
             lines.push(line);
         }
@@ -145,9 +154,8 @@ impl Launcher {
             })
     }
 
-    fn tile(&self, i: usize, tiles: Tiles, page: Page, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn tile(&self, i: usize, tiles: Tiles, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let item = &self.items[self.matches[i].index];
-        let app = item.app()?;
         let m = self.model.read(cx);
         let details: Vec<_> = [item.subtitle.as_str(), "In Dock"]
             .into_iter()
@@ -176,7 +184,7 @@ impl Launcher {
             .flex()
             .items_center()
             .overflow_hidden()
-            .child(tiles.icon(app, &m.icons, p))
+            .child(tiles.icon(item, &m.icons, p))
             .child(if tiles.beside {
                 name.flex_1().whitespace_nowrap()
             } else {
@@ -190,7 +198,7 @@ impl Launcher {
                     .px(px(2.))
                     .rounded(px(10.))
             });
-        Some(self.choosable(choice_frame(tile, p.ui, selected, false), i, page, cx))
+        self.choosable(choice_frame(tile, p.ui, selected, false), i, page, cx)
     }
 
     pub(super) fn app_footer(&self, bar: Div, p: Palette, cx: &App) -> Div {
@@ -213,7 +221,10 @@ impl Launcher {
                     d.child(div().flex_1().min_w_0().text_ellipsis().child(item.subtitle.clone()))
                 })
         } else {
-            let place = format!("{} of {}", self.selected + 1, self.matches.len());
+            let place = match item.app() {
+                Some(_) => format!("{} of {}", self.selected + 1, self.apps_shown()),
+                None => item.title.clone(),
+            };
             div()
                 .id("application-place")
                 .role(Role::Status)

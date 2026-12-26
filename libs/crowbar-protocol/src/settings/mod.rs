@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shared typed Settings page registry, deep-link URI parsing, and single-instance
-//! navigation control socket contract for Studio Settings and Lever Settings.
+//! navigation control socket contract for Studio Settings and Lever Settings,
+//! which Software uses too.
 
 use crate::launcher::{LEVER_SETTINGS_DESKTOP, STUDIO_SETTINGS_DESKTOP};
 use crate::lever::project_settings_id;
@@ -18,6 +19,25 @@ pub const MAX_CONTROL_REPLY_BYTES: usize = crowbar_ipc::line::MAX_REQUEST;
 
 const STUDIO_CONTROL_SOCKET_IN_RUNTIME_DIR: &str = "crowbar-studio-settings/socket";
 const LEVER_CONTROL_SOCKET_IN_RUNTIME_DIR: &str = "crowbar-lever-settings/socket";
+const SOFTWARE_CONTROL_SOCKET_IN_RUNTIME_DIR: &str = "crowbar-software/socket";
+
+fn socket_path(relative: &str, runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
+    match runtime_dir.filter(|value| !value.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(relative),
+        None => PathBuf::from(format!("/run/user/{euid}")).join(relative),
+    }
+}
+
+/// Path of the socket on which the open Software window takes the link a
+/// second start was given, for the current process. It speaks
+/// [`ControlRequest`] and [`ControlReply`], as the Settings apps do.
+pub fn software_control_socket_for_current_user() -> PathBuf {
+    socket_path(
+        SOFTWARE_CONTROL_SOCKET_IN_RUNTIME_DIR,
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        crowbar_ipc::current_euid(),
+    )
+}
 
 /// One of CrowbarOS's two native Settings applications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -83,10 +103,7 @@ impl SettingsApp {
             Self::StudioSettings => STUDIO_CONTROL_SOCKET_IN_RUNTIME_DIR,
             Self::LeverSettings => LEVER_CONTROL_SOCKET_IN_RUNTIME_DIR,
         };
-        match runtime_dir.filter(|value| !value.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join(relative),
-            None => PathBuf::from(format!("/run/user/{euid}")).join(relative),
-        }
+        socket_path(relative, runtime_dir, euid)
     }
 
     /// Per-user single-instance control socket path for the current process.
@@ -989,6 +1006,10 @@ mod tests {
         assert_eq!(
             SettingsApp::StudioSettings.control_socket_path(Some(OsString::from("/run/user/1003")), 1003),
             PathBuf::from("/run/user/1003/crowbar-studio-settings/socket")
+        );
+        assert_eq!(
+            socket_path(SOFTWARE_CONTROL_SOCKET_IN_RUNTIME_DIR, None, 1003),
+            PathBuf::from("/run/user/1003/crowbar-software/socket")
         );
         assert_eq!(
             SettingsApp::LeverSettings.control_socket_path(None, 1003),

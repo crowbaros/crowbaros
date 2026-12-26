@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
-use crowbar_actions::vendor_apps::recipe::AppKind;
+use crowbar_actions::vendor_apps::recipe::{AppKind, Entry, VoidApp};
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,12 @@ use crate::output::Output;
 /// `apps/.backup-<name>`, until the new one's record is written.
 pub(crate) const BACKUP: &str = ".backup-";
 
+/// The paths from the home of a person's recipe and of the icon beside it.
+pub(crate) fn recipe_files(name: &str) -> [String; 3] {
+    let folder = recipes_folder();
+    ["toml", "svg", "png"].map(|extension| format!("{}/{name}.{extension}", folder.display()))
+}
+
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }
@@ -31,6 +38,20 @@ pub(crate) const DOWNLOAD: &str = ".download-";
 const ADDED_PACKAGES: &str = ".packages.json";
 
 pub(crate) type AddedPackages = BTreeMap<String, BTreeSet<String>>;
+
+const SET_UP: &str = ".set-up.json";
+
+pub(crate) type SetUpApps = BTreeMap<String, SetUp>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SetUp {
+    #[serde(default)]
+    pub(crate) services: BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) commands_ran: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unfinished: bool,
+}
 
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
@@ -47,8 +68,17 @@ fn read_added_packages(apps: &beneath::Dir) -> Result<AddedPackages, String> {
     }
 }
 
+fn write_or_remove(alone: &beneath::Dir, file: &str, kept: &impl Serialize, is_empty: bool) -> Result<(), String> {
+    if is_empty {
+        return alone.remove_file(file.as_ref()).map(|_| ());
+    }
+    let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())? + "\n";
+    alone.write(file.as_ref(), text.as_bytes(), 0o644)
+}
+
 pub(crate) struct Home {
     home: PathBuf,
+    system: PathBuf,
 }
 
 impl Home {
@@ -57,14 +87,26 @@ impl Home {
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .ok_or_else(|| ActionError::unavailable("HOME is not set to a folder's full path"))?;
-        let home = Home { home };
+        let Machine { home, system } = Machine::of(home);
+        let home = Home { home, system };
         crowbar_actions::visible_settings(crowbar_fs::person_config_dir(&home.home))?;
         Ok(home)
     }
 
     #[cfg(test)]
     pub(crate) fn at(home: &Path) -> Home {
-        Home { home: home.into() }
+        Home {
+            home: home.into(),
+            system: "/".into(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_system(&self, system: &Path) -> Home {
+        Home {
+            home: self.home.clone(),
+            system: system.into(),
+        }
     }
 
     /// The home itself.
@@ -75,6 +117,7 @@ impl Home {
     pub(crate) fn machine(&self) -> Machine {
         Machine {
             home: self.home.clone(),
+            system: self.system.clone(),
         }
     }
 
@@ -233,6 +276,37 @@ impl Home {
         read_added_packages(apps).map_err(|e| format!("cannot read {file}: {e}"))
     }
 
+    pub(crate) fn set_up(&self) -> Result<SetUpApps, String> {
+        match beneath::dir(&self.home, Path::new(APPS_FOLDER), false)? {
+            Some(apps) => self.set_up_in(&apps),
+            None => Ok(SetUpApps::new()),
+        }
+    }
+
+    pub(crate) fn since_set_up_changed(&self) -> Option<Duration> {
+        let written = |path: &Path| std::fs::metadata(path).and_then(|about| about.modified());
+        let written = written(&self.apps().join(SET_UP)).or_else(|_| written(&self.apps()));
+        Some(written.ok()?.elapsed().unwrap_or(Duration::ZERO))
+    }
+
+    fn set_up_in(&self, apps: &beneath::Dir) -> Result<SetUpApps, String> {
+        let unread = |e: String| format!("cannot read {}: {e}", self.show(&self.apps().join(SET_UP)));
+        let file = apps.open_to_read(SET_UP.as_ref()).map_err(unread)?;
+        file.map_or_else(|| Ok(SetUpApps::new()), |file| beneath::read_json(file).map_err(unread))
+    }
+
+    pub(crate) fn change_set_up(&self, change: impl FnOnce(&mut SetUpApps)) -> Result<(), String> {
+        let alone = self.apps_alone()?;
+        let before = self.set_up_in(&alone)?;
+        let mut apps = before.clone();
+        change(&mut apps);
+        apps.retain(|_, app| *app != SetUp::default());
+        if apps == before {
+            return Ok(());
+        }
+        write_or_remove(&alone, SET_UP, &apps, apps.is_empty())
+    }
+
     pub(crate) fn apps_alone(&self) -> Result<beneath::Dir, String> {
         let apps = self.apps_dir()?;
         apps.hold()?;
@@ -251,12 +325,7 @@ impl Home {
         if added == before {
             return Ok(answer);
         }
-        if added.is_empty() {
-            alone.remove_file(ADDED_PACKAGES.as_ref())?;
-            return Ok(answer);
-        }
-        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
-        alone.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)?;
+        write_or_remove(&alone, ADDED_PACKAGES, &added, added.is_empty())?;
         Ok(answer)
     }
 
@@ -378,6 +447,16 @@ impl Home {
         Ok(apps)
     }
 
+    /// The name of each installed app, whether or not its record can be read.
+    pub(crate) fn installed_names(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.apps()).into_iter().flatten().flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        let is_installed = |name: &String| !name.starts_with('.') && self.app(name).join(INSTALL_RECORD).is_file();
+        let mut names: Vec<String> = names.filter(is_installed).collect();
+        names.sort();
+        names
+    }
+
     /// The record of this app, or None when it is not installed.
     pub(crate) fn record(&self, name: &str) -> Result<Option<Record>, String> {
         let path = self.app(name).join(INSTALL_RECORD);
@@ -475,12 +554,16 @@ impl Drop for Staging {
 /// What the command keeps of an install: enough to list, update, and remove
 /// the app with no recipe at hand. No version: an app that updates itself
 /// would make it wrong.
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) web: Option<String>,
+    /// The recipe of an installed Void app, of which nothing is written: XBPS
+    /// says that it is there.
+    #[serde(skip)]
+    pub(crate) void: Option<Box<Entry>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) asset: String,
     /// The SHA-256 of the file installed.
@@ -528,10 +611,23 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn of_void(entry: Entry) -> Self {
+        Self {
+            removal: entry.removal().cloned(),
+            void: Some(Box::new(entry)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn void_app(&self) -> Option<&VoidApp> {
+        self.void.as_deref().and_then(Entry::void)
+    }
+
     pub(crate) fn kind(&self) -> AppKind {
-        match self.web {
-            Some(_) => AppKind::Web,
-            None => AppKind::Download,
+        match (&self.void, &self.web) {
+            (Some(_), _) => AppKind::Void,
+            (None, Some(_)) => AppKind::Web,
+            (None, None) => AppKind::Download,
         }
     }
 

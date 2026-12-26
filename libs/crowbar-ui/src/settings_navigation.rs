@@ -20,7 +20,8 @@ struct Navigation {
     reply: SyncSender<ControlReply>,
 }
 
-/// A bounded handoff from the Settings control socket to its first window.
+/// A bounded handoff from the control socket of a Settings app, or of Software,
+/// to its first window.
 pub struct SettingsNavigation(async_channel::Receiver<Navigation>);
 
 impl SettingsNavigation {
@@ -69,13 +70,13 @@ fn forward(tx: &async_channel::Sender<Navigation>, request: ControlRequest, expi
         .is_err()
     {
         return ControlReply::Error {
-            message: "The Settings window is unavailable.".into(),
+            message: "The window is unavailable.".into(),
         };
     }
     result
         .recv_timeout(expires.saturating_duration_since(Instant::now()))
         .unwrap_or_else(|_| ControlReply::Error {
-            message: "The Settings window did not respond in time.".into(),
+            message: "The window did not respond in time.".into(),
         })
 }
 
@@ -94,13 +95,13 @@ mod tests {
     ) {
         let (tx, rx) = async_channel::bounded(1);
         let unavailable = ControlReply::Error {
-            message: "The Settings window is unavailable.".into(),
+            message: "The window is unavailable.".into(),
         };
         let future = Instant::now() + Duration::from_secs(30);
         assert_eq!(
             forward(&tx, request(), Instant::now()),
             ControlReply::Error {
-                message: "The Settings window did not respond in time.".into()
+                message: "The window did not respond in time.".into()
             }
         );
         assert_eq!(forward(&tx, request(), future), unavailable);

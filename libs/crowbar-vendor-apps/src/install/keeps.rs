@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::{Context, Other, label, other_apps, removal_now};
+use super::{Context, Other, installed, label, other_apps, removal_now};
 use crate::store::Record;
-use crate::{leftovers, trash};
+use crate::{InUse, leftovers, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
-use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Entry, Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::{VendorAppProcess, WHOSE_IS_UNKNOWN};
 
 #[derive(Default)]
 pub(super) struct OthersPaths(BTreeMap<String, Vec<String>>);
@@ -24,15 +25,19 @@ fn meets_any(path: &str, others: &[String]) -> bool {
 }
 
 pub(super) fn of_others(cx: &Context, app: &str) -> Result<OthersPaths, String> {
-    let used_by = |Other { name, record, recipe }| {
+    let used_by = |Other { name, record, entry }| {
         check_record(cx, &name, record.removal.as_ref(), &record.creates)?;
-        let removals = [record.removal, recipe.and_then(|recipe| recipe.remove)];
+        let removals = [record.removal, entry.and_then(|entry| entry.removal().cloned())];
         let of_removal = |removal: Removal| removal.keeps.into_iter().chain(removal.work);
         let paths = removals.into_iter().flatten().flat_map(of_removal);
-        Ok((name, paths.chain(record.creates).collect()))
+        Ok::<_, String>((name, paths.chain(record.creates).collect()))
     };
-    let others: Result<_, String> = other_apps(cx, app)?.into_iter().map(used_by).collect();
-    others.map(OthersPaths)
+    let mut others: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for other in other_apps(cx, app)? {
+        let (name, paths): (String, Vec<String>) = used_by(other)?;
+        others.entry(name).or_default().extend(paths);
+    }
+    Ok(OthersPaths(others))
 }
 
 fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[String]) -> Result<(), String> {
@@ -47,10 +52,39 @@ fn check_record(cx: &Context, name: &str, removal: Option<&Removal>, creates: &[
 }
 
 pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Removal, String> {
-    let found = cx.places.find(name)?;
-    let recipe = found.as_ref().and_then(|found| found.entry.download());
-    let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
+    let found = match record.void {
+        Some(_) => None,
+        None => cx
+            .places
+            .find(name)?
+            .and_then(|found| installed::as_installed(found, Some(record)).ok()),
+    };
+    let entry = found.as_ref().map(|found| &found.entry);
+    let removal = removal_now(record.removal.as_ref(), entry).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
+}
+
+pub(super) fn running_now(cx: &Context, name: &str, entry: Option<&Entry>, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(record.removal.as_ref(), entry);
+    running_beside(
+        cx,
+        name,
+        record,
+        removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]),
+    )
+}
+
+fn running_beside(cx: &Context, name: &str, record: &Record, keeps: &[String]) -> Vec<VendorAppProcess> {
+    let folder = cx.home.app(name);
+    let real = leftovers::resolved(&folder);
+    let (mut folders, _) = own_folders(cx, &[folder, real], keeps);
+    folders.extend(programs_of(cx, record).unwrap_or_default());
+    leftovers::running_from(&folders)
+}
+
+fn programs_of(cx: &Context, record: &Record) -> Result<Vec<PathBuf>, String> {
+    let app = record.void_app();
+    app.map_or_else(|| Ok(Vec::new()), |app| installed::programs(cx, &app.packages))
 }
 
 /// Where the app's own programs may run from: its folders, and each path it
@@ -59,7 +93,7 @@ pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Re
 /// app's. Also gives those kept paths, each once.
 pub(super) fn own_folders<'k>(
     cx: &Context,
-    app_folders: [PathBuf; 2],
+    app_folders: &[PathBuf],
     keeps: impl IntoIterator<Item = &'k String>,
 ) -> (Vec<PathBuf>, Vec<&'k String>) {
     let mut named: Vec<&String> = Vec::new();
@@ -95,18 +129,44 @@ pub(super) fn for_the_trash(
     } else {
         of_others(cx, name).map_err(unknown)?
     };
-    let (folders, paths) = offered(cx, name, &removal, &others);
+    let (mut folders, paths) = offered(cx, name, &removal, &others);
     let paths: Vec<String> = paths.into_iter().cloned().collect();
     let trash = crowbar_fs::trash::trash_root().map_err(ActionError::io)?;
     if !paths.is_empty() {
         others_known.clone().map_err(unknown)?;
         trash::check(&cx.home, &paths, &trash).map_err(ActionError::io)?;
     }
+    folders.extend(programs_of(cx, record).map_err(|e| {
+        let app = label(cx, name);
+        ActionError::corrupt_state(format!(
+            "The programs of {app} are not known, so nothing goes to the Trash: {e}"
+        ))
+    })?);
     Ok(ForTheTrash {
         removal,
         folders,
         paths,
         trash,
+    })
+}
+
+impl ForTheTrash {
+    pub(super) fn waits_for(&self) -> Vec<VendorAppProcess> {
+        if self.removal.before.is_empty() {
+            leftovers::using(&self.folders)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub(crate) fn in_use(cx: &Context, name: &str) -> Result<InUse, ActionError> {
+    let record = installed::now(cx, name)?;
+    let record = record.ok_or_else(|| ActionError::invalid_input(format!("{name} is not installed")))?;
+    let ready = for_the_trash(cx, name, &record, &Ok(()))?;
+    Ok(InUse {
+        running: running_beside(cx, name, &record, &ready.removal.keeps),
+        trash_waits_for: ready.waits_for(),
     })
 }
 
@@ -118,7 +178,7 @@ fn nothing_goes(cx: &Context, name: &str, why: &str) -> ActionError {
 }
 
 pub(super) fn whose_is_unknown(app: &str) -> String {
-    format!("Whether what {app} keeps is its alone is not known")
+    format!("Whether what {app} {WHOSE_IS_UNKNOWN}")
 }
 
 fn offered<'r>(
@@ -130,7 +190,7 @@ fn offered<'r>(
     let app = cx.home.app(name);
     let real = leftovers::resolved(&app);
     let stays = |path: &str| meets_any(path, &removal.work) || !others.using(path).is_empty();
-    own_folders(cx, [app, real], removal.keeps.iter().filter(|path| !stays(path)))
+    own_folders(cx, &[app, real], removal.keeps.iter().filter(|path| !stays(path)))
 }
 
 #[cfg(test)]

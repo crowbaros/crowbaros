@@ -1027,6 +1027,20 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["vendor-apps", "install", "codex"]);
     let daemon = Daemon::start(&person);
+    let show = || -> serde_json::Value {
+        serde_json::from_str(&person.ok(&["vendor-apps", "show", "codex", "--json"])).unwrap()
+    };
+    let recipe = person.person_recipes().join("codex.toml");
+    let aside = recipe.with_extension("aside");
+    for has_a_recipe in [true, false] {
+        let shown = show();
+        assert_eq!(shown["running"][0]["pid"], daemon.pid, "{has_a_recipe}: {shown}");
+        assert_eq!(shown.get("trash_waits_for"), None, "its own step stops it: {shown}");
+        if has_a_recipe {
+            std::fs::rename(&recipe, &aside).unwrap();
+        }
+    }
+    std::fs::rename(&aside, &recipe).unwrap();
     let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
     let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
     let program = person.home().join(".codex/packages/app-server-daemon/bin/codex");

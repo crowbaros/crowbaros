@@ -3,7 +3,7 @@
 //! `xbps-query -l`, joined with the packages `xbps-query -m` names as
 //! installed by hand.
 //!
-//! [`InventoryQuery`] builds the command that prints each, and
+//! `InventoryQuery` builds the command that prints each, and
 //! [`parse_inventory`] reads the two texts. Nothing here runs a process.
 
 #[cfg(test)]
@@ -18,7 +18,7 @@ use std::process::Command;
 /// A question XBPS is asked of the installed packages, whose answer
 /// [`parse_inventory`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InventoryQuery {
+pub(super) enum InventoryQuery {
     /// Every installed package: `xbps-query -l`.
     Installed,
     /// The packages installed by hand: `xbps-query -m`.
@@ -35,7 +35,7 @@ impl InventoryQuery {
 
     /// The command that asks it, for the caller to run: [`XBPS_QUERY_NAME`]
     /// as `PATH` finds it, with the query's one option, in the C locale.
-    pub fn command(self) -> Command {
+    pub(super) fn command(self) -> Command {
         let mut command = Command::new(XBPS_QUERY_NAME);
         command.arg(self.option()).env("LC_ALL", "C");
         command

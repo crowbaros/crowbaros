@@ -16,10 +16,10 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`software update-everything`](#a-whole-update) and [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
+| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `services enable`, `services disable`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`software update-everything`](#a-whole-update) and [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service` and the link there that turns it on or off, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop, restart, or turn off [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-boot-kernel` | root | Settles which kernel the system root boots. Base's boot menu names one kernel, and a package update leaves the kernels it replaces in `/boot`. The menu moves to the newest Void kernel there, newer than the one it boots, whose initramfs is built and, while NVIDIA's driver is installed (`/var/lib/dkms/nvidia`, its source in `/usr/src/nvidia-*`, or the booted kernel's module), whose `modules.dep` lists NVIDIA's `nvidia`, `nvidia-modeset`, `nvidia-drm`, and `nvidia-uvm` with their files there. A newer kernel that is not ready is held back with a warning that names what it lacks and where DKMS's `make.log` is. It fails when the kernel the menu keeps lacks something, as after a driver update whose build failed. Void runs it as the kernel hook `/etc/kernel.d/post-install/90-crowbar-boot-menu` (`--hook`), after DKMS and dracut, on the root the hook runs in; there, before an update's new driver is built, a kernel that is not ready is only noted. `crowbar-root-helper` runs the same check after every `software` act: it writes the warning in the act's output, fails `software update` on it, and fails any act when the kernel the menu keeps is not ready, since xbps reports success when DKMS fails. |
-| `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
+| `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password. For the identity service's account alone, at a socket of its own, it has the compositor ask for the password on a card and answers whether it was the person's ([identity checks](../README.md#identity-checks)) |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections, and, on a machine with no NVIDIA display device, with what keeps NVIDIA's driver out of it (`crowbar_person::graphics_drivers`) |
 | `crowbar-log-limit` | root | Stands between a desktop service and the svlogd it starts, and passes on what the service writes less the repeats of a flood. Lines that differ only in the words that hold a digit are of one kind. Each kind may come 500 at once and then one a second, and a whole log 1 MiB at once and then 16 KiB a second. A line it drops is counted, and the log says how many were like it, at once and then every ten seconds |
 | `crowbar-ctrl-alt-del` | root | Takes `ctrl-alt-del` from the compositor's account alone, and sends init the SIGINT the kernel would |
@@ -45,7 +45,7 @@ The decisions settled here:
    by `/etc/sv/crowbar-root-helper`) alongside Base's other root services
    (`crowbar-unlock` and `crowbar-ctrl-alt-del`). It shares `snapshots.rs`'s
    Btrfs verification and inventory code directly in-process, reuses `sys.rs`,
-   `crowbar-person`, and `crowbar-ipc`, and reuses `crypt.rs` and `unlock.rs`'s password
+   `crowbar-person`, and `crowbar-ipc`, and reuses `crypt.rs`'s password
    checking for the password off the desktop, without adding a separate
    binary, lockfile, or CI job.
 2. **Socket message schema (`crowbar_ipc::root_helper`).** Clients connect to
@@ -116,7 +116,8 @@ The decisions settled here:
      act (`software install`, `software remove`, `software update`,
      `power restart`, `power off`, `power sleep`, `snapshots create`,
      `snapshots restore`, `services start`, `services stop`,
-     `services restart`, `diagnostics core`, `software update-everything`, an
+     `services restart`, `services enable`, `services disable`,
+     `diagnostics core`, `software update-everything`, an
      explicit command, or a batch of those that may be in one), the
      helper words the exact act: a title that names it, the
      sentence that says what it does, and rows of label and value, such as
@@ -202,6 +203,36 @@ The decisions settled here:
      once it has run for 30 seconds: no act as root waits behind one that
      hangs. A process `check` began in a group of its own may run on. The answer is
      `{"action":"stop","service":"<service>","exit_code":0}`.
+   - **Turning a service on or off:** `services enable` and `services disable`
+     take the same argument. `enable` needs a folder of root's in `/etc/sv` with
+     a `run` that root owns and can run, and no `down` file, which would keep the
+     service from starting with the machine. In a list it may also name a service
+     that an earlier `software install` of the same list brings, and is then held
+     to that when its turn comes. The helper links `/var/service/<service>` to
+     `/etc/sv/<service>`, waits up to 15 seconds for runit to take the service up,
+     and runs `sv start`. If the service does not start, it stays on, and the error
+     says so. Anything but that link in its place is refused. A link that is there
+     is left where the service's `runsv` runs in the folder it leads to. Otherwise it
+     is made again: runit does not look again at one that led nowhere, and goes on
+     with a package's old folder after the package was removed and came back. The
+     helper first waits up to 15 seconds until every `runsv` of that name is gone,
+     since it holds the lock that the next one needs. If one is still there, the
+     service is left off, and the error says that it was not turned on.
+     Only a process of root's that runs `/usr/bin/runsv` counts, so no program can
+     pass for one by its name.
+     While a `runsv` of [a service Base keeps up](#the-services-base-keeps-up) runs,
+     its link is never made again, since that would stop the service. The helper
+     runs only `sv start`. runit takes a package that came back up when it next looks
+     at its folder: when the machine starts, or when another service is turned on or
+     off.
+     `disable` runs `sv stop` and then removes the link, so a service that does not
+     stop stays on. It then waits up to 15 seconds for its `runsv` to go too. That
+     can take longer, as when a process the service left behind holds its log open:
+     the service has stopped, so the act succeeds. A service `sv` cannot reach,
+     because its package is gone, only loses the link, on which runit stops what
+     still runs of it. If that has not ended in time, the error says that it may
+     still run. The ask shows the link that is made or
+     removed and the command. The answer is that of the other acts.
 
 3. **Off the desktop: the person's password.** The person's own act at a
    text console or over SSH, or with Fulcrum away, takes their password on the
@@ -631,8 +662,9 @@ since are named on the card and in the answer, and stay as they are.
 ### The services Base keeps up
 
 Base needs these up for the desktop to work, so the root helper refuses
-`services stop` and `services restart` for them, from the person or a thread,
-alone or in a batch. `services start` may bring one that is down back. The refusal is
+`services stop`, `services restart` and `services disable` for them, from the person
+or a thread, alone or in a batch. `services start` may bring one that is down back, and
+turning on one that runs never stops it. The refusal is
 `permission-denied`, says what the service is, and comes before any ask; the
 audit line reads `refused:kept_up`. The list is
 `crowbar_ipc::root_helper::KEPT_UP_SERVICES`, which `crowbar` and Monitor read

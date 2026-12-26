@@ -91,7 +91,7 @@ accessibility bus and Lever’s bridge.
 | --- | --- |
 | [Calculator](../../apps/calc/src/tree_tests.rs) | Every mode and keypad, word width, expression, result, bases, history and an invalid calculation |
 | [Monitor](../../apps/monitor/src/tree_tests.rs) | Overview charts, process search, sort, selection, stale samples, Force Quit confirmation, service actions, storage and errors |
-| [Packages](../../apps/software/src/workflow/tree_tests.rs) | Installed filters, repository and vendor search, details, update and removal previews, transaction progress, errors and retry |
+| [Software](../../apps/software/src/ui/tests.rs) | Every page at each width and text size, search, an app from **Install** to **Open**, a failed install, removal with and without the Trash, long lists, offline, one window for all links, and each state of [Updates](../../apps/software/src/ui/updates/tests.rs) |
 | [Files and the file picker](../../apps/files/src/tree_tests/named.rs) | Lists, grid and columns, navigation and split panes, search, file menus, name prompts, archive progress, preview, shortcuts, permanent deletion and unavailable folders |
 | [Editor](../../apps/editor/src/tree_tests.rs) | Tabs, unsaved edits, overflow, file picker and open error, line and replacement prompts, Find controls and match count, Markdown preview, discard and the [right-click menu](../../apps/editor/src/tree_tests/menu.rs) |
 | [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters, the [right-click menu](../../apps/viewer/src/tree_tests/menu.rs), and [Trim](../../apps/viewer/src/trim/tests/window.rs) with its kept length, save progress, questions and errors |
@@ -102,10 +102,10 @@ accessibility bus and Lever’s bridge.
 
 ## Settings navigation
 
-Studio Settings and Lever Settings call `settings_navigation::acquire_or_forward`
+Studio Settings, Lever Settings and Software call `settings_navigation::acquire_or_forward`
 before opening a window. The first process holds an advisory lock and accepts
 one bounded request at a time on its private socket. Later invocations forward
-the requested page, then show the existing window with
+the requested page or link, then show the existing window with
 `crowbar_actions::windows::show_running_app`. A launch from the shell brings
 it to the person, with the token Fulcrum gave for the launch. Any other start,
 or a token Fulcrum does not take, focuses it where it is. `SettingsNavigation`

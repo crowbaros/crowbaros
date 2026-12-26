@@ -95,7 +95,7 @@ mod xdg_foreign;
 
 pub use ask::ASK_DWELL;
 #[cfg(any(test, feature = "test-support"))]
-pub use ask::AskTestState;
+pub use ask::{AskTestState, IdentityCheckTestState};
 pub use model::human_holds::HUMAN_HOLD_DURATION;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]

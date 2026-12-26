@@ -5,7 +5,7 @@ It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 
 [`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
-app an action: the nine `vendor-apps` actions' arguments and answers, the
+app an action: the ten `vendor-apps` actions' arguments and answers, the
 recipe model, and the port, `VendorAppsPort`, that dispatch calls. This crate
 carries the actions out. It depends on `crowbar-actions`, and
 `crowbar-actions` does not depend on it, so the HTTP client and the archive
@@ -39,7 +39,7 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `trash.rs` | Moves what a removed app keeps to the person's Trash, all of it or none |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
-| `install/` | Install, list, show, save, discard, update, check, and remove, built from the rest, `web.rs`, a web app put in place and a website added, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
+| `install/` | Install, list, show, save, discard, next, update, check, and remove, built from the rest, `installed.rs`, which kind of app is installed whatever its recipe is for now, `web.rs`, a web app put in place and a website added, `void_app.rs`, a Void app installed, set up and removed, `next_step.rs`, the step an install leaves to the person, `packages.rs`, the Void packages installed for each app and which of them go with it, `claims.rs`, the packages that an install or a removal under way needs or takes, `keeps.rs`, which of an app's own paths another app uses too, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -48,10 +48,13 @@ publication. Theme packages supply no vendor recipe or program to run.
   dispatch, so `crowbar vendor-apps ...` and Lever's tools reach it. It is
   how a person installs a vendor app at a terminal or over SSH, and how
   Base's boot check and the lab's checks do.
-- Packages (`apps/software`) and Lever Settings (`apps/lever-settings`)
-  install in their own process, through `list`, `show`, `install`,
-  `install_at`, `update_at`, and `remove_at`, and Packages checks for
-  updates through `check`.
+- Lever Settings (`apps/lever-settings`) installs in its own process.
+- Software (`apps/software`) reads through `catalog`, which runs nothing and is
+  followed with `watch_catalog`, through `list` for the versions, `size` and
+  `Engine::show`. `in_use` tells it what an app that is to be removed waits for,
+  over and over, and starts and measures nothing. `packages_in_use` tells it which Void packages the installed
+  apps need. It installs, updates and removes through jobs that the `crowbar`
+  command carries out.
 - `look_up_site` is for a form that shows a website before it is added: its
   address as the browser will open it, its name and icon, and why it could not be
   read, or which app has it already. `JobRequest::AddWebsite` then adds it.

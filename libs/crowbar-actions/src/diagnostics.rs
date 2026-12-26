@@ -3,9 +3,9 @@
 //! copies one core dump to the person.
 //!
 //! Base keeps cores root's alone in [`CORES_DIR`], since a core holds what
-//! its program held: a core of the shell, the unlock helper, or the root
-//! helper may hold the person's password, and one of Lever, a harness, or the
-//! keyring's daemon values from the keyring. The `socklog` group, the person
+//! its program held: a core of the shell, Fulcrum, the unlock helper, or the
+//! root helper may hold the person's password, and one of Lever, a harness, or
+//! the keyring's daemon values from the keyring. The `socklog` group, the person
 //! among it, may list the directory, and the system's log says when a
 //! program dumped core, and where. `diagnostics
 //! core` goes to Base's root helper, which reads the core and has the

@@ -1,4 +1,4 @@
-"""Exercise the default package manager and media player through their desktop entry points."""
+"""Exercise Software and the media player through their desktop entry points."""
 import shlex
 import subprocess
 import time
@@ -25,7 +25,7 @@ xbps-rindex -a {PACKAGE}-{version}_1.noarch.xbps""")
 
 
 def packages(session):
-    """Search an offline repository, review three transactions, then approve each on the seat."""
+    """Install, update and remove a package of an offline repository from the keyboard, each approved on the seat."""
     session.check('the transaction fixture starts absent', not package_version(session)
                   and session.guest.ssh(f'test ! -e {PAYLOAD}', check=False).returncode == 0)
     repo = session.run('mktemp -d /tmp/packages-check-XXXXXXXX').strip()
@@ -48,65 +48,65 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
         opens = session.shell_log().count('SHELL launcher open=true')
         session.key('meta_l')
         session.wait('launcher opens', lambda: session.shell_log().count('SHELL launcher open=true') > opens)
-        session.type('packages')
+        session.type('software')
         session.key('ret')
-        session.wait('Packages opens', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Software')
+        session.wait('Software opens', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Software')
 
-        # Maximize so control coordinates stay fixed on 1280x960 even if another window shares the workspace.
-        session.key('meta_l', 'up')
-
-        def click(x, y):
-            session.click(x, y)
-            time.sleep(0.6)
+        def press(*keys):
+            for key in keys:
+                session.key(*key.split('+'))
+                time.sleep(0.4)
 
         def search():
-            session.key('ctrl', 'l')
-            session.key('ctrl', 'a')
+            press('ctrl+l', 'ctrl+a')
             session.type(PACKAGE)
-            session.key('ret')
             time.sleep(0.8)
 
-        def transaction(name, before, after, payload, act=None):
-            session.capture('packages-' + name + '-preview')
+        def transaction(name, before, after, payload, act):
+            session.capture('software-' + name + '-before')
             asks = session.count('root helper connected')
-            audit = f'op=act:software.{act or name} outcome=ok'
+            audit = f'op=act:software.{act} outcome=ok'
             completed = session.count(audit, service='root-helper')
-            click(632, 873)
+            press('ret')
             session.wait('Fulcrum receives the ' + name + ' request',
                          lambda: session.count('root helper connected') > asks)
             # Fulcrum requires an unchanged ask to be visible for half a second.
             time.sleep(1)
-            session.capture('packages-' + name + '-ask')
-            session.check(name + ' preview leaves the installed version unchanged', package_version(session) == before)
+            session.capture('software-' + name + '-ask')
+            session.check('before the yes, ' + name + ' leaves the installed version unchanged',
+                          package_version(session) == before)
             session.key('ctrl', 'alt', 'ret')
             session.wait('the root helper finishes ' + name, lambda: session.count(audit, service='root-helper') > completed)
-            session.check('XBPS registers the expected version after ' + name, package_version(session) == after,
-                          after or 'fixture absent')
+            session.wait('XBPS registers the expected version after ' + name,
+                         lambda: package_version(session) == after)
             if payload is None:
                 matches = session.guest.ssh(f'test ! -e {PAYLOAD}', check=False).returncode == 0
             else:
                 matches = session.run(f'cat {PAYLOAD}').strip() == payload
             session.check('confirmed ' + name + ' changes the fixture payload',
                           matches, after or 'fixture removed')
-            session.capture('packages-' + name + '-result')
-            click(1220, 109)  # Installed
+            time.sleep(1.5)
+            session.capture('software-' + name + '-result')
 
         first, second = PACKAGE + '-1_1', PACKAGE + '-2_1'
-        click(74, 101)  # Repositories
         search()
-        session.capture('packages-search')
-        click(1220, 248)  # Details for the sole result
-        click(205, 294)  # Preview install
-        transaction('install', '', first, '1')
+        session.capture('software-search')
+        press('tab', 'tab')  # The row's name, then Install
+        transaction('install', '', first, '1', 'install')
         publish(session, repo, 2)
-        click(74, 101)  # Repositories
+        press('ctrl+3')
+        time.sleep(8)
+        press('ctrl+l', 'tab', 'ret')  # Check again
+        time.sleep(8)
+        press('ctrl+l', 'tab', 'tab')  # Update everything
+        transaction('update', first, second, '2', 'update-everything')
+        _, home = session.person()
+        report = f'{home}/.local/state/crowbaros/software/update.json'
+        session.wait('the update writes its result',
+                     lambda: '"result"' in session.run(f'cat {report}'))
         search()
-        click(1220, 248)  # Details for the sole result
-        click(205, 294)  # Preview update
-        transaction('update', first, second, '2', act='install')
-        search()
-        click(1210, 351)  # Remove the selected row
-        transaction('remove', second, '', None)
+        press('tab', 'ret', 'tab', 'tab', 'tab', 'tab', 'ret', 'tab')  # Its page, Remove…, then Remove
+        transaction('remove', second, '', None, 'remove')
     finally:
         if session.snapshot()['active'].get('class') == 'com.crowbaros.Software':
             session.key('ctrl', 'q')

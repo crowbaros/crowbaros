@@ -11,6 +11,7 @@ use crate::{
     catalog::{self, AppEntry},
     model::Model,
 };
+use crowbar_protocol::launcher::AppOffer;
 use crowbar_theme::Appearance;
 use crowbar_ui::Icon;
 
@@ -27,6 +28,8 @@ pub(super) enum Domain {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum ItemKind {
     App(Box<AppEntry>),
+    Offer(Box<AppOffer>),
+    MoreApps,
     DesktopAction {
         app: String,
         action: String,
@@ -81,7 +84,7 @@ impl ItemKind {
             Self::Window { .. } | Self::Workspace(_) | Self::AgentWorkspace(_) => Domain::Window,
             Self::Command(_) | Self::Applications | Self::Themes | Self::Tone(_) => Domain::Command,
             Self::Theme(_) => Domain::Theme,
-            Self::App(_) | Self::DesktopAction { .. } => Domain::App,
+            Self::App(_) | Self::Offer(_) | Self::MoreApps | Self::DesktopAction { .. } => Domain::App,
             Self::Setting(_) => Domain::Setting,
             Self::Project { .. } | Self::Thread { .. } | Self::Ask { .. } | Self::ProjectAction(_) => Domain::Agent,
         }
@@ -91,11 +94,11 @@ impl ItemKind {
         match self {
             Self::Window { .. } => "Window",
             Self::Workspace(_) | Self::AgentWorkspace(_) => "Workspace",
-            Self::App(_) => "App",
+            Self::App(_) | Self::Offer(_) => "App",
             Self::DesktopAction { .. } => "Action",
             Self::Command(_) => "Command",
             Self::Setting(_) => "Setting",
-            Self::Applications | Self::Themes => "Browse",
+            Self::Applications | Self::MoreApps | Self::Themes => "Browse",
             Self::Theme(_) | Self::Tone(_) => "Theme",
             Self::Project { .. } => "Project",
             Self::ProjectAction(_) => "Action",
@@ -110,6 +113,8 @@ impl ItemKind {
             Self::Workspace(_) => Icon::Display,
             Self::AgentWorkspace(_) => Icon::PanelRight,
             Self::App(app) => app.symbol(),
+            Self::Offer(offer) => catalog::symbol_named(&offer.icon),
+            Self::MoreApps => Icon::Plus,
             Self::Command(command) => command.icon(),
             Self::Setting(entry) => super::settings::icon(entry.icon),
             Self::Applications => Icon::Apps,
@@ -239,6 +244,31 @@ impl LauncherItem {
     }
 }
 
+const INSTALL: &str = "Install ";
+
+impl LauncherItem {
+    fn offer(offer: &AppOffer) -> Self {
+        Self::new(
+            format!("crowbaros:offer/{}", offer.name),
+            format!("{INSTALL}{}", offer.title),
+            format!("Not installed · {}", offer.line),
+            &offer.words,
+            ItemKind::Offer(Box::new(offer.clone())),
+        )
+    }
+
+    pub(super) fn offered(&self) -> Option<&AppOffer> {
+        match &self.kind {
+            ItemKind::Offer(offer) => Some(offer),
+            _ => None,
+        }
+    }
+
+    pub(super) fn before_name(&self) -> usize {
+        self.offered().map_or(0, |_| INSTALL.len())
+    }
+}
+
 type Provider = fn(&Model, &mut Vec<LauncherItem>);
 
 fn applications(_: &Model, items: &mut Vec<LauncherItem>) {
@@ -248,6 +278,17 @@ fn applications(_: &Model, items: &mut Vec<LauncherItem>) {
         "Every installed app, from A to Z".into(),
         "apps programs installed all grid",
         ItemKind::Applications,
+    ));
+}
+
+fn software(model: &Model, items: &mut Vec<LauncherItem>) {
+    items.extend(model.software.offers.iter().map(LauncherItem::offer));
+    items.push(LauncherItem::new(
+        "crowbaros:more-apps".into(),
+        "Get more apps".into(),
+        "Browse and install apps in Software".into(),
+        "",
+        ItemKind::MoreApps,
     ));
 }
 
@@ -286,6 +327,7 @@ fn themes(model: &Model, items: &mut Vec<LauncherItem>) {
 
 const PROVIDERS: &[Provider] = &[
     applications,
+    software,
     projects,
     commands::provide,
     settings,

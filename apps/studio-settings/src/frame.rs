@@ -1,4 +1,4 @@
-use crate::layout::{Layout, disclosure, small};
+use crate::layout::{Layout, small};
 use crate::{
     Settings,
     pages::{
@@ -7,6 +7,7 @@ use crate::{
     },
     theme::Palette,
 };
+use crowbar_ui::compact::{PageTab, disclosure, page_after, page_tab};
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, ScrollHandle, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,17 +128,11 @@ impl Settings {
     }
 
     fn move_page(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        let focused = self.sidebar_focus.iter().position(|f| f.is_focused(window));
+        let scroll = &self.navigation.scroll;
+        let in_view = scroll.top_item()..=scroll.bottom_item();
+        let Some(index) = page_after(event, focused, in_view, self.sidebar_focus.len()) else {
             return;
-        }
-        let len = self.sidebar_focus.len();
-        let current = self.sidebar_focus.iter().position(|f| f.is_focused(window));
-        let index = match event.keystroke.key.as_str() {
-            "down" => current.map_or_else(|| self.navigation.scroll.top_item(), |i| (i + 1) % len),
-            "up" => current.map_or_else(|| self.navigation.scroll.bottom_item(), |i| (i + len - 1) % len),
-            "home" => 0,
-            "end" => len - 1,
-            _ => return,
         };
         window.focus(&self.sidebar_focus[index], cx);
         cx.stop_propagation();
@@ -245,30 +240,21 @@ impl Settings {
     }
 
     pub(crate) fn page_tab(&self, page: PageId, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let selected = self.page == page;
-        let focus = &self.sidebar_focus[page.index()];
-        page_action_button(
-            PageAction {
+        let settings = cx.entity().downgrade();
+        page_tab(
+            PageTab {
                 id: ("sidebar", page.index()).into(),
-                focus,
-                label: crowbar_ui::ButtonLabel::leading(page.icon(), page.label()),
-                p,
-                primary: selected,
-                enabled: true,
+                icon: page.icon(),
+                label: page.label().into(),
+                selected: self.page == page,
+                focus: &self.sidebar_focus[page.index()],
             },
+            p,
             w,
-            cx,
-            move |this, w, cx| this.select_page(page, w, cx),
+            move |w, cx| {
+                let _ = settings.update(cx, |this, cx| this.select_page(page, w, cx));
+            },
         )
-        .role(Role::Tab)
-        .aria_selected(selected)
-        .line_height(p.interface.line(23.))
-        .justify_start()
-        .flex_none()
-        .px_2()
-        .when(!selected && !focus.is_focused(w), |tab| {
-            tab.border_color(gpui::transparent_black())
-        })
     }
 
     pub(crate) fn sidebar_tabs(&self, roomy: bool, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
@@ -312,7 +298,7 @@ impl Settings {
             .flex_1()
             .min_h_0()
             .child(list)
-            .child(crate::scroll::bar(&self.navigation.scroll, p))
+            .child(crate::scroll::bar(&self.navigation.scroll, p, w))
     }
 
     pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
@@ -483,7 +469,7 @@ impl Settings {
                                     .child(message),
                             ),
                     )
-                    .child(crate::scroll::bar(handle, p)),
+                    .child(crate::scroll::bar(handle, p, w)),
             )
     }
 }

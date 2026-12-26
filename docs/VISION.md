@@ -81,13 +81,13 @@ The [Appearance plan](appearance/README.md) describes the work in stages.
 | Compositor | Ours: a Wayland compositor named [Fulcrum](../compositor/README.md), written from the ground up with Smithay as its reference |
 | Shell | The bar, launcher, dock, and wallpaper, from Jason Alexander's [design system](../DESIGN.md) and [shell](../apps/shell/README.md) |
 | Screensaver | [Murmuration](../base/README.md#murmuration-idle-art) plays The Fjord silently and offline on an unlocked desktop. Choose **Start Screensaver** in the launcher or let it start after two idle minutes. Studio Settings under Power controls automatic starts and mouse wake separately. Screen lock and suspend take priority. |
-| CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images, PDFs, video and audio. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Packages](../apps/software/README.md) manages Void software, [Theme Studio](../apps/theme-studio/README.md) creates and switches themes, and [Transfer](../apps/transfer/README.md) exchanges files, folders, and text with nearby devices |
+| CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images, PDFs, video and audio. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Software](../apps/software/README.md) finds, installs, updates and removes apps and Void packages, [Theme Studio](../apps/theme-studio/README.md) creates and switches themes, and [Transfer](../apps/transfer/README.md) exchanges files, folders, and text with nearby devices |
 | Upstream apps | Chromium browses the web and `foot` opens a terminal |
 | The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, a read-only `crowbaros` OS skill linked into each harness, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
 
-**The machine is brought up to date with one click.** Packages has one button,
+**The machine is brought up to date with one click.** Software has one button,
 **Update everything**, for Void's packages and the vendor apps together. It
 takes a snapshot of the system first, asks once, and goes on when the window
 is closed. The last 3 of an update's snapshots are kept, and the person can go
@@ -108,11 +108,20 @@ launcher entry of its own and opens in the person's browser, with their
 sign-ins. Removing it takes the entry and the icon. What the site keeps stays in
 the browser.
 
+**An app from Void's packages can come ready to use.** The catalog has the few that
+need more than their package. One yes installs Tailscale, turns its service on and
+lets the person manage it without root, and the page that follows leads to the
+sign-in, which is theirs to do. Removing it turns the service off again and says what
+stays on the machine, such as its sign-in. A package or service that was there before
+stays. The Agent does the same through the same action. Only CrowbarOS says which
+setup runs as root: a recipe the Agent or the person writes cannot.
+
 ## Applications and the Command Launcher
 
 **Applications** in the dock and the bar shows every installed app in one
 grid, from A to Z. The person can type to narrow it, and an app installed
-or removed meanwhile appears or goes.
+or removed meanwhile appears or goes. The last tile leads to more apps in
+Software, and an app's actions lead to its removal there.
 
 The launcher brings pending Agent requests and recent choices together,
 and its last recent row opens Applications.
@@ -124,6 +133,10 @@ window, or press Tab to choose an action for a result. A Settings
 result opens the page in its app's window and protects unsaved work.
 A theme result previews the design on the desktop. The person can
 keep it with Enter or leave the preview to restore the saved design.
+An app of the catalog that is not installed comes below every good match, as
+**Install** and its name, and opens its page in Software. Typed by its whole
+name, it comes first unless something there has that name in its title. The
+launcher itself installs and removes nothing.
 The person can type a calculation and copy its answer. The launcher
 learns from choices on this account without calling a Model.
 
@@ -268,7 +281,9 @@ asked. Suggestions start on. With them off no lookup is made.
    When a thread needs a password or code for another service, the person
    can provide it privately or decline. The thread gets a temporary file.
    The value stays out of the conversation. The person's CrowbarOS
-   password belongs only in the compositor's own ask.
+   password belongs only on the compositor's own cards, an ask as root or an
+   identity check, which tells an app that it is the person and allows
+   nothing on the machine.
    What the OS guards is not the harness's to ask about. Before the Agent
    acts as root, in any mode, CrowbarOS makes it show what it will do and
    wait for the person's yes. A yes comes from the person's own hand, and the

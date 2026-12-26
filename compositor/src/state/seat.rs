@@ -1,6 +1,8 @@
 //! What the modules outside the seat ask of it and tell it: who has the
 //! keyboard, what the pointer shows, and the few things they let go of.
 
+use fulcrum_sys::xkb::{Composer, TYPED_ROOM};
+
 use crate::{
     State,
     model::{
@@ -60,6 +62,18 @@ impl State {
     /// How the person set up their keyboard and pointer.
     pub(crate) fn input_config(&self) -> &InputConfig {
         self.seat.input_config()
+    }
+
+    pub(crate) fn key_types(&self, key: u32, composer: Option<&mut Composer>, text: &mut [u8; TYPED_ROOM]) -> usize {
+        self.seat.typed(key, composer, text)
+    }
+
+    pub(crate) fn caps_lock(&self) -> bool {
+        self.seat.caps_lock()
+    }
+
+    pub(crate) fn key_withheld(&self, key: u32) -> bool {
+        self.seat.any_key_withheld(&[key])
     }
 
     /// Whether a button of the pointer is held.

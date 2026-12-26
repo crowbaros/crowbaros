@@ -8,14 +8,19 @@ mod boot_kernel;
 #[expect(unsafe_code, reason = "libcrypt FFI bindings and crypt_rn calls")]
 mod crypt;
 mod ctrl_alt_del;
+mod identity_check;
 mod keyring;
 mod log_limit;
+mod password;
 mod restart;
 mod root_helper;
 mod root_password;
 mod shell_connect;
 mod snapshots;
-#[expect(unsafe_code, reason = "POSIX credential, signal, fd, and attribute syscalls")]
+#[expect(
+    unsafe_code,
+    reason = "POSIX credential, signal, fd, process, and attribute syscalls"
+)]
 mod sys;
 mod unlock;
 

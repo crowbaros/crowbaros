@@ -511,7 +511,7 @@ fn a_service_base_keeps_up_is_refused_before_the_ask_and_never_runs() {
         let mut backend = FakeBackend::new(cgroup);
         backend.ask_outcome = AskOutcome::Approved;
         for (name, _) in crowbar_ipc::root_helper::KEPT_UP_SERVICES {
-            for act in ["stop", "restart"] {
+            for act in ["stop", "restart", "disable"] {
                 let reply = exchange_pair(
                     person,
                     PERSON_UID,
@@ -594,6 +594,9 @@ fn bad_or_missing_services_are_rejected_before_asking_fulcrum() {
         ("start", json!({ "name": "sshd", "force": true })),
         ("restart", json!(["sshd"])),
         ("start", json!({ "name": "no-such-service" })),
+        ("enable", json!({ "name": "no-such-service" })),
+        ("enable", json!({ "name": "../sv/tor" })),
+        ("disable", json!({ "name": "tor" })),
     ] {
         let reply = exchange_pair(cred, PERSON_UID, &backend, service_request(act, args.clone())).unwrap();
         assert!(

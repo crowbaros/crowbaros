@@ -13,7 +13,8 @@ Void Linux is the Base and compositor target.
 
 The [desktop acceptance record](void-desktop-smoke-2026-11-15.md) covers the
 integrated desktop services and saved appearance as they were on that date.
-Today three accounts run the desktop, and every app runs as the person.
+[Four accounts](../../base/README.md#the-desktops-accounts) run the desktop, and
+every app runs as the person.
 
 Use a [personal build](../../base/README.md#the-persons-account) for the first
 persistent boot if you plan to sign in to harnesses. The lab password is public.

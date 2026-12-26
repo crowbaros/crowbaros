@@ -64,6 +64,7 @@ GROW
   install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" "$R/etc/runit/core-services/04-crowbar-zram.sh"
   install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" "$R/etc/runit/core-services/05-crowbar-yolo.sh"
   install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" "$R/etc/runit/core-services/05-crowbar-machine-id.sh"
+  install -m 644 "$REPO_ROOT/base/system/05-crowbar-system-bus.sh" "$R/etc/runit/core-services/05-crowbar-system-bus.sh"
   install_bin 755 "$REPO_ROOT/base/system/keep-panic-records" "$R/usr/local/sbin/crowbar-keep-panic-records"
   install -m 644 "$REPO_ROOT/base/system/98-crowbar-diagnostics.sh" "$R/etc/runit/core-services/98-crowbar-diagnostics.sh"
   install_bin 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"
@@ -93,7 +94,8 @@ GROW
 
 install_services() {
   install -d "$SV"
-  for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
+  install -D -m 644 "$DESKTOP/crowbar-identity.conf" "$R/usr/share/dbus-1/system.d/crowbar-identity.conf"
+  for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
     install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
     install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
     ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
@@ -258,6 +260,18 @@ install_void_apps() {
     "$VOID_APPS/README" "$VOID_APPS/apps.json" "$VOID_APPS/SOURCES.tsv" "$VOID_APPS/icons" "$VOID_APPS/licenses"
 }
 
+list_base_apps() {
+  if [ "$(realpath "$ROOT_ARG")" = / ]; then
+    echo "base-apps lists what comes with an image: a running system has the person's apps too" >&2
+    exit 2
+  fi
+  install -d "$R/usr/share/crowbaros"
+  for folder in "$R/usr/local/share/applications" "$R/usr/share/applications"; do
+    [ ! -d "$folder" ] || find "$folder" -name '*.desktop' -printf '%P\n'
+  done | tr / - | LC_ALL=C sort -u > "$R/usr/share/crowbaros/base-apps"
+  chmod 644 "$R/usr/share/crowbaros/base-apps"
+}
+
 install_opencode() {
   install_bin 755 "$OPENCODE" "$R/usr/local/bin/opencode"
   install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
@@ -282,6 +296,7 @@ for mode in "$@"; do
     spelling) install_spelling ;;
     void-apps) install_void_apps ;;
     opencode) install_opencode ;;
+    base-apps) list_base_apps ;;
     *)
       echo "unknown install mode: $mode" >&2
       exit 2

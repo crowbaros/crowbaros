@@ -68,7 +68,7 @@ fn turn_yolo_mode_on(compositor: &Compositor, control: &mut Control) {
 }
 
 /// The person presses a thread's root allowance control and says yes.
-fn give_root_allowance(compositor: &Compositor, control: &mut Control, thread: &str) {
+pub(super) fn give_root_allowance(compositor: &Compositor, control: &mut Control, thread: &str) {
     press_on_drawer(compositor);
     assert_eq!(
         control_reply(

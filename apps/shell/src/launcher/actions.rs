@@ -7,6 +7,7 @@ use crate::{
     agent_workspaces, drawer,
     model::{Popover, close_window, pin_app, unpin_app},
 };
+use crowbar_actions::software::links::SoftwareLink;
 use crowbar_protocol::launcher::{FolderApp, FolderLaunch};
 use crowbar_theme::typography::TextSize;
 use gpui::{App, Context, KeyDownEvent, Window};
@@ -27,6 +28,7 @@ pub(super) enum Action {
     Keep,
     Remove,
     Full,
+    RemoveApp,
     Focus,
     Placement {
         label: String,
@@ -66,6 +68,7 @@ impl Action {
             Self::Keep => "Keep in Dock",
             Self::Remove => "Remove from Dock",
             Self::Full => "Dock is full",
+            Self::RemoveApp => "Remove…",
             Self::Focus => "Focus window",
             Self::Placement { label, .. } => label,
             Self::Theme(command) => command.label(),
@@ -114,6 +117,9 @@ impl Action {
                 );
                 if pinnable(app) {
                     actions.push(Self::dock(item, m));
+                }
+                if m.software.removable.contains(&item.id) {
+                    actions.push(Self::RemoveApp);
                 }
                 actions.push(Self::About(format!("Ask Agent about {}…", item.title)));
                 actions
@@ -171,6 +177,8 @@ impl Action {
                 Self::CopyUri(page.uri),
                 Self::About(format!("Ask Agent about {}…", item.title)),
             ],
+            ItemKind::Offer(_) => vec![Self::Primary("Open in Software")],
+            ItemKind::MoreApps => vec![Self::Primary("Browse in Software")],
             ItemKind::Applications => vec![Self::Primary("Browse applications")],
             ItemKind::Themes => vec![Self::Primary("Browse themes")],
             ItemKind::Theme(_) | ItemKind::Tone(_) => {
@@ -416,6 +424,7 @@ impl Sheet {
                 if m.agent.project().get(id).is_some_and(|p| p.primary == *primary))
             }
             Action::Keep | Action::Remove => *action == Action::dock(item, m),
+            Action::RemoveApp => m.software.removable.contains(&item.id),
             Action::Placement { app_id, .. } => matches!(&item.kind, ItemKind::Window { address, .. } if
                 m.snapshot.clients.iter().any(|c| &c.address == address && c.placement != crate::compositor::PlacementTarget::Unavailable
                 && app_id.as_ref().is_none_or(|app| app == &c.class))),
@@ -683,6 +692,7 @@ impl Launcher {
             Action::Detail(_) => {}
             Action::Keep => pin_app(&self.model, &id, cx),
             Action::Remove => unpin_app(&self.model, &id, cx),
+            Action::RemoveApp => self.open_software(SoftwareLink::RemoveEntry(id), cx),
             Action::New => self.launch_new(cx),
             Action::Desktop(action, _) => self.launch_action(id, action, cx),
             Action::Placement { app_id, .. } => {
