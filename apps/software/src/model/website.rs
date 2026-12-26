@@ -316,7 +316,7 @@ impl WebsiteForm {
     pub fn icon(&self) -> IconRef {
         IconRef {
             picture: self.picture().cloned().map(Picture::Read),
-            symbol: Symbol::Website,
+            ..IconRef::symbol(Symbol::Website)
         }
     }
 

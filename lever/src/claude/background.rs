@@ -1,6 +1,7 @@
 //! The commands and subagents a step waits on, and those Lever had Claude Code
 //! move to the background so that the person's message is read sooner.
 
+use crowbar_protocol::lever::ActState;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -12,32 +13,73 @@ const OUTPUT_BYTES: u64 = 16 * 1024;
 
 #[derive(Default)]
 pub(super) struct StepWork {
-    waited_on: HashMap<String, String>,
+    waited_on: HashMap<String, Waiting>,
     moved: HashMap<String, Moved>,
 }
 
+struct Waiting {
+    task_id: String,
+    command: bool,
+    helper: bool,
+}
+
 struct Moved {
+    reason: &'static str,
     task_id: String,
     stop_asked: bool,
 }
 
 pub(super) struct EndedCommand {
     pub(super) call_id: String,
-    pub(super) done: bool,
+    pub(super) state: ActState,
     pub(super) detail: String,
 }
 
 impl StepWork {
     pub(super) fn started(&mut self, task: &Value) {
-        if task["is_backgrounded"] == false
-            && task["owned_by_subagent"] != true
-            && task["parent_task_id"].is_null()
-            && let (Some(call_id), Some(task_id)) = (task["tool_use_id"].as_str(), task["task_id"].as_str())
-            && !call_id.is_empty()
-            && !task_id.is_empty()
-        {
-            self.waited_on.insert(call_id.to_owned(), task_id.to_owned());
+        let Some(call) = task["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let Some(task_id) = task["task_id"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let command = task["task_type"] == "local_bash";
+        let helper = task["owned_by_subagent"] == true || !task["parent_task_id"].is_null();
+        if command && task["is_backgrounded"] == true {
+            self.in_background(call, task_id);
+        } else if task["is_backgrounded"] == false && (command || !helper) {
+            self.waited_on.insert(
+                call.to_owned(),
+                Waiting {
+                    task_id: task_id.to_owned(),
+                    command,
+                    helper,
+                },
+            );
         }
+    }
+
+    pub(super) fn updated(&mut self, task: &Value) {
+        if task["patch"]["is_backgrounded"] != true {
+            return;
+        }
+        let Some(id) = task["task_id"].as_str() else { return };
+        if let Some(call) = self
+            .waited_on
+            .iter()
+            .find_map(|(call, work)| (work.command && work.task_id == id).then(|| call.clone()))
+        {
+            self.in_background(&call, id);
+        }
+    }
+
+    fn in_background(&mut self, call: &str, task: &str) {
+        self.waited_on.remove(call);
+        self.moved.entry(call.to_owned()).or_insert_with(|| Moved {
+            reason: "Running in the background. Its output shows here once it ends.",
+            task_id: task.to_owned(),
+            stop_asked: false,
+        });
     }
 
     pub(super) fn answered(&mut self, call_id: &str) {
@@ -45,20 +87,30 @@ impl StepWork {
     }
 
     pub(super) fn step_ended(&mut self) {
-        self.waited_on.clear();
+        self.waited_on.retain(|_, work| work.helper);
     }
 
     pub(super) fn take_waited_on(&mut self) -> Vec<(String, String)> {
-        self.waited_on.drain().collect()
+        self.waited_on
+            .extract_if(|_, work| !work.helper)
+            .map(|(call, work)| (call, work.task_id))
+            .collect()
     }
 
     pub(super) fn moved(&mut self, call_id: String, task_id: String) {
         let stop_asked = false;
-        self.moved.insert(call_id, Moved { task_id, stop_asked });
+        self.moved.insert(
+            call_id,
+            Moved {
+                task_id,
+                stop_asked,
+                reason: RUNS_ON,
+            },
+        );
     }
 
-    pub(super) fn runs_on(&self, call_id: &str) -> bool {
-        self.moved.contains_key(call_id)
+    pub(super) fn reason(&self, call_id: &str) -> Option<&'static str> {
+        self.moved.get(call_id).map(|task| task.reason)
     }
 
     pub(super) fn take_to_stop(&mut self, only: Option<&str>) -> Vec<String> {
@@ -75,16 +127,22 @@ impl StepWork {
             .moved
             .iter()
             .find_map(|(call_id, moved)| (moved.task_id == task_id).then(|| call_id.clone()))?;
+        if notification["tool_use_id"].as_str().is_some_and(|id| id != call_id) {
+            return None;
+        }
         self.moved.remove(&call_id);
         let output = notification["output_file"]
             .as_str()
             .filter(|path| !path.is_empty())
             .and_then(|path| end_of_output(Path::new(path)));
         let status = notification["status"].as_str().unwrap_or("completed");
-        let why = match status {
-            "completed" => None,
-            "stopped" => Some("Stopped."),
-            _ => Some(notification["summary"].as_str().unwrap_or("The command failed.").trim()),
+        let (state, why) = match status {
+            "completed" => (ActState::Done, None),
+            "stopped" => (ActState::Stopped, Some("Stopped.")),
+            _ => (
+                ActState::Failed,
+                Some(notification["summary"].as_str().unwrap_or("The command failed.").trim()),
+            ),
         };
         let detail = [output.as_deref(), why]
             .into_iter()
@@ -93,7 +151,7 @@ impl StepWork {
             .join("\n");
         Some(EndedCommand {
             call_id,
-            done: status == "completed",
+            state,
             detail: if detail.is_empty() {
                 "It ended with no output.".to_owned()
             } else {
@@ -161,17 +219,22 @@ mod tests {
     fn a_moved_command_ends_once_with_its_output_and_why_it_ended() {
         let file = scratch();
         std::fs::write(&file, "one\ntwo\n").unwrap();
-        for (status, output, done, detail) in [
-            ("completed", file.to_str(), true, "one\ntwo"),
-            ("completed", None, true, "It ended with no output."),
+        for (status, output, state, detail) in [
+            ("completed", file.to_str(), ActState::Done, "one\ntwo"),
+            ("completed", None, ActState::Done, "It ended with no output."),
             (
                 "completed",
                 Some("/nonexistent/output"),
-                true,
+                ActState::Done,
                 "It ended with no output.",
             ),
-            ("failed", file.to_str(), false, "one\ntwo\nfailed with exit code 3"),
-            ("stopped", None, false, "Stopped."),
+            (
+                "failed",
+                file.to_str(),
+                ActState::Failed,
+                "one\ntwo\nfailed with exit code 3",
+            ),
+            ("stopped", None, ActState::Stopped, "Stopped."),
         ] {
             let mut work = StepWork::default();
             work.moved("call".into(), "task".into());
@@ -180,11 +243,11 @@ mod tests {
             assert!(work.ended(&json!({"task_id":"other"})).is_none());
             let ended = work.ended(&told).unwrap();
             assert_eq!(
-                (ended.call_id.as_str(), ended.done, ended.detail.as_str()),
-                ("call", done, detail)
+                (ended.call_id.as_str(), ended.state, ended.detail.as_str()),
+                ("call", state, detail)
             );
             assert!(work.ended(&told).is_none());
-            assert!(!work.runs_on("call"));
+            assert!(work.reason("call").is_none());
         }
         std::fs::remove_file(&file).unwrap();
     }

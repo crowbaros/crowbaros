@@ -945,6 +945,10 @@ impl Service {
         self.peers.has_surface()
     }
 
+    fn drawer_shows(&self, thread: &str) -> bool {
+        self.peers.drawer_shows(thread)
+    }
+
     /// What Lever polls to hear the root helper answer an ask.
     fn root_ask_wake_fd(&self) -> Option<RawFd> {
         self.root_asks.wake_fd()
@@ -1979,12 +1983,8 @@ impl Service {
         overdue_subagent_threads
     }
 
-    fn threads_overdue_to_stop_a_command(&self) -> Vec<String> {
-        self.turns
-            .moved_command_stops()
-            .filter(|(_, asked)| asked.elapsed() >= self.stop_timeout)
-            .map(|(thread, _)| thread.clone())
-            .collect()
+    fn commands_overdue_to_stop(&mut self) -> Vec<(String, Option<String>)> {
+        self.turns.overdue_commands(self.stop_timeout)
     }
 
     /// Whether a harness, or a title's run, has read what Lever has yet to
@@ -2005,7 +2005,7 @@ impl Service {
             .working_turns()
             .filter_map(|(_, t)| t.stop_asked)
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
-            .chain(self.turns.moved_command_stops().map(|(_, asked)| asked))
+            .chain(self.turns.moved_command_stops())
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
             .chain(self.catalog.min_mode_wait(self.stop_timeout))
             .chain(

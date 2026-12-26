@@ -29,6 +29,7 @@ const CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
 /// Manages per-thread control groups under a delegated cgroup v2 root, with
 /// per-thread fallback POSIX process group tracking when cgroups cannot be used.
+#[derive(Clone)]
 pub struct CgroupManager {
     root_dir: Option<PathBuf>,
     /// Set to `true` after a spawn-time placement failure so Lever stops
@@ -40,6 +41,7 @@ pub struct CgroupManager {
     /// group placement was unavailable, so archive, delete, and unexpected
     /// exit still end every process of that thread.
     fallback_groups: HashMap<String, Vec<(u32, u64)>>,
+    retired_groups: HashSet<String>,
 }
 
 impl CgroupManager {
@@ -49,6 +51,7 @@ impl CgroupManager {
             root_dir: None,
             placement_disabled: true,
             fallback_groups: HashMap::new(),
+            retired_groups: HashSet::new(),
         }
     }
 
@@ -63,6 +66,7 @@ impl CgroupManager {
                 root_dir: Some(root),
                 placement_disabled: false,
                 fallback_groups: HashMap::new(),
+                retired_groups: HashSet::new(),
             },
             Err(err) => {
                 let _ = log.write(
@@ -179,6 +183,18 @@ impl CgroupManager {
         }
     }
 
+    pub(crate) fn retire(&mut self, thread: &str) {
+        self.retired_groups.insert(thread.to_owned());
+    }
+
+    pub(crate) fn retired(&self, thread: &str) -> bool {
+        self.retired_groups.contains(thread)
+    }
+
+    pub(crate) fn retired_threads(&self) -> impl Iterator<Item = &String> {
+        self.retired_groups.iter()
+    }
+
     /// Removes `threads/<thread_id>` if it is empty (best-effort after a
     /// graceful idle stop, leaving the group in place if a background process
     /// of the thread still runs in it).
@@ -197,6 +213,12 @@ impl CgroupManager {
                 self.fallback_groups.remove(thread_id);
             }
         }
+        if self.retired(thread_id)
+            && !self.fallback_groups.contains_key(thread_id)
+            && self.thread_dir(thread_id).is_none_or(|dir| cgroup_is_empty(&dir))
+        {
+            self.retired_groups.remove(thread_id);
+        }
     }
 
     /// Ends every process in `thread_id`'s control group (and any recorded
@@ -204,6 +226,7 @@ impl CgroupManager {
     /// Waits synchronously (bounded to ~2.5 s) for the group to empty before
     /// returning. Never signals any PID in `keep_pids` or Lever itself.
     pub fn kill_thread_group(&mut self, thread_id: &str, keep_pids: &[u32]) {
+        self.retired_groups.remove(thread_id);
         if let Some(dir) = self.thread_dir(thread_id)
             && dir.exists()
         {

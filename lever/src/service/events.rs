@@ -18,6 +18,7 @@ use crate::harness::{
     TurnOutcome,
 };
 use crate::log::{Event, Log};
+use crate::service::harness_gone::ProcessEnd;
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch, ThreadMeta};
 use crowbar_protocol::lever::{
     ActState, CompactionState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState,
@@ -345,6 +346,16 @@ impl Service {
                 },
                 log,
             ),
+            HarnessEvent::CommandProcess {
+                thread_id,
+                harness_call_id,
+                pid,
+            } => {
+                if key.thread_id() == Some(&thread_id) {
+                    self.watch_command(&thread_id, harness_call_id, pid);
+                }
+                Effects::default()
+            }
             HarnessEvent::ActOutput {
                 thread_id,
                 harness_call_id,
@@ -1704,6 +1715,13 @@ impl Service {
         else {
             return Effects::default();
         };
+        self.observe_command(thread_id, turn, Some(&sub.id), harness_call_id, fields);
+        if matches!(
+            state,
+            Some(ActState::Done | ActState::Failed | ActState::Stopped | ActState::Background)
+        ) {
+            self.check_thread_processes(thread_id);
+        }
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: &sub.id,
@@ -1740,9 +1758,17 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
+        let moved = state.is_some_and(|state| {
+            self.turns
+                .note_moved_command(thread_id, turn, Some(&sub.id), harness_call_id, state)
+        });
         if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
+        }
+        if moved {
+            broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
+            self.work_beside_a_turn_ended(thread_id);
         }
         Effects {
             broadcasts,
@@ -1788,6 +1814,58 @@ impl Service {
         }
     }
 
+    pub(super) fn record_process_changes(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        for (thread, change) in self.process_changes() {
+            if let Some(command) = &change.tracked_by {
+                self.turns.transfer_command_stop(&thread, &change.call, command);
+            }
+            let (turn, subagent, title) = if let Some((owner, title)) = change.start {
+                if self.ending_process_group(&thread) {
+                    continue;
+                }
+                (owner.turn, owner.helper, Some(title))
+            } else if let Some((turn, sub)) = self.recorded().command_owner(&thread, &change.call) {
+                (turn, sub, None)
+            } else {
+                continue;
+            };
+            let moved = self
+                .turns
+                .note_moved_command(&thread, turn, subagent.as_deref(), &change.call, &change.state);
+            let patch = ActPatch {
+                thread_id: &thread,
+                turn_number: turn,
+                harness_call_id: &change.call,
+                is_new: true,
+                kind: title.as_ref().map(|_| "command"),
+                title: title.as_deref(),
+                state: Some(&change.state),
+                detail: change.detail.as_deref(),
+                replace_detail: true,
+            };
+            effects
+                .broadcasts
+                .extend(self.record().command_state(&patch, subagent.as_deref(), log));
+            if moved {
+                effects
+                    .broadcasts
+                    .push(thread_updated(&thread, ThreadChange::default()));
+                self.work_beside_a_turn_ended(&thread);
+            }
+        }
+        effects.extend(self.finish_stopped_groups(log));
+        effects
+    }
+
+    pub(super) fn finish_stopped_groups(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        for thread in self.stopped_command_groups() {
+            effects.extend(self.end_thread_processes(&thread, ProcessEnd::Stop, log));
+        }
+        effects
+    }
+
     fn on_act_output(&mut self, thread_id: &str, harness_call_id: &str, text: &str, log: &mut Log) -> Effects {
         if text.is_empty() {
             return Effects::default();
@@ -1821,11 +1899,22 @@ impl Service {
         } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
-        let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
-            return Effects::default();
+        let background = if is_new {
+            None
+        } else {
+            self.turns.command_turn(thread_id, harness_call_id, None)
         };
-        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
-        broadcasts.extend(self.record().break_thought(thread_id, turn, log));
+        let turn = if let Some(turn) = background {
+            turn
+        } else {
+            let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
+                return Effects::default();
+            };
+            broadcasts.extend(self.record().handoff_delivered(thread_id, log));
+            broadcasts.extend(self.record().break_thought(thread_id, turn, log));
+            turn
+        };
+        self.observe_command(thread_id, turn, None, harness_call_id, fields);
         let target = super::shares::ShareActTarget {
             thread_id,
             scope_id: "",
@@ -1856,7 +1945,7 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        let finishing = matches!(state, Some(ActState::Done | ActState::Failed));
+        let finishing = matches!(state, Some(ActState::Done | ActState::Failed | ActState::Stopped));
         let live_tail = if finishing {
             self.record()
                 .take_live_act_output_for_call(thread_id, turn, harness_call_id)
@@ -1878,14 +1967,17 @@ impl Service {
             thread_id,
             turn_number: turn,
             harness_call_id,
-            is_new,
+            is_new: is_new || background.is_some(),
             kind,
             title,
             state,
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let moved = state.is_some_and(|state| self.turns.note_moved_command(thread_id, turn, harness_call_id, state));
+        let moved = state.is_some_and(|state| {
+            self.turns
+                .note_moved_command(thread_id, turn, None, harness_call_id, state)
+        });
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);

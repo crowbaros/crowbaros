@@ -11,6 +11,7 @@ notes = [
 ]
 words = ["containers", "images", "devops"]
 homepage = "https://www.docker.com/"
+plate = true
 
 [void]
 packages = ["moby", "docker-cli", "tini"]

@@ -37,10 +37,11 @@ libc = { workspace = true }
 linux-raw-sys = { version = "0.12.1", features = ["landlock"] }
 png.workspace = true
 rusqlite = { version = "0.40", features = ["bundled", "functions"] }
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "time"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "param", "pipe", "process", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
+shlex = "2.0"
 similar = "2.7"
 unicase = { workspace = true }
 ureq = { workspace = true }

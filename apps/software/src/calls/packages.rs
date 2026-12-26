@@ -157,6 +157,7 @@ fn added_app(
         name: entry.name.clone(),
         icon: IconRef {
             picture: Some(Picture::Entry(entry.id.clone())),
+            or_else: package.icon.picture.clone(),
             symbol: Symbol::App,
         },
         opens: Some(entry.id.clone()),
@@ -334,7 +335,7 @@ mod tests {
             let entries = there.iter().map(|id| entry(id)).collect();
             let others = std::slice::from_ref(&other);
             let app = added_app(&row, (Some(&known), others), &own, &entries).unwrap();
-            (app.name, app.icon.picture, app.opens)
+            (app.name, app.icon.picture, app.opens, app.icon.or_else)
         };
         let shipped = Some(Picture::File {
             path: icon,
@@ -343,12 +344,17 @@ mod tests {
         let (own, new) = (["calibre-gui.desktop", "edit.desktop"], "org.calibre.desktop");
         assert_eq!(
             added(&own, &["edit.desktop"]),
-            ("Calibre".into(), shipped.clone(), None)
+            ("Calibre".into(), shipped.clone(), None, None)
         );
-        assert_eq!(added(&own, &[]), ("Calibre".into(), shipped.clone(), None));
+        assert_eq!(added(&own, &[]), ("Calibre".into(), shipped.clone(), None, None));
+        let id = own[0].to_owned();
+        assert_eq!(
+            added(&own, &own),
+            (id.clone(), Some(Picture::Entry(id.clone())), Some(id), shipped.clone())
+        );
         assert_eq!(
             added(&["edit.desktop"], &own),
-            ("Calibre".into(), shipped, None),
+            ("Calibre".into(), shipped, None, None),
             "an entry of that ID which the package did not bring"
         );
         let renamed = added(&["edit.desktop", new], &["edit.desktop", new]);

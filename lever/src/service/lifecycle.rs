@@ -12,6 +12,7 @@ use super::wire::{
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
+use crate::service::harness_gone::ProcessEnd;
 use crowbar_protocol::lever::{
     ErrorCode, Event as WireEvent, GeneratedImageLaunchStatus, Reply as WireReply, ViewedImageCopy, ViewedImageLaunch,
     ViewedImageRequest,
@@ -156,7 +157,7 @@ impl Service {
                 self.pending_actions.viewed().forget_thread(thread);
                 self.cleanup_thread_shares(thread);
                 // End the harness and every process in the thread's cgroup/process group.
-                let ended = self.end_thread_processes(thread, "on thread archive", log);
+                let ended = self.end_thread_processes(thread, ProcessEnd::Archive, log);
                 broadcasts.extend(ended.broadcasts);
                 self.reply_later_all(ended.replies);
             }
@@ -338,7 +339,7 @@ impl Service {
             h.forget_session(thread);
         }
         // End the harness and every process in the thread's cgroup/process group.
-        let ended = self.end_thread_processes(thread, "on thread delete", log);
+        let ended = self.end_thread_processes(thread, ProcessEnd::Delete, log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
         let warning = if private_session && let Err(err) = self.recorded().remove_limited_home(thread) {

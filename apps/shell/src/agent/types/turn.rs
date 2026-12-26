@@ -21,6 +21,7 @@ pub(crate) enum ActState {
     Pending,
     Working,
     Background,
+    Stopped,
     Done,
     Failed,
 }
@@ -31,6 +32,7 @@ impl ActState {
             ActState::Pending => "Waiting",
             ActState::Working => "Working…",
             ActState::Background => "In the background",
+            ActState::Stopped => "Stopped",
             ActState::Done => "Done",
             ActState::Failed => "Failed",
         }
@@ -253,7 +255,14 @@ impl Act {
     }
 
     pub(crate) fn shows_live_tail(&self) -> bool {
-        !self.is_share_read() && self.kind != "wait"
+        !self.is_share_read()
+            && self.kind != "wait"
+            && (self.state != ActState::Background
+                || self
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|text| !text.is_empty() && text != self.title.trim()))
     }
 
     pub(crate) fn live_icon(&self) -> &'static str {
@@ -370,19 +379,19 @@ impl Act {
             match self.state {
                 ActState::Pending | ActState::Working | ActState::Background => "Checking desktop context".to_string(),
                 ActState::Done => "Checked desktop context".to_string(),
-                ActState::Failed => "Check desktop context".to_string(),
+                ActState::Failed | ActState::Stopped => "Check desktop context".to_string(),
             }
         } else if self.is_read_clipboard() {
             match self.state {
                 ActState::Pending | ActState::Working | ActState::Background => "Reading clipboard".to_string(),
                 ActState::Done => "Read clipboard".to_string(),
-                ActState::Failed => "Read clipboard".to_string(),
+                ActState::Failed | ActState::Stopped => "Read clipboard".to_string(),
             }
         } else if self.is_read_selection() {
             match self.state {
                 ActState::Pending | ActState::Working | ActState::Background => "Reading primary selection".to_string(),
                 ActState::Done => "Read primary selection".to_string(),
-                ActState::Failed => "Read primary selection".to_string(),
+                ActState::Failed | ActState::Stopped => "Read primary selection".to_string(),
             }
         } else if let Some(read) = self.window_read() {
             match (self.state, read) {
@@ -409,8 +418,8 @@ impl Act {
                 (ActState::Pending | ActState::Working | ActState::Background, None) => "Capturing window".to_string(),
                 (ActState::Done, Some(name)) => format!("Captured {name}"),
                 (ActState::Done, None) => "Captured window".to_string(),
-                (ActState::Failed, Some(name)) => format!("Capture {name}"),
-                (ActState::Failed, None) => "Capture window".to_string(),
+                (ActState::Failed | ActState::Stopped, Some(name)) => format!("Capture {name}"),
+                (ActState::Failed | ActState::Stopped, None) => "Capture window".to_string(),
             }
         } else if self.is_capture_display() {
             let label = self
@@ -430,20 +439,20 @@ impl Act {
                 (ActState::Pending | ActState::Working | ActState::Background, None) => "Capturing display".to_string(),
                 (ActState::Done, Some(name)) => format!("Captured {name}"),
                 (ActState::Done, None) => "Captured display".to_string(),
-                (ActState::Failed, Some(name)) => format!("Capture {name}"),
-                (ActState::Failed, None) => "Capture display".to_string(),
+                (ActState::Failed | ActState::Stopped, Some(name)) => format!("Capture {name}"),
+                (ActState::Failed | ActState::Stopped, None) => "Capture display".to_string(),
             }
         } else if self.matches_crowbar_tool(TOOL_START_RECORDING) {
             match self.state {
                 ActState::Pending | ActState::Working | ActState::Background => "Asking to record".into(),
                 ActState::Done => "Began to record".into(),
-                ActState::Failed => "Did not record".into(),
+                ActState::Failed | ActState::Stopped => "Did not record".into(),
             }
         } else if self.matches_crowbar_tool(TOOL_STOP_RECORDING) {
             match self.state {
                 ActState::Pending | ActState::Working | ActState::Background => "Saving the recording".into(),
                 ActState::Done => "Got the recording".into(),
-                ActState::Failed => "Found no recording".into(),
+                ActState::Failed | ActState::Stopped => "Found no recording".into(),
             }
         } else {
             self.title.clone()
@@ -1826,7 +1835,7 @@ impl Turn {
             };
             let thought_at = thought.at.unwrap_or(0);
             let settled_act_after = self.acts.iter().any(|a| {
-                matches!(a.state, ActState::Done | ActState::Failed)
+                matches!(a.state, ActState::Done | ActState::Stopped | ActState::Failed)
                     && a.at.unwrap_or(0) >= thought_at
                     && a.seq.is_some_and(|seq| seq > thought_seq)
             });
@@ -2299,7 +2308,7 @@ pub(crate) fn act_display_status(turn_state: &TurnState, act: &Act) -> ActDispla
     let tone_for = |state: ActState| match state {
         ActState::Working | ActState::Background => ActTone::Active,
         ActState::Failed => ActTone::Failed,
-        ActState::Pending | ActState::Done => ActTone::Muted,
+        ActState::Pending | ActState::Done | ActState::Stopped => ActTone::Muted,
     };
     match turn_state {
         _ if act.state == ActState::Background => ActDisplay {

@@ -676,6 +676,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         unread: bool,
     },
+    DrawerThread(Option<String>),
     /// Ask for a thread as Markdown, to copy.
     Transcript {
         thread: String,
@@ -763,6 +764,10 @@ pub(crate) enum AgentCommand {
     Stop {
         thread: String,
         turn: Option<u64>,
+    },
+    StopCommand {
+        thread: String,
+        act: String,
     },
     StopGroup {
         thread: String,

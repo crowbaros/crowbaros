@@ -346,12 +346,12 @@ impl HarnessProcess {
     /// Kills the harness and every process it started but those in
     /// `keep_pids`, and reaps what exits, for up to a second.
     pub(crate) fn kill_tree(mut self, keep_pids: &[u32]) {
-        self.stdin.take();
         if !self.read_buf.is_empty() {
             keep_said(&self.said, &self.read_buf);
         }
         let pid = self.child.id();
         sys::kill_all_of_harness(pid, self.started, keep_pids);
+        self.stdin.take();
         if !self.exited {
             let _ = self.child.kill();
             let _ = self.child.wait();

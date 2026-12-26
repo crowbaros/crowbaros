@@ -571,7 +571,7 @@ impl WaitCoordinator {
                 let command = sys::process_command(pid).or_else(|| process.command.clone());
                 let start_time = process.start_time.or_else(|| sys::start_time(pid));
                 // Keep following a multithreaded process via pidfd after its main thread exits until all threads end.
-                if !harness && !is_mcp_bridge_process(pid, command.as_deref()) && sys::has_other_threads(pid) {
+                if !harness && !sys::is_mcp_bridge_process(pid, command.as_deref()) && sys::has_other_threads(pid) {
                     let holds = |wait: &ActiveWait| wait.watched_pids.iter().any(|wp| wp.pidfd.pid() == pid);
                     let mut held = self.active.iter().any(holds);
                     let mut gone = false;
@@ -606,7 +606,7 @@ impl WaitCoordinator {
                 }
                 // Mark over rather than removing immediately so trailing fork events in this read batch still attribute.
                 self.process_is_over(&thread_id, pid);
-                if !harness && !is_mcp_bridge_process(pid, command.as_deref()) {
+                if !harness && !sys::is_mcp_bridge_process(pid, command.as_deref()) {
                     self.record_process_exit(&thread_id, pid, start_time, command, status);
                 }
             }
@@ -803,21 +803,4 @@ impl WaitCoordinator {
         }
         Some(found)
     }
-}
-
-/// Returns `true` when `pid` is Lever's own `crowbar-lever mcp-bridge` helper
-/// process, so its lifecycle never falsely triggers an unfiltered
-/// `process_exited` wait.
-pub(super) fn is_mcp_bridge_process(pid: u32, command: Option<&str>) -> bool {
-    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
-        let mut args = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
-        let first = args.next();
-        let second = args.next();
-        if second == Some(b"mcp-bridge")
-            && first.is_some_and(|exe| String::from_utf8_lossy(exe).contains("crowbar-lever"))
-        {
-            return true;
-        }
-    }
-    command == Some("crowbar-lever")
 }

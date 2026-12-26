@@ -33,7 +33,9 @@ pub(super) fn can_change(turn: &TurnRecord, newest: bool) -> bool {
                     .subagents
                     .iter()
                     .any(|sub| sub.acts.iter().any(|act| open(&act.state)))))
-        || turn.subagents.iter().any(|sub| sub.state == SubagentState::Working)
+        || turn.subagents.iter().any(|sub| {
+            sub.state == SubagentState::Working || sub.acts.iter().any(|act| act.state == ActState::Background)
+        })
         || turn.acts.iter().any(|act| act.state == ActState::Background)
         || turn
             .requests

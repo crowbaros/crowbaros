@@ -23,7 +23,6 @@ pub use fds::{
     set_nonblocking,
 };
 pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical, ready_now};
-pub(crate) use process::pid_is_dead;
 #[cfg(test)]
 use process::{
     CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,
@@ -34,6 +33,9 @@ pub use process::{
     decode_wait_status, descendants, has_live_in_process_group, has_other_threads, kill_all_of_harness,
     kill_process_group, live_of_harness, pid_in_process_group_including_zombie, process_command, process_group,
     reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
+};
+pub(crate) use process::{
+    boot_ticks, command_arguments, is_harness_helper, is_mcp_bridge_process, parent_group_session, pid_is_dead,
 };
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]

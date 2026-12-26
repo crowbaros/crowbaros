@@ -6,8 +6,7 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_request, show_subagent, show_subagent_act, switched_on, task_origin,
-    write_answer,
+    show_note, show_pending_move, show_request, show_subagent, switched_on, task_origin, write_answer,
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
@@ -1153,14 +1152,13 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     show_delegate(&mut answer, delegate)?;
                 }
                 for act in &turn.acts {
-                    show_act(&mut answer, act)?;
+                    show_act(&mut answer, thread, None, act)?;
                 }
                 activity.show_tasks(&mut answer, thread, &turn.tasks)?;
                 for sub in &turn.subagents {
-                    let sub_title = plain(&sub.title);
                     show_subagent(&mut answer, sub)?;
                     for act in &sub.acts {
-                        show_subagent_act(&mut answer, Some(sub_title.as_ref()), act)?;
+                        show_act(&mut answer, thread, Some(&sub.title), act)?;
                     }
                     activity.resume_subagent_answers(&mut answer, sub)?;
                 }

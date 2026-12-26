@@ -1,4 +1,5 @@
 mod access;
+mod commands;
 mod copies;
 mod discovery;
 mod events;
@@ -162,6 +163,7 @@ struct Protocol {
     children: HashMap<String, String>,
     streamed: HashSet<(String, String)>,
     items: HashMap<(String, String), Value>,
+    commands: commands::Commands,
     completed: HashSet<(String, String)>,
     history: SessionHistory,
     cursors: HashSet<String>,
@@ -1135,6 +1137,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.unclaimed_turns.clear();
         self.protocol.ended_helpers.clear();
+        self.protocol.commands = Default::default();
         self.protocol.withdraw(None);
         self.protocol.work = None;
         self.protocol.launch = None;
@@ -1245,6 +1248,15 @@ impl Harness for Codex {
             "input":blocks}),
             Pending::Steer(steer, expected),
         );
+    }
+    fn terminal_command<'a>(&self, call: &str, title: Option<&'a str>, _detail: Option<&'a str>) -> Option<&'a str> {
+        title.filter(|_| self.protocol.commands.tracks(call))
+    }
+
+    fn stop_moved_command(&mut self, harness_call_id: &str) {
+        if let Some(params) = self.protocol.commands.stop(harness_call_id) {
+            self.call("thread/backgroundTerminals/terminate", params, Pending::Interrupt);
+        }
     }
     fn cancel_session(&mut self, sid: &str) {
         if let Some(helper) = self.protocol.child_turns.get_mut(sid) {

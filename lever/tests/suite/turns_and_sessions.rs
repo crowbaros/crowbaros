@@ -951,6 +951,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-project-start",
                 "status",
                 "stop",
+                "stop-command",
                 "stop-group",
                 "unqueue",
                 "watch",
@@ -1216,6 +1217,10 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(receipt["reply"], "draft-resolved");
     assert_eq!(receipt["key"], lookup["key"]);
     assert_eq!(receipt["thread"], thread_id);
+    let mut stop = blocks.iter().find(|b| b["op"] == "stop-command").unwrap().clone();
+    stop["thread"] = json!(thread_id);
+    let stale = ask_lever(&mut reconnected, stop);
+    assert_eq!(stale["code"], "refused", "{stale}");
     drop(reconnected);
 
     write_frame(

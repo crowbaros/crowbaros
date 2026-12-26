@@ -260,7 +260,11 @@ impl Codex {
             harness_subagent_id: child.then(|| sid.into()),
             subagent_title: None,
             handle,
-            harness_call_id: item.into(),
+            harness_call_id: if method == "item/commandExecution/requestApproval" {
+                p.command_id(sid, item)
+            } else {
+                item.into()
+            },
             kind: Some(act.into()),
             title: title.into(),
             detail,

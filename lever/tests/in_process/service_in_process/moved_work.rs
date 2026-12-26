@@ -186,12 +186,12 @@ fn a_harness_that_ends_or_will_not_stop_a_moved_command_leaves_nothing_running()
         }
         assert!(!rig.works());
         let act = &rig.record()["turns"][0]["acts"][0];
-        let why = if asked {
-            "Stopped."
+        let (state, why) = if asked {
+            ("stopped", "Stopped.")
         } else {
-            "The harness ended before the command did."
+            ("failed", "The harness ended before the command did.")
         };
-        assert_eq!((&act["state"], &act["detail"]), (&json!("failed"), &json!(why)));
+        assert_eq!((&act["state"], &act["detail"]), (&json!(state), &json!(why)));
     }
 }
 

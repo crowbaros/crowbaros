@@ -1,5 +1,7 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
+mod processes;
+
 use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
@@ -44,6 +46,7 @@ enum ForkDiscardCheck {
 }
 
 struct ManagedHarness {
+    processes: processes::Processes,
     limited: Option<LimitedSession>,
     limited_store: Option<String>,
     instance_id: String,
@@ -805,7 +808,7 @@ impl Service {
     pub(super) fn harness_would_start(&self, key: &HarnessKey, instance_id: &str) -> bool {
         !self.harnesses.holds(key)
             || self.harnesses.instance_of(key) != Some(instance_id)
-            || (self.slot_is_stale(key) && !self.slot_has_active_work(key))
+            || (self.slot_is_stale(key) && !self.slot_busy_or_checking(key))
     }
 
     pub(super) fn slot_is_stale(&self, key: &HarnessKey) -> bool {
@@ -1594,8 +1597,200 @@ impl Service {
         }
     }
 
+    fn thread_processes(&mut self, thread: &str) -> Option<&mut processes::Processes> {
+        let slot = self.harnesses.slots.get_mut(&HarnessKey::Thread(thread.into()))?;
+        slot.harness.pid()?;
+        Some(&mut slot.processes)
+    }
+
+    pub(super) fn begin_process_tracking(&mut self, thread: &str, turn: u64) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.begin(turn);
+        }
+    }
+
+    pub(super) fn observe_command(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        helper: Option<&str>,
+        call: &str,
+        fields: super::shares::ShareActFields<'_>,
+    ) {
+        use crowbar_protocol::lever::ActState;
+
+        let begins = fields.kind == Some("command")
+            && self
+                .recorded()
+                .command_owner(thread, call)
+                .is_none_or(|(_, sub)| sub.as_deref() != helper);
+        let ends = matches!(
+            fields.state,
+            Some(ActState::Done | ActState::Failed | ActState::Stopped)
+        );
+        if !begins && !ends {
+            return;
+        }
+        let key = HarnessKey::Thread(thread.into());
+        let Some(slot) = self.harnesses.slots.get_mut(&key) else {
+            return;
+        };
+        let Some(pid) = slot.harness.pid() else { return };
+        if begins {
+            slot.processes.command(turn, helper);
+            if fields.state == Some(&ActState::Working)
+                && let Some(line) = slot.harness.terminal_command(call, fields.title, fields.detail)
+            {
+                slot.processes.terminal(pid, turn, helper, call, line);
+            }
+        }
+        if ends {
+            slot.processes.terminal_ended(call, turn);
+        }
+    }
+
+    pub(super) fn finish_foreground_commands(&mut self, thread: &str, turn: u64, helper: Option<&str>) {
+        let background = self.recorded().moved_command_calls(thread);
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.finish_foreground(turn, helper, &background);
+        }
+    }
+
+    pub(super) fn check_thread_processes(&mut self, thread: &str) {
+        if let Some(processes) = self.thread_processes(thread) {
+            processes.check();
+        }
+    }
+
+    pub(super) fn watch_command(&mut self, thread: &str, call: String, pid: u32) {
+        if let Some((turn, helper)) = self.recorded().command_owner(thread, &call)
+            && let Some(processes) = self.thread_processes(thread)
+        {
+            processes.reported(call, pid, processes::Owner { turn, helper });
+        }
+    }
+
+    fn unclassified_child(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+        let (Some(thread), Some(pid)) = (key.thread_id(), slot.harness.pid()) else {
+            return false;
+        };
+        self.cgroups
+            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
+            .into_iter()
+            .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+    }
+
+    fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+        slot.processes.checking() && (slot.processes.has_children() || self.unclassified_child(key, slot))
+    }
+
+    pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
+        let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
+            let thread = key.thread_id()?;
+            (slot.processes.has_children() || self.unclassified_child(key, slot)).then(|| thread.to_string())
+        });
+        active.chain(self.cgroups.retired_threads().cloned())
+    }
+
+    pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
+        if self.cgroups.retired(thread) {
+            return true;
+        }
+        let record = self.recorded();
+        let commands = record.has_moved_command(thread);
+        let working = record.works(thread);
+        let key = HarnessKey::Thread(thread.into());
+        let pending = self
+            .harnesses
+            .slots
+            .get(&key)
+            .is_some_and(|slot| !slot.processes.has_children() && self.unclassified_child(&key, slot));
+        self.thread_processes(thread)
+            .is_some_and(|processes| processes.stop_group(commands, working, pending))
+    }
+
+    pub(super) fn ending_process_group(&self, thread: &str) -> bool {
+        self.recorded().stop_stands(thread)
+            && self
+                .harnesses
+                .slots
+                .get(&HarnessKey::Thread(thread.into()))
+                .is_some_and(|slot| slot.processes.ending_group())
+    }
+
+    pub(super) fn stop_process(&mut self, thread: &str, call: &str) -> bool {
+        self.thread_processes(thread).is_some_and(|p| p.stop(call))
+    }
+
+    pub(super) fn force_stop_process(&mut self, thread: &str, call: &str) -> bool {
+        self.thread_processes(thread)
+            .is_some_and(|processes| processes.force(call))
+    }
+
+    pub(super) fn stopped_command_groups(&self) -> Vec<String> {
+        self.harnesses
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                let thread = key.thread_id()?;
+                (slot.processes.ending_group()
+                    && self.recorded().stop_stands(thread)
+                    && !self.slot_has_active_work(key))
+                .then(|| thread.to_owned())
+            })
+            .collect()
+    }
+
+    pub(super) fn process_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> + '_ {
+        self.harnesses.slots.values().flat_map(|slot| slot.processes.fds())
+    }
+
+    pub(super) fn next_process_check(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.harnesses
+            .slots
+            .values()
+            .filter_map(|slot| slot.processes.wait(now))
+            .min()
+    }
+
+    pub(super) fn process_changes(&mut self) -> Vec<(String, processes::ProcessChange)> {
+        let mut changes = Vec::new();
+        let mut checks = Vec::new();
+        for (key, slot) in &mut self.harnesses.slots {
+            let HarnessKey::Thread(thread) = key else { continue };
+            changes.extend(
+                slot.processes
+                    .changes()
+                    .into_iter()
+                    .map(|change| (thread.clone(), change)),
+            );
+            if slot.processes.wait(Instant::now()) == Some(Duration::ZERO)
+                && let Some(pid) = slot.harness.pid()
+            {
+                checks.push((key.clone(), thread.clone(), pid));
+            }
+        }
+        for (key, thread, pid) in checks {
+            let others = self.active_harness_pids(Some(&key));
+            if let Some(slot) = self.harnesses.slots.get_mut(&key) {
+                slot.processes
+                    .start(&self.cgroups, thread, pid, others, slot.harness.terminal_helper());
+            }
+        }
+        changes
+    }
+
+    pub(super) fn check_before_idle(&mut self, key: &HarnessKey) -> bool {
+        self.harnesses.slots.get_mut(key).is_some_and(|slot| {
+            slot.idle_since
+                .is_some_and(|since| slot.processes.check_before_idle(since))
+        })
+    }
+
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
         match key {
+            HarnessKey::Thread(thread) if self.drawer_shows(thread) => self.idle_timeout.saturating_mul(4),
             HarnessKey::Thread(_) => self.idle_timeout,
             HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {
                 self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT)
@@ -1607,7 +1802,10 @@ impl Service {
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
-        if self.slot_has_active_work(key) || slot.harness.has_background_archive() || slot.harness.has_background_work()
+        if slot.processes.checking()
+            || self.slot_has_active_work(key)
+            || slot.harness.has_background_archive()
+            || slot.harness.has_background_work()
         {
             return None;
         }
@@ -1646,7 +1844,7 @@ impl Service {
                 if let Some(tid) = key.thread_id() {
                     self.catalog.forget_thread_commands(tid);
                 }
-            } else if self.slot_is_stale(&key) && !self.slot_has_active_work(&key) {
+            } else if self.slot_is_stale(&key) && !self.slot_busy_or_checking(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             } else {
                 if let Some(tid) = key.thread_id()
@@ -1856,6 +2054,7 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
+                processes: Default::default(),
                 limited,
                 limited_store,
                 instance_id: instance_id.to_string(),
@@ -1923,6 +2122,11 @@ impl Service {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {
+            if (slot.processes.has_children() || self.checking_children(key, &slot))
+                && let Some(thread) = key.thread_id()
+            {
+                self.cgroups.retire(thread);
+            }
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             let departing = slot.harness.stop();
@@ -2043,9 +2247,26 @@ impl Service {
         }
     }
 
+    pub(super) fn retired_child_exited(&mut self, thread: &str) {
+        if self.cgroups.retired(thread) && self.thread_harness(thread).is_none() {
+            let key = HarnessKey::Thread(thread.into());
+            let keep = self.active_harness_pids(Some(&key));
+            self.forget_thread_group_if_gone(&key, &keep);
+        }
+    }
+
+    fn slot_busy_or_checking(&self, key: &HarnessKey) -> bool {
+        self.slot_has_active_work(key)
+            || self
+                .harnesses
+                .slots
+                .get(key)
+                .is_some_and(|slot| self.checking_children(key, slot))
+    }
+
     /// Whether a settings change must wait for the harness in this slot.
     pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
-        self.slot_has_active_work(key)
+        self.slot_busy_or_checking(key)
             || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
             || self.slot_report_wait(key).is_some_and(|left| !left.is_zero())
     }
@@ -2302,6 +2523,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     struct StubHarness {
+        session: Option<String>,
+        pid: Option<u32>,
         store: Option<String>,
         initialized: bool,
         wants_write: bool,
@@ -2331,6 +2554,8 @@ mod tests {
             let ensure_sessions = Arc::new(Mutex::new(Vec::new()));
             (
                 Self {
+                    session: None,
+                    pid: None,
                     store: store.map(str::to_string),
                     initialized: true,
                     wants_write: false,
@@ -2379,7 +2604,7 @@ mod tests {
 
     impl Harness for StubHarness {
         fn pid(&self) -> Option<u32> {
-            None
+            self.pid
         }
         fn start_time(&self) -> Option<u64> {
             None
@@ -2419,7 +2644,7 @@ mod tests {
             HarnessCapabilities::default()
         }
         fn session_for_thread(&self, _: &str) -> Option<&str> {
-            None
+            self.session.as_deref()
         }
         fn thread_for_session(&self, _: &str) -> Option<&str> {
             None
@@ -2552,6 +2777,7 @@ mod tests {
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {
         ManagedHarness {
+            processes: Default::default(),
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
                 delegates: false,
@@ -2598,6 +2824,178 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn a_turn_opened_under_stop_cannot_release_the_group_while_another_command_is_ending() {
+        let (mut service, dir) = test_service("held");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let thread = "t-held";
+        service
+            .store
+            .create_discovered_thread(thread, "Book", "/tmp", "inst", "OpenCode", "book", "ask-first", 1, 1)
+            .unwrap();
+        service.store.begin_harness_turn(thread, 1).unwrap();
+        service
+            .store
+            .finish_turn(thread, 1, &crowbar_protocol::lever::TurnState::Done, None, 2)
+            .unwrap();
+        service.turns.note_subagent_thread(thread.into());
+        let key = HarnessKey::Thread(thread.into());
+        let (mut harness, _) = StubHarness::new(Some("store:a"));
+        let mut leader = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        harness.pid = Some(leader.id());
+        harness.session = Some("book".into());
+        service
+            .harnesses
+            .slots
+            .insert(key, managed("inst", harness, false, false));
+        service.begin_process_tracking(thread, 1);
+        for command in ["one", "two"] {
+            service
+                .turns
+                .note_moved_command(thread, 1, None, command, &crowbar_protocol::lever::ActState::Background);
+        }
+        service.stop_turn(thread, None, true, &mut log);
+        assert!(!service.stop_process_group(thread));
+        assert!(service.ending_process_group(thread));
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "one", &crowbar_protocol::lever::ActState::Stopped);
+        assert_eq!(
+            service.turn_for_session_update(thread, true, &mut Vec::new(), &mut log),
+            Some(2)
+        );
+        assert!(service.turns.take_working_turn(thread).unwrap().stop_asked.is_some());
+        service
+            .turns
+            .note_moved_command(thread, 1, None, "two", &crowbar_protocol::lever::ActState::Stopped);
+        let ending = service.stopped_command_groups();
+        drop(leader.stdin.take());
+        assert!(leader.wait().unwrap().success());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(ending, [thread]);
+    }
+
+    #[test]
+    fn an_empty_scan_neither_stops_a_reusable_harness_nor_preserves_stale_settings() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        for occupied in [false, true] {
+            let (mut service, dir) = test_service("pending");
+            let thread = "t-pending";
+            let key = HarnessKey::Thread(thread.into());
+            let (mut harness, _) = StubHarness::new(Some("store:a"));
+            let cat = |group| {
+                Command::new("cat")
+                    .stdin(Stdio::piped())
+                    .process_group(group)
+                    .spawn()
+                    .unwrap()
+            };
+            let mut leader = cat(0);
+            let pid = leader.id();
+            harness.pid = Some(pid);
+            service
+                .cgroups
+                .record_fallback_process(thread, pid, crate::sys::start_time(pid).unwrap());
+            let mut slot = managed("inst", harness, true, false);
+            slot.processes.begin(1);
+            let child = occupied.then(|| cat(pid.try_into().unwrap()));
+            slot.processes.check();
+            service.harnesses.slots.insert(key.clone(), slot);
+            for started in [false, true] {
+                if started {
+                    assert!(service.process_changes().is_empty());
+                }
+                assert_eq!(service.harness_would_start(&key, "inst"), !occupied);
+                assert_eq!(service.threads_with_processes().count(), usize::from(occupied));
+                assert_eq!(service.stop_process_group(thread), occupied);
+            }
+            if let Some(mut child) = child {
+                drop(child.stdin.take());
+                assert!(child.wait().unwrap().success());
+            }
+            drop(leader.stdin.take());
+            assert!(leader.wait().unwrap().success());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_peer_whose_request_ends_with_the_thread_gets_a_complete_reason() {
+        use crate::service::harness_gone::ProcessEnd;
+
+        for (reason, expected) in [
+            (ProcessEnd::Stop, "The harness was stopped."),
+            (ProcessEnd::Archive, "This thread was archived."),
+            (ProcessEnd::ArchiveProject, "This project was archived."),
+            (ProcessEnd::Delete, "This thread was deleted."),
+        ] {
+            let (mut service, dir) = test_service("stopped");
+            let mut log = Log::open(dir.join("lever.log")).unwrap();
+            let key = HarnessKey::Thread("t-stopped".into());
+            let (harness, _) = StubHarness::new(Some("store:a"));
+            service
+                .harnesses
+                .slots
+                .insert(key.clone(), managed("inst", harness, false, false));
+            service.turns.push_pending_delete(super::super::turns::PendingDelete {
+                peers: vec![1],
+                thread: "t-stopped".into(),
+                harness_key: key,
+                remaining: Default::default(),
+                in_flight: None,
+                warning: None,
+            });
+            let ended = service.end_thread_processes("t-stopped", reason, &mut log);
+            assert_eq!(ended.replies.len(), 1);
+            assert_eq!(ended.replies[0].message.refusal_message(), Some(expected));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_thread_in_each_open_drawer_gets_eight_minutes_from_its_last_work() {
+        let (mut service, dir) = test_service("viewed");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        service.idle_timeout = crate::service::DEFAULT_IDLE_TIMEOUT;
+        let first = HarnessKey::Thread("t-first".into());
+        let second = HarnessKey::Thread("t-second".into());
+        let since = Instant::now().checked_sub(Duration::from_secs(121)).unwrap();
+        for key in [&first, &second] {
+            let (harness, _) = StubHarness::new(Some("store:a"));
+            let mut slot = managed("inst-1", harness, false, false);
+            slot.idle_since = Some(since);
+            service.harnesses.slots.insert(key.clone(), slot);
+        }
+        let show = |service: &mut Service, peer, thread: Option<&str>, log: &mut Log| {
+            let frame = serde_json::json!({"op": "drawer-thread", "thread": thread});
+            service.answer_request_as(peer, false, false, crate::service::RequestSender::Person, &frame, log);
+        };
+        let expired = |service: &Service, key| service.slot_idle_remaining(key) == Some(Duration::ZERO);
+        assert_eq!(service.slot_idle_timeout(&first), Duration::from_secs(120));
+        show(&mut service, 1, Some("t-first"), &mut log);
+        assert_eq!(service.slot_idle_timeout(&first), Duration::from_secs(480));
+        assert_eq!(
+            service.slot_idle_timeout(&HarnessKey::Probe("t-first".into())),
+            Duration::from_secs(30)
+        );
+        assert!(!expired(&service, &first) && expired(&service, &second));
+        show(&mut service, 2, Some("t-first"), &mut log);
+        show(&mut service, 1, Some("t-second"), &mut log);
+        assert!(!expired(&service, &first) && !expired(&service, &second));
+        service.on_peer_gone(2);
+        assert!(expired(&service, &first) && !expired(&service, &second));
+        show(&mut service, 1, Some("t-second"), &mut log);
+        assert_eq!(service.harnesses.slots[&second].idle_since, Some(since));
+        show(&mut service, 1, None, &mut log);
+        assert!(expired(&service, &first) && expired(&service, &second));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

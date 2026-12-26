@@ -1,6 +1,7 @@
 use super::{Broadcast, End, ErrorCode, Log, RequestOutcome, Service, WireEvent, WireReply, error_outcome};
 use crate::project::ProjectError;
 use crate::service::closing::window_names;
+use crate::service::harness_gone::ProcessEnd;
 use crate::service::projects::saved;
 use crate::service::wire::{error_outcome_for_request, include_name};
 use crate::store::ArchiveScope;
@@ -211,7 +212,7 @@ impl Service {
                 self.cancel_thread_captures(id, "This project was archived.");
                 self.pending_actions.viewed().forget_thread(id);
                 self.cleanup_thread_shares(id);
-                let ended = self.end_thread_processes(id, "on project archive", log);
+                let ended = self.end_thread_processes(id, ProcessEnd::ArchiveProject, log);
                 events.extend(ended.broadcasts);
                 self.reply_later_all(ended.replies);
                 events.push(archived_thread(thread.id, true));

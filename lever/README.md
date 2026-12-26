@@ -12,10 +12,10 @@ pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
 its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
-after 2 minutes (`--idle-timeout-ms`, default `120000`) with no work running
-and no request waiting on that thread. A short-lived harness process answers
-thread-less `models`, `efforts`, `commands`, and idle-thread `delete` queries
-and stops after at most 30 seconds idle.
+after 2 idle minutes, or 8 while the drawer shows that thread. The clock
+starts once the thread's commands and listening servers have ended. A short-lived
+harness process answers thread-less `models`, `efforts`, `commands`, and
+idle-thread `delete` queries and stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -568,15 +568,97 @@ Harness instances are never passed on Lever's command line.
   nothing is set, and is cleared when its instance is removed. See
   [`regenerate-title`](#rename-regenerate-title-mark-unread-seen-and-transcript).
 
-Lever starts a dedicated harness process for each active thread when that
-thread needs it (and a short-lived harness process per instance for `models`,
-`efforts`, `commands`, or deleting an idle thread's session), stopping each
-thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
-no working turn, working subagent, command in the background, waiting request,
-or pending Model/mode change on that thread, and stopping a short-lived query harness after at most
-`min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
-thread whose harness stopped, Lever starts a fresh harness for that thread and
-picks the session up again via `session/load`.
+A thread gets its own harness on demand. Its idle clock runs while it has
+no working turn, working subagent, command in the background, listening
+server, waiting request or pending Model or mode change. Lever stops it
+after `--idle-timeout-ms` (default `120000`, 2 minutes), or four times that
+long while the drawer shows that thread. Changing the view leaves the clock
+where it was. On the next message Lever starts a fresh harness if needed
+and picks the session up again via `session/load`.
+
+On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
+which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for
+the thread when the drawer closes or shows something else. Each connection
+holds one view until it changes or disconnects. This starts no harness and
+leaves unread marks alone. The separate harness for queries such as `models`,
+`efforts`, `commands` and deleting an idle thread's session stops after at most
+`min(--idle-timeout-ms, 30000)` idle.
+
+A command can outlive the turn that started it. The drawer shows what is
+running above the message box. **Stop** beside a command stops just that
+command. Open **Details** to choose one when several are running. The
+terminal shows [`crowbar-agent stop-command THREAD ACT`](#stop-command)
+beside each one. The result stays on the original turn, under the helper
+when it ran the command. A command that ends on Stop is `stopped`. A
+nonzero exit is `failed` and shows the exit code when available. Resuming
+the thread also shows that result.
+See the [command lifetime check](../docs/development/lever-command-lifetime-2026-12-26.md).
+
+- Codex gives a running command a process ID of its own. Lever matches
+  the session, turn, item and process on completion. A Stop can name the
+  process with `thread/backgroundTerminals/terminate`.
+- Claude Code can start a shell task in the background or move it there
+  as it runs. Lever follows that task to its notification.
+- OpenCode can report a completed shell call with a process still running.
+  Lever checks the reported process against the thread's processes and
+  follows it by its Linux process descriptor.
+
+To check Stop with the three installed harnesses, set `CROWBAR_CODEX`,
+`CROWBAR_CLAUDE` and `CROWBAR_OPENCODE` to their executables. Run the
+scripted checks from the repository root. Each starts a pipeline with a
+listening server and a command without a socket. It stops the pipeline
+through the person socket and checks that the port closes. The other
+command runs on. The check reads its exit code and waits for the idle
+harness to stop.
+
+```sh
+cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
+```
+
+A command can also leave a server behind. A worker checks the thread's
+control group, or its recorded process group and descendants on the
+fallback. It matches listening TCP and Unix sockets to the processes
+that own them. Workers sharing a socket appear as one server. A listener
+found before OpenCode reports its shell joins that command once Lever
+verifies the shell and its children. It keeps any Stop already in progress.
+When a command leads its own process group, Lever checks for workers
+left in that group at shutdown. It checks the session and the leader’s
+start time and leaves other jobs alone.
+Lever shows a TCP port or says the server uses a local socket, keeping the
+socket path private. It follows the server as workers and sockets change.
+A worker inherits its parent's turn. A process first seen after another
+message arrives still belongs to the turn that started it.
+
+Codex and Claude Code identify tasks by their own IDs. When the
+arguments of a command match just one private terminal session on that
+turn and its leader still runs directly under the harness, the command
+also stands for its listener. Lever compares the arguments in memory.
+For scripts it also checks the script name and arguments after a shell,
+Python, Node, Ruby or Perl interpreter. For a command like `npm run dev` it
+can also recognize the process title that npm writes. Only the harness
+can stop a task by its ID. A server that outlives the command, starts a
+separate session or has no clear match gets its own **Stop**. Lever checks
+again as a task ends to confirm that its server is still running.
+
+A command left to Lever as its parent also counts when it runs without
+a socket. A server started by a tool in the thread counts even if the
+harness reports no shell command. That includes a listener started by
+an external MCP tool. The harness itself, OpenCode's private terminal
+daemon and Lever's MCP bridge never count. A Stop of the thread ends these
+processes together. Deleting a thread with work still running requires
+stopping it first.
+
+The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
+run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to
+the installed binary and run
+`cargo test --locked -p crowbar-lever --test suite -- --ignored opencode_keeps_a_listener`
+where a control group is delegated. The release sandbox has no delegated
+group and runs the fallback check with the `real_opencode` filter.
+A control group identifies the server even if it starts a new
+session. On the fallback, Lever can still follow a child it adopts in a
+private session whose leader runs under the harness. It cannot attribute
+a process that has left the tree, the recorded process group and those
+sessions.
 
 Stopping a harness closes its standard input and returns to Lever's loop at
 once, so no peer waits on it. Lever sees the harness to its end on later wakes:
@@ -660,9 +742,9 @@ what its harnesses start and watches `SIGCHLD`: an exited harness or orphaned
 child is detected and reaped right away, even if a surviving descendant still
 holds standard output open. Lever reaps only what came to it that way: a child
 that Lever started and left in Lever's own process group is left for the code that
-started it to wait for. One an idle harness left running when it stopped
-gracefully for being idle is left to run until the thread is archived or
-deleted.
+started it to wait for. A process that outlives a graceful idle stop
+stays in the thread's group until it ends. Stop, Stop All, archive and
+delete reach the group even after the harness has gone.
 
 One Lever runs for each state directory. Before it opens its log, its
 `running` marker, its database, or its sockets, Lever takes an exclusive
@@ -1153,9 +1235,11 @@ ACP today:
   ended the command and the turn. A Stop of the thread, of its current turn or
   of every thread ends all the commands that Lever moved, also once their turn
   has ended or while the next one is being set up. A Stop of an earlier turn
-  ends that turn's. If one has not ended after `--stop-timeout-ms`, Lever stops
-  the harness. When the harness or Lever ends first, the action is `failed` and
-  says so.
+  asks only that turn’s commands to stop. If a command outlasts a Stop
+  of the whole thread by `--stop-timeout-ms`, Lever stops the harness.
+  A [command Stop](#stop-command) or a Stop of an older turn leaves other
+  turns running. When the harness or Lever ends first, the action is
+  `failed` and says so.
 - **What waits for a thread's work.** A thread's turn, its subagents and the
   commands that Lever moved are its work. Beside a subagent or a moved command,
   the person's next message goes ahead, since reading it is why the command
@@ -1173,10 +1257,9 @@ ACP today:
   as the sender of a message watches for an answer. Claude Code says that it
   ends a moved command after 30 minutes, so the turn doesn't wait for good.
 
-  Work that Claude Code left in the background itself, such as a development
-  server, can run for good, and Lever has no Stop for it. It only keeps the
-  harness from idling, and from restarting for a changed setting until the
-  person's next message.
+  A command Claude Code starts in the background can run indefinitely.
+  It keeps the harness open and has its own [Stop](#stop-command). If a
+  development server outlives the command, it gets a Stop of its own.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after
@@ -1271,11 +1354,11 @@ ACP today:
     Stop cancels the session's running prompt. Lever steers only while
     the session still confirms the mode the turn started in. Other
     server versions queue messages.
-- **An update that comes after its turn ended goes to the thread's newest
-  turn.** ACP gives an update no turn. Lever takes what the harness has said
-  before it hears a peer, so an update that is already there when the next
-  message arrives stays with the turn it came in. One that comes later still
-  is recorded with the turn that is working then.
+- **Updates after a turn ends.** A result for a known background command
+  stays with the turn that started it. ACP gives other updates no turn.
+  Lever takes what the harness has said before it hears a peer, so an update
+  that is already there when the next message arrives stays with the turn
+  it came in. One that comes later goes to the turn working then.
 - **Requests from the harness.** Lever tells the harness it reads and writes no
   files and runs no terminals for it, and answers those requests with
   JSON-RPC's "method not found". A `session/request_permission` becomes a
@@ -5812,8 +5895,8 @@ Reply:
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
   of this thread is still working or a command of it runs in the background.
-- `working`: `true` while a turn, a subagent or a command that Lever moved to
-  the background is running on this thread.
+- `working`: `true` while a turn, a subagent, a background command or a
+  listening server is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
   waits for the person, while a delegate that has ended its turn can't answer until
   the person decides about [interrupted work below it](#passing-work-on), or while a
@@ -7828,8 +7911,8 @@ dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
-while any of its turns or subagents still works, or a command that Lever moved
-to the background still runs.
+while any of its turns or subagents still works, a background command runs
+or a server listens.
 
 Errors: `no-thread`, `invalid-request`.
 
@@ -7993,12 +8076,41 @@ for a parent turn. Use [Stop](#stop) on that turn to stop it. A
 `storage-error` means Lever could not read or save the request. It retries
 failed writes while it runs.
 
+#### `stop-command`
+
+Use **Stop** beside a running command or server in the drawer, or
+`crowbar-agent stop-command THREAD ACT` in the terminal. Send its thread
+and the act ID shown by [`resume`](#resume) on the person or surface socket.
+
+```json
+{"op":"stop-command","thread":"t-01a2b3c4d5e6","act":"act-0123456789ab"}
+```
+
+Lever replies `{"reply":"ok"}` when it asks that command to stop. It
+refuses an act that is no longer running in that thread or is already
+stopping. The Agent can finish its answer. Other commands, queued
+messages, tasks and waits carry on.
+
+For a server, Lever stops each process sharing the listening socket.
+When Lever follows a process directly, Stop also reaches its children
+apart from those tracked as separate commands. Each process gets one
+request to end. If it stays alive after `--stop-timeout-ms`, Lever checks
+that the thread still owns it and forces it to end using its process
+descriptor. When only the harness can stop a command and it has not
+answered in time, the command stays visible with an explanation. To end
+all the work,
+[stop the thread](#stop) with `crowbar-agent --stop THREAD`.
+
 #### `stop`
 
-Stops the currently working turn on a thread and tells the harness to cancel
-it. When `turn` is given, only that turn is stopped. The reply says that Lever
-took the request, not that the turn stopped: a turn the harness had not begun
-is `stopped` at once, and one it was working on ends when the harness answers,
+Stops the thread's work and asks the harness to cancel its working turn.
+Naming its current turn, or its latest turn when idle, also stops background
+commands from earlier turns and holds the thread’s waits. Use
+[`stop-command`](#stop-command) to stop just one command or server.
+Lever acknowledges the request before the turn ends. While Stop is
+ending the thread's processes, a new message gets `working`. Send it
+again when they have ended. A turn the harness had not begun is
+`stopped` at once, and one it was working on ends when the harness answers,
 as `stopped`, or as `failed` if the harness failed instead. A harness that has
 not ended the turn after `--stop-timeout-ms` is stopped, as
 [the harness](#the-harness) says. Stop withdraws every request of the thread
@@ -8349,7 +8461,7 @@ in a resumed thread. The person's messages omit it.
 
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
-  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `failed`,
+  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `stopped`, `failed`,
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across

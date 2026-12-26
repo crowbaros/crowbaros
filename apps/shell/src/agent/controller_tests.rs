@@ -6833,6 +6833,13 @@ fn a_refused_archive_or_delete_of_the_thread_in_front_is_that_threads_error() {
     assert_eq!(ctrl.state().thread(), None);
 }
 
+fn drawer_thread(effects: &[AgentEffect]) -> Option<Option<&str>> {
+    effects.iter().find_map(|effect| match effect {
+        AgentEffect::SendLeverCommand(AgentCommand::DrawerThread(thread)) => Some(thread.as_deref()),
+        _ => None,
+    })
+}
+
 #[test]
 fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while_in_front() {
     let mut ctrl = controller_with_two_threads();
@@ -6854,6 +6861,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     };
 
     let effects = ctrl.handle_event(unread(true, true));
+    assert_eq!(drawer_thread(&effects), None);
     assert!(seen(&effects, "t-1"), "{effects:?}");
     assert!(!seen(&effects, "t-2"));
     let effects = ctrl.handle_event(unread(true, true));
@@ -6864,6 +6872,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     let _ = ctrl.handle_event(unread(false, true));
 
     let effects = act(&mut ctrl, ThreadAction::MarkUnread("t-1".into()));
+    assert_eq!(drawer_thread(&effects), None);
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::MarkUnread { thread, unread: true } if thread == "t-1"
@@ -6873,8 +6882,10 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     assert_eq!(ctrl.render_snapshot().looked_at, None, "its row shows it unread");
 
     let effects = act(&mut ctrl, ThreadAction::List);
+    assert_eq!(drawer_thread(&effects), Some(None));
     assert!(!seen(&effects, "t-1") && !seen(&effects, "t-2"));
     let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    assert_eq!(drawer_thread(&effects), None);
     assert!(!seen(&effects, "t-2"), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
         needs_history: false,
@@ -6897,13 +6908,16 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
         moves: Vec::new(),
         turns: Vec::new(),
     }));
+    assert_eq!(drawer_thread(&effects), Some(Some("t-2")));
     assert!(seen(&effects, "t-2"), "{effects:?}");
 
-    let _ = ctrl.handle_intent(AgentIntent::DrawerClosed);
+    let closed = ctrl.handle_intent(AgentIntent::DrawerClosed);
+    assert_eq!(drawer_thread(&closed), Some(None));
     let _ = ctrl.handle_event(unread(true, false));
     let effects = ctrl.handle_event(unread(true, true));
     assert!(!seen(&effects, "t-2"), "{effects:?}");
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(drawer_thread(&effects), Some(Some("t-2")));
     assert!(seen(&effects, "t-2"), "{effects:?}");
 }
 
@@ -6934,6 +6948,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
         resume_error: None,
     });
     effects.extend(ctrl.handle_event(unread_first()));
+    assert_eq!(drawer_thread(&effects), None);
     assert!(!seen(&effects), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
         needs_history: false,
@@ -6956,6 +6971,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
         moves: Vec::new(),
         turns: Vec::new(),
     }));
+    assert_eq!(drawer_thread(&effects), Some(Some("t-1")));
     assert!(seen(&effects), "{effects:?}");
 }
 

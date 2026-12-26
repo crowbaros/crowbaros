@@ -319,9 +319,14 @@ fn codex_streams_reasoning_command_output_and_structured_compaction_without_gene
         "item/commandExecution/outputDelta",
         &json!({"itemId":"cmd-1","delta":"late ignored\n"}),
     );
+    let command = r#"["s-1","turn-1","cmd-1"]"#;
     assert!(matches!(
         &codex_proto.events[0],
-        Event::ActOutput { harness_call_id, text, .. } if harness_call_id == "cmd-1" && text == "stdout line\n"
+        Event::ActOutput { harness_call_id, text, .. } if harness_call_id == command && text == "stdout line\n"
+    ));
+    assert!(matches!(
+        &codex_proto.events[1],
+        Event::Act { harness_call_id, is_new: false, .. } if harness_call_id == command
     ));
     assert_eq!(
         codex_proto
@@ -2345,5 +2350,76 @@ fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
         let told: Vec<_> = codex.protocol.events.drain(..).filter_map(updated).collect();
         assert_eq!(told, [(Some(state.to_owned()), state == "failed")], "{status} {named}");
         assert!(codex.protocol.child_turns.is_empty());
+    }
+}
+
+#[test]
+fn unfinished_commands_on_failed_or_interrupted_turns_do_not_run_on_as_background_work() {
+    let dir = TempDir::new("unfinished");
+    for (status, stopping) in [
+        ("failed", false),
+        ("failed", true),
+        ("interrupted", false),
+        ("interrupted", true),
+        ("completed", true),
+    ] {
+        for helper in [false, true] {
+            let capture = dir.join(&format!("{status}-{stopping}-{helper}.jsonl"));
+            let mut codex = test_codex(r#"cat > "$1""#, Some(&capture));
+            codex.protocol.session = Some("main".into());
+            codex.protocol.turn = Some(1);
+            codex.protocol.turn_id = Some("turn".into());
+            let sid = if helper { "helper" } else { "main" };
+            if helper {
+                codex.notification(
+                    "thread/started",
+                    &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+                );
+                codex.notification("turn/started", &json!({"threadId":sid,"turn":{"id":"turn"}}));
+            }
+            let item =
+                json!({"type":"commandExecution","id":"cmd","command":"serve","processId":"100","status":"inProgress"});
+            codex.notification("item/started", &json!({"threadId":sid,"turnId":"turn","item":item}));
+            if stopping {
+                codex.cancel_session(sid);
+            }
+            codex.protocol.events.clear();
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":sid,"turn":{"id":"turn","status":status,"error":{"message":"Failed."}}}),
+            );
+            let states: Vec<_> = codex
+                .protocol
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Act { state, .. } | Event::SubagentAct { state, .. } => state.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            let expected = if stopping || status == "interrupted" {
+                "stopped"
+            } else {
+                "failed"
+            };
+            assert_eq!(states, [expected], "{sid} {status} {stopping}");
+            assert!(
+                codex
+                    .protocol
+                    .commands
+                    .stop(&super::super::commands::call_id(sid, "turn", "cmd"))
+                    .is_none()
+            );
+            flush_writes(&mut codex);
+            finish_departing(Box::new(codex).stop());
+            let stops: Vec<_> = std::fs::read_to_string(capture)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|call| call["method"] == "thread/backgroundTerminals/terminate")
+                .map(|call| call["params"].clone())
+                .collect();
+            assert_eq!(stops, [json!({"threadId":sid,"processId":"100"})]);
+        }
     }
 }

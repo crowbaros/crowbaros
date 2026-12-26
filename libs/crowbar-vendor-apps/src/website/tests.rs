@@ -365,18 +365,18 @@ fn shipped() -> Places {
 
 #[test]
 fn a_dark_mark_of_the_catalog_is_on_a_light_plate_in_the_launcher_too() {
-    let drawn = |name: &str| {
+    let from = |name: &str| {
         let found = shipped().find(name).unwrap().unwrap();
-        let png = from_catalog(&CatalogApp { found, present: false })?;
-        Some(image::load_from_memory(&png).unwrap().into_rgba8())
+        from_catalog(&CatalogApp { found, present: false })
     };
-    let linear = drawn("linear").unwrap();
+    let drawn = |name: &str| image::load_from_memory(&from(name).unwrap()).unwrap().into_rgba8();
+    let linear = drawn("linear");
     let edge = linear.get_pixel(EDGE / 2, 8).0;
     assert_eq!(edge, [0xee, 0xf3, 0xf6, 255]);
     assert_eq!(linear.get_pixel(0, 0).0[3], 0);
-    let figma = drawn("figma").unwrap();
+    let figma = drawn("figma");
     assert_eq!(figma.get_pixel(8, EDGE / 2).0[3], 0);
-    assert_eq!(drawn("notion"), None);
+    assert_eq!(from("t3-code"), None);
 }
 
 #[test]

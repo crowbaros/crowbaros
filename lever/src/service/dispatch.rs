@@ -14,7 +14,7 @@ use crate::log::Log;
 use crate::project::FolderJob;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, GuidanceTarget, TextName};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// Owns the service's peer bookkeeping: connected surface peers, deferred
 /// replies and broadcasts waiting to leave for other peers, the process
@@ -22,7 +22,7 @@ use std::collections::HashSet;
 /// sent.
 #[derive(Default)]
 pub(super) struct PeerState {
-    surface_peers: HashSet<u64>,
+    surface_peers: HashMap<u64, Option<String>>,
     searches: search::Searches,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
@@ -52,11 +52,19 @@ impl PeerState {
     }
 
     fn note_surface_peer(&mut self, peer_id: u64) -> bool {
-        self.surface_peers.insert(peer_id)
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.surface_peers.entry(peer_id) {
+            slot.insert(None);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn drawer_shows(&self, thread: &str) -> bool {
+        self.surface_peers.values().any(|view| view.as_deref() == Some(thread))
     }
 
     fn forget_surface_peer(&mut self, peer_id: u64) -> bool {
-        self.surface_peers.remove(&peer_id)
+        self.surface_peers.remove(&peer_id).is_some()
     }
 
     pub(super) fn keep_reply(&mut self, reply: wire::PeerReply) {
@@ -264,10 +272,12 @@ impl Service {
             | ClientRequest::RegenerateTitle { .. }
             | ClientRequest::MarkUnread { .. }
             | ClientRequest::Seen { .. }
+            | ClientRequest::DrawerThread { .. }
             | ClientRequest::SetModel { .. }
             | ClientRequest::SetEffort { .. }
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
+            | ClientRequest::StopCommand { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
@@ -489,6 +499,13 @@ impl Service {
             ClientRequest::RegenerateTitle { thread } => self.handle_regenerate_title(&thread, log),
             ClientRequest::MarkUnread { thread } => self.handle_set_unread(&thread, true),
             ClientRequest::Seen { thread } => self.handle_set_unread(&thread, false),
+            ClientRequest::DrawerThread { thread } => {
+                self.peers.surface_peers.insert(peer_id, thread);
+                wire::RequestOutcome {
+                    reply: Some(wire::ok_reply()),
+                    ..Default::default()
+                }
+            }
             ClientRequest::Transcript { thread } => self.handle_transcript(&thread),
             ClientRequest::SetDelegation { expected, delegation } => {
                 self.handle_set_delegation(expected, delegation, log)
@@ -703,6 +720,7 @@ impl Service {
                 offset,
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
+            ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
             ClientRequest::StopGroup { thread, group } => {
                 match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),
@@ -872,6 +890,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "set-new-thread"
         | "terminal-text" => is_person,
         "notified"
+        | "drawer-thread"
         | "ask-side"
         | "side-parent"
         | "open-request"

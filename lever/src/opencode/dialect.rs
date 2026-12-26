@@ -86,6 +86,23 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
+    fn terminal_helper(&self) -> &'static [&'static str] {
+        &["opencode-pty", "daemon", "--runtime-dir"]
+    }
+
+    fn command_process(&self, name: Option<&str>, update: &Value) -> Option<u32> {
+        let metadata = &update["rawOutput"]["metadata"];
+        if name != Some("shell")
+            || update["status"] != "completed"
+            || metadata["status"] != "running"
+            || metadata["shellID"].as_str().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+        let pid = u32::try_from(metadata["pid"].as_u64()?).ok()?;
+        (pid > 0).then_some(pid)
+    }
+
     fn limited_tool(&self, update: &Value, expected: &str) -> bool {
         let meta = &update["_meta"];
         [
