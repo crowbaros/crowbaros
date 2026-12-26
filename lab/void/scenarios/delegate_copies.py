@@ -33,8 +33,8 @@ root = Path({root!r})
 digests = {{}}
 for path in sorted(root.rglob('*')):
     name = path.relative_to(root)
-    if path.is_file():
-        digests.setdefault(name.parts[0], hashlib.sha256()).update(str(name).encode() + b'\\0' + path.read_bytes() + b'\\0')
+    content = path.read_bytes() if path.is_file() else b''
+    digests.setdefault(name.parts[0], hashlib.sha256()).update(str(name).encode() + b'\\0' + content + b'\\0')
 print(json.dumps({{name: digest.hexdigest() for name, digest in digests.items()}}))
 """
 PHOTOS = """
@@ -56,6 +56,13 @@ from pathlib import Path
 folder = Path({folder!r})
 print('\\n'.join(sorted(p.name for p in folder.iterdir())) if folder.is_dir() else '')
 """, stub.person).split()
+
+
+def repaired_alone(original, repaired, beside):
+    given, corrected, other = ({name: digest for name, digest in folder.items() if name != '.git'}
+                               for folder in (original, repaired, beside))
+    return (other == given and corrected.keys() == given.keys()
+            and [name for name in given if corrected[name] != given[name]] == ['chapter.txt'])
 
 
 def assignment(purpose, brief, **options):
@@ -90,22 +97,22 @@ def stopped_before_it_began(view, parent, turn, draft):
             and not turns[-1].get('tasks') and view['draft'] == draft)
 
 
-def reveal(stub, control):
-    """Points at what stands left of a control in the header, from right to left, until a tooltip shows."""
+def reveal_copy(stub):
+    """Points at the header's labels from right to left until a tooltip of five lines shows, which only the copy has."""
     session = stub.session
-    end = stub.control(session.agent_view(), control)
+    end = stub.control(session.agent_view(), 'change-view')
     y = end['y'] + end['h'] / 2
-    below = (853, int(y) + 20, 427, 130)
+    fourth_and_fifth_line = (853, int(y) + 70, 427, 40)
     session.qmp.pointer(0.2, 0.5)
     time.sleep(1)
-    before = session.region('copies-pointer', *below)
+    before = session.region('copies-pointer', *fourth_and_fifth_line)
     for x in range(int(end['x']) - 12, 870, -12):
         session.qmp.pointer(x / 1280, y / 960)
         time.sleep(0.8)
-        now = session.region('copies-pointer', *below)
+        now = session.region('copies-pointer', *fourth_and_fifth_line)
         if frames_differ([before], [now], channels=1500):
             return
-    raise AssertionError('no tooltip appeared in the header')
+    raise AssertionError('no tooltip about the copy appeared in the header')
 
 
 def run(session):
@@ -167,9 +174,7 @@ def exercise(stub, parent, guide):
     beside = files(stub, plan['copy']['copy_path'])
     session.check('the check passes in the first copy', repair['excerpt'] == PASSED)
     session.check('the repair is in the first copy alone, and the project is the same byte for byte',
-                  repaired['chapter.txt'] != original['chapter.txt'] == beside['chapter.txt']
-                  and all(copy[name] == original[name] for copy in (repaired, beside) for name in ('check', 'ideas.txt'))
-                  and files(stub, guide) == original)
+                  repaired_alone(original, repaired, beside) and files(stub, guide) == original)
     listed = stub.crowbar_agent('tasks ' + parent)
     session.check('the terminal names both copies',
                   listed.count(' · own copy') == 2 and all(t['copy']['copy_path'] in listed for t in (repair, plan)))
@@ -181,7 +186,7 @@ def exercise(stub, parent, guide):
     session.wait('the first task opens', lambda: side.visible(session.agent_view(), child)
                  and 'ask-promotion' in side.controls(session.agent_view()))
     header = drawer.frame(session, 'copies-03-header', previous=rows, min_canvas=0.20)
-    reveal(stub, 'change-view')
+    reveal_copy(stub)
     drawer.frame(session, 'copies-04-tooltip', previous=header, min_canvas=0.20)
     session.qmp.pointer(0.2, 0.5)
     session.key('esc')

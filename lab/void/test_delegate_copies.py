@@ -1,3 +1,9 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +19,76 @@ def task(name, state, **changes):
     return dict(dict(id=name, state=state, copy=dict(copy_path='/copies/' + name)), **changes)
 
 
+class Header:
+    """A header whose tooltips each start 10 pixels under the pointer, with 19 pixels to a line."""
+
+    def __init__(self, **labels):
+        self.labels, self.at, self.qmp = labels, (0, 0), self
+
+    def agent_view(self):
+        return dict(controls=[dict(id='change-view', x=1160, y=64, w=32, h=24)])
+
+    def pointer(self, x, y):
+        self.at = round(x * 1280), round(y * 960)
+
+    def shown(self):
+        return next((name for name, (left, right, _) in self.labels.items() if left <= self.at[0] <= right), None)
+
+    def region(self, _, x, y, width, height):
+        lines = self.labels[self.shown()][2] if self.shown() else 0
+        end = self.at[1] + 10 + 19 * lines if lines else 0
+        return b''.join((b'\xff' if row < end else b'\x00') * 3 * width for row in range(y, y + height))
+
+
 class DelegateCopies(unittest.TestCase):
+    def test_only_the_tooltip_about_the_copy_is_accepted(self):
+        model, access, place = (870, 962, 1), (975, 1052, 2), (1065, 1136, 5)
+
+        def reveal(**labels):
+            header = Header(**labels)
+            stub = SimpleNamespace(session=header, control=lambda view, name: next(c for c in view['controls'] if c['id'] == name))
+            with patch.object(delegate_copies.time, 'sleep'):
+                delegate_copies.reveal_copy(stub)
+            return header.shown()
+
+        self.assertEqual(reveal(model=model, access=access, place=place), 'place')
+        self.assertEqual(reveal(model=model, access=access, place=(1100, 1112, 5)), 'place')
+        for labels in (dict(), dict(model=model), dict(model=model, access=access), dict(model=model, access=place[:2] + (2,))):
+            with self.assertRaisesRegex(AssertionError, 'no tooltip about the copy'):
+                reveal(**labels)
+
+    def test_a_repair_changes_one_file_of_one_copy_and_nothing_else(self):
+        original = {'.git': 'a', 'chapter.txt': 'noon', 'check': 'c', 'ideas.txt': 'i'}
+        repaired, beside = dict(original, **{'.git': 'b', 'chapter.txt': 'nine'}), dict(original, **{'.git': 'd'})
+        self.assertTrue(delegate_copies.repaired_alone(original, repaired, beside))
+        self.assertFalse(delegate_copies.repaired_alone(original, beside, beside))
+        for name in ('chapter.txt', 'check', 'ideas.txt', 'stray'):
+            self.assertFalse(delegate_copies.repaired_alone(original, repaired, dict(beside, **{name: 'other'})))
+        for name in ('check', 'ideas.txt', 'stray'):
+            self.assertFalse(delegate_copies.repaired_alone(original, dict(repaired, **{name: 'other'}), beside))
+        for name in ('chapter.txt', 'check', 'ideas.txt'):
+            repaired_less, beside_less = ({key: kept for key, kept in copy.items() if key != name} for copy in (repaired, beside))
+            self.assertFalse(delegate_copies.repaired_alone(original, repaired_less, beside))
+            self.assertFalse(delegate_copies.repaired_alone(original, repaired, beside_less))
+
+    def test_a_new_file_or_folder_shows_among_the_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'notes').mkdir()
+            (root / 'notes/one').write_text('one')
+
+            def files():
+                script = delegate_copies.DIGESTS.format(root=folder)
+                return json.loads(subprocess.run([sys.executable, '-c', script], check=True, capture_output=True).stdout)
+
+            seen = [files()]
+            for add in ((root / 'notes/empty').mkdir, (root / 'empty').mkdir, (root / 'notes/two').touch, (root / 'two').touch):
+                add()
+                seen.append(files())
+            self.assertEqual(seen[0].keys(), {'notes'})
+            self.assertEqual(seen[2].keys(), {'notes', 'empty'})
+            self.assertTrue(all(before != after for before, after in zip(seen, seen[1:])))
+
     def test_the_scenario_uses_the_drawer_build(self):
         with patch.object(desktop_check, 'run_drawer') as run:
             desktop_check.ONLY['delegate-copies']('desktop', 'built')
