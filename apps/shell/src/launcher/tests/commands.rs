@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use super::opened;
+use super::{app_entry, opened, test_model};
 use crate::{
     compositor::{CompositorClient, RootState, test_support::scripted},
     events::Event,
-    launcher::{Command, ItemKind, Launcher, refresh_entries},
+    launcher::{
+        Command, ItemKind, Launcher,
+        items::{LauncherItem, entries},
+        refresh_entries,
+        search::{Query, ranked},
+    },
     launcher_client::LauncherClient,
     quick_status::{OutputScale, QuickStatus},
 };
 use crowbar_actions::power::PowerAct;
+use crowbar_protocol::launcher::{LauncherUsage, usage_token};
 use gpui::{Role, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::{
@@ -1129,4 +1135,86 @@ fn updates_is_always_a_command_says_how_many_are_ready_and_opens_them(cx: &mut T
         json!({"op": "launch", "desktop": SOFTWARE_DESKTOP, "args": ["crowbar-packages://updates"]})
     );
     write_json_line(&mut stream, &json!({"ok": true})).unwrap();
+}
+
+fn ranked_with_an_app_named(items: &mut Vec<LauncherItem>, typed: &str, usage: &LauncherUsage) -> Vec<String> {
+    items.push(LauncherItem::desktop(app_entry("named.desktop", &typed.to_uppercase())));
+    let hits = ranked(items, &Query::parse(typed), usage, 100);
+    let titles = hits.iter().map(|hit| items[hit.index].title.clone()).collect();
+    items.pop();
+    titles
+}
+
+fn chosen_before(item: &LauncherItem, typed: &str) -> LauncherUsage {
+    let mut usage = LauncherUsage::default();
+    for _ in 0..8 {
+        usage.record(&item.id, usage_token(typed).as_deref(), 100).unwrap();
+    }
+    usage
+}
+
+#[gpui::test]
+fn an_installed_app_comes_before_what_only_answers_to_its_name(cx: &mut TestAppContext) {
+    let model = test_model(Vec::new(), cx);
+    model.update(cx, |m, _| m.quick_status = devices(true));
+    let mut items = model.read_with(cx, |m, _| entries(Vec::new(), m));
+    for (typed, title) in [
+        ("zoom", "Display Scale →"),
+        ("dpi", "Display Scale →"),
+        ("scale", "Display Scale →"),
+        ("font size", "Text Size →"),
+        ("lock", "Lock Screen"),
+        ("reboot", "Restart"),
+        ("suspend", "Sleep"),
+        ("halt", "Shut Down"),
+        ("power off", "Shut Down"),
+        ("screensaver", "Start Screensaver"),
+        ("murmuration", "Start Screensaver"),
+        ("shot", "Screenshot"),
+        ("record", "Record Screen"),
+        ("upgrade", "Updates"),
+        ("wireless", "Turn Off Wi-Fi"),
+        ("bt", "Turn Off Bluetooth"),
+        ("volume", "Mute Volume"),
+        ("mic", "Mute Microphone"),
+        ("wifi off", "Turn Off Wi-Fi"),
+        ("localsend off", "Hide Nearby Transfer"),
+        ("apps", "Applications →"),
+        ("display", "Displays"),
+        ("wake on mouse", "Power"),
+    ] {
+        let answers = |item: &&LauncherItem| item.title == title;
+        for usage in [
+            LauncherUsage::default(),
+            chosen_before(items.iter().find(answers).unwrap(), typed),
+        ] {
+            let alone = ranked(&items, &Query::parse(typed), &usage, 100);
+            assert_eq!(items[alone[0].index].title, title, "{typed}");
+            let order = ranked_with_an_app_named(&mut items, typed, &usage);
+            assert_eq!(order[..2], [typed.to_uppercase().as_str(), title], "{typed}");
+        }
+    }
+}
+
+#[gpui::test]
+fn an_installed_app_leaves_a_command_with_its_very_name_where_it_was(cx: &mut TestAppContext) {
+    let model = test_model(Vec::new(), cx);
+    model.update(cx, |m, _| m.quick_status = devices(true));
+    let mut items = model.read_with(cx, |m, _| entries(Vec::new(), m));
+    for (typed, title) in [
+        ("restart", "Restart"),
+        ("sleep", "Sleep"),
+        ("shut down", "Shut Down"),
+        ("lock screen", "Lock Screen"),
+        ("screenshot", "Screenshot"),
+        ("updates", "Updates"),
+        ("record screen", "Record Screen"),
+        ("display scale", "Display Scale →"),
+        ("text size", "Text Size →"),
+    ] {
+        let command = items.iter().find(|item| item.title == title).unwrap();
+        let usage = chosen_before(command, typed);
+        let order = ranked_with_an_app_named(&mut items, typed, &usage);
+        assert_eq!(order[..2], [title, typed.to_uppercase().as_str()], "{typed}");
+    }
 }

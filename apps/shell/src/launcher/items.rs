@@ -215,6 +215,10 @@ impl LauncherItem {
         matches
     }
 
+    pub(super) fn is_titled(&self, phrase: &str) -> bool {
+        self.folded.strip_suffix(" →").unwrap_or(&self.folded) == phrase
+    }
+
     pub(super) fn app(&self) -> Option<&AppEntry> {
         match &self.kind {
             ItemKind::App(app) => Some(app),

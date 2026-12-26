@@ -104,6 +104,7 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
     let mut matches = Vec::new();
     let mut offers = Vec::new();
     let offered = Offered::new(phrase, &terms).filter(|_| query.domain.is_none());
+    let names_an_app = query.domain.is_none() && items.iter().any(|item| item.app().is_some() && item.folded == phrase);
     let mut best = None;
     let mut ask = None;
     let mut spans = Vec::new();
@@ -150,7 +151,8 @@ pub(super) fn ranked(items: &[LauncherItem], query: &Query<'_>, usage: &Launcher
                 fit
             };
             best = best.max(Some(fit));
-            let score = if score == EXACT {
+            let gives_way = names_an_app && !item.is_titled(phrase);
+            let score = if score == EXACT && !gives_way {
                 EXACT + boost
             } else {
                 (score + boost).min(EXACT - 1)
