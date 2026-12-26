@@ -5,6 +5,7 @@ mod form;
 mod jobs;
 mod pages;
 mod removal;
+mod restore;
 mod searches;
 mod setup;
 mod websites;
@@ -32,6 +33,11 @@ fn shelf_of(machine: &Scripted) -> Shelf {
         assert_eq!(shelf.take(machine.read(part)), []);
     }
     shelf
+}
+
+fn this_boot() -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    id.trim().to_owned()
 }
 
 fn details(id: &ItemId) -> Loaded<Details> {

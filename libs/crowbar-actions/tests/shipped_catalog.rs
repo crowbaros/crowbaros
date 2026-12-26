@@ -3,7 +3,7 @@
 #![cfg(test)]
 
 use crowbar_actions::vendor_apps::catalog::{CatalogApp, Machine, read};
-use crowbar_actions::vendor_apps::recipe::{Format, Places};
+use crowbar_actions::vendor_apps::recipe::{Format, Group, Places};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -187,6 +187,24 @@ fn every_path_an_app_keeps_is_the_app_s_own_or_what_is_there_is_named() {
         );
     }
     assert_eq!(sorted.into_keys().collect::<Vec<_>>(), [""; 0], "no such recipe");
+}
+
+#[test]
+fn a_browser_names_the_cache_that_goes_with_its_profile() {
+    let mut profiles = 0;
+    for app in shipped() {
+        let entry = &app.found.entry;
+        if entry.app.group != Some(Group::Browsers) {
+            continue;
+        }
+        let keeps = entry.removal().cloned().unwrap_or_default().keeps;
+        for profile in keeps.iter().filter_map(|path| path.strip_prefix(".config/")) {
+            profiles += 1;
+            let cache = format!(".cache/{profile}");
+            assert!(keeps.contains(&cache), "{}: {cache}", app.found.name);
+        }
+    }
+    assert!(profiles > 0);
 }
 
 #[test]

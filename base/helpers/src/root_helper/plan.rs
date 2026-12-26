@@ -26,6 +26,15 @@ impl ResolvedPlan {
         }
     }
 
+    pub(super) fn changes_software(&self) -> bool {
+        match self {
+            Self::Single(act) => act.changes_software(),
+            Self::Batch(acts) => acts.iter().any(ResolvedAct::changes_software),
+            Self::Files(_) => false,
+            Self::Update(_) => true,
+        }
+    }
+
     pub(super) fn audit_op(&self) -> String {
         match self {
             Self::Single(act) => act.audit_label().to_string(),

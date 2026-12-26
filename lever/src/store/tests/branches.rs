@@ -18,7 +18,7 @@ pub(super) struct Tree {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Row {
+pub(super) struct Row {
     child: String,
     turn: i64,
     group: String,
@@ -273,7 +273,7 @@ impl Tree {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    fn rows(&self) -> BTreeMap<String, Row> {
+    pub(super) fn rows(&self) -> BTreeMap<String, Row> {
         self.store
             .conn
             .prepare(
@@ -1296,6 +1296,19 @@ fn check_stop_of_turn(tree: &Tree, thread: &str, at: prop::sample::Index) {
     }
 }
 
+fn check_group_goes_on_or_asks(tree: &Tree, row: &Row) {
+    let tasks = tree.store.group_tasks(&row.parent, &row.group).unwrap();
+    let goes_on = tasks.iter().any(|task| task.state == TaskState::Working);
+    let offered = |action: RecoveryAction| {
+        let request = action.request(&row.parent, &tasks)?;
+        tree.store.recovery_plan(&request, &folder()).unwrap()
+    };
+    let decision = std::iter::once(RecoveryAction::ReturnResults {})
+        .chain(tasks.iter().filter_map(RecoveryAction::for_task))
+        .find_map(offered);
+    assert!(goes_on || decision.is_some(), "nobody can decide about {tasks:#?}");
+}
+
 fn check_waiting(tree: &Tree, undecided: &BTreeSet<String>) {
     let rows = tree.rows();
     let before =
@@ -1340,20 +1353,7 @@ fn check_waiting(tree: &Tree, undecided: &BTreeSet<String>) {
         assert!(broken_off.contains(id) && !undecided.contains(&rows[id].group), "{id}");
     }
     for id in broken_off.difference(&ready) {
-        let row = &rows[id];
-        let tasks = tree.store.group_tasks(&row.parent, &row.group).unwrap();
-        let goes_on = tasks.iter().any(|task| task.state == TaskState::Working);
-        let offered = |action: &RecoveryAction| {
-            let request = action.request(&row.parent, &tasks)?;
-            tree.store.recovery_plan(&request, &folder()).unwrap()
-        };
-        let decision = std::iter::once(RecoveryAction::ReturnResults {})
-            .chain(tasks.iter().filter_map(RecoveryAction::for_task))
-            .find_map(|action| offered(&action));
-        assert!(
-            goes_on || decision.is_some(),
-            "nobody can decide about {id}: {tasks:#?}"
-        );
+        check_group_goes_on_or_asks(tree, &rows[id]);
     }
     for (id, row) in rows.iter().filter(|(_, row)| undecided.contains(&row.group)) {
         assert!(
@@ -1524,13 +1524,30 @@ fn close_group(tree: &Tree, row: &Row) -> bool {
     true
 }
 
-fn check_nothing_is_lost(tree: &Tree) {
-    let lost = tree.names(
+pub(super) fn check_nothing_is_lost(tree: &Tree, brought_back: &BTreeSet<String>) {
+    let rows = tree.rows();
+    let not_arrived = tree.names(
         "SELECT m.id FROM tasks t JOIN task_groups g ON g.within_task=t.id JOIN tasks m ON m.group_id=g.id
          WHERE t.state IN ('done','failed') AND g.delivery IN ('collecting','ready','held') AND m.state<>'refused'
-           AND m.read_turn IS NULL AND m.return_turn IS NULL AND NOT m.decided",
+           AND m.read_turn IS NULL AND m.return_turn IS NULL",
     );
-    assert!(lost.is_empty(), "an answer left without {lost:?}\n{:#?}", tree.rows());
+    for id in &not_arrived {
+        assert!(brought_back.contains(id), "an answer left without {id}\n{rows:#?}");
+        if tree.arrival(id) == "on-hold" {
+            check_group_goes_on_or_asks(tree, &rows[id]);
+        }
+    }
+}
+
+pub(super) fn brought_back_after_the_answer(tree: &Tree, before: &BTreeMap<String, Row>) -> BTreeSet<String> {
+    let rows = tree.rows();
+    let resumed = |id: &String, row: &Row| row.open() && before.get(id).is_some_and(|was| !was.open());
+    let answered = |row: &Row| {
+        let giver = row.within.as_ref().and_then(|giver| before.get(giver));
+        giver.is_some_and(|giver| matches!(giver.state.as_str(), "done" | "failed"))
+    };
+    let found = rows.iter().filter(|(id, row)| resumed(id, row) && answered(row));
+    found.map(|(id, _)| id.clone()).collect()
 }
 
 fn run_until_quiet(tree: &Tree) {
@@ -1553,7 +1570,7 @@ fn run_until_quiet(tree: &Tree) {
     panic!("work never comes to rest\n{:#?}", tree.rows());
 }
 
-fn check_every_wait_is_shown(tree: &Tree) {
+pub(super) fn check_every_wait_is_shown(tree: &Tree) {
     let rows = tree.rows();
     let independent = tree.independent();
     let on_hold = tree.store.answers_on_hold().unwrap();
@@ -1565,11 +1582,18 @@ fn check_every_wait_is_shown(tree: &Tree) {
             || below
                 .iter()
                 .any(|task| on_hold.contains(&rows[task].child) || undecided.contains(task));
-        let on_its_own = rows
-            .values()
-            .any(|given| given.within.as_ref() == Some(id) && given.open() && independent.contains(&given.child));
-        assert!(needs_the_person || on_its_own, "{id} waits in silence\n{rows:#?}");
-        if on_hold.contains(&row.child) || !on_its_own {
+        let waits_for_an_independent_thread = rows.values().any(|given| {
+            let giver = given.within.as_ref();
+            giver.is_some_and(|giver| giver == id || below.contains(giver))
+                && given.open()
+                && given.delivery != "suppressed"
+                && independent.contains(&given.child)
+        });
+        assert!(
+            needs_the_person || waits_for_an_independent_thread,
+            "{id} waits in silence\n{rows:#?}"
+        );
+        if needs_the_person {
             assert!(tree.summary(id).waiting, "{id} does not say that it waits\n{rows:#?}");
         }
     }
@@ -1587,11 +1611,7 @@ fn check_decisions_end_every_wait(tree: &Tree) {
     for (id, row) in &rows {
         assert!(!row.open(), "{id} never ends\n{rows:#?}");
         let silent = row.delivery == "suppressed" || row.state == "refused";
-        let left = row.state == "interrupted" && row.delivery == "held";
-        assert!(
-            silent || left || tree.arrival(id) == "arrived",
-            "{id} never arrives\n{rows:#?}"
-        );
+        assert!(silent || tree.arrival(id) == "arrived", "{id} never arrives\n{rows:#?}");
     }
 }
 
@@ -1641,7 +1661,9 @@ proptest! {
         tree.end("first", &TurnState::Interrupted);
         let mut next = 0;
         let mut undecided = BTreeSet::new();
+        let mut brought_back = BTreeSet::new();
         for (step, at) in steps {
+            let before = tree.rows();
             let threads = tree.threads();
             let busy: Vec<_> = threads.iter().filter(|thread| *thread != "top" && tree.works(thread)).cloned().collect();
             match step {
@@ -1656,7 +1678,8 @@ proptest! {
                 }
             }
             tree.settle();
-            check_nothing_is_lost(&tree);
+            brought_back.extend(brought_back_after_the_answer(&tree, &before));
+            check_nothing_is_lost(&tree, &brought_back);
         }
         run_until_quiet(&tree);
         check_every_wait_is_shown(&tree);

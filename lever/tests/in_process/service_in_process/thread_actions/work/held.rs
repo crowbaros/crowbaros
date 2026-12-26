@@ -122,6 +122,54 @@ fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_th
 }
 
 #[test]
+fn work_brought_back_after_the_answer_waits_for_the_person_again_after_a_restart() {
+    for ended in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let top = working.parent.clone();
+        let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+        let (bottom, _) = working.child_of(&middle, "bottom", &asks("opencode", "files-only"));
+        working.breaks_off(&bottom, 1);
+        working.reads(&middle, &bottom);
+        working.finishes(&middle, 1);
+        assert_eq!(working.task_of(&middle), "done");
+        working.finishes(&top, 1);
+        assert!(working.prompt_in(&top, 2).is_some());
+        working.finishes(&top, 2);
+        working.follows_up(&middle, 2);
+        working.sends_again(&middle, &bottom);
+        working.opens(&bottom, 2, "opencode/sample-free");
+        if ended {
+            working.finishes(&bottom, 2);
+        }
+
+        let mut working = working.restart_with_every_harness(HarnessKind::OpenCode);
+        working.rows_until(|_| true);
+        let row = working.row_of(&middle, &bottom);
+        let (state, recovery) = if ended {
+            ("done", "held")
+        } else {
+            ("interrupted", "uncertain")
+        };
+        assert_eq!(
+            (&row["state"], &row["recovery"]["state"]),
+            (&json!(state), &json!(recovery)),
+            "{row}"
+        );
+        let turns = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
+        assert_eq!(working.text(turns, &middle), "2");
+        assert_eq!(working.brings_up(&middle, &bottom)["reply"], "ok");
+        let later = working.opens(&middle, 3, MODEL);
+        assert!(later.contains(&working.task_id(&bottom)), "{later}");
+        assert_eq!(later.contains(&format!("Answer 2 of {bottom}.")), ended, "{later}");
+        assert!(!later.contains("Your answer"), "{later}");
+        working.finishes(&middle, 3);
+        working.rows_until(|_| true);
+        assert_eq!(working.task_of(&middle), "done");
+        assert_eq!(working.text(turns, &top), "2");
+    }
+}
+
+#[test]
 fn the_rest_of_a_group_comes_back_once_the_assigned_turn_read_what_was_interrupted_in_it() {
     for ends_later in [false, true] {
         let mut working = parent_on(HarnessKind::OpenCode, FULL);

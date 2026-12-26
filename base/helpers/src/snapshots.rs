@@ -1,6 +1,6 @@
 //! The only writable targets are named children of Base's private Btrfs store.
 use crowbar_ipc::root_helper::{
-    MAX_SNAPSHOTS, RootErrorCode, STORAGE_TOP, Snapshot, SnapshotInventory, UPDATE_LABEL_REFUSED,
+    MAX_SNAPSHOTS, RESTORE_WAITS, RootErrorCode, STORAGE_TOP, Snapshot, SnapshotInventory, UPDATE_LABEL_REFUSED,
     UPDATE_SNAPSHOTS_KEPT, is_update_snapshot_label,
 };
 use std::collections::HashMap;
@@ -185,16 +185,14 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<SnapshotInve
 /// while still conflicting with exclusive `create`/`rollback` operations.
 pub(crate) fn list_inventory() -> std::result::Result<SnapshotInventory, ChangeError> {
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let lock = File::open(&store).map_err(|e| (RootErrorCode::IoError, e.to_string()))?;
-    lock.try_lock_shared().map_err(|_| {
-        (
-            RootErrorCode::Conflict,
-            "Another snapshot operation is in progress".into(),
-        )
-    })?;
-    let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
+    inventory_of(&store, &running)
+}
+
+fn inventory_of(store: &Path, running: &str) -> std::result::Result<SnapshotInventory, ChangeError> {
+    let _lock = hold(store, File::try_lock_shared)?;
+    let boot = selected(store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
     let pending = boot.as_deref().filter(|s| *s != running);
-    collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
+    collect_inventory(store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
 }
 
 fn confirm(op: Change, name: &str) -> Result<()> {
@@ -296,10 +294,19 @@ fn conflict(message: &str) -> ChangeError {
     (RootErrorCode::Conflict, message.to_string())
 }
 
-fn refuse_while_a_rollback_waits(store: &Path, running: &str) -> std::result::Result<(), ChangeError> {
-    let boot = selected(store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
-    if boot.is_some_and(|selected| selected != running) {
-        return Err(conflict("A rollback is already staged for the next boot"));
+fn waits_in(store: &Path, running: &str) -> Result<bool> {
+    Ok(selected(store)?.is_some_and(|selected| selected != running))
+}
+
+pub(crate) fn restore_waits() -> bool {
+    layout()
+        .and_then(|(store, running)| waits_in(&store, &running))
+        .unwrap_or(false)
+}
+
+fn refuse_while_a_restore_waits(store: &Path, running: &str) -> std::result::Result<(), ChangeError> {
+    if waits_in(store, running).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))? {
+        return Err(conflict(RESTORE_WAITS));
     }
     Ok(())
 }
@@ -314,10 +321,9 @@ fn refuse_when_full(store: &Path) -> std::result::Result<(), ChangeError> {
 fn hold(
     store: &Path,
     take: fn(&File) -> std::result::Result<(), TryLockError>,
-    patience: Duration,
 ) -> std::result::Result<File, ChangeError> {
     let lock = File::open(store).map_err(io)?;
-    let give_up_at = Instant::now() + patience;
+    let give_up_at = Instant::now() + WAIT_FOR_ANOTHER;
     while take(&lock).is_err() {
         if Instant::now() >= give_up_at {
             return Err(conflict("Another snapshot operation is in progress"));
@@ -347,8 +353,8 @@ pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeEr
         return Err((RootErrorCode::InvalidInput, "Invalid snapshot label".into()));
     }
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let _lock = hold(&store, File::try_lock, Duration::ZERO)?;
-    refuse_while_a_rollback_waits(&store, &running)?;
+    let _lock = hold(&store, File::try_lock)?;
+    refuse_while_a_restore_waits(&store, &running)?;
     match op {
         Change::Restore => {
             let p = store.join("snapshots").join(name);
@@ -363,8 +369,8 @@ pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeEr
 
 pub(crate) fn of_updates() -> std::result::Result<Vec<String>, ChangeError> {
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let _lock = hold(&store, File::try_lock_shared, WAIT_FOR_ANOTHER)?;
-    refuse_while_a_rollback_waits(&store, &running)?;
+    let _lock = hold(&store, File::try_lock_shared)?;
+    refuse_while_a_restore_waits(&store, &running)?;
     refuse_when_full(&store)?;
     let mut found = Vec::new();
     for entry in fs::read_dir(store.join("snapshots")).map_err(io)? {
@@ -431,8 +437,8 @@ pub(crate) fn make_for_update(
         ));
     }
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let _lock = hold(&store, File::try_lock, WAIT_FOR_ANOTHER)?;
-    refuse_while_a_rollback_waits(&store, &running)?;
+    let _lock = hold(&store, File::try_lock)?;
+    refuse_while_a_restore_waits(&store, &running)?;
     make(&store, name)?;
     made(name);
     Ok(prune(name, then_removes, &mut |old| {
@@ -535,6 +541,24 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_waits_while_the_next_boot_is_of_another_root_than_this_one() {
+        let store = tempfile::tempdir().unwrap();
+        let (first, second) = ("/.crowbar-store/roots/0-before", "/.crowbar-store/roots/1-before");
+        let waits = |running| waits_in(store.path(), running).unwrap();
+        assert!(!waits("/"));
+        fs::write(store.path().join("selected.cfg"), format!("set crowbar_path={first}\n")).unwrap();
+        assert_eq!(["/", first, second].map(waits), [true, false, true]);
+        for running in ["/", second] {
+            assert_eq!(
+                refuse_while_a_restore_waits(store.path(), running),
+                Err((RootErrorCode::Conflict, RESTORE_WAITS.into()))
+            );
+        }
+        fs::write(store.path().join("selected.cfg"), "set crowbar_path=/home\n").unwrap();
+        assert!(waits_in(store.path(), "/").is_err());
+    }
+
+    #[test]
     fn confines_names_and_boot_paths() {
         for bad in [
             "",
@@ -578,6 +602,36 @@ mod tests {
         let data = "Name: base\n  Creation time: 2026-12-01 12:00:00 +0000\n Subvolume ID: 270\n";
         assert_eq!(metadata(data).unwrap(), (270, "2026-12-01 12:00:00 +0000".into()));
         assert!(metadata("Subvolume ID: 5").is_err());
+    }
+
+    #[test]
+    fn a_change_waits_for_a_listing_to_end() {
+        let store = tempfile::tempdir().unwrap();
+        let listing = File::open(store.path()).unwrap();
+        listing.try_lock_shared().unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(listing);
+        });
+        let held = hold(store.path(), File::try_lock);
+        assert!(held.is_ok(), "{held:?}");
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn a_listing_waits_for_a_change_to_end() {
+        let store = tempfile::tempdir().unwrap();
+        let change = File::open(store.path()).unwrap();
+        change.try_lock().unwrap();
+        let selected = store.path().join("selected.cfg");
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            fs::write(selected, "set crowbar_path=/home\n").unwrap();
+            drop(change);
+        });
+        let read = inventory_of(store.path(), "/").unwrap_err();
+        assert_eq!(read.0, RootErrorCode::CorruptState, "{}", read.1);
+        ends.join().unwrap();
     }
 
     #[test]

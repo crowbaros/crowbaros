@@ -199,9 +199,10 @@ pub(super) fn numbers<T: Styled>(element: T) -> T {
 pub(super) fn message(
     (icon, ink, edge): (Icon, u32, f32),
     title: Stateful<Div>,
-    words: Stateful<Div>,
+    words: impl Into<Option<Stateful<Div>>>,
     p: UiPalette,
 ) -> Div {
+    let words = words.into().map(|words| numbers(words).text_color(rgb(p.muted)));
     div()
         .flex()
         .items_start()
@@ -211,7 +212,7 @@ pub(super) fn message(
             stack(2.)
                 .flex_1()
                 .child(title.font_weight(p.interface.emphasis()))
-                .child(numbers(words).text_color(rgb(p.muted))),
+                .children(words),
         )
 }
 

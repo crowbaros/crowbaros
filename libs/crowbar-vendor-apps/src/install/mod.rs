@@ -31,6 +31,7 @@ use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
+use crowbar_actions::snapshots::{self, RESTORE_WAITS};
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
 use crowbar_actions::vendor_apps::recipe::{
@@ -491,9 +492,13 @@ pub(super) fn run_root_acts(
         out.step(at_the_yes);
         return Ok(0);
     }
+    let are_commands_alone = acts.iter().all(|act| matches!(act, RootAct::Command { .. }));
+    if are_commands_alone && snapshots::list_at(root_helper_socket).is_ok_and(|there| there.pending.is_some()) {
+        return Err(ActionError::conflict(RESTORE_WAITS));
+    }
     out.step(StepName::Ask);
     out.out_line(&format!(
-        "Running {} {label} {} behind one Fulcrum ask...",
+        "Asking for {} {label} {}...",
         acts.len(),
         if acts.len() == 1 { "act" } else { "acts" }
     ));

@@ -38,6 +38,9 @@ pub struct Shelf {
     /// How far an update of everything is, while one runs.
     pub updating: Option<Underway>,
     pub online: bool,
+    /// Whether the system goes back to a snapshot at the next restart, which
+    /// undoes what changes in it until then.
+    pub goes_back: bool,
     steps: Steps,
     measured: Vec<InstalledApp>,
     rows: HashMap<String, usize>,
@@ -160,6 +163,8 @@ impl VoidRow {
             revision: None,
             next: None,
             packages: Vec::new(),
+            needs: Vec::new(),
+            has_root_change_files: false,
             thread: None,
         }
     }
@@ -251,6 +256,7 @@ impl Default for Shelf {
             asked: None,
             updating: None,
             online: true,
+            goes_back: false,
             steps: Steps::default(),
             measured: Vec::new(),
             rows: HashMap::new(),
@@ -486,6 +492,16 @@ impl Shelf {
     /// anew or removed since.
     pub fn hear(&mut self, question: &Question, is_done: Option<bool>) -> Option<Heard> {
         self.steps.hear(question, is_done)
+    }
+
+    /// Whether an install of `id`, the rest of its setup or its update would
+    /// change what the next restart undoes.
+    pub fn is_undone_by_the_restart(&self, id: &ItemId) -> bool {
+        let is_missing = |package: &String| self.package(package).is_none();
+        let changes_the_system = |item: AppItem| {
+            item.from == item::From::Void || item.has_root_change_files || item.needs.iter().any(is_missing)
+        };
+        self.goes_back && self.item(id).is_some_and(changes_the_system)
     }
 
     fn has_a_step(&self, id: &ItemId) -> bool {

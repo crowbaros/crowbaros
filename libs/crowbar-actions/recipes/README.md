@@ -425,6 +425,13 @@ be put back: what it keeps is not known.
 | `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
 | `vscode` | `~/.copilot/chats` | A folder for each agent chat with no project |
 
+Look in `~/.cache` as well as beside the settings. A browser built on Chromium
+keeps its cache there, under the name its profile has in `~/.config`. Name only
+the app's own folder: `~/.cache/typescript` and `~/.cache/Microsoft/DeveloperTools`
+belong to every program that uses them. The
+[record of the cache folders](../../../docs/development/catalog-caches-2026-12-26.md)
+says which apps were checked and how.
+
 An app may have a new folder in its next version, so list what is known to be
 the app's and leave out what is not known. A path left out stays, and nothing
 is said of it.
@@ -698,7 +705,9 @@ left. An app that someone installed by hand, or whose service was turned off or 
 not run, counts as installed with its setup unfinished: `list` and `show` say
 `setup_unfinished` and `setup.unfinished`. Whether a service runs is read from
 [Base's report](../README.md#services), once that is newer than the last setup. Where XBPS does not know a package, the
-install ends before the ask.
+install ends before the ask. It also does while the system waits to go back to a
+snapshot, [which would undo it](../../../base/helpers/README.md), even where only the
+setup commands are left.
 
 **Removing it** sends one list too: the commands of `void.undo` where the setup
 commands ran, `services disable`, and `software remove`. A service goes off when

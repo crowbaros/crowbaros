@@ -31,6 +31,7 @@ use crowbaros_software::model::failure::{printed as printed_log, said as in_word
 use crowbaros_software::model::item::{AppItem, ItemId};
 use crowbaros_software::model::job::OPEN_IT_AGAIN;
 use crowbaros_software::model::page::LOOK_OVER;
+use crowbaros_software::model::shelf::Shelf;
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Role, ScrollHandle, Stateful, Task, Window, div, point,
     prelude::*, px, rgb,
@@ -61,7 +62,7 @@ pub(crate) struct Calls {
     check: fn(&Jobs) -> Result<UpdatesFound, ActionError>,
     start: fn(&Jobs, bool) -> Result<UpdateReport, ActionError>,
     cancel: fn(&Jobs, &str) -> Result<(), ActionError>,
-    snapshots: fn() -> Result<SnapshotInventory, ActionError>,
+    snapshots: fn() -> Result<Option<SnapshotInventory>, ActionError>,
     go_back: fn(&str) -> Result<(), ActionError>,
     restart: fn() -> Result<(), ActionError>,
 }
@@ -71,7 +72,7 @@ impl Calls {
         check: |jobs| updates::check(jobs, &crowbar_vendor_apps::Engine),
         start,
         cancel: |jobs, id| updates::cancel(jobs, &root_helper::default_socket_path(), id),
-        snapshots: snapshots::list,
+        snapshots: snapshots::list_if_readable,
         go_back: |label| snapshots::restore(label).map(drop),
         restart: || power::run_act(PowerAct::Restart).map(drop),
     };
@@ -160,6 +161,11 @@ impl<'a> View<'a> {
             return View::List;
         };
         match (result.outcome, &result.no_snapshot) {
+            (UpdateOutcome::NoSnapshot, Some(why))
+                if why.reason == NoSnapshotReason::RestorePending && job.is_of_an_earlier_boot() =>
+            {
+                View::List
+            }
             (UpdateOutcome::NoSnapshot, Some(why)) => View::NoSnapshot(why),
             (UpdateOutcome::Updated, _) => View::Result(result),
             (UpdateOutcome::Failed | UpdateOutcome::NoSnapshot, _) => {
@@ -388,15 +394,19 @@ impl Updates {
         .detach();
     }
 
-    fn read_snapshots(&mut self, cx: &mut Context<Self>) {
+    pub(crate) const fn goes_back(&self) -> bool {
+        self.goes_back_to.is_some()
+    }
+
+    pub(crate) fn read_snapshots(&mut self, cx: &mut Context<Self>) {
         let read = self.calls.snapshots;
         self.snapshot_reader = Some(cx.spawn(async move |this, cx| {
             let Ok(there) = cx.background_executor().spawn(async move { read() }).await else {
                 return;
             };
             let _ = this.update(cx, |page, cx| {
-                page.goes_back_to.clone_from(&there.pending);
-                page.snapshots = of_updates(there);
+                page.goes_back_to = there.as_ref().and_then(|there| there.pending.clone());
+                page.snapshots = there.map_or_default(of_updates);
                 cx.notify();
             });
         }));
@@ -717,7 +727,7 @@ impl Updates {
             .children(right)
     }
 
-    fn body(&mut self, layout: Layout, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn body(&mut self, layout: Layout, shelf: &Shelf, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let shown = match self.view() {
             View::BeforeTheYes(words) => self.before_the_yes(words, w, cx),
@@ -727,12 +737,11 @@ impl Updates {
             }
             View::Result(result) => {
                 let result = result.clone();
-                self.result(&result, w, cx)
+                self.result(&result, shelf, w, cx)
             }
             View::NoSnapshot(why) => {
-                let is_said_above = self.goes_back_to.is_some() && why.reason == NoSnapshotReason::RestorePending;
-                let words = (!is_said_above).then(|| no_snapshot_words(why));
-                self.no_snapshot(words, w, cx)
+                let why = why.clone();
+                self.no_snapshot(&why, w, cx)
             }
             View::Failed(why) => {
                 let why = why.to_string();
@@ -941,13 +950,15 @@ impl Updates {
         .into_any_element()
     }
 
-    fn result(&mut self, result: &UpdateResult, w: &mut Window, cx: &mut Context<Self>) -> Shown {
+    fn result(&mut self, result: &UpdateResult, shelf: &Shelf, w: &mut Window, cx: &mut Context<Self>) -> Shown {
         let p = self.palette;
         let mut rows = lines(p);
         for failed in &result.failed {
             let (title, label, why) = not_updated_words(failed);
             let enabled = match failed.kind {
-                FailedKind::App => self.can_begin(),
+                FailedKind::App => {
+                    self.can_begin() && !shelf.is_undone_by_the_restart(&ItemId::App(failed.name.clone()))
+                }
                 FailedKind::Held => true,
                 _ => self.can_update_the_system(),
             };
@@ -1096,9 +1107,10 @@ impl Updates {
         .into_any_element()
     }
 
-    fn no_snapshot(&mut self, why: Option<(&'static str, String)>, w: &Window, cx: &mut Context<Self>) -> Shown {
+    fn no_snapshot(&mut self, why: &NoSnapshot, w: &Window, cx: &mut Context<Self>) -> Shown {
         let enabled = self.can_begin();
         let offers = self.goes_back_to.is_none();
+        let waited_for_a_restore = why.reason == NoSnapshotReason::RestorePending;
         let without = self.plain_button(
             "update-without".into(),
             "Update without a snapshot",
@@ -1117,13 +1129,15 @@ impl Updates {
         );
         let restart = self.restart_card(ButtonVariant::Secondary, w, cx);
         let p = self.palette;
-        let line = muted(
-            "update-note",
-            Role::Label,
-            "No snapshot could be taken first, so the update stopped before changing anything.",
-            p,
-        );
-        let why = why.map(|(title, words)| {
+        let line = if waited_for_a_restore {
+            "The update stopped before changing anything."
+        } else {
+            "No snapshot could be taken first, so the update stopped before changing anything."
+        };
+        let line = muted("update-note", Role::Label, line, p);
+        let is_said_already = waited_for_a_restore && !offers;
+        let why = (!is_said_already).then(|| {
+            let (title, words) = no_snapshot_words(why);
             panel(p)
                 .child(message(
                     (Icon::Info, p.warning, 24.),
@@ -1132,7 +1146,8 @@ impl Updates {
                     p,
                 ))
                 .when(offers, |card| {
-                    card.child(actions().justify_end().child(without).child(again))
+                    let without = (!waited_for_a_restore).then_some(without);
+                    card.child(actions().justify_end().children(without).child(again))
                 })
                 .into_any_element()
         });
@@ -1481,12 +1496,18 @@ impl Updates {
 impl EventEmitter<UpdatesEvent> for Updates {}
 
 impl Updates {
-    pub(crate) fn page(&mut self, above: Vec<AnyElement>, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn page(
+        &mut self,
+        above: Vec<AnyElement>,
+        shelf: &Shelf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.drawn = self.ended_and_unseen().map(str::to_string);
         let p = self.palette;
         let layout = Layout::fit(p, w);
         let is_revealing = parts::reveals(&mut self.seen, w, cx);
-        let body = self.body(layout, w, cx);
+        let body = self.body(layout, shelf, w, cx);
         parts::scrolled("updates", &self.scroll, above, body, is_revealing, layout, p)
     }
 }

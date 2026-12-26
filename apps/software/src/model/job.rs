@@ -156,9 +156,11 @@ pub enum How {
 }
 
 /// The view of the last job for one app, or `None` when there is nothing to
-/// show of it. `log` is what it printed.
+/// show of it: once the machine has restarted, only that it was cut short.
+/// `log` is what it printed.
 pub fn view(job: &Job<AppResult>, state: JobState, log: &str) -> Option<JobView> {
-    if job.seen || state == JobState::None {
+    let ended_before_a_restart = job.result.is_some() && job.is_of_an_earlier_boot();
+    if job.seen || state == JobState::None || ended_before_a_restart {
         return None;
     }
     let (item, doing) = subject(&job.request)?;

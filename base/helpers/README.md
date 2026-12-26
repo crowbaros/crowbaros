@@ -167,6 +167,29 @@ The decisions settled here:
      stall cannot keep the act lock. In a list, a Stop lets the act under way end so, and no later
      act starts. Its output is read for at most 2 seconds after it exits, so a
      child left holding its output open cannot keep the act lock.
+   - **While a restore waits:** once `snapshots restore` has staged a snapshot,
+     what changes on the running system is gone after the restart. So until then
+     `software install`, `software remove`, `software update`,
+     `software update-everything`, `services enable`, `system-files install` and
+     `system-files remove`, and any list with one of them, are refused with
+     `conflict` before any ask: "Your system goes back to a snapshot at the next
+     restart. Restart first." A restore can be staged meanwhile, so the helper
+     looks again once it has its yes, for the whole request before any of it runs.
+     It also looks before each act of a list or part of an update, and before a
+     clean-up, so one staged from root's own console after the look before an act
+     stops only what comes after that act. A second restore and a new snapshot are
+     refused with the same words. Reads, power acts, other service acts, `time-zone
+     set`, `system-copy apply` and `undo`, `diagnostics core` and explicit commands
+     go on, so the person can always restart. The restart
+     undoes what they change on the system as well, such as a file in `/etc`. The
+     root helper cannot know what a command does, so it lets one through. `crowbar
+     vendor-apps` and Software know when it belongs to an app, so there an app whose
+     recipe runs commands as root waits for the restart too. The
+     home is no part of a snapshot, so what changes only that needs no root and
+     goes on too.
+     Where the store cannot be read, as on a system that keeps no snapshots,
+     no restore is known to wait and nothing is refused for one. A listing or a
+     change that finds the store in use waits up to 5 seconds for it.
    - **Room for the person:** threads' acts may hold at most 8 of the 16
      connections at once, waiting on their asks or running, so the person's
      own asks always have room.

@@ -1009,6 +1009,11 @@ that takes no other program's word for who is asking.
   packages, the clean-up waits for the caller to put the apps in place and say
   so. Then the root helper looks again and removes no more than the ask showed.
   Both sides tell a use the same way, by `crowbar_ipc::package_use`.
+- **Software waits for the restart that goes back to a snapshot.** That restart
+  undoes what changed on the system since. So while one waits, the root helper
+  refuses each named act that changes packages, turns on a service or changes an
+  app's system files, for every caller and before any ask. Whoever offers such an
+  act says why it waits in the same words, `RESTORE_WAITS`.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a

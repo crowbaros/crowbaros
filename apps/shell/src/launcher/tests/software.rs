@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{app_entry, opened, test_model, windows};
+use super::{app_entry, commands::devices, opened, test_model, windows};
 use crate::{
     catalog::{AppEntry, Catalog},
     events::Event,
@@ -649,7 +649,7 @@ fn an_offer_that_comes_to_an_empty_list_waits_for_a_key(cx: &mut TestAppContext)
     assert_eq!(selected(&mut win).unwrap(), "Install Work notes");
 }
 
-fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut VisualTestContext)) {
+fn launched(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext)) -> Value {
     use crowbar_ipc::line::{read_request_line, write_json_line};
 
     let (model, handle, mut win) = opened(cx);
@@ -660,7 +660,7 @@ fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut Vis
     model.update(&mut win, |m, _| m.launcher_client = LauncherClient::with_socket(socket));
     run(&mut win);
     assert!(handle.read_with(&win, |view, _| view.busy).unwrap());
-    let launch = loop {
+    loop {
         let (mut stream, _) = server.accept().unwrap();
         let line = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES).unwrap();
         let mut request: Value = serde_json::from_slice(&line).unwrap();
@@ -669,11 +669,39 @@ fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut Vis
             request.as_object_mut().unwrap().remove("activation_token");
             break request;
         }
-    };
+    }
+}
+
+fn opens_software(cx: &mut TestAppContext, link: &str, run: impl FnOnce(&mut VisualTestContext)) {
     assert_eq!(
-        launch,
+        launched(cx, run),
         json!({"op": "launch", "desktop": SOFTWARE_DESKTOP, "args": [link]})
     );
+}
+
+#[gpui::test]
+fn enter_on_zoom_opens_display_scale_until_the_app_zoom_is_installed(cx: &mut TestAppContext) {
+    let launch = launched(cx, |win| {
+        let model = model_of(win);
+        model.update(win, |m, _| m.quick_status = devices(true));
+        let mut known = catalog(apps());
+        known.software.offers.push(offer("Zoom", "Video meetings", ""));
+        learn(&model, known.clone(), win);
+        assert_eq!(search(win, "zoom"), ["Display Scale →", "Install Zoom"]);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert!(tree.find(Role::Heading, "Display Scale · DP-1").is_some());
+        win.simulate_keystrokes("escape");
+        let mut zoom = app_entry("zoom.desktop", "Zoom");
+        zoom.path = "/apps/zoom.desktop".into();
+        known.apps.push(zoom);
+        known.software.offers.pop();
+        learn(&model, known, win);
+        assert_eq!(search(win, "zoom"), ["Zoom", "Display Scale →"]);
+        win.simulate_keystrokes("enter");
+    });
+    assert_eq!(launch, json!({"op": "launch", "desktop": "/apps/zoom.desktop"}));
 }
 
 #[gpui::test]
