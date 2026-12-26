@@ -1172,10 +1172,17 @@ pub trait Harness {
     fn session_current_mode(&self, session_id: &str) -> Option<&str>;
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
-    /// The switches the Model of `session_id` has, each as it is in force, or
-    /// `None` until the harness has read which that Model has.
+    /// The switches the Model of `session_id` has, each as it was last asked
+    /// for and not refused, or `None` until the harness has read which that
+    /// Model has.
     fn session_switches(&self, _session_id: &str) -> Option<Switches> {
         Some(Switches::new())
+    }
+
+    /// Whether each of those switches is as [`Harness::session_switches`] has
+    /// it, whatever the harness has yet to answer. No message goes out before.
+    fn switches_settled(&self, _session_id: &str) -> bool {
+        true
     }
 
     fn can_prompt_for_title(&self, _session_id: &str) -> bool {
@@ -1461,6 +1468,10 @@ pub trait Harness {
     fn abandon_list_sessions(&mut self);
     /// Starts a live session listing on the running harness.
     fn list_sessions(&mut self) -> bool;
+
+    /// Gives the Models Lever knows by the time a session starts, so that a
+    /// resumed one can be listed under the ID the others know it by.
+    fn remember_models(&mut self, _models: Vec<ModelOption>) {}
 
     /// Seeds previously recorded tool call IDs for redaction after restart.
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>);

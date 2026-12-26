@@ -34,7 +34,8 @@ use crowbar_lever::harness::{
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
-    DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
+    DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, RequestOutcome,
+    Service, unix_now,
 };
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{HarnessKind, TurnState};
@@ -2246,6 +2247,7 @@ struct ShareFulcrumState {
     hold_refreshes: bool,
     /// When true, granted `crowbar_agent_ops_v1.wait` requests remain unanswered until cancelled.
     stall_granted_wait: bool,
+    draw_wait_delay: Duration,
     /// `(manager_conn_seq, obj_id, thread_id)` for every `CreateThreadSocket`.
     created_thread_sockets: Vec<(usize, u32, String)>,
     /// `(manager_conn_seq, obj_id)` for every explicit `crowbar_thread_socket_v1.destroy`.
@@ -3118,6 +3120,8 @@ fn serve_fake_share_thread_client(
                     }
                 }
                 crowbar_agent_ops_v1::Request::Wait { id, window_id, wait_ms } => {
+                    let delay = state.lock().unwrap().draw_wait_delay;
+                    std::thread::sleep(delay);
                     let rec = json!({
                         "op": "input_wait",
                         "thread": thread_id,
@@ -3433,6 +3437,7 @@ impl FakeShareFulcrum {
             drop_keep_socket_on_next_refresh: false,
             hold_refreshes: false,
             stall_granted_wait: false,
+            draw_wait_delay: Duration::ZERO,
             created_thread_sockets: Vec::new(),
             destroyed_thread_sockets: Vec::new(),
             agent_manager: 0,
@@ -10992,12 +10997,30 @@ fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
     svc.shutdown(&mut log).unwrap();
 }
 
+fn share_card_for_wait(svc: &mut Service, wait: RequestOutcome, log: &mut Log) -> String {
+    assert!(wait.reply.is_none(), "{:?}", wait.reply);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut broadcasts = wait.broadcasts;
+    loop {
+        let card = broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "share-request" && b.message["state"] == "waiting");
+        if let Some(card) = card {
+            return card.message["request"].as_str().unwrap().to_string();
+        }
+        assert!(std::time::Instant::now() < deadline, "the wait asked for no share");
+        std::thread::sleep(Duration::from_millis(1));
+        broadcasts = svc.on_wake(log).broadcasts;
+    }
+}
+
 #[test]
 fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders() {
     let dir = TempDir::new();
     let project = dir.0.join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().draw_wait_delay = Duration::from_millis(30);
     let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
 
     let surface_peer = 10;
@@ -11037,14 +11060,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
         }),
         &mut log,
     );
-    assert!(wait1.reply.is_none());
-    let req_id_1 = wait1
-        .broadcasts
-        .iter()
-        .find_map(|b| {
-            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
-        })
-        .expect("share-request card for wait 1");
+    let req_id_1 = share_card_for_wait(&mut svc, wait1, &mut log);
 
     let answer = json!({"op":"answer-share","thread":tid,"request":req_id_1,"answer":"once"});
     let rejected = svc.handle_request(shell_peer_1, false, false, &answer, &mut log);
@@ -11105,14 +11121,7 @@ fn approved_draw_wait_peer_disconnect_replies_to_surviving_peer_in_both_orders()
         }),
         &mut log,
     );
-    assert!(wait2.reply.is_none());
-    let req_id_2 = wait2
-        .broadcasts
-        .iter()
-        .find_map(|b| {
-            (b.message["event"] == "share-request").then(|| b.message["request"].as_str().unwrap().to_string())
-        })
-        .expect("share-request card for wait 2");
+    let req_id_2 = share_card_for_wait(&mut svc, wait2, &mut log);
 
     fulcrum.grant_use(&tid, "0x1", "once");
     fulcrum.state.lock().unwrap().stall_granted_wait = true;
@@ -14445,6 +14454,72 @@ fn a_model_switch_that_lands_after_its_turn_was_stopped_is_taken_back() {
         .reply
         .unwrap();
     assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn switches_chosen_for_a_new_model_stay_recorded_while_the_session_has_none_yet() {
+    for stops in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let mut catalog = one_model_catalog("m/two");
+        let fast = SwitchInfo {
+            id: "fast".into(),
+            name: "Fast".into(),
+            description: String::new(),
+        };
+        catalog.switches.insert("m/two".into(), vec![fast]);
+        svc.handle_request(1, true, false, &json!({"op":"models"}), &mut log);
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(catalog),
+        });
+        svc.on_harness_readable(&mut log);
+        let send = json!({"op":"send","text":"switch","model":"m/two","switches":{"fast":true}});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let tid = sent["thread"].as_str().unwrap().to_string();
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: tid.clone(),
+            session_id: "s-1".into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some("m/one".into()),
+        });
+        svc.on_harness_readable(&mut log);
+        assert_eq!(models_asked(&handle), ["m/two"]);
+        handle.forget_session_model("s-1");
+        if stops {
+            let stop = json!({"op":"stop","thread":tid,"turn":1});
+            let stopped = svc.handle_request(1, true, false, &stop, &mut log).reply.unwrap();
+            assert_eq!(stopped["reply"], "ok");
+        }
+        handle.push_event(HarnessEvent::SwitchesChanged {
+            thread_id: tid.clone(),
+            typed: false,
+            note: None,
+        });
+        svc.on_harness_readable(&mut log);
+        let resume = json!({"op":"resume","thread":tid});
+        let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+        assert_eq!(record["switches"], json!({"fast":true}), "{stops} {record}");
+        if stops {
+            for model in ["m/two", "m/one"] {
+                handle.set_session_model("s-1", model);
+                handle.push_event(HarnessEvent::ModelSet {
+                    thread_id: tid.clone(),
+                    turn: Some(1),
+                    model: model.into(),
+                    catalog: None,
+                });
+                svc.on_harness_readable(&mut log);
+            }
+            let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+            assert_ne!(record["switches"]["fast"], true, "{record}");
+        }
+    }
 }
 
 #[test]

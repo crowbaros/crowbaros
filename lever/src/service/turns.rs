@@ -2649,9 +2649,11 @@ impl Service {
                 .thread_harness(thread_id)
                 .filter(|h| h.needs_turn_references() && tool_ids.is_some())
                 .and_then(|_| self.recorded().turn_references(thread_id));
+            let known = self.catalog.known_models(&slot_instance, &cwd);
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
+            harness.remember_models(known);
             // Re-seed historical act/subagent IDs so a restarted harness's references resolve cleanly.
             harness.prepare_fork(fork);
             harness.remember_turn_references(references);
@@ -2760,7 +2762,7 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread_id)
             && let Some(now) = harness.session_switches(&session_id)
             && let wanted = crate::harness::with_switches(now.clone(), &switches)
-            && wanted != now
+            && (wanted != now || !harness.switches_settled(&session_id))
         {
             harness.set_session_switches(thread_id, turn, &session_id, &wanted);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {

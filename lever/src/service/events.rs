@@ -1099,7 +1099,9 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
-                self.revert_stopped_model_switch(thread_id, t, model, log);
+                if self.revert_stopped_model_switch(thread_id, t, model, log) {
+                    effects.broadcasts.extend(self.mirror_switches(thread_id, false, log));
+                }
                 return effects;
             }
         }
@@ -1168,10 +1170,11 @@ impl Service {
     }
 
     /// Sends a thread's session back to the Model its stopped turn found it
-    /// on, when the turn's change of Model lands after the stop.
-    fn revert_stopped_model_switch(&mut self, thread_id: &str, turn: u64, model: &str, log: &mut Log) {
+    /// on, when the turn's change of Model lands after the stop. Gives whether
+    /// the session is back.
+    fn revert_stopped_model_switch(&mut self, thread_id: &str, turn: u64, model: &str, log: &mut Log) -> bool {
         let Some(hold) = self.catalog.forget_unwatched_set_model(thread_id) else {
-            return;
+            return false;
         };
         if hold.reverting {
             if hold.model != model {
@@ -1180,22 +1183,23 @@ impl Service {
                     "the harness did not take a thread's session back to its Model after a stopped change of Model",
                 );
             }
-            return;
+            return hold.model == model;
         }
         let Some(back_to) = hold.revert_to.filter(|back_to| back_to != model) else {
-            return;
+            return false;
         };
         let Some(session_id) = self
             .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string)
         else {
-            return;
+            return false;
         };
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.set_session_model(thread_id, Some(turn), &session_id, &back_to);
         }
         self.catalog.hold_for_model_revert(hold.instance_id, thread_id, back_to);
+        false
     }
 
     fn on_model_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {

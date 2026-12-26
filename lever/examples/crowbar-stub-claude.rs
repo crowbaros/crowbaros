@@ -173,6 +173,11 @@ enum Step {
     },
     #[serde(rename = "report_switches")]
     ReportSwitches,
+    #[serde(rename = "answer_switches")]
+    AnswerSwitches {
+        changes: VecDeque<Answer>,
+        reads: VecDeque<Answer>,
+    },
     #[serde(rename = "report_state")]
     ReportState {
         #[serde(default)]
@@ -214,8 +219,51 @@ fn default_exit_code() -> i32 {
     1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Answer {
+    Yes,
+    No,
+    LateYes,
+    LateNo,
+    Never,
+    Bare,
+}
+
+impl Answer {
+    fn takes(self) -> bool {
+        matches!(self, Self::Yes | Self::LateYes | Self::Bare)
+    }
+
+    fn give(self, out: &Arc<Mutex<io::BufWriter<io::Stdout>>>, req_id: &str, response: &Value) {
+        let mut answer = json!({"subtype":"success","request_id":req_id,"response":response});
+        if self == Self::Bare {
+            answer["response"] = json!({});
+        }
+        if !self.takes() {
+            answer = json!({"subtype":"error","request_id":req_id,"error":"settings are managed"});
+        }
+        let answer = json!({"type":"control_response","response":answer});
+        match self {
+            Self::Yes | Self::No | Self::Bare => emit(out, &answer),
+            Self::Never => {}
+            Self::LateYes | Self::LateNo => {
+                let out = Arc::clone(out);
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(80));
+                    emit(&out, &answer);
+                });
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Script {
+    #[serde(default)]
+    switch_answers: VecDeque<Answer>,
+    #[serde(default)]
+    settings_answers: VecDeque<Answer>,
     #[serde(default)]
     fast_unusable: Option<String>,
     #[serde(default)]
@@ -492,9 +540,16 @@ struct SharedState {
     session_id: String,
     prompts: usize,
     models_before_refusal: usize,
+    scripted: bool,
     transcript: Option<transcript::Transcript>,
     log_path: Option<PathBuf>,
     script: Script,
+}
+
+impl StubModel {
+    fn is_named(&self, model: &str) -> bool {
+        self.value == model || self.resolved_model.as_deref() == Some(model)
+    }
 }
 
 impl SharedState {
@@ -527,7 +582,7 @@ impl SharedState {
             .script
             .models
             .iter()
-            .any(|model| model.value == self.model && model.supports_fast_mode);
+            .any(|model| model.is_named(&self.model) && model.supports_fast_mode);
         let refused = self.script.fast_refused.clone();
         let on = self.fast && has_it && refused.is_none();
         frame["fast_mode_state"] = json!(if on { "on" } else { "off" });
@@ -543,7 +598,7 @@ impl SharedState {
     fn has_ultracode(&self) -> bool {
         !self.script.no_workflows
             && self.script.models.iter().any(|model| {
-                model.value == self.model && model.supported_effort_levels.iter().any(|level| level == "xhigh")
+                model.is_named(&self.model) && model.supported_effort_levels.iter().any(|level| level == "xhigh")
             })
     }
 
@@ -571,7 +626,7 @@ impl SharedState {
     }
 
     fn typed(&mut self, prompt: &str) {
-        if self.script.late_switch_off_error.is_some() {
+        if self.script.late_switch_off_error.is_some() || self.scripted {
             return;
         }
         let (command, argument) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
@@ -1330,6 +1385,12 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
             }
+            Step::AnswerSwitches { changes, reads } => {
+                let mut guard = lock.lock().unwrap();
+                guard.scripted = true;
+                guard.script.switch_answers.clone_from(changes);
+                guard.script.settings_answers.clone_from(reads);
+            }
             Step::ReportSwitches => {
                 let guard = lock.lock().unwrap();
                 let fast = &guard.with_fast_state(json!({}))["fast_mode_state"];
@@ -1808,6 +1869,7 @@ fn main() -> ExitCode {
             session_id: session_id.clone(),
             prompts: transcript.as_ref().map_or(0, |t| t.prompts),
             models_before_refusal: 0,
+            scripted: false,
             transcript,
             log_path: cli.log_path,
             script,
@@ -1894,7 +1956,10 @@ fn main() -> ExitCode {
                                 .filter(|m| !m.unlisted)
                                 .map(|m| {
                                     let resumed = guard.transcript.as_ref().and_then(|t| t.model.as_ref());
-                                    let named = m.resolved_model.as_ref().filter(|_| resumed == Some(&m.value));
+                                    let named = m
+                                        .resolved_model
+                                        .as_ref()
+                                        .filter(|_| resumed.is_some_and(|on| m.is_named(on)));
                                     json!({
                                         "value": named.unwrap_or(&m.value),
                                         "resolvedModel": m.resolved_model.as_deref().unwrap_or(&m.value),
@@ -1986,11 +2051,8 @@ fn main() -> ExitCode {
                         }
                         let applied = json!({"model":guard.full_id(&guard.model),"effort":guard.effort,
                             "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
-                        emit(
-                            &out,
-                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,
-                                "response":{"effective":{},"applied":applied}}}),
-                        );
+                        let answer = guard.script.settings_answers.pop_front().unwrap_or(Answer::Yes);
+                        answer.give(&out, req_id, &json!({"effective":{},"applied":applied}));
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
@@ -2068,14 +2130,11 @@ fn main() -> ExitCode {
                             });
                             continue;
                         }
-                        guard.set_flags(&req["settings"]);
-                        emit(
-                            &out,
-                            &json!({
-                                "type": "control_response",
-                                "response": { "subtype": "success", "request_id": req_id, "response": {} }
-                            }),
-                        );
+                        let answer = guard.script.switch_answers.pop_front().unwrap_or(Answer::Yes);
+                        if answer.takes() {
+                            guard.set_flags(&req["settings"]);
+                        }
+                        answer.give(&out, req_id, &json!({}));
                     }
                     "interrupt" if guard.script.ignore_interrupt => {
                         guard.script.hold_submit_on_turn = None;
