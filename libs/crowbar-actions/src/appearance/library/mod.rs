@@ -257,19 +257,19 @@ impl WorkingTheme {
             left: self.left.clone(),
             ..other.clone()
         };
-        if !back.chosen && back.kept != other.kept {
-            back.selected = back.kept.as_ref().and_then(|_| back.kept_or_first());
+        let unselected = self.selected.is_some() && other.selected.is_none();
+        if !back.chosen && (unselected || back.kept != other.kept) {
+            back.selected = back.kept_or_first();
         }
         back
     }
 
-    /// The picture the desktop has with this theme, or the first one if that is gone.
+    /// The picture the desktop has with this theme, or the first one if that is gone. None if the
+    /// desktop has a wallpaper that stays.
     fn kept_or_first(&self) -> Option<usize> {
-        let kept = self
-            .pictures
-            .iter()
-            .position(|picture| Some(picture.name()) == self.kept.as_deref());
-        kept.or((!self.pictures.is_empty()).then_some(0))
+        let kept = self.kept.as_deref()?;
+        let listed = self.pictures.iter().position(|picture| picture.name() == kept);
+        listed.or((!self.pictures.is_empty()).then_some(0))
     }
 
     pub fn appearance(&self) -> Appearance {

@@ -1486,3 +1486,38 @@ fn a_wallpaper_applied_before_the_desktop_went_plain_is_no_longer_a_choice_to_go
     let back = home.open("bay").returned_to(&applied);
     assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
 }
+
+#[test]
+fn going_back_to_no_selected_wallpaper_follows_a_desktop_that_changed_since() {
+    let arrived = [
+        Act::Reopen,
+        Act::Remove(0),
+        Act::Remove(0),
+        Act::Plain(Plain::Solid),
+        Act::Arrive,
+    ];
+    let saved = [
+        Act::Release,
+        Act::Save,
+        Act::Color(1),
+        Act::Reopen,
+        Act::Undo,
+        Act::Remove(0),
+    ];
+    let applied = saved.map(|act| if matches!(act, Act::Save) { Act::Apply } else { act });
+    let mut failed = Vec::new();
+    for (bare, start, then) in [
+        (false, &arrived[..], &[Act::Release, Act::Reopen, Act::Undo][..]),
+        (false, &arrived, &[Act::Release, Act::Reopen, Act::Undo, Act::Remove(0)]),
+        (false, &arrived, &[Act::Elsewhere(0), Act::Reopen, Act::Undo]),
+        (false, &arrived, &saved),
+        (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &saved),
+        (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &applied),
+    ] {
+        let acts = [start, then].concat();
+        if let Err(error) = counts_as_applied_exactly_when_applying_changes_nothing(bare, acts.clone()) {
+            failed.push(format!("{bare} {acts:?}: {error}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
