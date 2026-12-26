@@ -2,8 +2,9 @@
 //! runs them, against a stand-in vendor, a stand-in XBPS, and a stand-in root
 //! helper. Nothing of the machine is read or changed.
 
+use super::software_jobs::{finish, start};
 use super::vendor_apps_actions::{StandIn, TempDir, tarball};
-use crowbar_actions::job::{JobState, Jobs};
+use crowbar_actions::job::{AppOutcome, JobRequest, JobState, Jobs};
 use crowbar_actions::software::updates::{self, ReadyUpdates, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
@@ -906,6 +907,67 @@ fn an_app_updated_from_the_terminal_leaves_the_last_result_whatever_becomes_of_t
     machine.json(&["vendor-apps", "update", "late", "--json"]);
     assert_eq!(names("failed"), ["broken"]);
     assert_eq!(names("updated"), ["good"]);
+}
+
+#[test]
+fn an_app_removed_in_a_terminal_or_in_software_is_named_neither_in_the_last_result_nor_among_what_waits() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    for name in ["left", "terminal", "window"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+        let release = format!("/download/v2.0/{name}.tar.gz");
+        let mut routes = machine.vendor.routes.lock().unwrap();
+        routes.insert(release, b"not what was published".to_vec());
+    }
+    machine.json(&["software", "update-everything", "--json"]);
+    let named = || {
+        let report = UpdateReport::read(&machine.jobs()).unwrap();
+        let failed = report.result().unwrap().failed.iter().map(|app| app.name.clone());
+        let ready = ReadyUpdates::read(&machine.jobs());
+        let waits = ready.apps.iter().map(|app| app.name.clone());
+        (failed.collect::<Vec<_>>(), waits.collect::<Vec<_>>())
+    };
+    let both = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+        (names.clone(), names)
+    };
+    assert_eq!(named(), both(&["left", "terminal", "window"]));
+
+    machine.json(&["vendor-apps", "remove", "terminal", "--json"]);
+    assert_eq!(named(), both(&["left", "window"]));
+
+    let remove = JobRequest::Remove {
+        name: "window".into(),
+        trash: false,
+    };
+    assert_eq!(finish(&machine, start(&machine, &remove)).outcome, AppOutcome::Done);
+    assert_eq!(named(), both(&["left"]));
+}
+
+#[test]
+fn an_app_updated_in_a_terminal_waits_no_more_and_where_nothing_was_kept_nothing_is_written() {
+    let machine = Machine::new();
+    for name in ["good", "other"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+    }
+    machine.json(&["vendor-apps", "update", "other", "--json"]);
+    machine.json(&["vendor-apps", "remove", "other", "--json"]);
+    assert!(!machine.jobs().folder().exists());
+
+    machine.json(&["software", "check", "--json"]);
+    let list = ReadyUpdates::file(&machine.jobs());
+    let kept = fs::read(&list).unwrap();
+    let count = || ReadyUpdates::read(&machine.jobs()).apps.len();
+    assert_eq!(count(), 1);
+    machine.json(&["vendor-apps", "update", "good", "--json"]);
+    assert_eq!(count(), 0);
+    fs::write(&list, kept).unwrap();
+    assert_eq!(count(), 1);
+    let again = machine.json(&["vendor-apps", "update", "good", "--json"]);
+    assert_eq!(again["results"][0]["status"], "up_to_date");
+    assert_eq!(count(), 0);
 }
 
 #[test]

@@ -152,6 +152,14 @@ impl ReadyUpdates {
         })
     }
 
+    pub(super) fn waits_no_more(jobs: &Jobs, app: &str) -> Result<(), ActionError> {
+        let ready = Self::read(jobs);
+        if ready.apps.iter().chain(&ready.held).all(|waits| waits.name != app) {
+            return Ok(());
+        }
+        Self::settle(jobs, None, &[app.to_string()], now())
+    }
+
     pub(super) fn leave_what_waits(
         jobs: &Jobs,
         installed: &HashMap<String, String>,

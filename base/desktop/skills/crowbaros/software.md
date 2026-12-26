@@ -23,7 +23,7 @@ the person says yes. It then goes on by itself, so follow it with
 `crowbar software progress --wait 150` while its state is `looking`, `asking`
 or `running`. On `finished`, tell the person what failed, which apps to open
 again and whether to restart, naming each app by its `label`. An app in `alone` has
-not failed: only root can change its files, so it was left out. Say so, and run
+not failed. It was left out, and its `message` says why. Say so, and run
 `crowbar vendor-apps update <name>` for it when the person wants that. It asks them
 once more. `interrupted` means that it stopped partway, or
 only its clean-up did when the `clean_up` step had begun: say so, and name the
@@ -33,9 +33,9 @@ made, nothing is updated: say why and let the person decide. Never pass
 
 After `crowbar snapshots restore`, the restart undoes what changes on the system
 until then. So installs, removals and updates of Void packages, and of apps that need
-them or run commands as root, are refused with "Restart first." Say so, and that they
-can go on after the restart. Never run `xbps` or another command as root to get around
-it.
+them, run commands as root or have files only root can change, are refused with
+"Restart first." Say so, and that they can go on after the restart. Never run `xbps`
+or another command as root to get around it.
 Websites, and apps that are only in the home, can still be added.
 
 When the person names an app, look in `crowbar vendor-apps list` first. It has the

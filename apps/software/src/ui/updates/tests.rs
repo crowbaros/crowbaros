@@ -1123,6 +1123,8 @@ fn an_app_updated_alone_has_a_line_with_an_update_of_its_own_in_the_list_and_in_
     }];
     let mut only_alone = result(UpdateOutcome::NothingToDo);
     only_alone.alone = vec![vault()];
+    let mut before_a_restart = only_alone.clone();
+    before_a_restart.restart = vec![RestartReason::Kernel];
     for (ready, last, says, updates_everything) in [
         (with_others, None, "3 ready · 59 MB to download · Checked", true),
         (alone.clone(), None, "1 ready · 9.0 MB to download · Checked", false),
@@ -1132,9 +1134,15 @@ fn an_app_updated_alone_has_a_line_with_an_update_of_its_own_in_the_list_and_in_
             "1 ready · 9.0 MB to download · Checked",
             false,
         ),
+        (
+            alone.clone(),
+            Some(before_a_restart),
+            "Everything else was up to date at",
+            false,
+        ),
         (alone, Some(done), "1 update at", false),
     ] {
-        let is_the_list = !says.starts_with("1 update at");
+        let is_the_list = says.ends_with("Checked");
         let mut page = Screen::open(cx);
         page.set(|app, _| {
             app.ready = ready;
@@ -1176,6 +1184,22 @@ fn an_app_updated_alone_has_a_line_with_an_update_of_its_own_in_the_list_and_in_
         page.click("Update Vault");
         assert_eq!(*heard.borrow(), [UpdatesEvent::UpdateApp("vault".into())]);
     }
+}
+
+#[gpui::test]
+fn an_update_that_keeps_the_version_says_that_it_brings_new_files(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.set(|app, _| {
+        app.ready.checked_at = 1_798_211_000;
+        app.ready.apps = vec![VendorAppCheckItem {
+            release: Some("v1.0".into()),
+            ..vault()
+        }];
+    });
+    assert_window_tree(page.win).assert_visible(
+        Role::Group,
+        "Vault · New files for 1.0. Only root can change its files, so update it on its own.",
+    );
 }
 
 #[gpui::test]
