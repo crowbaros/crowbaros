@@ -459,6 +459,12 @@ impl Shelf {
         self.steps.waits_for(id)
     }
 
+    /// Whether this app has a step that nothing is known of, since it was not asked
+    /// yet or what it said is forgotten.
+    pub fn is_to_be_asked(&self, id: &ItemId) -> bool {
+        self.step(id).is_none() && self.has_a_step(id)
+    }
+
     /// The question whether the step of this app is done, or `None` where it has
     /// none, is not there or has not answered the last one.
     pub fn ask(&mut self, id: &ItemId) -> Option<Question> {

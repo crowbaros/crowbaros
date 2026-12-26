@@ -159,16 +159,19 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
 }
 
 /// Why the question about `was` has to be left now that the shelf has `now` in
-/// its place, or `None` while it is about the same thing.
-pub fn no_longer_about(was: &AppItem, now: &AppItem) -> Option<String> {
+/// its place, or nothing. `None` while it is about the same thing, and for what
+/// could not be removed before either.
+pub fn no_longer_about(was: &AppItem, now: Option<&AppItem>) -> Option<String> {
     let kind = |item: &AppItem| (item.is_web(), item.from == From::Void);
     let was_called = was.label();
-    if now.id != was.id {
+    if let Some(now) = now.filter(|now| now.id != was.id) {
         return Some(format!("{was_called} is part of {} now.", now.label()));
     }
-    if was.can_be_removed() && now.state == State::NotInstalled {
-        return Some(format!("{was_called} isn't installed any more."));
-    }
+    let Some(now) = now.filter(|now| now.state != State::NotInstalled) else {
+        return was
+            .can_be_removed()
+            .then(|| format!("{was_called} isn't installed any more."));
+    };
     (was.can_be_removed() && kind(was) != kind(now))
         .then(|| format!("{was_called} is another app of that name now. Look at it before you remove it."))
 }

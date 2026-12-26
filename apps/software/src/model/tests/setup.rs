@@ -421,23 +421,35 @@ fn a_question_is_about_what_it_named_and_nothing_else() {
         ..chrome.clone()
     };
     for (was, now, why) in [
-        (&krita, &tailscale, Some("krita is part of Tailscale now.")),
+        (&krita, Some(&tailscale), Some("krita is part of Tailscale now.")),
         (
             &chrome,
-            &is(State::NotInstalled),
+            Some(&is(State::NotInstalled)),
             Some("Google Chrome isn't installed any more."),
         ),
         (
             &chrome,
-            &of_void,
+            Some(&of_void),
             Some("Google Chrome is another app of that name now. Look at it before you remove it."),
         ),
-        (&chrome, &is(State::FilesMissing), None),
-        (&chrome, &is(State::NotKnown), None),
-        (&is(State::Installed), &chrome, None),
-        (&is(State::NotInstalled), &chrome, None),
+        (&chrome, None, Some("Google Chrome isn't installed any more.")),
+        (
+            &is(State::FilesMissing),
+            None,
+            Some("Google Chrome isn't installed any more."),
+        ),
+        (&chrome, Some(&is(State::FilesMissing)), None),
+        (&chrome, Some(&is(State::NotKnown)), None),
+        (&is(State::Installed), Some(&chrome), None),
+        (&is(State::NotInstalled), Some(&chrome), None),
+        (&is(State::NotInstalled), None, None),
     ] {
-        assert_eq!(no_longer_about(was, now).as_deref(), why, "{:?}", now.state);
+        assert_eq!(
+            no_longer_about(was, now).as_deref(),
+            why,
+            "{:?}",
+            now.map(|now| now.state)
+        );
     }
 }
 

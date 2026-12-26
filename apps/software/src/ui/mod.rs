@@ -87,6 +87,7 @@ pub(crate) struct Software {
     turn: u64,
     pressed: (u64, u64),
     visit: u64,
+    is_page_read: bool,
     looks: Option<Task<()>>,
     reads: HashMap<Part, u64>,
     pen: Pen,
@@ -244,6 +245,7 @@ impl Software {
             turn: 0,
             pressed: (0, 0),
             visit: 0,
+            is_page_read: false,
             looks: None,
             reads: HashMap::new(),
             pen: Pen::new(
@@ -341,8 +343,8 @@ impl Software {
             self.turn += 1;
             self.opened.details = Loaded::Loading;
         }
-        let is_asked = |id: &ItemId| self.shelf.step(id).is_some();
-        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf).filter(|id| !is_asked(id)) {
+        let is_to_be_asked = |id: &ItemId| self.shelf.is_to_be_asked(id);
+        if let Some(id) = step::left_by_the_job(&self.route, &self.shelf).filter(is_to_be_asked) {
             self.ask(&id, Ask::WhetherItIsDone, w, cx);
         }
         if was_at_work
@@ -392,8 +394,8 @@ impl Software {
                 updates.look_when_old(cx);
             }
         });
-        let another = asked_about.zip(self.asks_about());
-        if let Some(why) = another.and_then(|(was, now)| no_longer_about(&was, &now)) {
+        let is_to_ask = self.is_page_read && matches!(&self.route, Route::Item(id) if self.shelf.is_to_be_asked(id));
+        if let Some(why) = asked_about.and_then(|was| self.why_the_question_is_left(&was)) {
             self.go_back(w, cx);
             self.say(Notice::Problem(why), cx);
         } else if was_shown.is_some() && self.is_gone(&self.route) {
@@ -404,6 +406,7 @@ impl Software {
             || has_changed
             || is_of_another
             || is_back_online
+            || is_to_ask
             || is_of_the_installed && self.has_an_older_setup()
         {
             self.read_details(w, cx);
@@ -468,6 +471,7 @@ impl Software {
 
     fn read_details(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.visit += 1;
+        self.is_page_read = false;
         self.looks = None;
         let (Route::Item(id) | Route::Remove(id)) = &self.route else {
             return;
@@ -505,6 +509,7 @@ impl Software {
                 if this.visit != visit {
                     return;
                 }
+                this.is_page_read = true;
                 if this.waits_for_it_to_close() {
                     this.look_what_is_in_use(cx);
                 }
@@ -587,6 +592,7 @@ impl Software {
         } else if let Some(details) = answer.details.clone() {
             if is_on_its_page {
                 self.visit += 1;
+                self.is_page_read = true;
                 self.know(details);
             } else if let Some(told) = details.of_an_app() {
                 self.shelf.learn(told);
@@ -638,6 +644,12 @@ impl Software {
             return None;
         };
         self.shelf.item(id)
+    }
+
+    fn why_the_question_is_left(&self, was: &AppItem) -> Option<String> {
+        let now = self.asks_about();
+        let is_known = now.is_some() || self.is_gone(&self.route);
+        is_known.then(|| no_longer_about(was, now.as_ref()))?
     }
 
     fn look_what_is_in_use(&mut self, cx: &mut Context<Self>) {

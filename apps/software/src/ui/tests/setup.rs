@@ -76,6 +76,15 @@ fn installing(how: Option<How>) -> JobView {
     }
 }
 
+fn removing(how: Option<How>) -> Reading {
+    let app = Some(JobView {
+        doing: Doing::Remove,
+        next: None,
+        ..installing(how)
+    });
+    Reading::Job { app, updating: None }
+}
+
 fn installed(cx: &mut TestAppContext, is_unfinished: bool) -> Shown<'_> {
     let mut page = shown(Opening::At(Route::Discover(None)), cx);
     page.machine.say(tailscale(), told(is_unfinished));
@@ -494,15 +503,10 @@ fn a_void_app_added_and_removed_among_the_packages_keeps_the_keyboard_in_its_row
     open(&mut page, Route::System(Listed::Installed));
     page.tab_to("Remove Tailscale…");
     page.keys("enter tab enter");
-    let removing = |how: Option<How>| JobView {
-        doing: Doing::Remove,
-        next: None,
-        ..installing(how)
-    };
-    page.job(Some(removing(None)));
+    page.reads(Part::Job, removing(None));
     page.machine.set(Part::Catalog, there(false));
     page.machine.set(Part::Packages, packages(&["krita", "zsh"]));
-    page.job(Some(removing(Some(How::Done))));
+    page.reads(Part::Job, removing(Some(How::Done)));
     assert_eq!(page.focused(), "zsh");
 }
 
@@ -576,6 +580,136 @@ fn a_question_is_left_once_what_it_names_is_part_of_another_app_or_gone(cx: &mut
         let asked = page.machine.asked();
         assert!(!asked.iter().any(|asked| matches!(asked, Asked::Start(_))), "{asked:?}");
     }
+}
+
+#[gpui::test]
+fn a_question_about_what_leaves_the_catalog_altogether_is_left_with_the_reason_too(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Installed), cx);
+    for own in [sample::own_recipe(), sample::own_website()] {
+        for state in [State::Installed, State::NotInstalled] {
+            let was = crowbaros_software::model::item::AppItem { state, ..own.clone() };
+            let why = format!("{} isn't installed any more.", was.label());
+            let id = was.id.clone();
+            page.reads(Part::Catalog, super::unread::catalog_and(Some(was)));
+            open(&mut page, Route::Remove(id.clone()));
+            assert_eq!(page.route(), Route::Remove(id));
+            page.reads(Part::Catalog, super::unread::catalog_and(None));
+            assert_eq!(page.route(), Route::Installed);
+            assert_eq!(has(&mut page, Role::Alert, &why), state == State::Installed, "{why}");
+        }
+    }
+
+    let krita = ItemId::Package("krita".into());
+    page.reads(Part::Void, Reading::Void(Loaded::Ready(Vec::new())));
+    open(&mut page, Route::Remove(krita.clone()));
+    page.reads(Part::Packages, Reading::Packages(Loaded::Loading));
+    assert_eq!(page.route(), Route::Remove(krita), "it isn't known that it went");
+}
+
+#[gpui::test]
+fn a_job_that_has_ended_when_it_is_first_seen_leaves_the_page_of_its_app_with_its_step(cx: &mut TestAppContext) {
+    for how in [How::Done, How::Failed] {
+        let mut page = installed(cx, false);
+        page.machine.asked();
+        page.job(Some(installing(Some(how))));
+        let is_done = Asked::IsStepDone("tailscale".into());
+        assert_eq!(page.machine.asked(), [show(), is_done], "{how:?}, once");
+        assert!(has(&mut page, Role::Button, SIGN_IN), "{how:?}");
+    }
+
+    let mut page = installed(cx, false);
+    open(&mut page, Route::Remove(tailscale()));
+    page.app.update_in(page.win, |app, w, cx| {
+        let remove = Act::Remove {
+            id: tailscale(),
+            trash: false,
+        };
+        app.act(remove, w, cx);
+        assert_eq!(app.route, Route::Item(tailscale()));
+        app.take(removing(Some(How::Failed)), w, cx);
+    });
+    page.machine.set(Part::Job, removing(Some(How::Failed)));
+    page.win.run_until_parked();
+    assert!(
+        has(&mut page, Role::Button, SIGN_IN),
+        "it ended before it was said to begin"
+    );
+}
+
+#[gpui::test(iterations = 20)]
+fn a_page_that_is_still_being_read_is_not_read_twice_and_a_step_is_missed_on_none(cx: &mut TestAppContext) {
+    let mut page = installed(cx, false);
+    page.reads(Part::Catalog, there(false));
+    open(&mut page, Route::Installed);
+    page.reads(Part::Catalog, there(true));
+    page.machine.asked();
+    page.app.update_in(page.win, |app, w, cx| {
+        app.go(Route::Item(tailscale()), w, cx);
+        app.take(Reading::Network { online: true }, w, cx);
+    });
+    page.win.run_until_parked();
+    let is_done = Asked::IsStepDone("tailscale".into());
+    assert_eq!(page.machine.asked(), [show(), is_done]);
+
+    open(&mut page, Route::Installed);
+    page.app.update_in(page.win, |app, w, cx| {
+        app.go(Route::Item(tailscale()), w, cx);
+        app.look_again(w, cx);
+    });
+    page.win.run_until_parked();
+    page.job(Some(installing(Some(How::Failed))));
+    assert!(has(&mut page, Role::Button, SIGN_IN));
+}
+
+#[gpui::test]
+fn the_page_of_an_app_that_is_there_always_comes_to_know_its_step(cx: &mut TestAppContext) {
+    let job = |id: &str, how| {
+        let app = Some(JobView {
+            job: id.into(),
+            ..installing(how)
+        });
+        Reading::Job { app, updating: None }
+    };
+    let changes = || {
+        let none = Reading::Job {
+            app: None,
+            updating: None,
+        };
+        [
+            (Part::Job, none),
+            (Part::Job, job("older", None)),
+            (Part::Job, job("older", Some(How::Done))),
+            (Part::Job, job("newer", Some(How::Failed))),
+            (Part::Job, removing(Some(How::Failed))),
+            (Part::Catalog, there(false)),
+            (Part::Catalog, there(true)),
+            (Part::Installed, listed(true)),
+            (Part::Installed, listed(false)),
+        ]
+    };
+    let page = installed(cx, false);
+    let mut known = 0;
+    for (first, reading) in changes() {
+        for (second, next) in changes() {
+            for is_at_once in [false, true] {
+                page.machine.set(first, reading.clone());
+                if !is_at_once {
+                    page.win.run_until_parked();
+                }
+                page.machine.set(second, next.clone());
+                page.win.run_until_parked();
+                page.app.update_in(page.win, |app, _, _| {
+                    let is_there = app.shelf.item(&tailscale()).unwrap().is_installed();
+                    let is_known = is_there && app.shelf.under_way().is_none();
+                    let step = app.shelf.step(&tailscale());
+                    let wanted = is_known.then_some(Step::Left);
+                    assert_eq!(step, wanted, "{first:?} {reading:?}, {second:?} {next:?}, {is_at_once}");
+                    known += usize::from(is_known);
+                });
+            }
+        }
+    }
+    assert!(known > 50, "{known}");
 }
 
 #[gpui::test]
