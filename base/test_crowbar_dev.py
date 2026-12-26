@@ -88,6 +88,11 @@ class SharedInstallDesktop(unittest.TestCase):
             self.assertEqual((stage / "usr/local/bin/crowbar-root-helper").readlink(), Path("crowbar-helpers"))
             self.assertTrue((stage / "usr/share/applications/com.crowbaros.Editor.desktop").is_file())
             self.assertTrue((stage / "usr/share/crowbaros/recipes/ghostty.toml").is_file())
+            listed = rootfs.ROOT / "libs/crowbar-actions/system-files"
+            shipped = stage / "usr/share/crowbaros/system-files"
+            self.assertEqual({path.name for path in shipped.iterdir()}, {path.name for path in listed.iterdir()})
+            for rule in shipped.iterdir():
+                self.assertEqual(rule.stat().st_mode & 0o777, 0o644)
             base_packages = stage / "usr/share/crowbaros/base-packages"
             self.assertEqual(base_packages.read_text(encoding="utf-8").splitlines(), rootfs.CFG["packages"])
             self.assertEqual(base_packages.stat().st_mode & 0o777, 0o644)
@@ -417,6 +422,11 @@ class TargetResolutionAndClassification(unittest.TestCase):
         _, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, ["base/config.json"])
         self.assertIn("packages", layers)
         self.assertIn("assets", layers)
+
+    def test_a_recipe_and_the_list_of_its_system_files_come_together(self):
+        for path in ("recipes/1password.toml", "system-files/1password.json"):
+            _, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, [f"libs/crowbar-actions/{path}"])
+            self.assertEqual(layers, ["assets"])
 
 
 class RestartPartitioningAndSnapshots(unittest.TestCase):

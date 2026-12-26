@@ -2,8 +2,9 @@
 //! runs them, against a stand-in vendor, a stand-in XBPS, and a stand-in root
 //! helper. Nothing of the machine is read or changed.
 
+use super::software_jobs::{finish, start};
 use super::vendor_apps_actions::{StandIn, TempDir, tarball};
-use crowbar_actions::job::{JobState, Jobs};
+use crowbar_actions::job::{AppOutcome, JobRequest, JobState, Jobs};
 use crowbar_actions::software::updates::{self, ReadyUpdates, UpdateReport};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{
@@ -357,9 +358,10 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
             .collect()
     };
     assert_eq!(names(&result["updated"]), ["good", "mine", "needy", "mesa", "nss"]);
-    assert_eq!(names(&result["failed"]), ["altered", "rooted", "broken"]);
+    assert_eq!(names(&result["failed"]), ["altered", "broken"]);
+    assert_eq!(names(&result["alone"]), ["rooted"]);
     assert_eq!(labels(&result["updated"]), ["Fine Tool", "Mine (mine)", "Needy"]);
-    assert_eq!(labels(&result["failed"]), ["Altered (altered)", "Rooted", "Broken"]);
+    assert_eq!(labels(&result["failed"]), ["Altered (altered)", "Broken"]);
     assert_eq!(result["failed"][0]["kind"], "held");
     let held = ReadyUpdates::read(&machine.jobs()).held;
     let told: Vec<_> = held
@@ -367,13 +369,26 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
         .map(|app| (app.name.as_str(), app.message.as_deref()))
         .collect();
     assert_eq!(told, [("altered", result["failed"][0]["message"].as_str())]);
-    assert_eq!(result["failed"][1]["kind"], "app");
+    let alone = &result["alone"][0];
+    let why = "Its recipe runs a command as root, so update it on its own.";
+    assert_eq!((&alone["version"], &alone["release"]), (&json!("1.0"), &json!("v2.0")));
     assert_eq!(
-        result["failed"][1]["message"],
-        "Its recipe runs a command as root. Update it by itself."
+        (&alone["status"], &alone["message"]),
+        (&json!("available"), &json!(why))
     );
+    let looked_up = found["apps"].as_array().unwrap();
+    let told: Vec<_> = looked_up.iter().map(|app| app["message"] == why).collect();
+    assert_eq!(told, [false, false, false, false, false, true]);
+    let waits = ReadyUpdates::read(&machine.jobs());
+    let waits: Vec<_> = waits
+        .apps
+        .iter()
+        .map(|app| (app.name.as_str(), app.is_updated_alone()))
+        .collect();
+    assert_eq!(waits, [("broken", false), ("rooted", true)]);
+    assert_eq!(result["failed"][1]["kind"], "app");
     assert!(
-        result["failed"][2]["message"]
+        result["failed"][1]["message"]
             .as_str()
             .unwrap()
             .contains("does not match its SHA-256")
@@ -394,6 +409,13 @@ fn a_whole_update_names_the_apps_that_fail_and_brings_the_rest_up_to_date() {
     assert!(told.contains("Not updated: Broken:"), "{told}");
     let left = "Not updated: Altered (altered): Its recipe has changed since you installed it";
     assert!(told.contains(left), "{told}");
+    let alone = format!("Not in an update of everything: Rooted: {why} Run: crowbar vendor-apps update rooted");
+    for told in [
+        &told,
+        &String::from_utf8(machine.run(&["software", "check"]).stdout).unwrap(),
+    ] {
+        assert!(told.lines().any(|line| line == alone), "{told}");
+    }
     assert!(
         told.contains("Restart to use the new kernel, the new graphics driver and the new C library:"),
         "{told}"
@@ -839,6 +861,113 @@ fn a_cancel_tells_of_a_yes_the_update_had_no_time_to_note() {
     assert!(refused.message.contains(&made), "{refused}");
     assert_eq!(report["state"], "interrupted");
     assert_eq!(report["job"]["update"]["snapshot"], made);
+}
+
+#[test]
+fn an_app_updated_from_the_terminal_leaves_the_last_result_whatever_becomes_of_the_others() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    let spoiled = |name: &str| {
+        let release = format!("/download/v2.0/{name}.tar.gz");
+        let mut routes = machine.vendor.routes.lock().unwrap();
+        routes.insert(release, b"not what was published".to_vec());
+    };
+    for name in ["broken", "good", "late"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+        spoiled(name);
+    }
+    let names = |list: &str| -> Vec<Value> {
+        let report = machine.json(&["software", "progress", "--json"]);
+        let entries = report["job"]["result"][list].as_array().unwrap().clone();
+        entries.iter().map(|entry| entry["name"].clone()).collect()
+    };
+    machine.json(&["software", "update-everything", "--json"]);
+    assert_eq!(names("failed"), ["broken", "good", "late"]);
+
+    machine.publish("good", "2.0");
+    let out = machine.run(&["vendor-apps", "update"]);
+    assert!(!out.status.success());
+    assert_eq!(names("failed"), ["broken", "late"]);
+    let report = machine.json(&["software", "progress", "--json"]);
+    let good = json!({"kind": "app", "name": "good", "label": "Good", "from": "1.0", "to": "v2.0"});
+    assert_eq!(report["job"]["result"]["updated"], json!([good]));
+
+    machine.publish("late", "2.0");
+    let held = machine.jobs().hold().unwrap();
+    let out = machine.run(&["vendor-apps", "update", "late"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(
+        said.contains("The result of the last update may still name late as not updated."),
+        "{said}"
+    );
+    assert_eq!(names("failed"), ["broken", "late"]);
+    drop(held);
+    machine.json(&["vendor-apps", "update", "late", "--json"]);
+    assert_eq!(names("failed"), ["broken"]);
+    assert_eq!(names("updated"), ["good"]);
+}
+
+#[test]
+fn an_app_removed_in_a_terminal_or_in_software_is_named_neither_in_the_last_result_nor_among_what_waits() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    for name in ["left", "terminal", "window"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+        let release = format!("/download/v2.0/{name}.tar.gz");
+        let mut routes = machine.vendor.routes.lock().unwrap();
+        routes.insert(release, b"not what was published".to_vec());
+    }
+    machine.json(&["software", "update-everything", "--json"]);
+    let named = || {
+        let report = UpdateReport::read(&machine.jobs()).unwrap();
+        let failed = report.result().unwrap().failed.iter().map(|app| app.name.clone());
+        let ready = ReadyUpdates::read(&machine.jobs());
+        let waits = ready.apps.iter().map(|app| app.name.clone());
+        (failed.collect::<Vec<_>>(), waits.collect::<Vec<_>>())
+    };
+    let both = |names: &[&str]| {
+        let names: Vec<_> = names.iter().map(ToString::to_string).collect();
+        (names.clone(), names)
+    };
+    assert_eq!(named(), both(&["left", "terminal", "window"]));
+
+    machine.json(&["vendor-apps", "remove", "terminal", "--json"]);
+    assert_eq!(named(), both(&["left", "window"]));
+
+    let remove = JobRequest::Remove {
+        name: "window".into(),
+        trash: false,
+    };
+    assert_eq!(finish(&machine, start(&machine, &remove)).outcome, AppOutcome::Done);
+    assert_eq!(named(), both(&["left"]));
+}
+
+#[test]
+fn an_app_updated_in_a_terminal_waits_no_more_and_where_nothing_was_kept_nothing_is_written() {
+    let machine = Machine::new();
+    for name in ["good", "other"] {
+        machine.install(name);
+        machine.publish(name, "2.0");
+    }
+    machine.json(&["vendor-apps", "update", "other", "--json"]);
+    machine.json(&["vendor-apps", "remove", "other", "--json"]);
+    assert!(!machine.jobs().folder().exists());
+
+    machine.json(&["software", "check", "--json"]);
+    let list = ReadyUpdates::file(&machine.jobs());
+    let kept = fs::read(&list).unwrap();
+    let count = || ReadyUpdates::read(&machine.jobs()).apps.len();
+    assert_eq!(count(), 1);
+    machine.json(&["vendor-apps", "update", "good", "--json"]);
+    assert_eq!(count(), 0);
+    fs::write(&list, kept).unwrap();
+    assert_eq!(count(), 1);
+    let again = machine.json(&["vendor-apps", "update", "good", "--json"]);
+    assert_eq!(again["results"][0]["status"], "up_to_date");
+    assert_eq!(count(), 0);
 }
 
 #[test]

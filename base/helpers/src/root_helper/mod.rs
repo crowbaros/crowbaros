@@ -632,6 +632,10 @@ fn start_yolo_link(fulcrum_socket: PathBuf, record: Arc<YoloRecord>) -> Result<(
         .map_err(|err| format!("could not start YOLO mode's link to Fulcrum: {err}"))
 }
 
+pub(crate) fn program_in_place(name: &str, program: &str) -> Result<std::fs::Metadata, String> {
+    SystemFiles::of_the_system(crate::PERSON_UID).program_in_place(name, program)
+}
+
 /// `crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH] [--yolo-rule PATH]`.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let cfg = parse_args(args)?;

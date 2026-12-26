@@ -339,7 +339,7 @@ fast-web = "fast-web.AppImage"
         let toml = format!("{RECIPE}\n[root]\ninstall = [{{ argv = [\"/usr/bin/true\"] }}]\n");
         app.found.entry = Entry::parse("fast-web", &toml).unwrap();
         assert!(item(&app, None).has_root_change_files);
-        let toml = include_str!("../../../../libs/crowbar-actions/tests/fixtures/system-files/1password.toml");
+        let toml = include_str!("../../../../libs/crowbar-actions/recipes/1password.toml");
         app.found.entry = Entry::parse("1password", toml).unwrap();
         assert!(item(&app, None).has_root_change_files);
     }

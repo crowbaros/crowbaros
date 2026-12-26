@@ -9,12 +9,13 @@ Open the guide that fits the request. Installing a Void package needs
 the software guide. Editing a project's dependency list needs no OS guide.
 
 - [System](system.md) — check visible work, discover actions, try a system change in a copy and apply it, inspect files in Viewer, generate or edit images, request artwork, design or import a theme, find settings, logs and installed tools.
-- [Software](software.md) — find, install, set up, update or remove apps and packages, bring the machine up to date, and make a website an app.
+- [Software](software.md) — find, install, set up, update or remove apps and packages, bring the machine up to date, make a website an app, and use a password, secret or SSH key the person keeps in 1Password.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
 - [Delegation](delegation.md) — find a project, prepare or run its named actions, start or follow an independent thread, look up or suggest project notes, read a thread the person means, or give work to another thread.
 
 Use `request_secret` for a passphrase, token or code for an external
-service. Keep it out of chat. Read the System guide for file delivery.
+service. When they keep it in 1Password, read the Software guide first. Keep it
+out of chat. Read the System guide for file delivery.
 Never request the person's local CrowbarOS password. For local root
 acts use `run_as_root` or `run_as_root_in_order` and let Fulcrum ask.
 

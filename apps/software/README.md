@@ -282,6 +282,11 @@ as an update. The line stays until a look finds that an update takes the app
 again, or the app is installed again or removed. Until then the page says at most
 that everything else is up to date.
 
+An app whose files only root can change, such as 1Password, has a line there too,
+with why and an **Update** of its own, which asks for those files. **Update
+everything** leaves it out, and its result has the same line and counts no failure.
+It is an update that waits, so the icon in the bar stays until it is updated.
+
 The button calls `crowbar_actions::software::updates::start_in_background`,
 the same [action](../../libs/crowbar-actions/README.md#updating-everything) the
 Agent uses. There is one ask, however much the update holds, and none when only
@@ -309,6 +314,7 @@ The result puts first what needs the person:
   checked, with **Try again**, or with **Look over** for an app that no update
   takes. An app tried again leaves the list once it is updated, and the rest of
   the result stays.
+- Each app that is updated alone, with its **Update**.
 - Each app that still runs its old version.
 - What was cleaned up, and how much space it held. What could not be removed is
   under **Details**, with the names of what went.

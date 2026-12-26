@@ -1,3 +1,8 @@
+[1password]
+".config/1Password" = "settings, accounts, items, drafts"
+".config/op" = "settings, accounts"
+".1password" = "the app's own"
+
 [antigravity-cli]
 ".gemini/antigravity-cli/settings.json" = "settings"
 ".gemini/antigravity-cli/keybindings.json" = "settings"

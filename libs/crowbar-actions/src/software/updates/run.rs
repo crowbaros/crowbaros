@@ -53,6 +53,7 @@ struct Ended {
     no_snapshot: Option<NoSnapshot>,
     updated: Vec<Updated>,
     failed: Vec<NotUpdated>,
+    alone: Vec<VendorAppCheckItem>,
     reopen: Vec<String>,
     restart: Vec<RestartReason>,
     cleaned: Option<CleanedUp>,
@@ -66,6 +67,7 @@ impl Ended {
             no_snapshot: None,
             updated: Vec::new(),
             failed: Vec::new(),
+            alone: Vec::new(),
             reopen: Vec::new(),
             restart: Vec::new(),
             cleaned: None,
@@ -132,6 +134,7 @@ impl Machine<'_> {
                 no_snapshot: ended.no_snapshot,
                 updated: ended.updated,
                 failed: ended.failed,
+                alone: ended.alone,
                 reopen: ended.reopen,
                 restart,
                 cleaned: ended.cleaned,
@@ -270,7 +273,7 @@ impl Teller<'_> {
                     fetch.done = done;
                     fetch.total = total.unwrap_or(fetch.total).max(done);
                 }),
-                Progress::Step(_) | Progress::Packages { .. } | Progress::Plan(_) => {}
+                Progress::Step(_) | Progress::Packages { .. } | Progress::Plan(_) | Progress::UpToDate { .. } => {}
             },
             &|| !lock(downloads).apps.contains_key(&app),
         );
@@ -394,12 +397,14 @@ impl Update<'_> {
                 .say(OutputStream::Stderr, &format!("{}: {}\n", failed.name, failed.message));
         }
         self.hand_on(on_output);
+        let alone = planned.alone().to_vec();
         let pending = match pending {
             Ok(pending) => pending,
             Err(void) if planned.apps().is_empty() => {
                 failed.retain(|failed| failed.kind != FailedKind::UncheckedVoid);
                 return Ended {
                     failed,
+                    alone,
                     ..Ended::with(UpdateOutcome::Failed, void.message)
                 };
             }
@@ -409,6 +414,7 @@ impl Update<'_> {
         if pending.is_empty() && planned.apps().is_empty() {
             return Ended {
                 failed,
+                alone,
                 ..Ended::with(UpdateOutcome::NothingToDo, None)
             };
         }
@@ -416,6 +422,7 @@ impl Update<'_> {
         if ended.outcome == UpdateOutcome::Updated {
             failed.append(&mut ended.failed);
             ended.failed = failed;
+            ended.alone = alone;
         }
         ended
     }
@@ -447,7 +454,14 @@ impl Update<'_> {
         };
         let apps = planned.map_or_default(|planned| {
             let missed = planned.missed().iter().map(as_known);
-            planned.apps().iter().map(available).chain(missed).collect()
+            let alone = planned.alone().iter().cloned();
+            planned
+                .apps()
+                .iter()
+                .map(available)
+                .chain(alone)
+                .chain(missed)
+                .collect()
         });
         let missed = |source, error: &ActionError| UpdateProblem {
             source,
@@ -990,6 +1004,10 @@ impl PlannedUpdates for NoApps {
     }
 
     fn missed(&self) -> &[VendorAppCheckItem] {
+        &[]
+    }
+
+    fn alone(&self) -> &[VendorAppCheckItem] {
         &[]
     }
 

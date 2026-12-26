@@ -132,6 +132,8 @@ pub struct GroupProgram {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListedPackage {
+    /// Its version, as the vendor writes it.
+    pub version: String,
     /// Its file, as a path under the repository.
     pub path: String,
     pub sha256: String,
@@ -256,7 +258,11 @@ impl SystemFilesRule {
             return Err("`release.list_sha256` is no SHA-256".into());
         }
         let is_package = |package: &ListedPackage| {
-            package.path.split('/').all(is_plain_part) && is_sha256(&package.sha256) && package.bytes > 0
+            (1..=MAX_VERSION_BYTES).contains(&package.version.len())
+                && package.version.bytes().all(|b| b.is_ascii_graphic())
+                && package.path.split('/').all(is_plain_part)
+                && is_sha256(&package.sha256)
+                && package.bytes > 0
         };
         match release.packages.iter().find(|(_, package)| !is_package(package)) {
             Some((name, _)) => Err(format!("`release.packages.{name}` is no package's file")),
@@ -399,6 +405,7 @@ mod tests {
                 packages: BTreeMap::from([(
                     "example".to_string(),
                     ListedPackage {
+                        version: "1.2-1".into(),
                         path: "pool/example.deb".into(),
                         sha256: "a".repeat(64),
                         bytes: 1,
@@ -464,6 +471,14 @@ mod tests {
         assert!(changed(|rule| rule.release.version = "../1".into()).contains("version"));
         assert!(changed(|rule| rule.release.files = MAX_SYSTEM_FILES + 1).contains("files"));
         assert!(changed(|rule| rule.release.bytes = 0).contains("`release.bytes`"));
+        for version in ["", "1 2", "1\n2"] {
+            let mut rule = rule();
+            rule.release.packages.get_mut("example").unwrap().version = version.into();
+            assert!(
+                rule.check().unwrap_err().contains("`release.packages.example`"),
+                "{version:?}"
+            );
+        }
         assert!(changed(|rule| rule.release.list_sha256 = "B".repeat(64)).contains("SHA-256"));
         let written = serde_json::to_string(&rule()).unwrap();
         for mode in ["4755", "6755", "0777", "755"] {

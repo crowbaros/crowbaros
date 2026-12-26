@@ -33,7 +33,7 @@ use crate::fulcrum::SocketFulcrumBridge;
 use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
-use crate::job::{Jobs, text_alone};
+use crate::job::{Jobs, OnProgress, Progress, text_alone};
 use crate::network::{
     self, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs,
     NetworkSetArgs, PassphrasePort,
@@ -1245,17 +1245,26 @@ pub fn run_json_streaming_in(
         ActionId::VendorAppsRemove => {
             let parsed: VendorAppsRemoveArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps remove: {e}")))?;
-            let result = ctx
-                .vendor_apps
-                .remove(ctx.root_helper_socket, &parsed, &text_alone(on_output))?;
+            let tell = text_alone(on_output);
+            let removed = ctx.vendor_apps.remove(ctx.root_helper_socket, &parsed, &tell);
+            if !ctx.vendor_apps.is_installed(&parsed.name) {
+                waits_no_more(&parsed.name, None, &tell);
+            }
+            let result = removed?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsUpdate => {
             let parsed: VendorAppsUpdateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for vendor-apps update: {e}")))?;
+            let tell = text_alone(on_output);
             let result = ctx
                 .vendor_apps
-                .update(ctx.root_helper_socket, &parsed.names, &text_alone(on_output))?;
+                .update(ctx.root_helper_socket, &parsed.names, &|progress| {
+                    if let Progress::UpToDate { app, updated_to } = progress {
+                        waits_no_more(app, updated_to, &tell);
+                    }
+                    tell(progress);
+                })?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsCheck => {
@@ -1266,4 +1275,14 @@ pub fn run_json_streaming_in(
         }
     };
     Ok((id, value))
+}
+
+fn waits_no_more(app: &str, updated_to: Option<&str>, tell: OnProgress<'_>) {
+    if let Err(e) = Jobs::for_user().and_then(|jobs| updates::waits_no_more(&jobs, app, updated_to)) {
+        let missed = format!(
+            "The result of the last update may still name {app} as not updated. {}\n",
+            e.message
+        );
+        tell(Progress::Text(OutputStream::Stderr, &missed));
+    }
 }

@@ -22,7 +22,10 @@ snapshot, and the apps are updated at once. Otherwise the update answers once
 the person says yes. It then goes on by itself, so follow it with
 `crowbar software progress --wait 150` while its state is `looking`, `asking`
 or `running`. On `finished`, tell the person what failed, which apps to open
-again and whether to restart, naming each app by its `label`. `interrupted` means that it stopped partway, or
+again and whether to restart, naming each app by its `label`. An app in `alone` has
+not failed. It was left out, and its `message` says why. Say so, and run
+`crowbar vendor-apps update <name>` for it when the person wants that. It asks them
+once more. `interrupted` means that it stopped partway, or
 only its clean-up did when the `clean_up` step had begun: say so, and name the
 snapshot in `job.update.snapshot`, if there is one, as the way back. `cancelled` means that nothing was changed. If no snapshot can be
 made, nothing is updated: say why and let the person decide. Never pass
@@ -30,9 +33,9 @@ made, nothing is updated: say why and let the person decide. Never pass
 
 After `crowbar snapshots restore`, the restart undoes what changes on the system
 until then. So installs, removals and updates of Void packages, and of apps that need
-them or run commands as root, are refused with "Restart first." Say so, and that they
-can go on after the restart. Never run `xbps` or another command as root to get around
-it.
+them, run commands as root or have files only root can change, are refused with
+"Restart first." Say so, and that they can go on after the restart. Never run `xbps`
+or another command as root to get around it.
 Websites, and apps that are only in the home, can still be added.
 
 When the person names an app, look in `crowbar vendor-apps list` first. It has the
@@ -61,6 +64,27 @@ Where `show` gives `system`, root puts the app's files in `system.folder`, which
 only root can change. Say so before you install it. The ask names each file. Only
 a recipe that comes with CrowbarOS can do that. While `system.error` is set, a
 null `in_place` does not mean that nothing is there.
+1Password's `op` and its SSH agent reach the person's passwords and keys. When they
+have to approve a call, they get a card that asks for their CrowbarOS password. Tell
+them first which item you need and why, and use no other. 1Password remembers a yes.
+One to `op` covers the whole account until `op` goes unused for 10 minutes, and one to
+an SSH key lasts for hours. So a later command of yours can bring no card: use it only
+for what the person asked for.
+Pass a secret to a program with `op run` alone, as in
+`KEY=op://vault/item/field op run -- program`. While that program runs, the person's
+other programs can read the secret from it. To find the reference, `op vault list`
+and `op item list --vault <vault>` print names and no secret, and
+`op item template get <category>` prints the names of a category's usual fields. If the
+field has another name, ask the person to copy its secret reference in 1Password. Do
+not use `op item get`: it can print notes and other fields as they are, and passwords or
+codes with `--reveal`, `--fields`, `--otp` or `--format json`. Nor use `op read`,
+`op inject`, `op document get`, `op item share`, `op environment secret`, or any other
+command that prints a secret or a link to one, or writes it to a file. Have the program
+print nothing of it either: `op run` hides only a secret that is printed as it is, and
+not with `--no-masking`.
+Both `op` and the agent answer only while 1Password runs, and it does not start by
+itself. If a call is refused or cancelled, say so. Never ask for a password or a
+1Password sign-in yourself.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 
@@ -163,6 +187,8 @@ In a thread, use `chromium` or `google-chrome`. Started there, they and
 `brave-browser` and `microsoft-edge` use that thread's own profiles, never the
 person's. Any other browser, such as Firefox, Vivaldi or Zen, opens the person's own
 profile with their sign-ins, so start one only when the person asks for that browser.
+Never open a site in one to use a password they saved, and never add 1Password's
+extension to a browser of yours: the extension opens with the app and shows no card.
 `xdg-open` opens a link in the person's default browser, which can be such a
 one: give the link to `chromium` instead. A Google Chrome installed before
 CrowbarOS did this uses the person's until it is next updated or installed

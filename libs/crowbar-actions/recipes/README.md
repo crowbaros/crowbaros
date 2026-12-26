@@ -147,7 +147,9 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   name it says whether Void's repositories carry it, from `xbps-query -R <name>`,
   so the person uses xbps for what Void has.
 - **Never as root.** Run as the system's root, it refuses: nothing a vendor
-  ships is installed or run as root. Root inside a user namespace of its
+  ships runs as root. Only the [listed files](#an-app-with-system-files) of an app
+  whose recipe CrowbarOS ships are root's, and the root helper puts them in place
+  behind an ask. Root inside a user namespace of its
   own, as Base's build root runs the tests, is an ordinary account outside
   it, read from `/proc/self/uid_map`, and is not refused.
 
@@ -1376,7 +1378,7 @@ op = "usr/bin/op"
 repository and its SHA-256. The repository's index is not read, since it can name
 only a newer one. An update comes when CrowbarOS lists another release, or when
 root's folder holds another, as after a snapshot is restored. An update of
-everything leaves such an app out and says to update it by itself. When root has
+everything leaves such an app to an update of its own, and says so. When root has
 none of its files in place, neither `check` nor `update` looks at the app unless it
 is named, and then they say to install it again.
 
@@ -1402,9 +1404,87 @@ snapshot brings the folder back and the home has no record of the app, `remove`
 takes the folder alone, whatever the recipe says today. It tells what the app
 keeps in the home, and `--trash` moves that to the Trash, as for any other app.
 
-CrowbarOS ships no recipe with `[system]` yet. The one its tests read is
-[`tests/fixtures/system-files/1password.toml`](../tests/fixtures/system-files/1password.toml),
-with its rule beside it.
+### Listing a new release
+
+[`recipes/1password.toml`](1password.toml) is the one recipe with `[system]`. Its
+rule is [`system-files/1password.json`](../system-files/1password.json), which
+Base ships as `/usr/share/crowbaros/system-files/1password.json`.
+[`system_files.py`](../../../.github/workflows/system_files.py) writes it. Nobody
+gets a new release of the app before somebody has run the script and the change
+is merged. No job runs it.
+
+```sh
+python3 .github/workflows/system_files.py 1password            # say what is new
+python3 .github/workflows/system_files.py 1password --write    # and write the rule
+```
+
+It reads the maker's repository and checks the signature on its index,
+`InRelease`, with the maker's key, whose fingerprint is in the script. The index
+has to be of the suite the recipe names, since the key can sign others, and not
+past the date the maker gives it, if there is one. The script says of what day it is.
+The index gives the SHA-256 of the packages. The script says which version of each package the
+maker has and which one the rule lists, and refuses a release in which any of them
+is older. It then lists the files as the recipe takes them, and says what changed since the
+release in the rule: files that came, went or have other permissions, and
+which of the maker's own scripts and of the other text left out are not the same.
+It also names each path outside the recipe's `from` that came, went or has another
+mode. Root puts nothing there, but a new program or service can mean that the app
+needs more than the recipe gives it. It names them and shows nothing of them. A release
+that lacks the launcher entry, or in which a program of `links` or `special` is missing or
+cannot be run, is refused. When nothing is new, it checks the rule
+that is there against the same packages.
+
+Before you commit the new rule:
+
+1. Read the scripts it names, with `--packages FOLDER` to keep the packages. The
+   maker's `postinst` sets up groups and permissions, which here only the rule's
+   `special` and the recipe do. A new program that needs a group goes in
+   `special`, and one that CrowbarOS does not offer goes in `leave`.
+2. Install the release over the one before in a guest, with the app open. Open
+   it, connect it to Chromium and remove it.
+
+### 1Password
+
+[1Password](1password.toml) comes in two packages, the app and its command line,
+`op`. Both are in `/opt/1Password`, since each checks that only root can change it.
+The [record of December 25, 2026](../../../docs/development/1password-2026-12-25.md)
+says what was seen, and what still needs an account to try.
+
+- **In the home** the app writes `~/.config/1Password`, `~/.config/op` and
+  `~/.1password`, and has no folder in `~/.cache`. By the tables in the
+  program, the first holds its settings, the accounts with a copy of their items, and
+  drafts of items that were not saved. In the folder of each browser it knows, there or not, it writes a
+  small file that names its browser helper, such as
+  `~/.config/chromium/NativeMessagingHosts/com.1password.1password.json`. A removal
+  leaves all of them. It names the first three, and the page tells of the others. They
+  are not in `keeps`, since one is in the folder that Google Chrome keeps, and a path
+  that two apps keep moves to the Trash with neither.
+- **The browser link** needs a browser whose program and folder are root's. So no
+  browser that a recipe puts in the home has it, whatever 1Password's own list of
+  allowed browsers says. Chromium and Void's Firefox have it. Void's Vivaldi has it
+  once root puts the line `vivaldi-bin` in `/etc/1password/custom_allowed_browsers`,
+  which CrowbarOS does not.
+- **Unlocking, `op` and SSH keys** each have the person's identity checked on
+  [Fulcrum's card](../../../base/README.md#identity-checks), once they are turned
+  on in 1Password's settings. How long a yes lasts, and for whom, is 1Password's own
+  rule. It says that one to `op` covers a
+  [terminal session](https://www.1password.dev/cli/app-integration-security/) until `op`
+  goes unused for 10 minutes, for 12 hours at most, and that one to an SSH key covers
+  [the app that asked](https://www.1password.dev/ssh/agent/security/) for 8 hours.
+  A thread has no terminal, and the record says what that can mean. Writing the
+  settings into 1Password's file does not turn them on: it resets what lacks its own
+  mark. It answers its own `op` alone, by that program's group.
+- **Start at login**, which is on in its settings, does nothing: CrowbarOS starts no
+  app when the person signs in. Until somebody opens 1Password, its browser link, `op`
+  and its SSH agent have nothing to reach.
+- **An update** with the app open ends it at once. `op` leaves a program in the
+  background, `op daemon`, that does not end with it. The installer says that such a
+  part runs its old version until a restart, as for each app with system files.
+- **Auto-lock** does not work. 1Password hears of the lock screen and of an idle
+  person from desktops it knows, and its settings say that this is none.
+- **Left out** are its MCP server with the program and group that belong to it,
+  its polkit policy, its AppArmor profile, and the scripts that would add an apt
+  source and make `chrome-sandbox` setuid.
 
 ## Creating recipes with `vendor-apps save`
 

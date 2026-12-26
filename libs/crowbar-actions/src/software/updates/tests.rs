@@ -75,6 +75,7 @@ enum Goes {
 struct Vendors {
     apps: Vec<(&'static str, Goes, Vec<&'static str>)>,
     missed: Vec<VendorAppCheckItem>,
+    alone: Vec<VendorAppCheckItem>,
     checked: Vec<VendorAppCheckItem>,
     unreadable: bool,
     up_to_date: bool,
@@ -199,6 +200,9 @@ impl PlannedUpdates for Plan {
     }
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.vendors.missed
+    }
+    fn alone(&self) -> &[VendorAppCheckItem] {
+        &self.vendors.alone
     }
     fn note_packages(&self, _: usize) -> Result<(), ActionError> {
         Ok(())
@@ -1817,6 +1821,167 @@ fn an_update_of_everything_tells_an_app_it_may_not_take_from_one_that_waits() {
     assert_eq!((failed.kind, failed.version.as_deref()), (FailedKind::Held, Some("1")));
     assert_eq!(waits(&rig.jobs), ["away"]);
     assert_eq!(ReadyUpdates::read(&rig.jobs).held, [mine]);
+}
+
+#[test]
+fn an_app_updated_alone_waits_after_an_update_of_everything_and_has_not_failed() {
+    let vault = VendorAppCheckItem {
+        message: Some("Only root can change its files.".into()),
+        ..item("vault", VendorAppCheckStatus::Available)
+    };
+    for others in [false, true] {
+        let mut rig = Rig::new();
+        rig.vendors.alone = vec![vault.clone()];
+        rig.vendors.up_to_date = true;
+        if others {
+            rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+        } else {
+            rig.pending = Ok(Vec::new());
+        }
+        let job = rig.update(false).0.unwrap().job.unwrap();
+        let result = job.result.unwrap();
+        let outcome = if others {
+            UpdateOutcome::Updated
+        } else {
+            UpdateOutcome::NothingToDo
+        };
+        assert_eq!(result.outcome, outcome);
+        assert_eq!(
+            (result.failed.as_slice(), result.alone.as_slice()),
+            (&[][..], std::slice::from_ref(&vault))
+        );
+        let ready = ReadyUpdates::read(&rig.jobs);
+        assert_eq!(ready.apps, std::slice::from_ref(&vault));
+        assert_eq!((ready.count(), ready.count_of_everything()), (1, 0));
+
+        let updated = VendorAppUpdateItem {
+            name: "vault".into(),
+            status: "updated".into(),
+            release: Some("v2".into()),
+            version: None,
+            message: None,
+            root_acts_ran: 1,
+        };
+        let long_ago = 1_000;
+        rig.jobs
+            .amend(JobKind::Update, &job.id, |job: &mut Job<UpdateResult>| {
+                job.result.as_mut().unwrap().finished_at = long_ago;
+            })
+            .unwrap();
+        let before = now();
+        updated_since(&rig.jobs, Some(&job.id), &updated).unwrap();
+        assert_eq!(ReadyUpdates::read(&rig.jobs).count(), 0);
+        let report = UpdateReport::read(&rig.jobs).unwrap();
+        let result = report.result().unwrap();
+        assert!(result.alone.is_empty());
+        assert_eq!(result.outcome, UpdateOutcome::Updated);
+        if others {
+            assert_eq!(result.finished_at, long_ago);
+        } else {
+            assert!((before..=now()).contains(&result.finished_at));
+        }
+        let first = &result.updated[0];
+        assert_eq!(
+            (first.shown(), first.from.as_deref()),
+            (vault.label.as_str(), vault.version.as_deref())
+        );
+    }
+}
+
+#[test]
+fn an_app_updated_alone_puts_no_result_before_the_updates_that_were_found_since() {
+    let failed = |kind, name: &str| NotUpdated {
+        kind,
+        name: name.into(),
+        label: None,
+        version: None,
+        message: "Install it again.".into(),
+    };
+    let held = failed(FailedKind::Held, "held");
+    let itself = failed(FailedKind::App, "vault");
+    let nothing = (UpdateOutcome::NothingToDo, 0, true);
+    let updated = |keeps_its_time| (UpdateOutcome::Updated, 1, keeps_its_time);
+    for (found_at, others, failed, expected) in [
+        (2_000, &["mesa"][..], vec![], nothing),
+        (2_000, &["mesa"], vec![itself.clone()], nothing),
+        (2_000, &["mesa"], vec![itself.clone(), held.clone()], updated(true)),
+        (2_000, &["mesa"], vec![held], updated(true)),
+        (2_000, &[], vec![itself], updated(false)),
+        (2_000, &[], vec![], updated(false)),
+        (500, &["mesa"], vec![], updated(false)),
+    ] {
+        let mut rig = Rig::new();
+        rig.vendors.alone = vec![item("vault", VendorAppCheckStatus::Available)];
+        rig.vendors.up_to_date = true;
+        rig.pending = Ok(Vec::new());
+        let job = rig.update(false).0.unwrap().job.unwrap();
+        let ended_at = 1_000;
+        rig.jobs
+            .amend(JobKind::Update, &job.id, |job: &mut Job<UpdateResult>| {
+                let result = job.result.as_mut().unwrap();
+                result.finished_at = ended_at;
+                if failed.iter().any(|failed| failed.name == "vault") {
+                    result.alone.clear();
+                }
+                result.failed = failed;
+            })
+            .unwrap();
+        let ready = ReadyUpdates {
+            checked_at: found_at,
+            packages: others.iter().map(|name| package(name, Some("1_1"), "2_1")).collect(),
+            apps: vec![item("vault", VendorAppCheckStatus::Available)],
+            ..ReadyUpdates::default()
+        };
+        std::fs::write(ReadyUpdates::file(&rig.jobs), serde_json::to_vec(&ready).unwrap()).unwrap();
+
+        waits_no_more(&rig.jobs, "vault", Some("v2")).unwrap();
+        assert_eq!(waits(&rig.jobs), others);
+        let report = UpdateReport::read(&rig.jobs).unwrap();
+        let result = report.result().unwrap();
+        assert!(result.alone.is_empty());
+        assert_eq!(
+            (result.outcome, result.updated.len(), result.finished_at == ended_at),
+            expected,
+            "{found_at} {others:?}"
+        );
+    }
+}
+
+#[test]
+fn a_look_that_began_before_a_command_updated_an_app_does_not_list_it_again_and_one_right_after_counts() {
+    let rig = Rig::new();
+    were_ready(&rig.jobs, &["nano"], &[]);
+    waits_no_more(&rig.jobs, "vault", Some("v2")).unwrap();
+    let settled_at = ReadyUpdates::read(&rig.jobs).settled_at;
+    for (checked_at, left) in [(settled_at - 1, "nano"), (settled_at, "vault")] {
+        let look = UpdatesFound {
+            checked_at,
+            packages: Some(Vec::new()),
+            apps: vec![item("vault", VendorAppCheckStatus::Available)],
+            problems: Vec::new(),
+        };
+        ReadyUpdates::found(&rig.jobs, &look).unwrap();
+        assert_eq!(waits(&rig.jobs), [left]);
+    }
+}
+
+#[test]
+fn an_app_that_is_gone_is_no_longer_among_those_an_update_left_out_nor_among_those_that_wait() {
+    let mut rig = Rig::new();
+    rig.vendors.alone = ["vault", "other"]
+        .map(|name| item(name, VendorAppCheckStatus::Available))
+        .to_vec();
+    rig.vendors.up_to_date = true;
+    rig.pending = Ok(Vec::new());
+    rig.update(false).0.unwrap();
+    assert_eq!(waits(&rig.jobs), ["vault", "other"]);
+    waits_no_more(&rig.jobs, "vault", None).unwrap();
+    assert_eq!(waits(&rig.jobs), ["other"]);
+    let report = UpdateReport::read(&rig.jobs).unwrap();
+    let result = report.result().unwrap();
+    assert_eq!(result.alone, [item("other", VendorAppCheckStatus::Available)]);
+    assert!(result.updated.is_empty());
+    assert_eq!(result.outcome, UpdateOutcome::NothingToDo);
 }
 
 #[test]

@@ -22,7 +22,7 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::software::installed_versions;
 use crowbar_actions::vendor_apps::recipe::{Format, Found};
 use crowbar_actions::vendor_apps::{
-    PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem, VendorAppCheckResult,
+    A_PART_IS_OLD, PutInPlace, ROOT_PART_IS_DONE, RUNS_ITS_OLD_VERSION, VendorAppCheckItem, VendorAppCheckResult,
     VendorAppCheckStatus, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
     VendorAppsRemoveArgs,
 };
@@ -49,7 +49,12 @@ pub(crate) fn update_apps(
             item => Ok(item),
         });
         match updated {
-            Ok(item) => results.extend(item),
+            Ok(item) => {
+                if let Some(item) = &item {
+                    out.updated(item);
+                }
+                results.extend(item);
+            }
             Err(err) => {
                 out.err_line(&format!("crowbar vendor-apps: {name}: {}", err.message));
                 results.push(VendorAppUpdateItem {
@@ -155,9 +160,9 @@ pub(crate) fn check_apps(
                 download: newer.release.size_told(),
                 ..item(
                     VendorAppCheckStatus::Available,
-                    Some(newer.release.tag),
-                    newer.reported.ok(),
-                    None,
+                    Some(newer.release.tag.clone()),
+                    newer.reported.clone().ok(),
+                    newer.why_alone().map(str::to_string),
                 )
             },
             Err(missed) => item(missed.status(), None, None, Some(ActionError::from(missed).message)),
@@ -258,6 +263,20 @@ pub(super) struct Newer {
     pub(super) machine: String,
     pub(super) release: Release,
     pub(super) reported: Result<String, String>,
+}
+
+const HAS_SYSTEM_FILES: &str = "Only root can change its files, so update it on its own.";
+const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root, so update it on its own.";
+
+impl Newer {
+    pub(super) fn why_alone(&self) -> Option<&'static str> {
+        let recipe = self.found.entry.download()?;
+        if recipe.system.is_some() {
+            return Some(HAS_SYSTEM_FILES);
+        }
+        let runs_a_command = recipe.root.as_ref().is_some_and(|root| !root.install.is_empty());
+        runs_a_command.then_some(RUNS_A_COMMAND_AS_ROOT)
+    }
 }
 
 /// Looks up an installed app's latest release and compares it with the one
@@ -456,7 +475,12 @@ fn update_one(
     )?;
     let put = put(cx, &found, &release, record, &as_root, &fetched, out).map_err(|e| as_root.naming_what_stays(e))?;
     if put.item.status == "updated" && !put.still_running.is_empty() {
-        out.out_line(&format!("{name}{RUNS_ITS_OLD_VERSION}"));
+        let what = if record.system.is_some() {
+            A_PART_IS_OLD
+        } else {
+            RUNS_ITS_OLD_VERSION
+        };
+        out.out_line(&format!("{name}{what}"));
     }
     Ok(Some(put.item))
 }

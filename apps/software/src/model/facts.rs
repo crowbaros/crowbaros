@@ -266,7 +266,9 @@ fn of_an_app(item: &AppItem, app: &VendorAppDetails, shelf: &Shelf) -> Vec<Optio
         match app.updates_itself {
             _ if app.held.is_some() => Some(fact("Updates", "Not until you install it again")),
             Some(true) => Some(fact("Updates", "It updates itself")),
-            _ => (is_own && !item.has_no_recipe()).then(|| fact("Updates", "With everything else")),
+            _ if item.has_no_recipe() => None,
+            _ if app.system.is_some() => Some(fact("Updates", "When CrowbarOS lists a new release")),
+            _ => is_own.then(|| fact("Updates", "With everything else")),
         },
         (app.installed && item.opens.is_none() && of_void.is_none()).then(|| {
             let program = app.links.keys().next().map_or(app.name.as_str(), String::as_str);
@@ -303,8 +305,13 @@ fn origin(item: &AppItem, app: &VendorAppDetails) -> Fact {
             small: Some(match github {
                 Some(repo) => format!("github.com/{repo}. The download must match the checksum published there."),
                 None => format!(
-                    "{}. The download must match the checksum {maker} publishes.",
-                    host(origin)
+                    "{}. The download must match the checksum {}.",
+                    host(origin),
+                    if app.system.is_some() {
+                        "CrowbarOS lists".into()
+                    } else {
+                        format!("{maker} publishes")
+                    }
                 ),
             }),
             ..fact("From", maker)

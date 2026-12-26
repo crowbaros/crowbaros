@@ -210,7 +210,8 @@ conventions:
      - `software update-everything` (`mutates: true`, `needs_root: false`) —
        brings Void packages and vendor apps up to date after a snapshot,
        behind one ask (`crowbar software update-everything
-       [--without-snapshot] [--background]`). See
+       [--without-snapshot] [--background]`), and names the apps it leaves to
+       `vendor-apps update`. See
        [Updating everything](#updating-everything).
      - `software progress` (`mutates: false`, `needs_root: false`) — where the
        current or last of those is, and how it went (`crowbar software
@@ -1344,7 +1345,9 @@ is one act for the person's button and the Agent:
    downloaded and checked. An app whose packages failed is no longer waited for.
 4. **Apps.** Each app's release goes in place, as the person. An app whose
    download or packages failed is left as it was and named in `failed`. An app
-   whose recipe runs a command as root is left out and named too. One that no
+   whose files root puts in place, or whose recipe runs a command as root, is left
+   to `vendor-apps update`, since the one ask is for packages alone. It is in
+   `alone`, with why as its `message`, and has not failed. One that no
    update takes, since it waits to be installed again or its recipe is gone or
    cannot be used, is named with the kind `held`.
 5. **Clean up.** Once Void's packages are updated and the apps are in place, the
@@ -1367,7 +1370,7 @@ ask and no snapshot: an app is in the home, which no snapshot holds.
 | How it ends | `outcome` | Exit |
 | --- | --- | --- |
 | It ran to its end, even if a part failed | `updated` | 0 |
-| Nothing waited | `nothing_to_do` | 0 |
+| Nothing waited but what is in `alone` | `nothing_to_do` | 0 |
 | The person said no | `refused` | 5 |
 | It was called off, or its starter went, before the yes | none: `state` is `cancelled` | 5 |
 | Nobody answered a thread's ask within 150 s of its start, or the look took that long. The error says which | none: `state` is `cancelled` | 4 |
@@ -1410,20 +1413,36 @@ Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
 A job whose install stopped since the system has to be updated first knows more
 than the last look, and notes that in `behind_since`. Until a look at Void that
 began later, `ReadyUpdates` is old and never up to date.
-`UpdatesWatcher` follows how many updates wait. `held` has the apps that no update
+`UpdatesWatcher` follows how many updates wait. An app that is updated alone is one
+of them, in `apps` with why as its `message`
+(`VendorAppCheckItem::is_updated_alone`). `held` has the apps that no update
 takes: until the person installs one again, or gives it a recipe that can be
 used. Each has the reason as its `message`. They count as no update.
 
 Two parties take out what no longer waits. An update of everything, and Software
-when it updates one app, take out what they brought up to date as they end, and
-`settled_at` then drops a look that was under way. For every other program,
+or a `vendor-apps` command when it updates or removes one app, take out what they
+changed as they end, and `settled_at` then drops a look that was under way. A
+command writes nothing where no list is kept. For every other program,
 `InstalledWatcher` hears when an update may have been made, and
 `updates::leave_what_waits`, which Base's update check calls, takes out each
 package that is no longer at its `from`, and each app installed again or removed
 since the look or whose own recipe was saved since. An app in `held` stays when
 its recipe is saved, since only the next look tells whether an update takes it.
-For an app that Software updates, either may come first, so the app's old
-version is kept with it in `failed`.
+For an app that Software updates, either may come first, so the app's old version
+is kept with it in `failed`.
+
+An app that is updated by itself also leaves `failed` or `alone` in the last
+result and is named in `updated` there, so an outcome of `nothing_to_do` becomes
+`updated`, and `finished_at` the time of the app's update. Where a later look
+found updates that still wait, they come first: a `nothing_to_do` result that
+names no restart and no other failure stays one, without the app, whether the app
+had failed or was left out, so Updates shows what waits. One that still names
+something becomes `updated` and keeps its time. An app that is removed leaves them
+too. Software does that when its job ends, `vendor-apps update` after each app,
+whatever becomes of the next one, and `vendor-apps remove` at its end. If another
+job keeps a command from doing so, it says that the result may still name the app,
+and the app's next update takes it out. An update of everything under way names
+what its own look found.
 
 ### Jobs
 
@@ -1953,7 +1972,9 @@ finds a release, downloads and checks it, unpacks it, and keeps its record is
 this crate and implements the port. This crate does not depend on the engine,
 so a program that links the actions and installs nothing links no HTTP client
 and no archive reader. Base installs the recipes and their icons in
-[`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`. See
+[`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`, and the
+[lists of system files](recipes/README.md#listing-a-new-release) in
+[`system-files/`](system-files/) to `/usr/share/crowbaros/system-files/`. See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
