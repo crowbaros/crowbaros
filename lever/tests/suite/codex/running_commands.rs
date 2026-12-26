@@ -240,8 +240,8 @@ raise SystemExit(7)
     assert_eq!(acts.as_array().unwrap().len(), 2);
     assert_eq!(acts[0]["state"], "background");
     assert_eq!(acts[1]["state"], "background");
-    let terminal = promotion::terminal(&dir.0, &lever);
-    assert!(terminal(&["stop-command", thread, acts[1]["act"].as_str().unwrap()], "").0);
+    let stop_command = json!({"op":"stop-command","thread":thread,"act":acts[1]["act"]});
+    assert_eq!(call(&mut peer, stop_command)["reply"], "ok");
     wait_within(Duration::from_secs(9), "only the selected command to stop", || {
         !alive(stop) && resume(&mut peer, thread)["turns"][0]["acts"][1]["state"] == "failed"
     });
@@ -289,7 +289,7 @@ const LEAVE_LISTENER: &str = "python3 probe.py </dev/null >out 2>&1 & n=0; while
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE and delegated cgroup v2"]
-fn real_opencode_keeps_a_listener_that_outlives_its_shell_until_stop() {
+fn opencode_keeps_a_listener_in_a_delegated_control_group_until_stop() {
     let group = crate::thread_processes::DelegatedCgroupGuard::try_create().expect("delegated cgroup v2");
     opencode_listener(Some(&group.root));
 }

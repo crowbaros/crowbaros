@@ -597,13 +597,12 @@ See the [command lifetime check](../docs/development/lever-command-lifetime-2026
   follows it by its Linux process descriptor.
 
 To check Stop with the three installed harnesses, set `CROWBAR_CODEX`,
-`CROWBAR_CLAUDE` and `CROWBAR_OPENCODE` to their executables. From the
-repository root, build the terminal example and run the scripted checks.
-Each starts two commands, stops one through the terminal and checks the
-other command's exit code and the harness's idle stop.
+`CROWBAR_CLAUDE` and `CROWBAR_OPENCODE` to their executables. Run the
+scripted checks from the repository root. Each starts two commands,
+stops one through the person socket and checks the other command's
+exit code and the harness's idle stop.
 
 ```sh
-cargo build --locked -p crowbar-lever --examples
 cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
 ```
 
@@ -625,10 +624,10 @@ first.
 The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
 run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to
 the installed binary and run
-`cargo test --locked -p crowbar-lever --test suite -- --ignored real_opencode_keeps_a_listener`
-where a control group is delegated. To check only the fallback, use
-`real_opencode_keeps_a_listener_in_its_private_terminal_session` as the
-filter. A control group identifies the server even if it starts a new
+`cargo test --locked -p crowbar-lever --test suite -- --ignored opencode_keeps_a_listener`
+where a control group is delegated. The release sandbox has no delegated
+group and runs the fallback check with the `real_opencode` filter.
+A control group identifies the server even if it starts a new
 session. On the fallback, Lever can still follow a child it adopts in a
 private session whose leader runs under the harness. It cannot attribute
 a process that has left the tree, the recorded process group and those
