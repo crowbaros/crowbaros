@@ -344,11 +344,10 @@ impl ClaudeHarness {
         offers
     }
 
-    pub(super) fn switches_in(&self, session_id: &str) -> Switches {
-        self.session_models
-            .get(session_id)
-            .and_then(|model| self.cached_catalog.as_ref()?.switches.get(model))
-            .map_or_default(|offers| self.switches.now(offers))
+    pub(super) fn switches_in(&self, session_id: &str) -> Option<Switches> {
+        let model = self.session_models.get(session_id)?;
+        let offers = self.cached_catalog.as_ref()?.switches.get(model)?;
+        Some(self.switches.now(offers))
     }
 
     pub(super) fn send_switches(&mut self, thread_id: &str, asked: Switches, typed: bool) {
@@ -384,7 +383,7 @@ impl ClaudeHarness {
             });
             return;
         }
-        let mut switches = self.switches_in(session_id);
+        let mut switches = self.switches_in(session_id).unwrap_or_default();
         for (id, on) in &mut switches {
             *on = wanted.get(id).copied().unwrap_or(*on);
         }
@@ -402,7 +401,7 @@ impl ClaudeHarness {
     pub(super) fn typed_switch(&mut self, thread_id: &str, session_id: &str, text: &str) -> Option<&'static str> {
         self.switches.said(text);
         let typed = typed_switch(text)?;
-        let on = typed.state(*self.switches_in(session_id).get(typed.id)?)?;
+        let on = typed.state(*self.switches_in(session_id)?.get(typed.id)?)?;
         self.send_switches(thread_id, Switches::from([(typed.id.to_owned(), on)]), true);
         self.pending_events.push_back(HarnessEvent::SwitchesChanged {
             thread_id: thread_id.to_owned(),

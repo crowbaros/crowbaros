@@ -377,6 +377,11 @@ impl HarnessSlots {
         }
     }
 
+    /// How long the harness in a slot has sat idle, when it does.
+    pub(super) fn idle_for(&self, key: &HarnessKey) -> Option<Duration> {
+        Some(self.slots.get(key)?.idle_since?.elapsed())
+    }
+
     /// Takes why a slot's harness is to be stopped once the event in hand
     /// is applied, when something asked for that.
     pub(super) fn take_kill_wanted(&mut self, key: &HarnessKey) -> Option<&'static str> {
@@ -1603,7 +1608,9 @@ impl Service {
         {
             return None;
         }
-        Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
+        let idle = self.slot_idle_timeout(key).saturating_sub(since.elapsed());
+        let report = slot.env_stale.then(|| self.slot_report_wait(key)).flatten();
+        Some(report.map_or(idle, |left| left.min(idle)))
     }
 
     /// How long until the first idle harness has sat idle for its timeout.
@@ -2032,7 +2039,9 @@ impl Service {
 
     /// Whether a settings change must wait for the harness in this slot.
     pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
-        self.slot_has_active_work(key) || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+        self.slot_has_active_work(key)
+            || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+            || self.slot_report_wait(key).is_some_and(|left| !left.is_zero())
     }
 
     /// Stops any idle harness slots for `instance_id` and marks active ones

@@ -1524,7 +1524,9 @@ impl Service {
         let Some(session_id) = harness.session_for_thread(thread_id) else {
             return Vec::new();
         };
-        let mut switches = harness.session_switches(session_id);
+        let Some(mut switches) = harness.session_switches(session_id) else {
+            return Vec::new();
+        };
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Vec::new();
         };

@@ -4,7 +4,7 @@ use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_st
 use crate::codex;
 use crate::common::{
     RunningLever, TempDir, ask_lever, handshake, live_log_entries, my_uid, read_until, resume, text_of, turn_events,
-    write_script,
+    write_frame, write_script,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -453,21 +453,46 @@ fn a_typed_off_refused_after_a_model_change_leaves_the_new_model_with_its_switch
     }
 }
 
-#[test]
-fn a_model_change_turns_switches_off_even_when_the_session_refuses_at_once() {
+fn refusing_at_once() -> Claude {
     let offers =
         |id: &str| json!({"value":id,"supportsEffort":true,"supportedEffortLevels":LEVELS,"supportsFastMode":true});
-    let claude = Claude::new(json!({
+    Claude::new(json!({
         "models":[offers("quick"), offers("other")],
         "late_switch_off_error":"settings are managed",
         "refuses_switch_off_at_once":true
-    }));
-    let (_lever, mut peer) = claude.start();
-    offered(&mut peer, "claude-code");
+    }))
+}
+
+fn change_model_and_hear_the_refusal_first(
+    claude: &Claude,
+    peer: &mut UnixStream,
+    change: impl FnOnce(&mut UnixStream, &str) -> Value,
+) -> (String, Value) {
+    offered(peer, "claude-code");
     let start = json!({"op":"send","instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true},"cwd":claude.cwd(),"text":"one"});
-    let (thread, events) = say(&mut peer, &start);
+    let (thread, events) = say(peer, &start);
     assert!(text_of(&events).ends_with("fast=on ultracode=on"), "{events:?}");
-    let set = ask_lever(&mut peer, json!({"op":"set-model","thread":thread,"model":"other"}));
+    let hold = claude.dir.0.join("account/hold-settings");
+    std::fs::write(&hold, "").unwrap();
+    let changed = change(peer, &thread);
+    let note = read_until(peer, |event| event["event"] == "note");
+    assert!(
+        note["text"].as_str().unwrap().ends_with("settings are managed"),
+        "{note}"
+    );
+    std::fs::remove_file(hold).unwrap();
+    (thread, changed)
+}
+
+#[test]
+fn a_model_change_turns_switches_off_even_when_the_session_refuses_at_once() {
+    let claude = refusing_at_once();
+    let (_lever, mut peer) = claude.start();
+    let (thread, _) = change_model_and_hear_the_refusal_first(&claude, &mut peer, |peer, thread| {
+        write_frame(peer, &json!({"op":"set-model","thread":thread,"model":"other"})).unwrap();
+        Value::Null
+    });
+    let set = read_until(&mut peer, |frame| frame.get("reply").is_some());
     assert_eq!(set["reply"], "model-set", "{set}");
     let off = json!({"fast":false,"ultracode":false});
     assert_eq!(resume(&mut peer, &thread)["switches"], off);
@@ -476,6 +501,22 @@ fn a_model_change_turns_switches_off_even_when_the_session_refuses_at_once() {
     assert_eq!(failed["event"], "failed", "{events:?}");
     assert!(failed.to_string().contains("settings are managed"), "{failed}");
     assert_eq!(resume(&mut peer, &thread)["switches"], off);
+}
+
+#[test]
+fn a_message_that_changes_the_model_shows_the_switches_it_runs_with_when_the_session_refuses_at_once() {
+    let claude = refusing_at_once();
+    let (_lever, mut peer) = claude.start();
+    let (thread, sent) = change_model_and_hear_the_refusal_first(&claude, &mut peer, |peer, thread| {
+        let next = json!({"op":"send","thread":thread,"model":"other","switches":{"fast":true},"text":"check"});
+        ask_lever(peer, next)
+    });
+    let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+    assert!(text_of(&events).ends_with("fast=on ultracode=off"), "{events:?}");
+    assert_eq!(
+        resume(&mut peer, &thread)["switches"],
+        json!({"fast":true,"ultracode":false})
+    );
 }
 
 #[test]

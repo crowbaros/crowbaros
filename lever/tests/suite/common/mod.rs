@@ -791,6 +791,20 @@ pub(crate) fn wait_within(limit: Duration, what: &str, mut met: impl FnMut() -> 
     }
 }
 
+/// Gives the first harness of the settings file in `dir` another environment,
+/// and waits until Lever has read it.
+pub(crate) fn change_harness_settings(dir: &Path, lever: &RunningLever) {
+    let mut watcher = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"watch"}))["reply"], "activity");
+    let path = dir.join("lever-settings.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings["instances"][0]["env"]["TAG"] = json!("changed");
+    let next = dir.join("next-settings.json");
+    std::fs::write(&next, settings.to_string()).unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    read_until(&mut watcher, |frame| frame["event"] == "instances");
+}
+
 /// Has `thread`'s harness end at once so the next turn on `thread` starts a
 /// new harness process.
 pub(crate) fn end_thread_harness(peer: &mut UnixStream, thread: &str) {

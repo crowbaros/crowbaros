@@ -480,6 +480,37 @@ fn what_the_harness_says_after_a_subagent_reports_is_a_turn_of_its_own_that_ends
 }
 
 #[test]
+fn a_settings_change_waits_for_what_the_harness_says_after_a_subagent_reports() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[{
+            "steps":[
+                {"kind":"subagent_start","id":"ses_reports","title":"Look","prompt":"Look"},
+                {"kind":"text","text":"Handed off."}
+            ],
+            "after":[
+                {"kind":"pause_ms","ms":600},
+                {"kind":"subagent_end","subagent":"ses_reports","status":"completed"},
+                {"kind":"pause_ms","ms":600},
+                {"kind":"text","text":"The subagent reported."}
+            ]
+        }]}),
+    );
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "3000"]);
+    let lever = stub.start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Look");
+    turn_events(&mut peer, &thread, turn);
+    change_harness_settings(&dir.0, &lever);
+    let events = turn_events(&mut peer, &thread, turn + 1);
+    assert_eq!(text_of(&events), "The subagent reported.");
+    wait_until("the harness with the old settings to stop", || {
+        ask_lever(&mut peer, json!({"op":"status"}))["harness_started"] == false
+    });
+}
+
+#[test]
 fn a_message_is_sent_while_a_subagent_works_and_takes_over_a_turn_the_harness_began() {
     let dir = TempDir::new();
     let uid = my_uid();

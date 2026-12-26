@@ -1172,9 +1172,10 @@ pub trait Harness {
     fn session_current_mode(&self, session_id: &str) -> Option<&str>;
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
-    /// The switches the Model of `session_id` has, each as it is in force.
-    fn session_switches(&self, _session_id: &str) -> Switches {
-        Switches::new()
+    /// The switches the Model of `session_id` has, each as it is in force, or
+    /// `None` until the harness has read which that Model has.
+    fn session_switches(&self, _session_id: &str) -> Option<Switches> {
+        Some(Switches::new())
     }
 
     fn can_prompt_for_title(&self, _session_id: &str) -> bool {
@@ -1334,6 +1335,12 @@ pub trait Harness {
     /// Whether work the harness left running between turns still runs in its
     /// process, such as a background command.
     fn has_background_work(&self) -> bool {
+        false
+    }
+
+    /// Whether such work ran in this process, so that the harness may begin a
+    /// turn when it reports back.
+    fn had_background_work(&self) -> bool {
         false
     }
 
