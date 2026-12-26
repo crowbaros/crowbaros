@@ -375,12 +375,16 @@ impl Software {
         {
             details.forget_what_was_left();
         }
-        let is_new = |app: &&AppItem| app.opens.as_ref().is_some_and(|entry| !were_there.contains(entry));
+        let is_after_a_job = !again.is_empty();
+        let may_have_another = |app: &&AppItem| {
+            let entry = app.opens.as_ref();
+            entry.is_some_and(|entry| is_after_a_job || !were_there.contains(entry))
+        };
         for picture in self
             .shelf
             .apps()
-            .filter(is_new)
-            .filter_map(|app| app.icon.picture.as_ref())
+            .filter(may_have_another)
+            .flat_map(|app| app.icon.picture.iter().chain(&app.icon.or_else))
         {
             logo::forget(picture, cx);
         }

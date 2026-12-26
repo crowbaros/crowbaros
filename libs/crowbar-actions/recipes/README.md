@@ -373,11 +373,14 @@ that differ by one of those look the same. Write such a name without it.
 | `app.thread` | never by hand | The thread that saved the recipe. `vendor-apps save` writes it for a thread's call, in place of any the recipe named, and takes it out for the person's. Software leads back to the thread with it. It is no proof of who wrote the file. |
 | `app.plate` | no | `true` when the icon is a dark mark that a dark theme would hide, so it is shown on a light plate. |
 
-**The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside
-the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
-on a side. A link is not followed. A [Void app](#a-void-app) with neither has the icon
-that Base has of its first package. Each shipped icon has its source and licence
-in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
+**The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside the
+recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels on a side.
+A link is not followed. A [Void app](#a-void-app) with neither has the icon that Base
+has of its first package. In Software, an installed app shows the icon its launcher
+entry names, and this one stands in while that loads or where it can't be drawn. Where
+the recipe is the person's own, this one comes first and the entry's stands in. Each
+shipped icon has its source and licence in [`ICONS.md`](ICONS.md), and so does each
+shipped app that has none.
 
 ### The person's own work
 
@@ -588,9 +591,12 @@ address = "https://discord.com/app"
   icon, and the record that lets it be removed. The entry runs
   `crowbar web-app "<address>"`, which opens the default browser when that is
   built on Chromium, and else Chromium. That is decided each time it opens.
-- **The icon** is the file beside the recipe. Where there is none, the website is
-  read for its own ([how](#what-is-read-from-a-website)). An icon with `app.plate`
-  is put on its light plate, since the launcher and the dock have none.
+- **The icon** of a recipe that CrowbarOS ships is the one its website has
+  ([how](#what-is-read-from-a-website)). The file beside the recipe, which shows the
+  app until then, stands in where the website cannot be read or gives none. The file
+  beside a recipe of the person's own comes first, and the website is read only where
+  there is none. A file with `app.plate` is put on its light plate, since the launcher
+  and the dock have none.
 - **Updates.** There is nothing to update. `update` and `check` pass it over, and
   say so of one they are given by name.
 - **Removing it** takes the entry, the icon and the record, and a recipe of the
