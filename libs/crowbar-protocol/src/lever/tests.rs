@@ -2788,6 +2788,49 @@ fn a_task_tells_whether_its_copy_is_made_and_why_it_has_one() {
     }
 }
 
+#[test]
+fn only_an_ended_task_whose_every_known_change_is_in_its_copy_says_so() {
+    let made = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work"});
+    let why = json!({"why":"This project starts work in copies."});
+    let copies = [json!({"copy":made}), json!({"copy":why}), json!({})];
+    let reported = |files: &[&str]| json!({"changes":{"reported":files,"reported_count":files.len()}});
+    let unsure = json!({"changes":{"unattributed":["Cargo.lock"],"unattributed_count":1}});
+    let overlap = |evidence: &str, file: &str| json!({"overlaps":[{"thread":"t-2","evidence":evidence,"files":[file],"count":1}]});
+    let joined = |parts: &[&Value]| {
+        let mut row = serde_json::to_value(held_assignment()).unwrap();
+        let fields = parts.iter().flat_map(|part| part.as_object().unwrap().clone());
+        row.as_object_mut().unwrap().extend(fields);
+        row
+    };
+    let both = |evidence| {
+        let mut both = reported(&["worker.py"]);
+        both["overlaps"] = overlap(evidence, "/work/a.py")["overlaps"].take();
+        both
+    };
+    for (changes, inside) in [
+        (json!({}), false),
+        (reported(&["worker.py"]), true),
+        (reported(&["/work/worker.py"]), false),
+        (unsure, true),
+        (reported(&["/tmp/notes.md", "worker.py"]), false),
+        (overlap("reported", "worker.py"), true),
+        (overlap("unattributed", "worker.py"), true),
+        (overlap("expected", "worker.py"), false),
+        (overlap("reported", "/work/worker.py"), false),
+        (both("unattributed"), false),
+        (both("expected"), true),
+    ] {
+        for copy in &copies {
+            for state in ["working", "done", "failed", "stopped", "interrupted"] {
+                let row = joined(&[&json!({"state":state}), copy, &changes]);
+                let task: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+                let expected = inside && copy == &copies[0] && state != "working";
+                assert_eq!(task.only_in_its_copy().is_some(), expected, "{row}");
+            }
+        }
+    }
+}
+
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
         "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,

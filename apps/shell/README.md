@@ -1490,9 +1490,9 @@ exercise the choices and verify which prompts reach the harness.
   and has to ask first, the request is titled **Give this work to another
   thread?** or **Give this work to 2 threads?**. For each thread it shows the
   harness, Model, effort, [folder or copy](../../lever/README.md#where-a-delegate-works),
-  access and why that is less, then the whole brief. **Allow in separate copies**
-  or **Allow in the project folder** can stand between **Allow once** and
-  **Decline**, to change where the threads work. The text scrolls inside the
+  access and why that is less, then the whole brief. **Allow in separate copies**,
+  **Allow in the project folder** or **Allow in the shared copy** can stand between
+  **Allow once** and **Decline**, to change where the threads work. The text scrolls inside the
   request, which takes up to half the room above the message box. A note says that a Model can receive the
   brief and the files it reads.
 - A [task](../../lever/README.md#tasks) the Agent gave out

@@ -252,7 +252,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The Models and efforts follow, and what to pass to `--access` for less. Add
   `--harness ID` to check one instance. In a child, or while delegates work or wait
   to start, a line says how many places are taken under the originating thread and
-  which level this is.
+  which level this is. If a child could change files, a line says whether it can have
+  [its own copy](#a-task-in-its-own-copy), and why not. In a thread that works in a
+  copy, the next line names the project folder that holds the commits for
+  `--compare-with`.
   This [query](../README.md#delegate-targets) starts no work.
 
   ```
@@ -261,6 +264,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Delegation · Whenever useful
   2 of 3 places free
   1 of 8 places taken under t-example · level 0 of 3
+  Own copy · Use --copy current for a child that can change files
   claude-code  Claude Code · Ask first · the parent’s access
     Can change files and run commands with network access. The harness can contact its provider.
     opus  low, medium, high
@@ -374,8 +378,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   If the copy can't be made, nothing is sent and the client says
   [why](../README.md#what-refuses-a-copy). Use `--exclude PATH` to leave out
-  part of a large folder, or `--copy none` to share the parent's folder. Leave
-  `--copy` out with `--child`. A child with read-only access gets no copy.
+  part of a large folder, or `--copy none` to share the parent's folder. If Lever
+  chose the copy, only `--copy none` helps. Leave `--copy` out with `--child`. A child with read-only access gets no copy.
 
   The work stays in the copy until you or the parent [brings it
   over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`

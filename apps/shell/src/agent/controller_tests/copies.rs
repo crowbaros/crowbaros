@@ -190,11 +190,11 @@ fn a_recheck_in_a_copy_reads_the_folder_the_work_was_given_in() {
     let nothing = json!({});
     let current = "the current files.";
     let project = |folder: &str| format!("the project as it is now in {folder}. Read there and change nothing in it.");
-    for (copied, parent_in, against) in [
-        (false, Some(PROJECT), current.to_owned()),
-        (true, Some(PROJECT), project(PROJECT)),
-        (true, Some("/state/copies/c-parent"), project("/state/copies/c-parent")),
-        (true, None, project(PROJECT)),
+    let above = "/state/copies/c-parent/docs";
+    for (given_in, against) in [
+        (None, current.to_owned()),
+        (Some(PROJECT), project(PROJECT)),
+        (Some(above), project(above)),
     ] {
         for (bytes, asks) in [
             (
@@ -208,15 +208,31 @@ fn a_recheck_in_a_copy_reads_the_folder_the_work_was_given_in() {
                 format!("Check the assignment from turn 1 against {against} What did you find?"),
             ),
         ] {
-            let (mut ctrl, _) = open_child(copied, parent_in, &nothing, &json!([]));
+            let (mut ctrl, _) = open_child(given_in.is_some(), Some(PROJECT), &nothing, &json!([]));
             hear(
                 &mut ctrl,
                 &json!({"reply":"task-evidence","thread":"child","evidence":{"task":"fix","outcome":"done","checked":140,
-                    "assigned":{"turn":1,"answer_bytes":bytes}}}),
+                    "folder":given_in,"assigned":{"turn":1,"answer_bytes":bytes}}}),
             );
             act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
-            assert_eq!(ctrl.current_draft(), asks, "{copied} {parent_in:?}");
+            assert_eq!(ctrl.current_draft(), asks, "{given_in:?}");
         }
+    }
+}
+
+#[test]
+fn an_edit_before_the_newest_brief_still_counts_in_a_copy_and_nowhere_else() {
+    let detail = json!([{"path":"worker.py","diff":"+1"}]).to_string();
+    let edit = json!([{"act":"a","kind":"edit","title":"Change files","state":"done","detail":detail}]);
+    for copied in [false, true] {
+        let mut opened = child_opened(copied, &edit);
+        let mut again = turn(&json!([]));
+        again["turn"] = json!(2);
+        opened["turns"].as_array_mut().unwrap().push(again);
+        let (mut ctrl, _) = open_child(copied, None, &json!({}), &edit);
+        assert!(!ctrl.render_snapshot().may_have_evidence());
+        hear(&mut ctrl, &opened);
+        assert_eq!(ctrl.render_snapshot().may_have_evidence(), !copied);
     }
 }
 

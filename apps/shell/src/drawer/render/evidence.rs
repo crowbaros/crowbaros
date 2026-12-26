@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::child::{changed, metadata_change, own_copy, recheck_target, revision_changed};
+use crate::agent::controller::child::{changed, metadata_change, recheck_target, revision_changed};
 use chrono::TimeZone;
 use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_protocol::lever::{
@@ -49,9 +49,9 @@ pub(super) fn stale(record: &DelegateEvidence) -> bool {
             .is_some_and(|s| changed(s, record).is_some())
 }
 
-fn change(source: &EvidenceSource, record: &DelegateEvidence, in_copy: bool) -> Option<&'static str> {
+fn change(source: &EvidenceSource, record: &DelegateEvidence) -> Option<&'static str> {
     let reason = changed(source, record)?;
-    if !in_copy {
+    if record.folder.is_none() {
         return Some(reason);
     }
     let project = revision_changed(source, record) || source.folder_changed == Some(true);
@@ -74,16 +74,13 @@ fn files_or_settings_change(source: &EvidenceSource, in_copy: bool) -> Option<&'
     })
 }
 
-fn headline(evidence: &DelegateEvidence, in_copy: bool) -> (String, bool) {
+fn headline(evidence: &DelegateEvidence) -> (String, bool) {
+    let in_copy = evidence.folder.is_some();
     let turn = recheck_target(evidence);
     if evidence.checked.is_none() && turn.source.is_some() {
         return ("Check unavailable · Try Refresh".into(), false);
     }
-    let reason = turn
-        .source
-        .as_ref()
-        .and_then(|source| change(source, evidence, in_copy));
-    if let Some(reason) = reason {
+    if let Some(reason) = turn.source.as_ref().and_then(|source| change(source, evidence)) {
         let since_its_copy = in_copy && turn.turn == evidence.assigned.turn;
         let reason = if since_its_copy {
             format!("{reason} since this copy was made")
@@ -359,8 +356,8 @@ impl AgentSurface {
         let source = record.assigned.source.as_ref()?;
         let access = access_name(&source.access);
         let home = controller.project.browse_home.as_deref();
-        let copy = own_copy(state);
-        let (began, observed) = if copy.is_some() {
+        let given_in = record.folder.as_deref();
+        let (began, observed) = if given_in.is_some() {
             ("When its copy was made", "when it made this copy")
         } else {
             ("When it started", "when the task started")
@@ -402,9 +399,9 @@ impl AgentSurface {
             folder = field("Access", p).child(line(access, p));
         }
         block = block.child(folder);
-        if let Some(copy) = copy {
-            let source = display_folder_path(&copy.copy_source, home);
-            block = block.child(field("Copied from", p).child(folder_line("evidence-source", source, p)));
+        if let Some(folder) = given_in {
+            let folder = display_folder_path(folder, home);
+            block = block.child(field("Compared with", p).child(folder_line("evidence-compared", folder, p)));
         }
         if record.checked.is_none() {
             return Some(block);
@@ -418,14 +415,14 @@ impl AgentSurface {
         }
 
         if source.folder_changed.is_none() {
-            let what = if copy.is_some() { "Project" } else { "Folder" };
+            let what = if given_in.is_some() { "Project" } else { "Folder" };
             block = block.child(noted(format!("{what} comparison unavailable"), p));
         }
         if source.settings_changed.is_none() {
             block = block.child(line("Lever settings unavailable", p));
         }
         if revision_changed(source, record)
-            && let Some(reason) = files_or_settings_change(source, copy.is_some())
+            && let Some(reason) = files_or_settings_change(source, given_in.is_some())
         {
             block = block.child(noted(reason.into(), p));
         }
@@ -554,7 +551,7 @@ impl AgentSurface {
                     let revision = src.revision.as_deref().map_or("Revision unknown", short);
                     format!(
                         "{revision} · {}",
-                        change(src, record, own_copy(state).is_some()).unwrap_or(
+                        change(src, record).unwrap_or(
                             if src.folder_changed == Some(false)
                                 && src.settings_changed == Some(false)
                                 && src.revision == record.revision
@@ -622,10 +619,7 @@ impl AgentSurface {
         } else if controller.checking_evidence && evidence.is_none() {
             ("Checking the folder…".into(), false)
         } else {
-            evidence.map_or_else(
-                || ("Evidence unavailable".into(), false),
-                |evidence| headline(evidence, own_copy(state).is_some()),
-            )
+            evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
         };
         let observed = evidence
             .filter(|e| e.checked.is_some())
@@ -793,27 +787,24 @@ mod tests {
             "task":"t","outcome":"done","assigned":{"turn":1,"answer_bytes":9}
         }))
         .unwrap();
-        assert_eq!(super::headline(&report, false).0, "No observation for this turn");
+        assert_eq!(super::headline(&report).0, "No observation for this turn");
         report.assigned.source = Some(
             serde_json::from_value(json!({
                 "observed":2,"access":"read-only+never","folder_changed":false,"settings_changed":false
             }))
             .unwrap(),
         );
-        assert_eq!(super::headline(&report, false).0, "Check unavailable · Try Refresh");
+        assert_eq!(super::headline(&report).0, "Check unavailable · Try Refresh");
         report.checked = Some(3);
-        assert_eq!(super::headline(&report, false).0, "No file changes observed");
+        assert_eq!(super::headline(&report).0, "No file changes observed");
         report.revision = Some("12".repeat(20));
-        assert_eq!(super::headline(&report, false).0, "Couldn’t verify the folder");
+        assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
         report.assigned.source.as_mut().unwrap().revision = report.revision.clone();
-        assert_eq!(
-            super::headline(&report, false).0,
-            "Revision 12121212 · No change detected"
-        );
+        assert_eq!(super::headline(&report).0, "Revision 12121212 · No change detected");
         report.assigned.source.as_mut().unwrap().settings_changed = None;
-        assert_eq!(super::headline(&report, false).0, "Couldn’t check Lever settings");
+        assert_eq!(super::headline(&report).0, "Couldn’t check Lever settings");
         report.assigned.source.as_mut().unwrap().folder_changed = None;
-        assert_eq!(super::headline(&report, false).0, "Couldn’t verify the folder");
+        assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
         report.revision = Some("34".repeat(20));
         assert!(super::stale(&report));
         report.latest = Some(crowbar_protocol::lever::EvidenceTurn {
@@ -821,10 +812,7 @@ mod tests {
             answer_bytes: 7,
             source: None,
         });
-        assert_eq!(
-            super::headline(&report, false).0,
-            "Revision changed · Turn 1 may be stale"
-        );
+        assert_eq!(super::headline(&report).0, "Revision changed · Turn 1 may be stale");
         let source = report.assigned.source.as_mut().unwrap();
         source.settings_changed = Some(true);
         source.folder_changed = Some(true);
@@ -835,7 +823,7 @@ mod tests {
             &report
         ));
         assert_eq!(
-            super::headline(&report, false).0,
+            super::headline(&report).0,
             "Files and settings changed · Turn 1 may be stale"
         );
     }
@@ -899,16 +887,16 @@ mod tests {
                 "revision":revision,"folder_changed":false,"settings_changed":false}});
             let report = |assigned, latest: serde_json::Value| -> super::DelegateEvidence {
                 serde_json::from_value(json!({"task":"t","outcome":"done","checked":12,"revision":revision,
-                    "assigned":assigned,"latest":latest}))
+                    "folder":"/work/tide","assigned":assigned,"latest":latest}))
                 .unwrap()
             };
             let none = serde_json::Value::Null;
             let Some((what, in_folder)) = what.zip(in_folder) else {
-                let quiet = super::headline(&report(turn(1, 9), none), true);
+                let quiet = super::headline(&report(turn(1, 9), none));
                 assert_eq!(quiet, ("Revision abababab · No change detected".into(), false));
                 continue;
             };
-            for (report, own, shared) in [
+            for (mut report, own, shared) in [
                 (
                     report(turn(1, 9), none.clone()),
                     format!("{what} {copy} · This answer {stale}"),
@@ -930,8 +918,9 @@ mod tests {
                     format!("{in_folder} · Turn 2 {stale}"),
                 ),
             ] {
-                assert_eq!(super::headline(&report, true), (own, true));
-                assert_eq!(super::headline(&report, false), (shared, true));
+                assert_eq!(super::headline(&report), (own, true));
+                report.folder = None;
+                assert_eq!(super::headline(&report), (shared, true));
             }
         }
     }
@@ -943,7 +932,7 @@ mod tests {
             "assigned":{"turn":1,"answer_bytes":9,"source":{"observed":1,"access":"read-only+never","revision":"ab".repeat(20),"folder_changed":false,"settings_changed":false}},
             "latest":{"turn":2,"answer_bytes":12,"source":{"observed":2,"access":"read-only+never","revision":"cd".repeat(20),"folder_changed":true,"settings_changed":false}}
         })).unwrap();
-        let (headline, caution) = super::headline(&report, false);
+        let (headline, caution) = super::headline(&report);
         assert!(caution && headline.contains("Turn 2 may be stale"), "{headline}");
     }
 
@@ -954,14 +943,14 @@ mod tests {
             "assigned":{"turn":1,"answer_bytes":0,"source":{"observed":1,"access":"read-only+never","folder_changed":true,"settings_changed":false}}
         })).unwrap();
         assert!(!super::stale(&report));
-        assert_eq!(super::headline(&report, false).0, "Files changed since turn 1");
+        assert_eq!(super::headline(&report).0, "Files changed since turn 1");
         report.latest = Some(serde_json::from_value(json!({
             "turn":2,"answer_bytes":9,"source":{"observed":2,"access":"read-only+never","folder_changed":false,"settings_changed":false}
         })).unwrap());
-        assert_eq!(super::headline(&report, false).0, "Turn 2 · No file changes observed");
+        assert_eq!(super::headline(&report).0, "Turn 2 · No file changes observed");
         report.assigned.source = None;
         report.checked = None;
-        assert_eq!(super::headline(&report, false).0, "Check unavailable · Try Refresh");
+        assert_eq!(super::headline(&report).0, "Check unavailable · Try Refresh");
     }
 
     #[test]

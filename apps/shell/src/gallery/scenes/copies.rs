@@ -216,7 +216,7 @@ fn request() -> Request {
 fn evidence() -> Option<AgentEvent> {
     let now = unix_now();
     let evidence: DelegateEvidence = of(json!({"task":"save","outcome":"done","checked":now,
-        "revision":"5b02e9f4c1d7a3860b9e2f4d6c8a1b3e5d7f9012","assigned":{"turn":1,"answer_bytes":140,"source":{
+        "revision":"5b02e9f4c1d7a3860b9e2f4d6c8a1b3e5d7f9012","folder":FOLDER,"assigned":{"turn":1,"answer_bytes":140,"source":{
             "observed":now - 312,"access":"full-access","revision":REVISION,"entries":126,
             "folder_changed":true,"settings_changed":false}}}))?;
     Some(AgentEvent::TaskEvidence {

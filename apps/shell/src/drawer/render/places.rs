@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{OverlapEvidence, TaskSummary, ThreadCopy, ThreadSummary};
+use crowbar_protocol::lever::{TaskSummary, ThreadCopy, ThreadSummary};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,16 +99,4 @@ impl<'a> WorksIn<'a> {
         lines.extend(why.map(str::to_owned));
         lines.join("\n")
     }
-}
-
-pub(super) fn changed_only_its_copy(task: &TaskSummary) -> bool {
-    let own = task.changes.iter();
-    let own = own.flat_map(|changes| changes.reported.iter().chain(&changes.unattributed));
-    let shared = task.overlaps.iter();
-    let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
-    let mut changed = own.chain(shared.flat_map(|overlap| &overlap.files)).peekable();
-    !task.state.is_active()
-        && task.copy.as_ref().is_some_and(|copy| copy.made.is_some())
-        && changed.peek().is_some()
-        && changed.all(|file| !file.starts_with('/'))
 }

@@ -360,6 +360,9 @@ pub struct TaskSummary {
     pub needs: Option<StartNeed>,
 }
 
+/// Ends the refusal of a copy that Lever chose, in the words of the request.
+pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
+
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCopy {
@@ -566,6 +569,21 @@ impl TaskSummary {
             _ => ", which were interrupted",
         };
         Some(format!("Waits for {}{held}", names.join(" and ")))
+    }
+
+    /// Says that the changes of an ended task are only in the child's own copy.
+    /// None when a file elsewhere changed too or may have.
+    pub fn only_in_its_copy(&self) -> Option<&'static str> {
+        let own = self.changes.iter();
+        let own = own.flat_map(|changes| changes.reported.iter().chain(&changes.unattributed));
+        let shared = self.overlaps.iter();
+        let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
+        let mut changed = own.chain(shared.flat_map(|overlap| &overlap.files)).peekable();
+        let in_its_copy = !self.state.is_active()
+            && self.copy.as_ref().is_some_and(|copy| copy.made.is_some())
+            && changed.peek().is_some()
+            && changed.all(|file| !file.starts_with('/'));
+        in_its_copy.then_some("Its changes are in its own copy, not in the project.")
     }
 
     pub fn dispatch_warning(&self) -> Option<&'static str> {

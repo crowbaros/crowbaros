@@ -6,11 +6,11 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, DelegateAccess, ErrorCode, Event, NoteWire, OverlapEvidence, PendingMoveWire, QueuedState, QueuedWire,
-    RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState,
-    SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskCopy, TaskDiscussion,
-    TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState,
-    TurnWire, canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
+    ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
+    RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
+    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskCopy, TaskDiscussion, TaskOverlap,
+    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -192,18 +192,6 @@ pub(crate) fn writes_in_a_shared_folder(task: &TaskSummary) -> bool {
     has_a_place(task) && task.copy.is_none() && !task.access.limited() && mode_can_write(&task.mode)
 }
 
-fn changed_only_its_copy(task: &TaskSummary) -> bool {
-    let own = task.changes.iter();
-    let own = own.flat_map(|changes| changes.reported.iter().chain(&changes.unattributed));
-    let shared = task.overlaps.iter();
-    let shared = shared.filter(|overlap| overlap.evidence != OverlapEvidence::Expected);
-    let mut changed = own.chain(shared.flat_map(|overlap| &overlap.files)).peekable();
-    !task.state.is_active()
-        && task.copy.as_ref().is_some_and(|copy| copy.made.is_some())
-        && changed.peek().is_some()
-        && changed.all(|file| !file.starts_with('/'))
-}
-
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
     task_line_in(task, group_status, None)
 }
@@ -290,14 +278,12 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str(warning);
     }
     let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
-    let elsewhere =
-        changed_only_its_copy(task).then(|| "Its changes are in its own copy, not in the project.".to_owned());
     for file in copy
         .into_iter()
         .flat_map(copy_lines)
         .chain(task.why.clone().filter(|_| !unstarted))
         .chain(changes)
-        .chain(elsewhere)
+        .chain(task.only_in_its_copy().map(str::to_owned))
         .chain(task.overlaps.iter().map(TaskOverlap::warning))
     {
         line.push_str("\n    ");
@@ -1589,36 +1575,14 @@ mod tests {
         assert_eq!(line(&refused), "count  work · example · refused");
 
         let elsewhere = "Its changes are in its own copy, not in the project.";
-        for (state, copy, reported, unattributed, says) in [
-            ("done", &made, "src/a.rs", None, true),
-            ("failed", &made, "src/a.rs", None, true),
-            ("done", &made, "src/a.rs", Some("made"), true),
-            ("working", &made, "src/a.rs", None, false),
-            ("done", &made, "/work/Book/src/a.rs", None, false),
-            ("done", &made, "src/a.rs", Some("/work/Book/made"), false),
-            ("done", &Value::Null, "src/a.rs", None, false),
+        for (state, reported, says) in [
+            ("done", "src/a.rs", true),
+            ("working", "src/a.rs", false),
+            ("done", "/work/Book/src/a.rs", false),
         ] {
-            let unattributed: Vec<_> = unattributed.into_iter().collect();
-            let changes = json!({"reported":[reported],"reported_count":1,
-                "unattributed":unattributed,"unattributed_count":unattributed.len()});
-            let line = line(&row(json!({"state":state,"copy":copy,"changes":changes})));
+            let changes = json!({"reported":[reported],"reported_count":1});
+            let line = line(&row(json!({"state":state,"copy":made,"changes":changes})));
             assert_eq!(line.ends_with(&format!("\n    {elsewhere}")), says, "{line}");
-        }
-        assert!(!line(&row(json!({"state":"done","copy":made}))).contains(elsewhere));
-        let changes = json!({"reported":["src/a.rs"],"reported_count":1});
-        for (evidence, file, changes, says) in [
-            ("reported", "/work/Book/b.rs", &changes, false),
-            ("unattributed", "/work/Book/b.rs", &changes, false),
-            ("expected", "/work/Book/b.rs", &changes, true),
-            ("reported", "src/b.rs", &Value::Null, true),
-            ("unattributed", "src/b.rs", &Value::Null, true),
-            ("expected", "src/b.rs", &Value::Null, false),
-            ("reported", "/work/Book/b.rs", &Value::Null, false),
-            ("unattributed", "/work/Book/b.rs", &Value::Null, false),
-        ] {
-            let overlaps = json!([{"thread":"other","evidence":evidence,"files":[file],"count":1}]);
-            let task = row(json!({"state":"done","copy":made,"changes":changes,"overlaps":overlaps}));
-            assert_eq!(line(&task).contains(elsewhere), says, "{evidence} {file} {changes}");
         }
     }
 

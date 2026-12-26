@@ -63,6 +63,7 @@ fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
         ("allowance", "Allow in thread") => "In thread",
         ("elsewhere", "Allow in separate copies" | "In separate copies") => "In copies",
         ("elsewhere", "Allow in the project folder" | "In the project folder") => "In folder",
+        ("elsewhere", "Allow in the shared copy" | "In the shared copy") => "Shared copy",
         ("never", "Never allow" | "Always reject") => "Never",
         _ => label,
     }
@@ -72,6 +73,7 @@ fn compact_choice<'a>(key: &str, label: &'a str, compact: bool) -> &'a str {
     match (key, label) {
         ("elsewhere", "Allow in separate copies") if compact => "In separate copies",
         ("elsewhere", "Allow in the project folder") if compact => "In the project folder",
+        ("elsewhere", "Allow in the shared copy") if compact => "In the shared copy",
         _ => label,
     }
 }
@@ -2064,8 +2066,28 @@ impl AgentSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::{choice_colors, style};
+    use super::{brief_choice, choice_colors, compact_choice, long_choice_name, style};
     use crowbar_theme::contrast_ratio;
+
+    #[test]
+    fn each_answer_that_moves_the_work_has_a_name_for_every_width() {
+        for label in [
+            "Allow in separate copies",
+            "Allow in the project folder",
+            "Allow in the shared copy",
+        ] {
+            assert_eq!(compact_choice("elsewhere", label, false), label);
+            let compact = compact_choice("elsewhere", label, true);
+            assert!(
+                label.ends_with(&compact[1..]) && !long_choice_name(compact, true),
+                "{compact}"
+            );
+            for shown in [label, compact] {
+                let brief = brief_choice("elsewhere", shown);
+                assert!(brief.chars().count() < 12, "{brief}");
+            }
+        }
+    }
 
     #[test]
     fn one_time_choices_have_a_stronger_neutral_fill_and_all_choices_remain_legible() {

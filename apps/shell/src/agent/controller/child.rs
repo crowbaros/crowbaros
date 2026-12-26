@@ -80,9 +80,10 @@ fn copied_folder<'a>(parent: Option<&'a AgentState>, state: &'a AgentState) -> O
     given_in.and_then(AgentState::cwd).or(Some(copy.copy_source.as_str()))
 }
 
-pub(super) fn recheck_message(state: &AgentState, parent: Option<&AgentState>, target: &EvidenceTurn) -> String {
+pub(super) fn recheck_message(state: &AgentState, record: &DelegateEvidence) -> String {
+    let target = recheck_target(record);
     let turn = target.turn;
-    let (current, only_read) = copied_folder(parent, state).map_or_else(
+    let (current, only_read) = record.folder.as_ref().map_or_else(
         || ("the current files".to_owned(), ""),
         |folder| {
             (
@@ -436,14 +437,17 @@ fn reported_a_change(task: &TaskSummary, copied: Option<&Path>) -> bool {
             .any(|overlap| overlap.evidence == OverlapEvidence::Reported && in_folder(&overlap.files, overlap.count))
 }
 
-fn turns_since_assigned(state: &AgentState) -> &[Turn] {
+fn turns_that_count(state: &AgentState) -> &[Turn] {
     let turns = state.turns();
+    if own_copy(state).is_some() {
+        return turns;
+    }
     let assigned = turns.iter().rposition(|turn| state.is_assignment(turn)).unwrap_or(0);
     &turns[assigned..]
 }
 
 fn gave_work_that_changed_files(state: &AgentState, copied: Option<&Path>) -> bool {
-    turns_since_assigned(state)
+    turns_that_count(state)
         .iter()
         .flat_map(|turn| &turn.tasks)
         .any(|task| reported_a_change(task, copied))
@@ -511,7 +515,7 @@ pub(super) fn answer_name(
 fn edited_since_assigned(state: &AgentState, copied: Option<&Path>) -> bool {
     let folder = state.cwd().map(Path::new);
     let in_copied = |act: &Act| copied.is_some() && act.may_have_edited(copied);
-    turns_since_assigned(state)
+    turns_that_count(state)
         .iter()
         .flat_map(|turn| &turn.acts)
         .any(|act| act.state == ActState::Done && (act.may_have_edited(folder) || in_copied(act)))

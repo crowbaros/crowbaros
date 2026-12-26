@@ -4,14 +4,13 @@ use super::ordinary::CHANGED;
 use super::refusal::{Refusal, denied};
 use crate::project::copies::launch_start;
 use crate::store::{full_path, meeting};
-use crowbar_protocol::lever::{Assignment, CopyStart, LaunchCopy, LaunchWorkspace};
+use crowbar_protocol::lever::{Assignment, CopyStart, LaunchCopy, LaunchWorkspace, SHARE_INSTEAD};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(super) const ONLY_READS: &str = "This assignment asks for its own copy, and a delegate here could only read.";
 pub(super) const NO_PROJECT: &str = "This folder is in no project, so Lever can’t keep a copy of it. Work in the folder, or ask the person to add it as a project.";
 const BY_DEFAULT: &str = "This project starts work in copies.";
-const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 
 pub(super) struct Member<'a> {
     after: &'a [u32],

@@ -3,7 +3,7 @@ use super::projects::control_bounds;
 use super::retry::Drawer;
 use super::{child_drawer, large_text_drawer};
 use crate::agent::{AgentEvent, wire::parse_agent_event};
-use crowbar_protocol::lever::{TaskSummary, give_work_title};
+use crowbar_protocol::lever::give_work_title;
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -198,37 +198,6 @@ fn the_words_for_a_place_stay_whole_and_the_status_stays_in_the_row() {
     }
 }
 
-#[test]
-fn only_a_finished_task_whose_every_known_change_is_in_its_copy_says_so() {
-    let copies = [json!({"copy":made(COPY)}), json!({"copy":{"why":WHY}}), json!({})];
-    let reported = |file: &str| json!({"changes":{"reported":[file],"reported_count":1}});
-    let unsure = json!({"changes":{"unattributed":["Cargo.lock"],"unattributed_count":1}});
-    let overlap = |evidence: &str, file: &str| json!({"overlaps":[{"thread":"t-2","evidence":evidence,"files":[file],"count":1}]});
-    let mixed = json!({"changes":{"reported":["/tmp/notes.md","worker.py"],"reported_count":2}});
-    let both = joined(reported("worker.py"), &overlap("unattributed", "/work/tide/a.py"));
-    for (changes, inside) in [
-        (json!({}), false),
-        (reported("worker.py"), true),
-        (reported("/work/tide/worker.py"), false),
-        (unsure, true),
-        (mixed, false),
-        (overlap("reported", "worker.py"), true),
-        (overlap("unattributed", "worker.py"), true),
-        (overlap("expected", "worker.py"), false),
-        (overlap("reported", "/work/tide/worker.py"), false),
-        (both, false),
-    ] {
-        for copy in &copies {
-            for state in ["working", "done", "failed", "stopped", "interrupted"] {
-                let value = joined(joined(task(state, copy), &changes), &json!({}));
-                let task: TaskSummary = serde_json::from_value(value.clone()).unwrap();
-                let expected = inside && copy == &copies[0] && state != "working";
-                assert_eq!(super::super::places::changed_only_its_copy(&task), expected, "{value}");
-            }
-        }
-    }
-}
-
 #[gpui::test]
 fn a_finished_task_says_that_its_changes_are_only_in_its_copy(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
@@ -386,7 +355,7 @@ fn evidence_of_a_copy_speaks_of_the_project_and_of_the_time_the_copy_was_made(cx
         let source = json!({"observed":2,"access":"full-access","revision":then,"folder_changed":folder,
             "settings_changed":settings});
         let record = json!({"reply":"task-evidence","thread":"child","evidence":{"task":"fix","outcome":"done","checked":9,
-            "revision":now,"assigned":{"turn":1,"answer_bytes":9,"source":source}}});
+            "revision":now,"folder":own.then_some(PROJECT),"assigned":{"turn":1,"answer_bytes":9,"source":source}}});
         drawer.hear(&record);
         assert!(drawer.shows(title), "{title}: {:?}", drawer.labels());
         drawer.click("review-evidence");
@@ -397,7 +366,7 @@ fn evidence_of_a_copy_speaks_of_the_project_and_of_the_time_the_copy_was_made(cx
         };
         assert_eq!(shown("evidence-began:When its copy was made"), own);
         assert_eq!(shown("evidence-began:When it started"), !own);
-        assert_eq!(shown("evidence-source"), own);
+        assert_eq!(shown("evidence-compared"), own);
         for text in [
             "Files changed",
             "Files and settings changed",
@@ -422,7 +391,11 @@ fn card(threads: usize, moves: &str) -> Value {
                 {"answer":"no","name":"Decline"}]}]}]})
 }
 
-const MOVES: [&str; 2] = ["Allow in separate copies", "Allow in the project folder"];
+const MOVES: [&str; 3] = [
+    "Allow in separate copies",
+    "Allow in the project folder",
+    "Allow in the shared copy",
+];
 
 fn card_drawer<'a>(
     cx: &'a mut TestAppContext,

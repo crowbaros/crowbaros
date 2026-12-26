@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::places::{WorksIn, changed_only_its_copy};
+use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
     DelegateAccess, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion,
@@ -335,8 +335,6 @@ pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool,
     };
     format!("{can} The former parent no longer limits this thread.")
 }
-
-const ONLY_IN_ITS_COPY: &str = "Its changes are in its own copy, not in the project.";
 
 struct RowMark {
     id: String,
@@ -1398,7 +1396,7 @@ impl AgentSurface {
         }
         let why = task.why.clone().filter(|_| given);
         let files = FileNote::all(task);
-        let only_in_its_copy = changed_only_its_copy(task).then_some(ONLY_IN_ITS_COPY);
+        let only_in_its_copy = task.only_in_its_copy();
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Retrying => "Trying again",
