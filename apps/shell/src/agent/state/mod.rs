@@ -1725,7 +1725,9 @@ impl AgentState {
             && !last.assignment
             && !last.from_wait
             && !last.from_harness
-            && self.task_parent().is_none()
+            && self
+                .task_parent()
+                .is_none_or(|parent| parent.independent && !parent.access.limited())
             && !self.in_side()
             && self.pending_move().is_none()
             && self.can_send()
