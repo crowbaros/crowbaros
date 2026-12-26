@@ -493,6 +493,46 @@ fn launch_listener(peer: &mut UnixStream, work: &Path, script: &str) -> String {
 }
 
 #[test]
+fn stopping_an_earlier_turn_leaves_a_later_listener_in_the_same_thread_running() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let work = dir.0.join("work");
+    let mut peer = handshake(&lever.person);
+    let thread = launch_listener(&mut peer, &work, LISTENER);
+    let server = work.join("server");
+    let first = read_pid_file(&server);
+    wait_until("the first turn's listener", || {
+        resume(&mut peer, &thread)["turns"][0]["acts"][0]["state"] == "background"
+    });
+    fs::remove_file(&server).unwrap();
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":thread,"instance":"fixture",
+        "cwd":work,"text":"prepare a listener"}),
+    );
+    assert_eq!(sent["turn"], 2);
+    turn_events(&mut peer, &thread, 2);
+    let second = read_pid_file(&server);
+    assert_ne!(first, second);
+    wait_until("the second turn's listener", || {
+        resume(&mut peer, &thread)["turns"][1]["acts"][0]["state"] == "background"
+    });
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":thread,"turn":1}))["reply"],
+        "ok"
+    );
+    wait_within(Duration::from_secs(5), "the earlier listener to stop", || {
+        !alive(first) && resume(&mut peer, &thread)["turns"][0]["acts"][0]["detail"] == "Stopped."
+    });
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["working"], true);
+    assert_eq!(saved["turns"][1]["acts"][0]["state"], "background");
+    assert!(alive(second) && listening(&work));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("the remaining server to stop", || !alive(second));
+}
+
+#[test]
 fn only_the_launching_terminal_session_owns_a_server_adopted_in_a_different_process_group() {
     let dir = TempDir::new();
     let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
