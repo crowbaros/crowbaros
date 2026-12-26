@@ -407,6 +407,44 @@ fn project_archive_cancels_permissions_and_holds_real_waits_until_a_person_sends
 }
 
 #[test]
+fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() {
+    let mut h = History::start();
+    let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    let note = "Check the last run in backup.log and report any failed uploads in this thread.";
+    for (wait, every, what, tail) in [
+        ("w-a", 86400, "Every day", ""),
+        ("w-b", 1800, "Every 30 minutes", " Then compare sizes."),
+        ("w-c", 1800, "Every 30 minutes", " Then compare dates."),
+        ("w-d", 1800, "Every 30 minutes", " Then compare dates."),
+    ] {
+        h.db.execute(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
+             VALUES (?1,?2,'time',?3,?4,1,?5,1)",
+            rusqlite::params![
+                wait,
+                h.target,
+                json!({"every":every,"note":format!("{note}{tail}")}).to_string(),
+                what,
+                unix_now() + every
+            ],
+        )
+        .unwrap();
+    }
+    let preview = h.preview(&id);
+    assert_eq!(preview["schedules"], 4);
+    let names = preview["schedule_names"].as_array().unwrap();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for (name, what) in names.iter().zip(["Every day", "Every 30 minutes", "Every 30 minutes"]) {
+        let name = name.as_str().unwrap();
+        assert!(name.contains("Check the last run") && name.contains(what), "{name}");
+        assert!(name.chars().count() <= 61);
+    }
+    assert_ne!(names[1], names[2]);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn archive_reviews_count_all_waits_and_recheck_even_the_names_outside_the_summary() {
     let mut h = History::start();
     let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));

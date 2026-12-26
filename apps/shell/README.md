@@ -2202,9 +2202,10 @@ exercise the choices and verify which prompts reach the harness.
 - A thread's durable Lever waits, schedules, and active in-turn waiting or
   background commands (such as `sleep`, `tail -f`, `watch`, `monitor`, or
   waiting tool acts) share one inline `Waiting · <summary>   Details  Stop` row
-  above the message box. For one saved wait, the summary starts with a
-  short version of its note when it has one. **Details** and the thread's
-  details show the full note with the condition.
+  above the message box. For one saved wait with a note, a short version
+  of the note has its own line. The state or countdown and the condition
+  stay together below it. **Details** and the thread's details show the
+  full note with the condition.
   While any wait is active and reduced motion is off,
   the icon and summary label animate with the left-to-right shimmer; held waits
   render steady. **Details** (`waits`) expands real-time details in place:

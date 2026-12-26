@@ -590,6 +590,15 @@ impl ThreadAction {
     }
 }
 
+pub(crate) fn wait_tool_title(title: &str) -> bool {
+    tool_title(title, TOOL_SET_WAIT)
+}
+
+pub(crate) fn wait_request_detail(input: &Value) -> Option<String> {
+    let detail = serde_json::to_string_pretty(input).ok()?;
+    (detail.len() <= 16 * 1024).then_some(detail)
+}
+
 pub(crate) fn thread_action_name(title: &str) -> Option<&'static str> {
     THREAD_ACTIONS
         .iter()

@@ -688,7 +688,15 @@ impl Service {
             return None;
         }
         let ends = !record.repeat;
-        let note = wait_note(&record).map_or_else(String::new, |note| format!("{note}\n\n"));
+        let note = match wait_note(&record) {
+            Some(note) => format!("{note}\n\n"),
+            None if record.kind == "time" => {
+                self.later.pending.remove(id);
+                self.later.live.remove(id);
+                return None;
+            }
+            None => String::new(),
+        };
         let text = format!(
             "{note}[A wait you set came: {}.]\n{}\n{}",
             record.what,

@@ -1723,7 +1723,7 @@ impl AgentSurface {
             .child(tracked(&self.frame, control_id, true))
     }
 
-    /// Unified animated single-line `Waiting` row above the message box, covering
+    /// Unified animated `Waiting` row above the message box, covering
     /// durable Lever waits and in-turn waiting/background commands with real-time
     /// expandable `Details` and scoped `Stop`.
     pub(super) fn waiting_bar(
@@ -1794,20 +1794,31 @@ impl AgentSurface {
                 "clock"
             }
         };
+        let mut reminder = None;
         let summary_text = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => {
-                    let title = wait_summary(w.note.as_deref(), &wait_title(w, today, format));
-                    if wait_is_held(w) {
-                        format!("Waiting · {title} (held)")
+                    let title = wait_title(w, today, format);
+                    let state = if wait_is_held(w) {
+                        Some("held".to_owned())
                     } else if wait_is_passed(w) {
-                        format!("Waiting · {title} (passed)")
+                        Some("passed".to_owned())
                     } else if w.came {
-                        format!("Waiting · {title} (came)")
-                    } else if let Some(countdown) = wait_countdown(w, view.now) {
-                        format!("Waiting · {title} ({countdown})")
+                        Some("came".to_owned())
                     } else {
-                        format!("Waiting · {title}")
+                        wait_countdown(w, view.now)
+                    };
+                    if let Some(note) = w.note.as_deref() {
+                        let mut status = state.clone().unwrap_or_else(|| "waiting".into());
+                        if let Some(first) = status.get_mut(..1) {
+                            first.make_ascii_uppercase();
+                        }
+                        reminder = Some((preview_snippet(note, 48), format!("{status} · {title}")));
+                    }
+                    let summary = wait_summary(w.note.as_deref(), &title);
+                    match state {
+                        Some(state) => format!("Waiting · {summary} ({state})"),
+                        None => format!("Waiting · {summary}"),
                     }
                 }
                 WaitingItem::Command {
@@ -1935,7 +1946,26 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
-                    .child(shimmer::shimmer_text(summary_text, p, row_phase)),
+                    .map(|summary| match reminder {
+                        Some((note, when)) => summary
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .debug_selector(|| "waiting-note-preview".into())
+                                    .w_full()
+                                    .truncate()
+                                    .child(shimmer::shimmer_text(note, p, row_phase)),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "waiting-condition".into())
+                                    .w_full()
+                                    .truncate()
+                                    .child(when),
+                            ),
+                        None => summary.child(shimmer::shimmer_text(summary_text, p, row_phase)),
+                    }),
             )
             .child(details_button)
             .when_some(single_stop, gpui::ParentElement::child)

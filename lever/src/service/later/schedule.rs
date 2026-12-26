@@ -360,7 +360,7 @@ fn checked_note(value: &Value) -> Result<&str, String> {
 }
 
 pub(in super::super) fn parse_wait_note(args: &Value) -> Result<Option<&str>, String> {
-    match args.get("note") {
+    match args.get("note").filter(|note| !note.is_null()) {
         Some(value) => checked_note(value).map(Some),
         None if args.get("on").and_then(Value::as_str) == Some("time") => Err(
             "Add 'note' saying what to do when the time comes. It should make sense without the conversation.".into(),
@@ -689,6 +689,8 @@ mod tests {
         ] {
             let error = parse_set_wait(&args, 0).unwrap_err();
             assert!(error.contains("note") && error.contains("what to do"), "{error}");
+            args["note"] = Value::Null;
+            assert_eq!(parse_set_wait(&args, 0).unwrap_err(), error);
             args["note"] = json!("Check the build.");
             let wait = parse_set_wait(&args, 0).unwrap();
             assert_eq!(wait.spec["note"], args["note"]);
@@ -708,6 +710,8 @@ mod tests {
         ] {
             let plain = parse_set_wait(&args, 0).unwrap();
             assert!(plain.spec.get("note").is_none());
+            args["note"] = Value::Null;
+            assert_eq!(parse_set_wait(&args, 0).unwrap().spec, plain.spec);
             args["note"] = json!("Read the report.\nSummarize its findings.");
             let mut noted = parse_set_wait(&args, 0).unwrap();
             assert_eq!(
@@ -725,7 +729,6 @@ mod tests {
     fn malformed_wait_notes_are_refused_without_echoing_the_text() {
         for mut args in [json!({"on":"time","in_minutes":1}), json!({"on":"file_changed"})] {
             for note in [
-                Value::Null,
                 json!(12),
                 json!(true),
                 json!([]),

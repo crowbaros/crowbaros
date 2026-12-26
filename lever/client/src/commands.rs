@@ -606,7 +606,11 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
         );
         if let Some(note) = &wait.note {
             for line in plain(note).lines() {
-                println!("    {line}");
+                if line.is_empty() {
+                    println!();
+                } else {
+                    println!("    {line}");
+                }
             }
         }
     }

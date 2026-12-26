@@ -11068,7 +11068,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
 
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
-    for width in [360.0_f32, 380.0_f32] {
+    for width in [360.0_f32, 380.0_f32, 480.0_f32] {
         win.simulate_resize(size(px(width), px(720.)));
         win.run_until_parked();
 
@@ -11119,8 +11119,14 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
             saw_summary && saw_details && saw_stop,
             "expected summary, Details, and inline Stop at {width}px"
         );
+        let note = win.debug_bounds("waiting-note-preview").unwrap();
+        let when = win.debug_bounds("waiting-condition").unwrap();
+        assert!(note.size.width > px(100.) && when.size.width >= note.size.width);
+        assert!(note.bottom() <= when.top() || when.bottom() <= note.top());
     }
 
+    win.simulate_resize(size(px(380.), px(720.)));
+    win.run_until_parked();
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
     focus_button(win, "Show waiting details");
     repeat_and_release(win, "enter");

@@ -37,6 +37,27 @@ fn archived_thread(thread: String, archived: bool) -> Broadcast {
     }
 }
 
+fn wait_fragment(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        return text.into();
+    }
+    let head = width * 2 / 3;
+    text.chars()
+        .take(head)
+        .chain(['…'])
+        .chain(text.chars().skip(count - (width - head - 1)))
+        .collect()
+}
+
+fn reminder_name(note: &str, what: &str) -> String {
+    let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+    let what = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    let condition = wait_fragment(&what, 28);
+    let preview = wait_fragment(&note, 57 - condition.chars().count());
+    format!("{preview} · {condition}")
+}
+
 impl Service {
     fn archive_review(&self, project: &str) -> Result<Review, ProjectError> {
         let record = self.recorded();
@@ -75,6 +96,7 @@ impl Service {
             preview.window_names = window_names(&open.waited);
         }
         let mut live = Vec::new();
+        let mut reminders = std::collections::HashSet::new();
         for thread in &scope.threads {
             let requests = record.pending_requests(&thread.id);
             let working = thread.working || self.has_work_to_stop(&thread.id);
@@ -95,20 +117,23 @@ impl Service {
                 include_name(&mut preview.request_titles, &request.title);
             }
             for wait in &thread.waits {
-                let name = crate::service::later::wait_note(wait).map(|note| {
-                    format!(
-                        "{} · {}",
-                        note.split_whitespace().collect::<Vec<_>>().join(" "),
-                        wait.what
-                    )
-                });
-                let name = name.as_deref().unwrap_or(&wait.what);
-                if wait.kind == "time" {
+                let schedule = wait.kind == "time";
+                let names = if schedule {
                     preview.schedules += 1;
-                    include_name(&mut preview.schedule_names, name);
+                    &mut preview.schedule_names
                 } else {
                     preview.waits += 1;
-                    include_name(&mut preview.wait_names, name);
+                    &mut preview.wait_names
+                };
+                if names.len() >= 3 {
+                    continue;
+                }
+                if let Some(note) = crate::service::later::wait_note(wait) {
+                    if reminders.insert((schedule, &wait.what, note.clone())) {
+                        names.push(reminder_name(&note, &wait.what));
+                    }
+                } else {
+                    include_name(names, &wait.what);
                 }
             }
             live.push((working, asking, requests));
@@ -233,5 +258,27 @@ impl Service {
         events.append(&mut outcome.broadcasts);
         outcome.broadcasts = events;
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_reminder_preview_keeps_room_for_both_the_note_and_its_condition(
+            a in "[a-zA-Z日📖 \n]{0,250}", b in "[a-zA-Z月⏰ \t]{0,150}"
+        ) {
+            let note = format!("Check {a} here");
+            let what = format!("Every {b} days");
+            let preview = reminder_name(&note, &what);
+            prop_assert!(preview.chars().count() <= 60);
+            prop_assert!(!preview.contains(['\n', '\t']));
+            let (summary, condition) = preview.split_once(" · ").unwrap();
+            prop_assert!(summary.starts_with("Check ") && summary.ends_with(" here"));
+            prop_assert!(condition.starts_with("Every ") && condition.ends_with(" days"));
+        }
     }
 }

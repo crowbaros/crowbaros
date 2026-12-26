@@ -668,20 +668,10 @@ impl Service {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
         }
-        if tool == mcp::TOOL_SET_WAIT {
-            let note = match super::later::parse_wait_note(arguments) {
-                Ok(note) => note,
-                Err(msg) => return mcp_error(&msg),
-            };
-            if let Some(note) = note
-                && (!super::requests::task_scope(self.secret_files(), &thread_id, &arguments["note"])
-                    || self
-                        .share_cards()
-                        .matches_turn_share_fingerprint(&thread_id, note)
-                        .is_some())
-            {
-                return mcp_error("Leave secrets, private files and shared content out of the wait's note.");
-            }
+        if tool == mcp::TOOL_SET_WAIT
+            && let Err(message) = self.check_wait_note(&thread_id, arguments)
+        {
+            return mcp_error(&message);
         }
         if tool == mcp::TOOL_GENERATE_IMAGE {
             return self.agent_generate_image(peer_id, thread_id, caller_session, is_subagent, &call, log);

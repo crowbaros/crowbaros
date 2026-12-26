@@ -1690,6 +1690,22 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
         assert!(has(win, Role::Label, "Every day"));
         assert!(has(win, Role::Label, "Read the report.\nSummarize the findings."));
         assert!(has(win, Role::Label, "Check the backup log."));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Label && n.label() == Some(label))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let one = bounds(shown);
+        let note = bounds("Read the report.\nSummarize the findings.");
+        let other = bounds("Every day");
+        assert!(one.y1 <= note.y0 && note.y1 < other.y0);
+        assert!(other.y0 - note.y1 >= 2. * (note.y0 - one.y1));
+
         assert!(!has(win, Role::Label, "At 2099-12-05 15:05 UTC"));
     }
 }

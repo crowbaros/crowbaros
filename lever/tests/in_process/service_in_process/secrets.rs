@@ -305,6 +305,33 @@ fn storage_failure_withdraws_the_prompt_instead_of_asking_for_the_same_input_aga
 }
 
 #[test]
+fn a_wait_request_cannot_record_a_private_file_before_the_bridge_checks_the_note() {
+    let mut s = Session::new("ask-first");
+    let path = s.supply();
+    for (handle, title) in ["crowbar_set_wait", "mcp__crowbar__set_wait"].into_iter().enumerate() {
+        let detail = json!({"on":"time","in_minutes":30,"note":format!("Review {}",path.display())});
+        s.handle.push_event(HarnessEvent::PermissionRequested {
+            thread_id: s.thread.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle: 19 + handle as u64,
+            harness_call_id: format!("wait-{handle}"),
+            kind: Some("other".into()),
+            title: title.into(),
+            detail: Some(detail.to_string()),
+            path: None,
+            answers: vec![("once".into(), "Allow once".into()), ("no".into(), "Decline".into())],
+            questions: Vec::new(),
+        });
+        for event in s.service.on_harness_readable(&mut s.log).broadcasts {
+            assert!(!event.message.to_string().contains(path.to_str().unwrap()));
+        }
+        assert_eq!(s.resume()["turns"][0]["requests"].as_array().unwrap().len(), 1);
+    }
+    s.check_storage();
+}
+
+#[test]
 fn a_permission_cannot_ask_for_approval_with_a_credential_in_its_command() {
     let mut s = Session::new("ask-first");
     s.supply();

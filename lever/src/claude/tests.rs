@@ -119,6 +119,22 @@ proptest! {
 }
 
 #[test]
+fn a_wait_request_shows_the_note_and_trigger_without_echoing_the_note_in_the_act() {
+    let input = json!({"on":"file_changed","path":"report.md","note":"Summarize the changes.","repeat":true});
+    let name = "mcp__crowbar__set_wait";
+    let home = Path::new("/home/person");
+    let request = format_permission_request(name, &input, home, None);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&request.detail.unwrap()).unwrap(),
+        input
+    );
+    for arguments in [input, json!({"on":"time","in_minutes":600,"note":"Read the report."})] {
+        let act = format_tool_call(name, &arguments, home, None);
+        assert!(act.detail.is_none());
+    }
+}
+
+#[test]
 fn what_was_typed_for_one_model_turns_nothing_on_for_the_next() {
     use super::{ClaudeHarness, PendingControl};
     use crate::harness::{HarnessEvent, HarnessLaunchOptions};

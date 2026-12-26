@@ -908,17 +908,24 @@ impl AgentSurface {
                     chrono::Local::now().date_naive(),
                     crowbar_ui::time_format::current(cx),
                 );
-                detail = detail
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
-                            .role(Role::Label)
-                            .aria_label(title.clone())
-                            .w_full()
-                            .whitespace_normal()
-                            .child(title),
-                    )
-                    .children(note_label(wait, "detail"));
+                detail = detail.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
+                                .role(Role::Label)
+                                .aria_label(title.clone())
+                                .text_color(rgb(p.text))
+                                .w_full()
+                                .whitespace_normal()
+                                .child(title),
+                        )
+                        .children(note_label(wait, "detail")),
+                );
             }
             let attachments = rows::Attachments::of(place.state.threads());
             for child in place

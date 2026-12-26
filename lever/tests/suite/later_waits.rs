@@ -293,6 +293,8 @@ fn in_ask_first_setting_a_wait_asks_the_person_and_listing_or_ending_one_does_no
     let mut peer = handshake(&lever.person);
     let (tid, turn1) = send_in(&mut peer, None, "set", "ask-first");
     let request = read_until(&mut peer, |frame| frame["event"] == "request");
+    let detail: Value = serde_json::from_str(request["detail"].as_str().unwrap()).unwrap();
+    assert_eq!(detail, json!({"on":"time","in_minutes":600,"note":note}));
     assert_eq!(request["title"], "crowbar_set_wait", "{request}");
     write_frame(
         &mut peer,

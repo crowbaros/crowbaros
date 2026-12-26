@@ -233,6 +233,9 @@ pub(super) fn request_detail(
     fields: &ToolCallUpdateFields,
     home: &Path,
 ) -> (Option<String>, Option<String>) {
+    if fields.title.as_deref().is_some_and(mcp::wait_tool_title) {
+        return (fields.raw_input.as_ref().and_then(mcp::wait_request_detail), None);
+    }
     if let Some(tool) = fields.title.as_deref().and_then(mcp::thread_action_name) {
         return (
             fields

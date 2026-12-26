@@ -2213,7 +2213,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 #[test]
 fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note() {
     let detail = format!("Include the final entry in {}. End.", "報告".repeat(150));
-    let note = format!("Review the build log.\n{detail}");
+    let note = format!("Review the build log.\n\n{detail}");
     let lab = Lab::with_script(json!({"modes":true,"turns":[{"steps":[
         {"kind":"mcp_call","id":"w1","tool":"set_wait",
          "arguments":{"on":"time","in_minutes":600,"note":note},"reply":"Scheduled."},
@@ -2224,11 +2224,12 @@ fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note(
     let waits = lab.run(&["waits"], "");
     assert_eq!(waits.status, 0, "{waits:?}");
     let lines = waits.out.lines().collect::<Vec<_>>();
-    assert_eq!(lines.len(), 4, "{waits:?}");
+    assert_eq!(lines.len(), 5, "{waits:?}");
     assert!(lines[0].contains("  At ") && lines[0].contains("(next "));
     assert_eq!(lines[1], "    Review the build log.");
-    assert_eq!(lines[2], format!("    {detail}"));
-    assert!(lines[3].ends_with("  A notification comes from Editor  (once)"));
+    assert_eq!(lines[2], "");
+    assert_eq!(lines[3], format!("    {detail}"));
+    assert!(lines[4].ends_with("  A notification comes from Editor  (once)"));
 }
 
 #[test]

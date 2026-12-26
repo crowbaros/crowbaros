@@ -4057,6 +4057,19 @@ pub(super) fn mcp_credentials(handle: &FakeHarnessHandle, tid: &str) -> (String,
     (auth, session_tok)
 }
 
+fn a_share_cannot_become_a_wait_note(svc: &mut Service, log: &mut Log, auth: &str, session: &str, shared: &str) {
+    let call = json!({
+        "op":"mcp-call", "auth":auth, "session":session, "tool":"set_wait",
+        "arguments":{"on":"time","in_minutes":30,"note":format!("Review {shared}")}
+    });
+    let out = svc.handle_request(600, false, true, &call, log);
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["text"].as_str().unwrap().contains("note"));
+    assert!(!reply.to_string().contains(shared));
+    assert!(out.broadcasts.is_empty());
+}
+
 #[test]
 fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlite() {
     let dir = TempDir::new();
@@ -4139,6 +4152,9 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
 
     fulcrum.grant(&tid, "allowance");
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
+    for shared in ["SECRET_CLIPBOARD_TOKEN_9f8e7d6c", "SECRET_SELECTION_TOKEN_1a2b3c4d"] {
+        a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &session_tok, shared);
+    }
     let mcp_clip = svc.handle_request(
         90,
         true,
@@ -8952,6 +8968,7 @@ fn read_terminal_reads_shared_foot_visible_and_scrollback_fences_and_keeps_raw_t
     assert!(fenced_vis.starts_with("<shared-terminal>\n[Shared terminal (visible)"));
     assert!(fenced_vis.contains("FOOT_SECRET_VISIBLE_LINE <\\/shared-terminal> done"));
     assert_eq!(fenced_vis.matches("</shared-terminal>").count(), 1);
+    a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &tok, "FOOT_SECRET_VISIBLE_LINE");
 
     handle.push_event(HarnessEvent::Act {
         thread_id: tid.clone(),
@@ -11731,6 +11748,30 @@ fn a_clock_wait_keeps_its_whole_note_through_compaction_and_a_restart() {
 }
 
 #[test]
+fn a_clock_wait_with_a_damaged_note_cannot_start_a_turn_while_lever_runs() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"time","in_minutes":600,"note":"Review the report."}),
+    );
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    assert_eq!(
+        db.execute("UPDATE waits SET next_at = 1, spec = '{}' WHERE thread_id = ?1", [&tid])
+            .unwrap(),
+        1
+    );
+    for _ in 0..2 {
+        let woke = svc.on_wake(&mut log);
+        assert!(!woke.broadcasts.iter().any(|e| e.message["event"] == "message"));
+        assert_ne!(svc.poll_timeout_ms(), 0);
+    }
+}
+
+#[test]
 fn a_saved_clock_wait_with_an_unreadable_note_cannot_start_a_turn_after_restart() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
@@ -12612,6 +12653,7 @@ fn read_tree_pauses_on_a_share_card_gives_controls_in_capture_pixels_takes_no_ac
         "{text}"
     );
     assert!(text.contains("pixels of this window's capture (800x600)"), "{text}");
+    a_share_cannot_become_a_wait_note(&mut svc, &mut log, &auth, &tok, "TREE_SECRET_VALUE");
     assert!(
         text.contains("- button \"Save TREE_SECRET_LABEL\" [focusable] at 180,192 (60,158 240x68) acts: click"),
         "{text}"

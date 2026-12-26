@@ -584,6 +584,43 @@ impl ShareLedger {
         &mut self.pictures
     }
 
+    pub(super) fn text_attached(&mut self, thread: &str, prompt: &str) {
+        for kind in [SHARE_KIND_CLIPBOARD, SHARE_KIND_SELECTION] {
+            let start = format!("<shared-{kind}>\n");
+            let end = format!("\n</shared-{kind}>");
+            for block in prompt.split(&start).skip(1) {
+                if let Some((_, body)) = block.split_once('\n')
+                    && let Some((text, _)) = body.split_once(&end)
+                {
+                    self.record_turn_share_fingerprint(thread, kind, text);
+                }
+            }
+        }
+    }
+
+    pub(super) fn note_contains_share(&self, thread: &str, note: &str) -> bool {
+        if self.matches_turn_share_fingerprint(thread, note).is_some() {
+            return true;
+        }
+        let Some(fingerprints) = self.turn_share_fingerprints.get(thread) else {
+            return false;
+        };
+        fingerprints.iter().any(|(_, text)| {
+            let payload = if text.starts_with("<shared-") {
+                text.splitn(3, '\n').nth(2).unwrap_or_default()
+            } else {
+                text.as_str()
+            };
+            payload
+                .lines()
+                .map(str::trim)
+                .any(|line| line.len() >= 12 && note.contains(line))
+                || note
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word.len() >= 12 && payload.contains(word))
+        })
+    }
+
     pub(super) fn image_attached(&mut self, thread_id: &str, kind: &str, data_base64: &str) {
         self.pictures.shown(thread_id, data_base64);
         self.record_turn_share_fingerprint(thread_id, kind, data_base64);
