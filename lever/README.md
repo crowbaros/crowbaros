@@ -596,8 +596,10 @@ shows that result. See the [command lifetime check](../docs/development/lever-co
 
 A command can also leave a server behind. A worker checks the thread's
 control group, or its recorded process group and descendants on the
-fallback. It matches listening TCP sockets to the processes that own
-them. Lever shows the port and checks again while the process lives.
+fallback. It matches listening TCP and Unix sockets to the processes
+that own them. Lever shows the TCP port or says the server uses a local
+socket, keeping the socket path private. It checks again while the
+process lives.
 A command left to Lever as its parent also counts when it runs without
 a socket. The harness itself and Lever's MCP bridge never count. A Stop
 of the thread ends these processes together. Deleting a thread with

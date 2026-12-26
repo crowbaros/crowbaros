@@ -3,6 +3,7 @@ use crate::sys::{self, PidFd, ProcessExitStatus, WakePipe};
 use crowbar_protocol::lever::ActState;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::fd::RawFd;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ struct Running {
     fd: Option<PidFd>,
     verify_since: Option<u64>,
     stopping: bool,
-    port: Option<u16>,
+    listener: Option<Listener>,
 }
 
 struct Scan {
@@ -40,10 +41,16 @@ struct Scan {
     checking: HashSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Listener {
+    Tcp(u16),
+    Local,
+}
+
 struct Child {
     pid: u32,
     started: u64,
-    port: Option<u16>,
+    listener: Option<Listener>,
     orphan: bool,
     name: Option<String>,
     fd: PidFd,
@@ -83,7 +90,7 @@ impl Processes {
             fd: self.prompt.and_then(|_| PidFd::open(pid).ok()),
             verify_since: self.prompt.map(|prompt| prompt.began),
             stopping: false,
-            port: None,
+            listener: None,
         });
         self.check();
     }
@@ -181,7 +188,9 @@ impl Processes {
                 .find(|child| child.pid == fd.pid() && job.verify_since.is_none_or(|began| child.started >= began));
             if owned.is_none()
                 || fd.has_exited()
-                || job.port.is_some_and(|port| owned.and_then(|c| c.port) != Some(port))
+                || job
+                    .listener
+                    .is_some_and(|listener| owned.and_then(|c| c.listener) != Some(listener))
             {
                 changes.push(job.ended(call, owned.is_some()));
                 return false;
@@ -206,8 +215,11 @@ impl Processes {
             {
                 continue;
             }
-            let title = if let Some(port) = child.port {
-                format!("Server on port {port}")
+            let title = if let Some(listener) = child.listener {
+                match listener {
+                    Listener::Tcp(port) => format!("Server on port {port}"),
+                    Listener::Local => "Server on a local socket".into(),
+                }
             } else if child.orphan && prompt.command {
                 child
                     .name
@@ -226,7 +238,7 @@ impl Processes {
                     fd: Some(child.fd),
                     verify_since: None,
                     stopping: false,
-                    port: child.port,
+                    listener: child.listener,
                 },
             );
             changes.push(ProcessChange {
@@ -265,7 +277,7 @@ impl Running {
         }) = status
         {
             (ActState::Failed, format!("Ended by signal {signal}."))
-        } else if self.port.is_some() && owned {
+        } else if self.listener.is_some() && owned {
             (ActState::Done, "The server stopped listening.".into())
         } else {
             (ActState::Failed, "Lever couldn’t check how the command ended.".into())
@@ -294,7 +306,7 @@ fn children(pids: Vec<u32>) -> Vec<Child> {
             name,
             fd,
             started,
-            port: None,
+            listener: None,
             orphan: sys::parent_pid(pid) == Some(std::process::id()),
         });
         let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
@@ -310,11 +322,18 @@ fn children(pids: Vec<u32>) -> Vec<Child> {
         }
     }
     if !sockets.is_empty() {
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            let Ok(rows) = fs::read_to_string(table) else { continue };
-            for (inode, port) in rows.lines().filter_map(listening_socket) {
-                if let Some(&child) = sockets.get(&inode) {
-                    children[child].port.get_or_insert(port);
+        for table in ["/proc/net/tcp", "/proc/net/tcp6", "/proc/net/unix"] {
+            let Ok(file) = fs::File::open(table) else { continue };
+            let parse = if table == "/proc/net/unix" {
+                local_listener
+            } else {
+                tcp_listener
+            };
+            for row in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+                if let Some((inode, listener)) = parse(&String::from_utf8_lossy(&row))
+                    && let Some(&child) = sockets.get(&inode)
+                {
+                    children[child].listener.get_or_insert(listener);
                 }
             }
         }
@@ -326,14 +345,23 @@ fn socket_inode(link: &str) -> Option<u64> {
     link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 
-fn listening_socket(row: &str) -> Option<(u64, u16)> {
+fn local_listener(row: &str) -> Option<(u64, Listener)> {
+    let mut fields = row.split_whitespace();
+    let flags = u32::from_str_radix(fields.nth(3)?, 16).ok()?;
+    if flags & 0x10000 == 0 || !matches!(fields.next()?, "0001" | "0005") || fields.next()? != "01" {
+        return None;
+    }
+    Some((fields.next()?.parse().ok()?, Listener::Local))
+}
+
+fn tcp_listener(row: &str) -> Option<(u64, Listener)> {
     let mut fields = row.split_whitespace();
     let (_, port) = fields.nth(1)?.rsplit_once(':')?;
     if fields.nth(1)? != "0A" {
         return None;
     }
     let inode = fields.nth(5)?.parse().ok()?;
-    Some((inode, u16::from_str_radix(port, 16).ok()?))
+    Some((inode, Listener::Tcp(u16::from_str_radix(port, 16).ok()?)))
 }
 
 #[cfg(test)]
@@ -372,13 +400,23 @@ mod tests {
 
     proptest! {
         #[test]
+        fn local_listeners_exclude_connected_sockets_and_datagrams(
+            inode in 1..=u64::MAX, kind in 1..=5u8, state in 1..=4u8, accepts in any::<bool>()
+        ) {
+            let flags = if accepts { "00010000" } else { "00000000" };
+            let row = format!("0000000000000000: 00000002 00000000 {flags} {kind:04X} {state:02X} {inode} some path");
+            let listener = accepts && matches!(kind,1 | 5) && state == 1;
+            prop_assert_eq!(local_listener(&row), listener.then_some((inode,Listener::Local)));
+        }
+
+        #[test]
         fn only_listening_sockets_supply_a_port(
             inode in 1..=u64::MAX, port in 1..=u16::MAX,
             state in prop_oneof![Just(10u8),any::<u8>()], v6 in any::<bool>()
         ) {
             let address = if v6 { "00000000000000000000000000000000" } else { "0100007F" };
             let row = format!("   0: {address}:{port:04X} {address}:0000 {state:02X} 00000000:00000000 00:00000000 00000000  1000 0 {inode} 1");
-            prop_assert_eq!(listening_socket(&row), (state == 10).then_some((inode,port)));
+            prop_assert_eq!(tcp_listener(&row), (state == 10).then_some((inode,Listener::Tcp(port))));
             prop_assert_eq!(socket_inode(&format!("socket:[{inode}]")), Some(inode));
             prop_assert_eq!(socket_inode(&format!("pipe:[{inode}]")), None);
         }

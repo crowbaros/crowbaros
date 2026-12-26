@@ -445,7 +445,6 @@ fn the_terminal_pairs_each_background_command_with_stop_and_shows_its_result() {
 }
 
 fn prepare_listener(peer: &mut UnixStream, work: &Path) -> String {
-    fs::create_dir(work).unwrap();
     let script = r#"import os, socket, time
 from pathlib import Path
 
@@ -464,6 +463,11 @@ with socket.socket() as server:
 Path("closed").touch()
 until("finish")
 "#;
+    launch_listener(peer, work, script)
+}
+
+fn launch_listener(peer: &mut UnixStream, work: &Path, script: &str) -> String {
+    fs::create_dir(work).unwrap();
     fs::write(work.join("probe.py"), script).unwrap();
     let reply = call(
         peer,
@@ -472,6 +476,35 @@ until("finish")
     let thread = reply["thread"].as_str().unwrap();
     assert_eq!(text_of(&turn_events(peer, thread, 1)), "Preparing.");
     thread.into()
+}
+
+#[test]
+fn an_active_local_socket_holds_the_harness_without_disclosing_the_path() {
+    let dir = TempDir::new();
+    let lever = quick_idle(&dir.0, codex_instance("fixture", "Fixture", &dir.0));
+    let work = dir.0.join("work");
+    let mut peer = handshake(&lever.person);
+    let thread = launch_listener(
+        &mut peer,
+        &work,
+        r#"import socket, time
+with socket.socket(socket.AF_UNIX) as local:
+    local.bind("local.sock")
+    local.listen()
+    time.sleep(40)
+"#,
+    );
+    let accepts = || UnixStream::connect(work.join("local.sock")).is_ok();
+    wait_until("the local listener to start", accepts);
+    std::thread::sleep(Duration::from_secs(3));
+    let saved = resume(&mut peer, &thread);
+    let act = &saved["turns"][0]["acts"][0];
+    assert_eq!(act["state"], "background");
+    assert_eq!(act["title"], "Server on a local socket");
+    assert!(!lever.log_text().contains(&format!("for {thread} after idle timeout")));
+    assert!(accepts());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    wait_until("Stop to close the local listener", || !accepts());
 }
 
 #[test]
