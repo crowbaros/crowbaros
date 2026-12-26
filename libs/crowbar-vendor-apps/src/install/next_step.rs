@@ -1,12 +1,14 @@
 use std::time::Duration;
 
-use super::{Context, StepOf, installed, missing_recipe_error, refuse_systems_root, step_command, void_app};
+use super::{
+    Context, StepOf, check_asked_for, installed, missing_recipe_error, refuse_systems_root, step_command, void_app,
+};
 use crate::exec::{self, NotFound};
 use crate::leftovers::printable;
 use crate::store::Record;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::NextStep;
-use crowbar_actions::vendor_apps::recipe::{Entry, Found, Next, check_name};
+use crowbar_actions::vendor_apps::recipe::{Entry, Found, Next};
 use crowbar_actions::vendor_apps::{VendorAppNextResult, VendorAppsNextArgs};
 
 const SAYS_WHETHER_IT_IS_DONE_WITHIN: Duration = Duration::from_secs(5);
@@ -51,7 +53,7 @@ pub(super) fn left_after_install(cx: &Context, found: &Found) -> Option<NextStep
 pub(crate) fn next(cx: &Context, args: &VendorAppsNextArgs) -> Result<VendorAppNextResult, ActionError> {
     refuse_systems_root()?;
     let name = args.name.as_str();
-    check_name(name).map_err(ActionError::invalid_input)?;
+    check_asked_for(cx, name)?;
     let record = cx.home.record(name).map_err(ActionError::io)?;
     let entry = match installed::void_app(cx, name).filter(|_| record.is_none()) {
         Some(entry) => entry,

@@ -142,9 +142,10 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   `~/.local/share/icons`, the folder's `mimeinfo.cache` and
   `intent.cache`, and `~/.config/mimeapps.list`. The command never made
   them, so it leaves them; installing the app again makes them work again.
-- **A name with no recipe.** It says so, and whether Void's repositories
-  carry the name, from `xbps-query -R <name>`, so the person uses xbps for
-  what Void has.
+- **A name with no recipe.** It says so. For a package of a [Void app](#a-void-app)
+  it names that app's recipe, as `telegram` for `telegram-desktop`. For any other
+  name it says whether Void's repositories carry it, from `xbps-query -R <name>`,
+  so the person uses xbps for what Void has.
 - **Never as root.** Run as the system's root, it refuses: nothing a vendor
   ships is installed or run as root. Root inside a user namespace of its
   own, as Base's build root runs the tests, is an ordinary account outside
@@ -811,7 +812,8 @@ up to 1,000 characters of it. A step that turns out to be done ends that.
 
 `[void]` and `[next]` in a recipe of the person's own are refused when it is read, as
 [a root command is](#optional-root-section-behind-one-ask). Void's packages need no
-recipe: `crowbar software install` installs any of them, and
+recipe of the person's own: `crowbar vendor-apps install` installs an app of the
+catalog, `crowbar software install` any other package, and
 [`crowbar services enable`](../README.md#services) turns a service on. A next step runs a
 program outside the thread that wrote the recipe.
 

@@ -22,7 +22,7 @@ fn vendor_app_name_schema() -> Value {
         "minLength": 1,
         "maxLength": 64,
         "pattern": "^[a-z0-9][a-z0-9._-]*$",
-        "description": "Vendor-app recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 't3-code')."
+        "description": "App recipe name (lowercase letters, digits, '.', '_', '-', starting with a letter or digit; for example 'claude-code', 'codex', 'google-chrome', or 'tailscale')."
     })
 }
 
@@ -560,8 +560,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::List => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "List the apps of the catalog, some from Void's packages, and which are installed. Look here first for an app.".to_string(),
-            description: format!("List every app with a recipe that CrowbarOS ships ({}) or the person created (~/{}/recipes), with its kind: a download from its vendor (download, such as google-chrome), an app of Void's packages (void, such as tailscale) or a website (web). Each has its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Look here first when the person names an app, also for one Void has. For an app that neither this nor software search has, create a recipe with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
+            summary: "List the apps of the catalog, some from Void's packages, and which are installed. Look here first to install an app.".to_string(),
+            description: format!("List every app with a recipe that CrowbarOS ships ({}) or the person created (~/{}/recipes), with its kind: a download from its vendor (download, such as google-chrome), an app of Void's packages (void, such as tailscale) or a website (web). Each has its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Look here first to install an app, also one Void has. For an app that neither this nor software search has, create a recipe with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),

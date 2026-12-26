@@ -1620,7 +1620,11 @@ fn a_recipe_of_the_person_s_own_is_no_app_of_void_s_and_names_no_next_step() {
     let (_, next) = TAILSCALE.split_once("[next]").unwrap();
     let next = next.replace("[\"tailscale\"", "[\"codex\"");
     for (name, text, why) in [
-        ("tailscale", TAILSCALE.to_string(), "crowbar software install tailscale"),
+        (
+            "tailscale",
+            TAILSCALE.to_string(),
+            "an app of the catalog with `crowbar vendor-apps install`, and any other package with `crowbar software install`",
+        ),
         ("codex", format!("{CODEX}\n[next]{next}"), "names a next step"),
     ] {
         for folder in [&places.shipped, &places.person] {

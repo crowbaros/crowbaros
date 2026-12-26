@@ -33,7 +33,9 @@ use crowbar_actions::job::StepName;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
 use crowbar_actions::vendor_apps;
-use crowbar_actions::vendor_apps::recipe::{App, Entry, Format, Found, Places, Recipe, Removal, Start};
+use crowbar_actions::vendor_apps::recipe::{
+    App, Entry, Format, Found, Places, Recipe, Removal, Start, VoidApp, check_name,
+};
 
 pub(crate) use apply::install_app;
 pub(crate) use keeps::in_use;
@@ -66,8 +68,9 @@ impl Context {
     }
 
     /// The recipe of this name, saying where it came from, or why there is
-    /// none, with whether Void carries the name.
+    /// none, with where else the name is.
     pub(super) fn recipe(&self, name: &str, out: &Output<'_>) -> Result<Found, ActionError> {
+        check_asked_for(self, name)?;
         if let Some(found) = self.places.find(name).map_err(ActionError::invalid_input)? {
             out.out_line(&found.describe());
             return Ok(found);
@@ -126,16 +129,35 @@ fn carried_by_void(name: &str) -> String {
     )
 }
 
+fn void_app_with(cx: &Context, package: &str) -> Option<String> {
+    let has_it = |app: &VoidApp| app.packages.iter().any(|name| name == package);
+    let (recipes, _) = cx.places.list_all();
+    let app = recipes
+        .into_iter()
+        .find(|found| found.entry.void().is_some_and(has_it))?;
+    Some(app.name)
+}
+
+pub(super) fn check_asked_for(cx: &Context, name: &str) -> Result<(), ActionError> {
+    check_name(name).map_err(|why| match void_app_with(cx, name) {
+        Some(_) => missing_recipe_error(cx, name),
+        None => ActionError::invalid_input(why),
+    })
+}
+
 pub(super) fn missing_recipe_error(cx: &Context, name: &str) -> ActionError {
-    let void = match void::carries(name) {
-        void::Carried::Yes => carried_by_void(name),
-        void::Carried::No => {
-            format!("Void's repositories do not carry {name} either. Create a recipe with `crowbar vendor-apps save`.")
-        }
-        void::Carried::Unknown(why) => format!("Whether Void's repositories carry {name} is not known: {why}."),
+    let elsewhere = match void_app_with(cx, name) {
+        Some(app) => format!("It comes with `{app}` in the catalog."),
+        None => match void::carries(name) {
+            void::Carried::Yes => carried_by_void(name),
+            void::Carried::No => format!(
+                "Void's repositories do not carry {name} either. Create a recipe with `crowbar vendor-apps save`."
+            ),
+            void::Carried::Unknown(why) => format!("Whether Void's repositories carry {name} is not known: {why}."),
+        },
     };
     ActionError::invalid_input(format!(
-        "there is no recipe for {name} in {} or {}.\n{void}",
+        "there is no recipe for {name} in {} or {}.\n{elsewhere}",
         cx.home.show(&cx.places.person),
         cx.places.shipped.display()
     ))
@@ -241,7 +263,7 @@ pub(super) fn step_command(cx: &Context, name: &str, of: StepOf<'_>, argv: &[Str
 /// in `~/.local/bin` only where that folder is not a link to storage
 /// elsewhere.
 fn own_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
-    crowbar_actions::vendor_apps::recipe::check_name(program)?;
+    check_name(program)?;
     let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if let Some(target) = record.links.get(program) {
         if target.is_empty() || !plain(Path::new(target)) {
@@ -585,7 +607,8 @@ pub(super) fn kept_appimage(cx: &Context, name: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crowbar_actions::error::ErrorKind;
-    use crowbar_actions::vendor_apps::{VendorAppsInstallArgs, VendorAppsShowArgs};
+    use crowbar_actions::vendor_apps::{VendorAppsInstallArgs, VendorAppsNextArgs, VendorAppsShowArgs};
+    use std::collections::BTreeSet;
 
     #[test]
     fn a_personal_recipe_cannot_replace_a_confirmed_download() {
@@ -692,6 +715,56 @@ mod tests {
         for (name, value) in [("A", "x".repeat(1025)), ("A", "x\ny".into()), ("1A", "x".into())] {
             let error = reported(name, value).unwrap_err();
             assert!(error.contains("`version_env"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_package_of_a_void_app_of_the_catalog_leads_to_its_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let places = Places {
+            person: home.recipes(),
+            shipped: Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-actions/recipes"),
+        };
+        let cx = Context {
+            home,
+            places,
+            arch: "x86_64",
+            musl: false,
+        };
+        let refused = |package: &str| {
+            let name = package.to_string();
+            let show = VendorAppsShowArgs {
+                name: name.clone(),
+                release: false,
+            };
+            let next = VendorAppsNextArgs { name, begin: false };
+            [
+                cx.recipe(package, &Output::Discard).err().unwrap(),
+                show_app(&cx, Path::new("/nonexistent"), &show, &Output::Discard).unwrap_err(),
+                next_step::next(&cx, &next).unwrap_err(),
+            ]
+        };
+        let mut led = BTreeSet::new();
+        for app in cx.places.list_all().0 {
+            for package in app.entry.void().map_or(&[][..], |void| &void.packages) {
+                if cx.places.file(package).is_some() {
+                    assert_eq!(*package, app.name);
+                    continue;
+                }
+                for error in refused(package) {
+                    assert_eq!(error.kind, ErrorKind::InvalidInput);
+                    let told = format!("\nIt comes with `{}` in the catalog.", app.name);
+                    assert!(error.message.ends_with(&told), "{package}: {}", error.message);
+                }
+                led.insert(package.clone());
+            }
+        }
+        for package in ["telegram-desktop", "Signal-Desktop", "moby", "docker-cli"] {
+            assert!(led.contains(package), "{package}: {led:?}");
+        }
+        for error in refused("Not-A-Package") {
+            assert!(error.message.contains("is not an app's name"), "{}", error.message);
         }
     }
 

@@ -444,7 +444,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SoftwareUpdate => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Apply available Void updates, but not those of vendor apps.".to_string(),
+            summary: "Update Void packages only, not vendor apps.".to_string(),
             description: "Synchronize repositories and apply available Void Linux updates, XBPS itself first (xbps-install -Su xbps, then xbps-install -Su), via Base's root helper behind Fulcrum's ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: true,

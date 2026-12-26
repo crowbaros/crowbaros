@@ -29,7 +29,9 @@ fn the_agent_is_sent_to_the_list_of_apps_before_void_s_packages() {
     let search = descriptor_for(ActionId::SoftwareSearch);
     assert!(search.summary.contains("vendor-apps list"), "{}", search.summary);
     assert!(
-        search.description.contains("vendor-apps list"),
+        search
+            .description
+            .contains("names an app, look in vendor-apps list first"),
         "{}",
         search.description
     );
@@ -45,7 +47,7 @@ fn the_agent_is_sent_to_the_list_of_apps_before_void_s_packages() {
     let list = descriptor_for(ActionId::VendorAppsList);
     for told in [list.summary, list.description] {
         assert!(
-            told.contains("Look here first") && told.contains("Void's packages"),
+            told.contains("Look here first to install an app") && told.contains("Void's packages"),
             "{told}"
         );
     }
@@ -57,6 +59,8 @@ fn the_agent_is_sent_to_the_list_of_apps_before_void_s_packages() {
         let summary = descriptor_for(id).summary;
         assert!(summary.contains("the catalog"), "{id:?}: {summary}");
     }
+    let name = descriptor_for(ActionId::VendorAppsInstall).input_schema["properties"]["name"]["description"].clone();
+    assert!(name.as_str().unwrap().contains("'tailscale'"), "{name}");
     let everything = descriptor_for(ActionId::SoftwareUpdateEverything).summary;
     assert!(everything.contains("machine up to date"), "{everything}");
 }

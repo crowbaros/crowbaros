@@ -1932,9 +1932,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   guessing paths or TOML keys.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
   person with no root and no ask. Of the downloads CrowbarOS ships a recipe for,
-  only Spotify's needs root. A [Void app](recipes/README.md#a-void-app) needs it
-  to be installed, set up and removed. A download's recipe may declare an
-  optional `[root]` table (`packages = [...]` for Void XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
+  only Spotify's needs root. Installing, setting up or removing a
+  [Void app](recipes/README.md#a-void-app) needs root too. A download's recipe
+  may declare an optional `[root]` table (`packages = [...]` for Void XBPS
+  prerequisites and, in a shipped recipe alone, `[[root.install]]` /
   `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
   `Found::allowed` refuses a root command in a recipe of the person's own.
   Once the release is downloaded and checked, and before changing anything in home,

@@ -1182,6 +1182,11 @@ class Desktop(BuildFixture):
         told = ' '.join(software.split())
         self.assertIn("give the `app.name` together with the package's `name`", told)
         self.assertIn('say what the package is from its `description`', told)
+        shared = re.search(r"packages can share an app's name, as `(\S+)` and `(\S+)` do", told)
+        recipes = (rootfs.ROOT / 'libs/crowbar-actions/recipes').glob('*.toml')
+        catalog = {name for path in recipes for name in
+                   (path.stem, *tomllib.loads(path.read_text()).get('void', {}).get('packages', []))}
+        self.assertEqual(catalog & set(shared.groups()), set())
         for command in ('crowbar software', 'xbps-query', 'crowbar vendor-apps'):
             self.assertNotIn(command, entry + delegation)
         council = (shipped / 'council/SKILL.md').read_text()
