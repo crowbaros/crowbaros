@@ -216,7 +216,7 @@ impl LauncherItem {
     }
 
     pub(super) fn is_titled(&self, phrase: &str) -> bool {
-        self.folded.strip_suffix(" →").unwrap_or(&self.folded) == phrase
+        self.folded == phrase || self.folded.strip_suffix(" →") == Some(phrase)
     }
 
     pub(super) fn app(&self) -> Option<&AppEntry> {

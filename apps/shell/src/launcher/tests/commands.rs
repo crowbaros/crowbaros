@@ -1153,11 +1153,22 @@ fn chosen_before(item: &LauncherItem, typed: &str) -> LauncherUsage {
     usage
 }
 
+fn list_of_themes() -> LauncherItem {
+    LauncherItem::new(
+        "crowbaros:themes".into(),
+        "Themes →".into(),
+        "Preview installed themes".into(),
+        "theme themes color scheme palette appearance",
+        ItemKind::Themes,
+    )
+}
+
 #[gpui::test]
 fn an_installed_app_comes_before_what_only_answers_to_its_name(cx: &mut TestAppContext) {
     let model = test_model(Vec::new(), cx);
     model.update(cx, |m, _| m.quick_status = devices(true));
     let mut items = model.read_with(cx, |m, _| entries(Vec::new(), m));
+    items.push(list_of_themes());
     for (typed, title) in [
         ("zoom", "Display Scale →"),
         ("dpi", "Display Scale →"),
@@ -1180,6 +1191,8 @@ fn an_installed_app_comes_before_what_only_answers_to_its_name(cx: &mut TestAppC
         ("wifi off", "Turn Off Wi-Fi"),
         ("localsend off", "Hide Nearby Transfer"),
         ("apps", "Applications →"),
+        ("theme", "Themes →"),
+        ("palette", "Themes →"),
         ("display", "Displays"),
         ("wake on mouse", "Power"),
     ] {
@@ -1201,6 +1214,7 @@ fn an_installed_app_leaves_a_command_with_its_very_name_where_it_was(cx: &mut Te
     let model = test_model(Vec::new(), cx);
     model.update(cx, |m, _| m.quick_status = devices(true));
     let mut items = model.read_with(cx, |m, _| entries(Vec::new(), m));
+    items.push(list_of_themes());
     for (typed, title) in [
         ("restart", "Restart"),
         ("sleep", "Sleep"),
@@ -1211,6 +1225,9 @@ fn an_installed_app_leaves_a_command_with_its_very_name_where_it_was(cx: &mut Te
         ("record screen", "Record Screen"),
         ("display scale", "Display Scale →"),
         ("text size", "Text Size →"),
+        ("applications", "Applications →"),
+        ("themes", "Themes →"),
+        ("themes →", "Themes →"),
     ] {
         let command = items.iter().find(|item| item.title == title).unwrap();
         let usage = chosen_before(command, typed);
