@@ -60,8 +60,9 @@ def check_path_length(folder, limit=FOLDER_BYTES):
 def root_is_unmapped(uid_map=Path('/proc/self/uid_map')):
     """Whether this user namespace shows root's files as another user's."""
     try:
-        return all(int(line.split()[0]) > 0 for line in Path(uid_map).read_text().splitlines())
-    except (OSError, ValueError, IndexError):
+        rows = [line.split()[:2] for line in Path(uid_map).read_text().splitlines()]
+        return ['0', '0'] not in rows
+    except OSError:
         return False
 
 

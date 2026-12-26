@@ -217,7 +217,7 @@ class Sandbox(Fixture):
 
     def test_the_user_map_says_whether_root_is_seen(self):
         table = self.root / 'uid_map'
-        for text, unmapped in (('0 0 4294967295\n', False), ('1000 1000 1\n', True), ('0 1000 1\n', False)):
+        for text, unmapped in (('0 0 4294967295\n', False), ('1000 1000 1\n', True), ('0 1000 1\n', True)):
             table.write_text(text)
             self.assertEqual(scratch.root_is_unmapped(table), unmapped)
         self.assertFalse(scratch.root_is_unmapped(self.root / 'missing'))
