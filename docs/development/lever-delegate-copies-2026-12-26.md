@@ -74,7 +74,7 @@ It then waited until all three had written before it read its own files again.
 | All three at work at once | Yes | Yes |
 | The project afterwards | The same bytes, `.git` included | The same |
 | Each copy afterwards | The files it was given, with only its own three changes | The same |
-| `git diff --cached lever-start` | Named exactly those three | The same |
+| The [command that shows a delegate's changes](../../lever/README.md#where-a-delegate-works) | Named exactly those three | The same |
 | `git diff lever-base lever-start` | Named exactly the edited and the untracked file of the project | The same |
 
 It passed at least four times on each set of versions. With all three in the project

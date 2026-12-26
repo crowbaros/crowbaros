@@ -1,5 +1,5 @@
 use super::super::checkouts::without_dots;
-use super::super::entries::{READ_FILE, changed, open_entry};
+use super::super::entries::{READ_FILE, changed, excluded_name, open_entry};
 use super::files::{copy_file, is_executable};
 use super::guards::{Taken, names_in, paths_in, taken};
 use super::limits::{Limits, PathRules, text};
@@ -15,7 +15,11 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{self, BufRead, BufReader, ErrorKind};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
+
+const SCRIPTS: [&str; 13] = [
+    "bash", "cjs", "cts", "fish", "js", "lua", "mjs", "mts", "pl", "py", "rb", "sh", "ts",
+];
 
 /// How far above the working folder a harness kind reads a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +90,7 @@ impl SettingsFiles {
 pub(super) struct Settings {
     pub(super) files: Vec<PathBuf>,
     guards: BTreeSet<PathBuf>,
+    private: BTreeSet<PathBuf>,
     are_guarding: bool,
 }
 
@@ -265,6 +270,19 @@ pub(super) fn found(root: &File, source: &CopySource, copies: &Path, progress: &
     Ok(settings)
 }
 
+fn is_program(path: &Path, found: &Found) -> Result<bool> {
+    let kind = path.extension().and_then(OsStr::to_str);
+    if kind.is_some_and(|kind| SCRIPTS.contains(&kind)) {
+        return Ok(true);
+    }
+    let Found::File(file, meta) = found else {
+        return Ok(false);
+    };
+    let mut start = [0; 2];
+    let len = file.read_at(&mut start, 0)?;
+    Ok(is_executable(meta) || start[..len] == *b"#!")
+}
+
 fn climbing(root: &Path, path: &Path) -> io::Result<PathBuf> {
     let from = root.join(path);
     from.symlink_metadata()?;
@@ -310,7 +328,18 @@ fn find_guards(
             path = inside.ok_or_else(|| refused(&path, task))?;
         }
         let is_git = path.starts_with(".git") && !path.starts_with(".git/hooks");
-        if !path.as_os_str().is_empty() && !is_git && !matches!(look(root, &path)?, Found::Missing | Found::Folder(_)) {
+        if path.as_os_str().is_empty() || is_git {
+            continue;
+        }
+        let found = look(root, &path)?;
+        if matches!(found, Found::Missing | Found::Folder(_)) {
+            continue;
+        }
+        let mut parts = path.ancestors();
+        let is_private = parts.any(|part| excluded_name(part) == Some(CopyExclusion::Sensitive));
+        if is_private && !is_program(&path, &found)? {
+            settings.private.insert(path);
+        } else {
             settings.guards.insert(path);
         }
     }
@@ -400,7 +429,7 @@ pub(super) fn confirm(
         collect(dest, name, task, progress, &mut copied)?;
     }
     for path in &copied {
-        if same(root, dest, path, progress)? {
+        if settings.private.contains(path) || same(root, dest, path, progress)? {
             continue;
         }
         let is_added = matches!(look(root, path)?, Found::Missing);
@@ -434,6 +463,13 @@ pub(super) fn confirm(
     for path in &settings.guards {
         if matches!(look(dest, path)?, Found::Missing) {
             return Err(refused(path, task));
+        }
+    }
+    for path in &settings.private {
+        if matches!(look(dest, path)?, Found::Missing) {
+            progress.skip(path, CopyExclusion::Sensitive);
+        } else if !same(root, dest, path, progress)? {
+            progress.skip(path, CopyExclusion::SensitiveEdit);
         }
     }
     Ok(())

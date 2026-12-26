@@ -150,12 +150,16 @@ pub(super) fn save(
         config: repository.config()?.snapshot()?,
         crlf,
     };
+    let parent = tip.map(|id| repository.find_commit(id)).transpose()?;
+    let committed = parent.as_ref().map(git2::Commit::tree).transpose()?;
+    let is_committed = |path| committed.as_ref().is_some_and(|tree| tree.get_path(path).is_ok());
     let mut left = MAX_START;
     let mut hidden = Vec::new();
     for file in &written {
         progress.check()?;
         let indexed = index.get_path(&file.path, 0).map(|item| item.id);
-        if indexed.is_none() && progress.kept.contains(&file.path) && repository.is_path_ignored(&file.path)? {
+        let is_kept = progress.kept.contains(&file.path) && !is_committed(&file.path);
+        if indexed.is_none() && is_kept && repository.is_path_ignored(&file.path)? {
             continue;
         }
         let id = match file.known {
@@ -180,7 +184,6 @@ pub(super) fn save(
         hide(repository, &hidden)?;
     }
     let tree = repository.find_tree(start.write_tree_to(repository)?)?;
-    let parent = tip.map(|id| repository.find_commit(id)).transpose()?;
     let commit = match &parent {
         Some(parent) if parent.tree_id() == tree.id() => parent.id(),
         _ => {

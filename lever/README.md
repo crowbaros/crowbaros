@@ -4073,13 +4073,14 @@ always helps. The last column says what else does.
 | Refused when | What else helps |
 | --- | --- |
 | The delegate could only read | |
+| The parent works in a copy of one project but belongs to another | Give the work from a thread of the project that the copy was made from |
 | The parent's folder is in no project, or the project's folders are missing | Add it as a project, or restore the folders |
 | The parent has less than Full access and works below the folder that would be copied. The child would start above it | Give the work from a thread at the root |
 | The parent's folder, or one between it and the copied root, has its own `.git`, such as a linked worktree or a submodule | Add that folder as a project |
 | The copy would lack the parent's folder or have it empty, because it is ignored, excluded or not in the chosen `start` | Leave out `start` or `exclude`, or add the folder as a project |
 | A settings file that can limit the harness is a link or is named in `exclude`, or it lies where the copy wouldn't get it: above the project, or in a subfolder that the parent works in | |
 | A script or plugin that those settings name is a link or is named in `exclude`, or its path leads out of the folder through `..` | Name a file inside the folder |
-| Those settings name a file with a [sensitive name](#create-project-copy-project-copies-cancel-project-copy), such as `.env`, that isn't committed or was changed since. A hook that only protects the file counts too, because Lever can't tell it from one that uses it | |
+| Such a script has a [sensitive name](#create-project-copy-project-copies-cancel-project-copy), as `.env.sh` or one in `secrets` does, and isn't committed or was changed since | Give it another name, or commit it |
 | The harness would follow a file above the copy that it doesn't follow in the project | |
 | A deny or ask rule names a path in the folder, in the project's settings, the person's own or managed ones, or such a file can't be read | Write the rule without the folder's path |
 | A sensitive variable of the harness decides where the person's settings are, such as `HOME` or `CLAUDE_CONFIG_DIR`, or holds them, as `OPENCODE_CONFIG_CONTENT` does | Make the variable a plain one |
@@ -4106,6 +4107,11 @@ always helps. The last column says what else does.
   folder of scripts, or what a script itself uses. When Git ignores such a file,
   the copy lacks it, and the reply lists it with the files left out. A script
   above the project that a command reaches with `cd ..` isn't in the copy either.
+  A file with a sensitive name, such as `.env`, that a hook names is left out
+  and listed too, or stays as it was committed. A hook that only protects it
+  works as before. One that reads its rules from it can do less in the copy.
+  Lever knows a script by its `#!` line, its permission to run or an ending such
+  as `.sh` or `.js`, and a link only by its ending.
 - **OpenCode** follows its settings, agents, plugins and tools in every folder
   above the one it works in, and Lever keeps copies below your home folder. With
   an `opencode.json` or such an `.opencode` folder right in your home folder, a

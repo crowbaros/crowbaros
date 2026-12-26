@@ -431,9 +431,16 @@ proptest::proptest! {
             Kept::Committed => is_current || !runs,
             Kept::Edited | Kept::Untracked => is_current,
             Kept::Ignored | Kept::Generated => true,
-            Kept::Sensitive | Kept::Linked | Kept::HardLinked => false,
+            Kept::Sensitive => !runs,
+            Kept::Linked | Kept::HardLinked => false,
         };
         match fixture.made(asked, from) {
+            Ok(copy) if matches!(kept, Kept::Sensitive) => {
+                proptest::prop_assert!(is_taken, "{file}");
+                proptest::prop_assert!(!at(&copy).join(&file).exists());
+                let is_listed = copy.exclusions.iter().any(|row| row.reason == CopyExclusion::Sensitive);
+                proptest::prop_assert!(is_listed, "{:?}", copy.exclusions);
+            }
             Ok(copy) => {
                 proptest::prop_assert!(is_taken, "{kept:?} {file}");
                 let copied = at(&copy).join(&file);
@@ -538,7 +545,7 @@ fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_le
 }
 
 #[test]
-fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_to_refuse_a_copy() {
+fn a_hook_that_only_looks_for_a_climbing_path_or_a_file_is_no_reason_to_refuse_a_copy() {
     for command in [
         "python3 -c \"import sys; sys.exit(2 if '..' in sys.stdin.read() else 0)\"",
         "python3 -c \"import sys; sys.exit(2 if '../' in sys.stdin.read() else 0)\"",
@@ -546,7 +553,7 @@ fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_t
         r"grep -qE '(^|/)\.\.(/|$)' && exit 2",
         "case \"$(cat)\" in *../../*|*/..*) exit 2;; esac",
         "ls .. ../ ../.. \"$CLAUDE_PROJECT_DIR\"/.. scripts/..",
-        "python3 -c \"import sys; t = sys.stdin.read(); sys.exit(2 if any(p in t for p in ['.env', 'package-lock.json', '.git/']) else 0)\"",
+        "python3 -c \"import sys; t = sys.stdin.read(); sys.exit(2 if any(p in t for p in ['package-lock.json', '.git/']) else 0)\"",
     ] {
         for (kind, settings) in [
             (ClaudeCode, ".claude/settings.json"),
@@ -560,7 +567,6 @@ fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_t
             put(source, settings, &hooks);
             put(source, "scripts/note", "note");
             put(source, "package-lock.json", "{}");
-            put(source, ".env", "MODE=test");
             fixture.commit("first");
             let copy = fixture.made(&request(), limited(source, kind)).unwrap();
             assert_eq!(
@@ -568,12 +574,107 @@ fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_t
                 hooks.as_bytes(),
                 "{command}"
             );
-            put(source, ".env", "MODE=own");
-            let made = fixture.made(&request(), limited(source, kind));
-            if command.contains(".env") {
-                assert_eq!(message(made), cannot_take(".env"));
-            } else {
-                made.unwrap();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Private {
+    Committed,
+    Edited,
+    Untracked,
+    Ignored,
+    Linked,
+}
+
+#[test]
+fn a_file_with_a_sensitive_name_that_a_hook_names_is_left_out_and_listed_unless_it_is_a_program() {
+    let kinds = [
+        (ClaudeCode, ".claude/settings.json"),
+        (Codex, ".codex/hooks.json"),
+        (Antigravity, ".agents/hooks.json"),
+        (OpenCode, "opencode.json"),
+    ];
+    let states = [
+        Private::Committed,
+        Private::Edited,
+        Private::Untracked,
+        Private::Ignored,
+        Private::Linked,
+    ];
+    for (at_file, (file, text, runs, is_program, is_program_as_a_link)) in [
+        (".env", "MODE=own", false, false, false),
+        ("web/.env.local", "MODE=own", false, false, false),
+        ("secrets/list", "one", false, false, false),
+        (".claude/hooks/.env", "", false, false, false),
+        ("deploy.key", "", false, false, false),
+        (".env.sh", "exit 2", false, true, true),
+        ("secrets/check", "#!/bin/sh\nexit 2", false, true, false),
+        ("secrets/check", "exit 2", true, true, false),
+        (".secrets/guard.mjs", "export {}", false, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (at_state, state) in states.into_iter().enumerate() {
+            let (kind, settings) = kinds[(at_file + at_state) % kinds.len()];
+            let case = format!("{kind:?} {file} {state:?}");
+            let fixture = Fixture::repository();
+            let source = &fixture.source;
+            let command = format!("python3 -c \"import sys; sys.exit(2 if '{file}' in sys.stdin.read() else 0)\"");
+            let named = match kind {
+                OpenCode => serde_json::json!({"provider":{"own":{"key":format!("{{file:./{file}}}")}}}),
+                _ => serde_json::json!({"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":command}]}]}}),
+            };
+            put(source, settings, named.to_string());
+            let write = |text: &str| {
+                put(source, file, text);
+                let mode = if runs { 0o755 } else { 0o644 };
+                fs::set_permissions(source.join(file), fs::Permissions::from_mode(mode)).unwrap();
+            };
+            match state {
+                Private::Committed => write(text),
+                Private::Edited => write("first"),
+                _ => {}
+            }
+            fixture.commit("first");
+            write(text);
+            match state {
+                Private::Ignored => put(source, ".gitignore", file),
+                Private::Linked => {
+                    let other = fixture.root.join("kept");
+                    fs::rename(source.join(file), &other).unwrap();
+                    symlink(other, source.join(file)).unwrap();
+                }
+                _ => {}
+            }
+            let is_refused = match state {
+                Private::Committed => false,
+                Private::Linked => is_program_as_a_link,
+                _ => is_program,
+            };
+            for asked in &starts() {
+                let made = fixture.made(asked, limited(source, kind));
+                if is_refused {
+                    let said = message(made);
+                    assert!(
+                        said.contains(&format!("{file}, which can limit")) || said.contains(&format!("{file} differs")),
+                        "{case} {said}"
+                    );
+                    continue;
+                }
+                let copy = made.unwrap();
+                let (kept, reason) = match state {
+                    Private::Committed => (Some(text), None),
+                    Private::Edited => (Some("first"), Some(CopyExclusion::SensitiveEdit)),
+                    _ => (None, Some(CopyExclusion::Sensitive)),
+                };
+                let copied = fs::read_to_string(at(&copy).join(file)).ok();
+                assert_eq!(copied.as_deref(), kept, "{case}");
+                let listed: Vec<_> = copy.exclusions.iter().map(|row| (row.reason, row.count)).collect();
+                assert_eq!(listed, Vec::from_iter(reason.map(|reason| (reason, 1))), "{case}");
+                let mut shown = copy.exclusions.iter().flat_map(|row| &row.examples);
+                assert!(shown.all(|name| Path::new(file).starts_with(name)), "{case}");
             }
         }
     }
