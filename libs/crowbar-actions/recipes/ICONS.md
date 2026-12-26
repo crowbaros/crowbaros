@@ -23,7 +23,7 @@ the background would hide is shown on a light plate, as
 These files show an app before it is installed. Once installed, it has the icon it
 brings, and a web app has its website's. The file here still stands for an app with
 no launcher entry, such as Docker, for a web app installed while its website gave no
-icon, and in Software for an app whose own icon can't be drawn.
+icon, and in Software for an app whose own icon can't be drawn or is still loading.
 
 ## Icons
 

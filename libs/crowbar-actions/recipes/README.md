@@ -373,13 +373,14 @@ that differ by one of those look the same. Write such a name without it.
 | `app.thread` | never by hand | The thread that saved the recipe. `vendor-apps save` writes it for a thread's call, in place of any the recipe named, and takes it out for the person's. Software leads back to the thread with it. It is no proof of who wrote the file. |
 | `app.plate` | no | `true` when the icon is a dark mark that a dark theme would hide, so it is shown on a light plate. |
 
-**The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside
-the recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels
-on a side. A link is not followed. A [Void app](#a-void-app) with neither has the icon
-that Base has of its first package. In Software, an installed app shows the icon its
-launcher entry names, unless that can't be drawn, it is a Void app, or its recipe is the
-person's own and has an icon. Each shipped icon has its source and licence
-in [`ICONS.md`](ICONS.md), and so does each shipped app that has none.
+**The icon is a file, not a key**: `<name>.svg`, or else `<name>.png`, beside the
+recipe. An SVG is at most 256 KiB, and a PNG at most 1 MiB and 1024 pixels on a side.
+A link is not followed. A [Void app](#a-void-app) with neither has the icon that Base
+has of its first package. In Software, an installed app shows the icon its launcher
+entry names, and this one stands in while that loads or where it can't be drawn. Where
+the recipe is the person's own, this one comes first and the entry's stands in. Each
+shipped icon has its source and licence in [`ICONS.md`](ICONS.md), and so does each
+shipped app that has none.
 
 ### The person's own work
 

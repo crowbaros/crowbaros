@@ -46,11 +46,12 @@ fn of(catalog: &Catalog, is_there: &dyn Fn(&String) -> bool) -> Reading {
             app.opens = None;
         }
         app.opens = app.opens.take().filter(is_there);
-        let brings_its_own = app.mine == Mine::No && app.from != From::Void;
-        if let Some(entry) = &app.opens
-            && (brings_its_own || app.icon.picture.is_none())
-        {
-            app.icon.or_else = app.icon.picture.replace(Picture::Entry(entry.clone()));
+        if let Some(entry) = app.opens.clone() {
+            let icon = &mut app.icon;
+            icon.or_else = Some(Picture::Entry(entry));
+            if app.mine == Mine::No || icon.picture.is_none() {
+                std::mem::swap(&mut icon.picture, &mut icon.or_else);
+            }
         }
     }
     apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
@@ -451,11 +452,16 @@ fast-web = "fast-web.AppImage"
     }
 
     #[test]
-    fn an_installed_app_has_the_icon_of_its_entry_unless_its_recipe_is_the_person_s_or_it_is_of_void() {
+    fn an_installed_app_has_the_icon_of_its_entry_before_its_recipe_s_and_behind_one_the_person_gave_it() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("notes.svg");
         std::fs::write(&file, "").unwrap();
-        let void = "description = \"Notes\"\n[void]\npackages = [\"notes\"]\nentry = \"notes.desktop\"\n";
+        let of_void = |name: &str, mine, present| {
+            const VOID: &str = "description = \"Notes\"\n[void]\npackages = [\"notes\"]\nentry = \"notes.desktop\"\n";
+            let mut app = known(name, mine, present);
+            app.found.entry = Entry::parse(name, VOID).unwrap();
+            app
+        };
         let pictures = |mut app: CatalogApp, is_there: bool| {
             app.found.path = folder.path().join("notes.toml");
             let catalog = Catalog {
@@ -465,27 +471,22 @@ fast-web = "fast-web.AppImage"
             let icon = apps(of(&catalog, &|_| is_there)).remove(0).icon;
             [icon.picture, icon.or_else]
         };
-        let of_void = |present| {
-            let mut app = known("notes", false, present);
-            app.found.entry = Entry::parse("notes", void).unwrap();
-            app
-        };
         let file = Some(Picture::File {
             path: file.clone(),
             plate: false,
         });
-        let its_own = [Some(Picture::Entry("notes.desktop".into())), file.clone()];
-        let of_the_catalog = [file, None];
-        for kind in [known, website] {
+        let entry = Some(Picture::Entry("notes.desktop".into()));
+        let of_the_catalog = [file.clone(), None];
+        for kind in [known, website, of_void] {
             for mine in [false, true] {
                 assert_eq!(pictures(kind("notes", mine, false), true), of_the_catalog);
                 assert_eq!(pictures(kind("notes", mine, true), false), of_the_catalog);
             }
-            assert_eq!(pictures(kind("notes", false, true), true), its_own);
-            assert_eq!(pictures(kind("notes", true, true), true), of_the_catalog);
-        }
-        for present in [false, true] {
-            assert_eq!(pictures(of_void(present), true), of_the_catalog);
+            assert_eq!(
+                pictures(kind("notes", false, true), true),
+                [entry.clone(), file.clone()]
+            );
+            assert_eq!(pictures(kind("notes", true, true), true), [file.clone(), entry.clone()]);
         }
     }
 

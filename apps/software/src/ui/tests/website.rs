@@ -759,7 +759,9 @@ fn the_open_tab_is_in_view_beside_the_sidebar_too_whatever_the_width_and_the_tex
 }
 
 #[gpui::test]
-fn a_website_added_again_with_another_icon_is_shown_with_that_one(cx: &mut TestAppContext) {
+fn an_app_whose_icon_is_another_one_since_a_job_or_since_it_was_removed_is_shown_with_that_one(
+    cx: &mut TestAppContext,
+) {
     use crate::ui::logo::first_pixel;
     use crowbaros_software::model::item::Picture;
     let folder = tempfile::tempdir().unwrap();
@@ -782,34 +784,83 @@ fn a_website_added_again_with_another_icon_is_shown_with_that_one(cx: &mut TestA
         page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&own)));
         page.tree().assert_visible(Role::Link, &own.label());
         let edge = page.win.update(|w, _| (36. * w.scale_factor()).ceil() as u32);
-        colors.push(page.win.update(|_, cx| first_pixel(&picture, edge, cx)).unwrap());
+        let mut look = |page: &mut Shown<'_>| {
+            colors.push(page.win.update(|_, cx| first_pixel(&picture, edge, cx)).unwrap());
+        };
+        look(&mut page);
+        page.job(Some(sample::installing()));
+        paint("lime");
+        page.job(Some(adding(Some(How::Done))));
+        look(&mut page);
+        page.job(None);
         page.reads(Part::Catalog, catalog_with(&[]));
     }
-    assert_eq!(colors, [[0, 0, 255, 255], [255, 0, 0, 255]]);
+    let [red, lime, blue] = [[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]];
+    assert_eq!(colors, [red, lime, blue, lime]);
 }
 
-#[gpui::test]
-fn the_catalog_s_icon_is_asked_for_only_where_an_app_s_own_can_t_be_drawn(cx: &mut TestAppContext) {
-    use crate::ui::logo::first_pixel;
-    use crowbaros_software::model::item::Picture;
+#[gpui::test(iterations = 8)]
+fn an_app_keeps_a_picture_in_every_frame_while_the_one_it_has_from_now_on_loads(cx: &mut TestAppContext) {
+    use crate::ui::logo::DRAWN;
+    use crowbaros_software::model::item::{Picture, State};
     let folder = tempfile::tempdir().unwrap();
-    let file = |name: &str| {
+    let file = |name: &str, plate| {
         let path = folder.path().join(name);
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
         std::fs::write(&path, svg).unwrap();
-        Picture::File { path, plate: false }
+        Picture::File { path, plate }
     };
-    let mut page = shown(Opening::At(Route::Installed), cx);
-    let mut asked_for = |own: Picture, of_the_catalog: Picture| {
+    let app = |is_there: bool, picture: &Picture, or_else: Option<&Picture>| {
         let mut app = sample::own_website();
-        app.icon.picture = Some(own);
-        app.icon.or_else = Some(of_the_catalog.clone());
-        page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&app)));
-        page.tree().assert_visible(Role::Link, &app.label());
-        let edge = page.win.update(|w, _| (36. * w.scale_factor()).ceil() as u32);
-        page.win.update(|_, cx| first_pixel(&of_the_catalog, edge, cx))
+        app.opens.take_if(|_| !is_there);
+        app.state = if is_there {
+            State::Installed
+        } else {
+            State::NotInstalled
+        };
+        app.icon.picture = Some(picture.clone());
+        app.icon.or_else = or_else.cloned();
+        app
     };
-    assert_eq!(asked_for(file("own.svg"), file("unused.svg")), None);
-    let gone = Picture::Entry("gone.desktop".into());
-    assert_eq!(asked_for(gone, file("used.svg")), Some(vec![0, 0, 255, 255]));
+    let [of_the_catalog, its_own] = [file("logo.svg", true), file("own.svg", false)];
+    let cannot_be_drawn = Picture::Entry("gone.desktop".into());
+    let offered = app(false, &of_the_catalog, None);
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.reads(Part::Catalog, catalog_with(std::slice::from_ref(&offered)));
+    page.app.update_in(page.win, |app, w, cx| {
+        app.go(Route::Item(offered.id.clone()), w, cx);
+    });
+    page.win.run_until_parked();
+    let mut widths_after = |part: Part, reading: Reading| {
+        page.machine.set(part, reading);
+        let mut widths = Vec::new();
+        loop {
+            let drawn = page.win.debug_bounds(DRAWN);
+            widths.push(drawn.map(|drawn| f32::from(drawn.size.width).round()));
+            if !page.win.executor().tick() {
+                break;
+            }
+        }
+        widths.dedup();
+        widths
+    };
+    let mut widths = |app: &AppItem| widths_after(Part::Catalog, catalog_with(std::slice::from_ref(app)));
+    let (on_a_plate, whole) = (Some(52.), Some(72.));
+    let installed = app(true, &its_own, Some(&of_the_catalog));
+    for _ in 0..2 {
+        assert_eq!(widths(&installed), [on_a_plate, whole], "installed");
+        assert_eq!(widths(&offered), [whole, on_a_plate], "removed");
+    }
+    let broken = app(true, &cannot_be_drawn, Some(&of_the_catalog));
+    assert_eq!(widths(&broken), [on_a_plate]);
+    widths(&app(false, &its_own, None));
+    let of_an_own_recipe = app(true, &its_own, Some(&cannot_be_drawn));
+    assert_eq!(widths(&of_an_own_recipe), [whole], "an icon that the person gave it");
+    let stood_in_for = app(true, &cannot_be_drawn, Some(&its_own));
+    assert_eq!(widths(&stood_in_for), [whole]);
+    widths(&installed);
+    for job in [sample::installing(), adding(Some(How::Done))] {
+        let (app, updating) = (Some(job), None);
+        assert_eq!(widths_after(Part::Job, Reading::Job { app, updating }), [whole]);
+    }
 }

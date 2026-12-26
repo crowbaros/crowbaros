@@ -282,7 +282,7 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IconRef {
     pub picture: Option<Picture>,
-    /// What is drawn where `picture` can't be.
+    /// What is drawn where `picture` can't be, and until it is loaded.
     pub or_else: Option<Picture>,
     /// What stands in where there is no picture, or none that can be drawn.
     pub symbol: Symbol,
