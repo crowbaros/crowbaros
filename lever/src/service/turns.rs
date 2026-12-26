@@ -2263,8 +2263,11 @@ impl Service {
     /// Whether something of a thread works, waits, or is on its way, so
     /// that a Stop of it has something to stop.
     pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
-        self.thread_harness(thread_id).is_some_and(Harness::scheduling)
-            || self.turns.works(thread_id)
+        self.thread_harness(thread_id).is_some_and(Harness::scheduling) || self.has_work_besides_session_jobs(thread_id)
+    }
+
+    pub(super) fn has_work_besides_session_jobs(&self, thread_id: &str) -> bool {
+        self.turns.works(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)

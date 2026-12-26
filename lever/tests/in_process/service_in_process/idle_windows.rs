@@ -227,6 +227,31 @@ fn every_unseen_window_is_named_however_many_there_are() {
 }
 
 #[test]
+fn a_scheduled_job_keeps_its_harness_without_keeping_unseen_windows_open() {
+    let mut desk = Desk::start(NOW);
+    let wait = serde_json::from_value(json!({
+        "wait":"w-scheduled", "thread":desk.thread, "on":"session", "what":"Claude Code job",
+        "next":chrono::Utc::now().timestamp()+3600
+    }))
+    .unwrap();
+    desk.handle.set_session_wait(Some(wait));
+    desk.finish();
+    assert_eq!(desk.asked_once_idle(), 1);
+    let listed = desk
+        .svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"waits","thread":desk.thread}),
+            &mut desk.log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(listed["waits"][0]["wait"], "w-scheduled");
+}
+
+#[test]
 fn only_a_wait_its_windows_may_end_keeps_them() {
     for (wait, keeps) in [
         (json!({ "on": "file_changed", "path": "result" }), true),

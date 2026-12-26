@@ -9,6 +9,7 @@ use crowbar_lever::harness::{
     HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
+use crowbar_protocol::lever::WaitWire;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -109,6 +110,7 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     background_work: bool,
+    session_wait: Option<Arc<WaitWire>>,
     hurried: usize,
     stopped_commands: Vec<String>,
     confirm_bridge: bool,
@@ -372,6 +374,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn take_stopped_commands(&self) -> Vec<String> {
         std::mem::take(&mut self.inner.lock().unwrap().stopped_commands)
+    }
+
+    pub(crate) fn set_session_wait(&self, wait: Option<WaitWire>) {
+        self.inner.lock().unwrap().session_wait = wait.map(Arc::new);
     }
 
     pub(crate) fn set_background_work(&self, runs: bool) {
@@ -945,6 +951,16 @@ impl Harness for FakeHarness {
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         let mut inner = self.handle.inner.lock().unwrap();
         inner.stopped_commands.push(harness_call_id.to_owned());
+    }
+
+    fn session_wait(&self) -> Option<Arc<WaitWire>> {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .session_wait
+            .clone()
+            .filter(|wait| self.owner.as_ref() == Some(&wait.thread))
     }
 
     fn has_background_work(&self) -> bool {
