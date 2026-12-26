@@ -3,6 +3,7 @@
 //! it, and what its answer changes on the page.
 
 use super::Notice;
+use super::stand::Setup;
 use super::view::Opened;
 use crowbaros_software::calls::{Machine, Said};
 use crowbaros_software::model::act::Route;
@@ -21,24 +22,24 @@ pub(super) fn left_by_the_job(route: &Route, shelf: &Shelf) -> Option<ItemId> {
     (!is_done && *route != Route::Item(app.clone())).then_some(app)
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) struct HowFar {
     app: ItemId,
     step: Option<Step>,
-    has_setup_left: Option<bool>,
+    setup: Option<Setup>,
 }
 
 impl HowFar {
-    pub(super) fn of(app: &ItemId, shelf: &Shelf) -> Self {
+    pub(super) fn of(app: &ItemId, opened: &Opened, shelf: &Shelf) -> Self {
         Self {
             app: app.clone(),
             step: shelf.step(app),
-            has_setup_left: shelf.item(app).and_then(|item| shelf.has_setup_left(&item)),
+            setup: Setup::told(opened).or_else(|| Setup::listed(&shelf.item(app)?, shelf)),
         }
     }
 
-    pub(super) fn is_over(&self, shelf: &Shelf) -> bool {
-        *self != Self::of(&self.app, shelf)
+    pub(super) fn is_over(&self, opened: &Opened, shelf: &Shelf) -> bool {
+        let now = Self::of(&self.app, opened, shelf);
+        self.step != now.step || self.setup.zip(now.setup).is_some_and(|(was, is)| was != is)
     }
 }
 

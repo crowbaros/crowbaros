@@ -455,7 +455,7 @@ impl Software {
     }
 
     fn stand(&self) -> Stand {
-        Stand::of(&self.route, self.opened.is_read, &self.shelf)
+        Stand::of(&self.route, &self.opened, &self.shelf)
     }
 
     fn read_details(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -590,7 +590,7 @@ impl Software {
         }
         if let Some(notice) = answer.said(heard.before).filter(|_| is_on_its_page) {
             self.say(notice, cx);
-            self.said_of = Some(HowFar::of(&app, &self.shelf));
+            self.said_of = Some(HowFar::of(&app, &self.opened, &self.shelf));
         }
         if let Some(job) = self.shelf.job.as_ref().filter(|job| is_over(job, &self.shelf)) {
             self.mark_seen(job.job.clone(), w, cx);
@@ -1294,7 +1294,8 @@ impl Render for Software {
         if layout == Layout::Sidebar {
             self.opened.are_pages_open = false;
         }
-        if self.said_of.take_if(|said_of| said_of.is_over(&self.shelf)).is_some() {
+        let is_over = |said_of: &mut HowFar| said_of.is_over(&self.opened, &self.shelf);
+        if self.said_of.take_if(is_over).is_some() {
             self.notice = None;
         }
         let is_revealing = parts::reveals(&mut self.seen, w, cx);

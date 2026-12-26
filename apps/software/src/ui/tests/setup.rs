@@ -43,6 +43,18 @@ fn listed(setup_unfinished: bool) -> Reading {
     }]))
 }
 
+fn without_it() -> Reading {
+    Reading::Installed(Loaded::Ready(Vec::new()))
+}
+
+fn told_that_it_is_gone() -> Said<Details> {
+    let Ok(Details::App(mut app)) = told(false) else {
+        panic!("Tailscale is an app of the catalog");
+    };
+    app.installed = false;
+    Ok(Details::App(app))
+}
+
 fn told(is_unfinished: bool) -> Said<Details> {
     let Some(Details::App(mut app)) = sample::details(&tailscale()) else {
         panic!("Tailscale is an app of the catalog");
@@ -851,6 +863,84 @@ fn a_page_shown_while_another_program_sets_the_app_up_says_so_once_that_is_done(
     page.reads(Part::Installed, listed(false));
     page.tree().assert_visible(Role::Button, SIGN_IN);
     assert!(!has(&mut page, Role::Button, FINISH));
+}
+
+#[gpui::test]
+fn a_page_is_read_again_once_a_list_says_another_thing_than_it_was_told(cx: &mut TestAppContext) {
+    let mut page = installed(cx, true);
+    for list in [listed(true), without_it()] {
+        page.machine.asked();
+        page.reads(Part::Installed, list);
+        assert_eq!(page.machine.asked(), [], "nothing else is known of it");
+        page.tree().assert_visible(Role::Button, FINISH);
+    }
+    page.machine.say(tailscale(), told(false));
+    page.reads(Part::Installed, listed(false));
+    assert!(page.machine.asked().contains(&show()));
+    page.tree().assert_visible(Role::Button, SIGN_IN);
+    assert!(!has(&mut page, Role::Button, FINISH));
+
+    for (is_unfinished, leads_to) in [(true, FINISH), (false, SIGN_IN)] {
+        page.machine.say(tailscale(), told_that_it_is_gone());
+        comes_back(&mut page);
+        page.machine.asked();
+        page.reads(Part::Installed, without_it());
+        assert_eq!(page.machine.asked(), [], "the list says that it is gone too");
+        for button in [FINISH, SIGN_IN] {
+            assert!(!has(&mut page, Role::Button, button));
+        }
+        page.machine.say(tailscale(), told(is_unfinished));
+        page.reads(Part::Installed, listed(is_unfinished));
+        assert!(page.machine.asked().contains(&show()));
+        page.tree().assert_visible(Role::Button, leads_to);
+    }
+}
+
+#[gpui::test]
+fn a_page_that_is_being_read_is_read_anew_only_for_a_setup_that_is_another_since(cx: &mut TestAppContext) {
+    let mut page = installed(cx, true);
+    page.reads(Part::Installed, listed(true));
+    page.machine.asked();
+    page.machine.say(tailscale(), told(false));
+    let mut reads = |readings: Vec<Reading>| {
+        page.app.update_in(page.win, |app, w, cx| {
+            let visit = app.visit;
+            for reading in readings {
+                app.take(reading, w, cx);
+            }
+            app.visit - visit
+        })
+    };
+    let online = || Reading::Network { online: true };
+    assert_eq!(reads(vec![online(), listed(true), online()]), 0);
+    assert_eq!(reads(vec![listed(false), online(), listed(false)]), 1);
+    assert_eq!(reads(vec![online(), listed(true), online()]), 1);
+    assert_eq!(reads(vec![without_it(), online(), without_it()]), 0);
+    assert_eq!(
+        reads(vec![listed(false), online()]),
+        1,
+        "it was told of the older setup"
+    );
+}
+
+#[gpui::test]
+fn what_is_said_of_a_step_stays_while_a_list_does_not_have_the_app(cx: &mut TestAppContext) {
+    let mut page = installed(cx, false);
+    page.tab_to(SIGN_IN);
+    page.machine.step("tailscale", Err("No.".into()));
+    page.machine.say(tailscale(), told(true));
+    page.keys("enter");
+    page.reads(Part::Installed, without_it());
+    page.tree().assert_visible(Role::Alert, SET_UP_FIRST);
+    page.machine.say(tailscale(), told(false));
+    page.reads(Part::Installed, listed(false));
+    assert!(!has(&mut page, Role::Alert, SET_UP_FIRST));
+
+    page.keys("enter");
+    page.tree().assert_visible(Role::Alert, "No.");
+    page.machine.say(tailscale(), told_that_it_is_gone());
+    comes_back(&mut page);
+    assert!(!has(&mut page, Role::Alert, "No."));
 }
 
 #[gpui::test]
