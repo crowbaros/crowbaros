@@ -4413,7 +4413,8 @@ then new work and messages to idle children are refused.
   starting then, and so does all that comes after it. After a restart the
   finished results wait as well and have to be read too. Once nothing else is due, the
   answer goes to the parent. What the person brings back later reaches the child and
-  doesn't change its task. The notice, the report and the `note` in `task_result` say
+  doesn't change its task. If Lever restarts before it does, it waits there for the
+  person again. The notice, the report and the `note` in `task_result` say
   when the answer waits and name the tasks to read. A child whose turn has ended then
   shows **Waiting for you** in the thread list too.
 - **Questions.** A request waits in the thread that asked. Each row above it says
