@@ -15,7 +15,8 @@ mod pending;
 #[cfg(test)]
 mod tests;
 
-pub use pending::{PendingPackage, pending_install, pending_updates};
+pub use crate::pending_package::PendingPackage;
+pub use pending::{pending_install, pending_updates, plan_install};
 
 use super::xbps::split_package_identifier;
 use super::{DEFAULT_XBPS_QUERY, is_valid_xbps_package_name};

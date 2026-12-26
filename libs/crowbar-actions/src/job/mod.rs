@@ -24,6 +24,7 @@ pub(crate) use writer::now;
 pub use writer::{Held, NewJob, Writer};
 
 use crate::error::ActionError;
+use crate::pending_package::PendingPackage;
 use crowbar_fs::ReadError;
 use crowbar_ipc::root_helper::{OutputStream, RestartReason};
 use rustix::fs::OFlags;
@@ -267,6 +268,8 @@ pub enum Progress<'a> {
         packages: &'a [String],
         noted: &'a [String],
     },
+    /// What that act changes when it installs Void packages.
+    Plan(&'a [PendingPackage]),
 }
 
 /// Where a change reports its [`Progress`], from any thread.

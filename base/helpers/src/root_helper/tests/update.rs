@@ -335,7 +335,8 @@ fn an_update_of_no_system_package_is_asked_for_as_what_it_installs() {
         };
         let frames = frames_of(&backend, &request, None).unwrap();
         assert_eq!(answer(&frames).system, None);
-        assert_eq!(backend.executed(), [install("libspotify")]);
+        let loads_the_lists_first = ResolvedAct::Software(SoftwareAct::install(vec!["libspotify".into()], true));
+        assert_eq!(backend.executed(), [loads_the_lists_first]);
         let AskAct::Batch(asked) = &backend.asked_acts.lock().unwrap()[0] else {
             panic!("an update is asked for as its parts");
         };

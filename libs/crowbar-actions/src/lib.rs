@@ -33,6 +33,7 @@ pub mod meminfo;
 pub mod network;
 pub mod open_with;
 pub mod packs;
+mod pending_package;
 pub mod power;
 pub mod pw_mon;
 pub mod record;

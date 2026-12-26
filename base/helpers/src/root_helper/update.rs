@@ -82,6 +82,7 @@ impl UpdatePlan {
         request.check().map_err(invalid)?;
         refuse_while_a_restore_waits(backend)?;
         let resolver = Resolver::for_one_request(backend);
+        let sync = (!request.system).then_some(true);
         Ok(Self {
             snapshot: request.snapshot.then(|| UpdateSnapshot::resolve(backend)).transpose()?,
             system: request
@@ -92,7 +93,7 @@ impl UpdatePlan {
                 .apps
                 .into_iter()
                 .map(|app| {
-                    let install = RootAct::software_install(&app.packages, None);
+                    let install = RootAct::software_install(&app.packages, sync);
                     Ok((app.name, resolver.resolve(&install)?))
                 })
                 .collect::<Result<_, Failure>>()?,

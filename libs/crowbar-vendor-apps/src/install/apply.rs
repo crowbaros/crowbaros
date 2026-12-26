@@ -4,7 +4,8 @@ use std::sync::Arc;
 use super::claims::{self, For, Held};
 use super::{
     AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, names, next_step,
-    packages, refuse_systems_root, reported_version, run_unmet_root_acts, system, void_app, web, write_start,
+    packages, refuse_systems_root, refuse_while_its_packages_need_an_update, reported_version, run_unmet_root_acts,
+    system, void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -66,6 +67,7 @@ pub(crate) fn install_app(
     let Preflight::Proceed(checked) = preflight_install(cx, &found, &release, &machine, None, out)? else {
         unreachable!("install preflight has no expected record to skip on");
     };
+    refuse_while_its_packages_need_an_update(root_helper_socket, recipe)?;
     let was_installed = checked.was_installed;
     let carry_out = || {
         let fetched = fetch_checked(cx, &found, &release, checked, &|| false, out)?;

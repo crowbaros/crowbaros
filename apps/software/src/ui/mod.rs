@@ -339,8 +339,10 @@ impl Software {
             self.begins = None;
             self.shelf.asked.take_if(|_| app.is_some());
         }
+        let mut turned_behind = false;
         if let Reading::Updates(ready) = &reading {
             let ready = ready.clone();
+            turned_behind = ready.is_behind() && !self.shelf.updates.is_behind();
             self.updates.update(cx, |updates, cx| updates.found(ready, cx));
         }
         let was = self.stand();
@@ -413,7 +415,7 @@ impl Software {
         let (online, is_shown) = (self.shelf.online, self.route == Route::Updates);
         self.updates.update(cx, |updates, cx| {
             updates.wait_for(waits_for, online, cx);
-            if is_back_online && is_shown {
+            if (is_back_online || turned_behind) && is_shown {
                 updates.look_when_old(cx);
             }
         });

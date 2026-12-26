@@ -266,8 +266,8 @@ impl Updates {
         let Some((job, result)) = self.report.job.as_ref().zip(self.report.result()) else {
             return false;
         };
-        let went_well =
-            matches!(result.outcome, UpdateOutcome::Updated | UpdateOutcome::NothingToDo) && result.failed.is_empty();
+        let went_well = matches!(result.outcome, UpdateOutcome::Updated | UpdateOutcome::NothingToDo)
+            && result.failed.iter().all(|failed| failed.kind == FailedKind::Held);
         let old_versions_run =
             !job.restart_on_offer().is_empty() || !(result.reopen.is_empty() || job.is_of_an_earlier_boot());
         let found_since = self.ready.count() > 0 && self.ready.checked_at > result.finished_at;
@@ -523,7 +523,7 @@ impl Updates {
     fn offers_an_update(&self) -> bool {
         match self.view() {
             View::BeforeTheYes(_) | View::Running(_) => false,
-            View::Result(result) => !result.failed.is_empty(),
+            View::Result(result) => result.failed.iter().any(|failed| failed.kind != FailedKind::Held),
             View::NoSnapshot(_) | View::Failed(_) | View::Interrupted => self.goes_back_to.is_none(),
             View::List => self.ready.count() > 0 && self.goes_back_to.is_none(),
         }
@@ -1234,7 +1234,7 @@ impl Updates {
         let looking = self.looking;
         let can_look = !looking && self.online;
         let missed = self.not_looked_up.clone();
-        let is_up_to_date = count == 0 && !looking && ready.checked_at > 0 && missed.is_empty() && self.said.is_none();
+        let is_up_to_date = ready.is_up_to_date() && !looking && missed.is_empty() && self.said.is_none();
         let look = "Check again";
         let state = numbers(muted("update-state", Role::Status, state, p)).max_w_full();
         let (line, action) = if count > 0 {

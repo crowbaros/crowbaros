@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-pub use crowbar_ipc::root_helper::ENV_THREAD_ID;
+pub use crowbar_ipc::root_helper::{
+    ENV_THREAD_ID, batch_failure, if_no_update_waits, refusal_of_an_install, waits_for_an_update, without_its_batch,
+};
 
 /// What the person gave when asked for their password.
 #[derive(Debug)]
