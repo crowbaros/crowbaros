@@ -41,6 +41,17 @@ mod visible_turns;
 mod work_folders;
 
 #[test]
+fn a_scheduled_turn_has_its_own_heading() {
+    let message = "Claude Code started a scheduled turn";
+    assert_eq!(super::turn::harness_heading(message), Some(message));
+    assert_eq!(
+        super::turn::harness_heading(""),
+        Some("The Agent went on after a subagent reported")
+    );
+    assert_eq!(super::turn::harness_heading("/compact"), None);
+}
+
+#[test]
 fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {
     assert!(bar_offers_new_thread(View::Thread, Layout::Single));
     assert!(bar_offers_new_thread(View::List, Layout::Single));
@@ -11027,6 +11038,83 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
         !all_text.contains("\"kind\":\"clipboard\""),
         "share read detail must show formatted ShareAudit summary, never raw JSON: {all_text}"
     );
+}
+
+#[gpui::test]
+fn a_scheduled_stop_names_its_scope_even_on_a_narrow_drawer(cx: &mut gpui::TestAppContext) {
+    use crate::agent::controller::AgentIntent;
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = child_drawer(cx);
+    let now = crate::agent::unix_now();
+    let scope = "Stop or restart ends all Claude Code jobs in this thread.";
+    let note = format!("{scope}\nRead the notes. · Next 2026-12-26 13:00:00 +00:00\nRead the draft. · Every hour");
+    let jobs = json!({"wait":"w-group","thread":"parent","on":"session","what":"2 Claude Code jobs",
+        "note":note,"next":now+300,"repeat":true,"set":now});
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        for event in [
+            json!({"reply":"resumed","thread":"parent","title":"Scheduled work","cwd":"/work/project",
+                "working":false,"turns":[{"turn":1,"message":"Schedule a review","answer":"Ready.",
+                    "state":"done","started":now-60,"ended":now-50}]}),
+            json!({"reply":"waits","waits":[jobs]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.run_until_parked();
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let closed = crowbar_ui::capture_window_tree(win).unwrap();
+    let summary = closed
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == gpui::Role::Status
+                && node
+                    .label()
+                    .is_some_and(|s| s.contains(scope) && s.contains("2 Claude Code jobs"))
+        })
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        summary.x1 / scale <= 361. && summary.height() / scale > 36.,
+        "{summary:?}"
+    );
+    let stop = "Stop all Claude Code jobs in this thread";
+    assert!(
+        closed
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(stop))
+    );
+    model.update(win, |m, _| {
+        let saved = json!({"wait":"w-saved","thread":"parent","on":"time","what":"Later","next":now+3600,"set":now});
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply":"waits","waits":[saved,jobs]})).unwrap());
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "waits");
+    let open = crowbar_ui::capture_window_tree(win).unwrap();
+    for text in [stop, "Stop wait", &note] {
+        assert!(
+            open.nodes.iter().any(|(_, n)| n.label() == Some(text)),
+            "missing {text}"
+        );
+    }
+    view.read_with(win, |v, _| {
+        let visible = super::controls_on_display(&v.frame.borrow(), 0.);
+        for control in ["end-wait:w-group", "end-wait:w-saved"] {
+            assert!(visible.iter().any(|c| c.id == control), "{control}");
+        }
+    });
 }
 
 #[gpui::test]

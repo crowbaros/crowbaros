@@ -97,7 +97,7 @@ impl AgentSurface {
                                 div()
                                     .text_size(p.interface.px(style::SMALL))
                                     .text_color(rgb(p.muted))
-                                    .child(heading),
+                                    .child(heading.to_owned()),
                             );
                         }
                     } else if turn.from_wait {

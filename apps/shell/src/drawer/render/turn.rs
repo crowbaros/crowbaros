@@ -341,11 +341,11 @@ struct SteerRow<'a> {
     unread: bool,
 }
 
-pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
-    if message.trim() == "/compact" {
-        None
-    } else {
-        Some("The Agent went on after a subagent reported")
+pub(super) fn harness_heading(message: &str) -> Option<&str> {
+    match message.trim() {
+        "/compact" => None,
+        "" => Some("The Agent went on after a subagent reported"),
+        heading => Some(heading),
     }
 }
 
@@ -2114,7 +2114,7 @@ impl AgentSurface {
                         .w_full()
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
-                        .child(heading),
+                        .child(heading.to_owned()),
                 );
             }
         } else if turn.from_wait {

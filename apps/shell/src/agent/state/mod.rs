@@ -699,7 +699,7 @@ impl AgentState {
         self.thread().is_some_and(|thread| {
             self.waits_of(thread)
                 .into_iter()
-                .any(|w| w.on == "time" && w.held.is_none() && !w.came && w.next.is_some())
+                .any(|w| matches!(w.on.as_str(), "time" | "session") && w.held.is_none() && !w.came && w.next.is_some())
         })
     }
 

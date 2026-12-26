@@ -1895,7 +1895,7 @@ pub struct WaitWire {
     pub wait: String,
     pub thread: String,
     /// What it waits on: `window_opened`, `window_closed`, `process_exited`,
-    /// or `time`.
+    /// `time`, or `session` for jobs that live only in the harness process.
     pub on: String,
     /// What it waits on, in words the person reads.
     pub what: String,
