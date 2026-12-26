@@ -569,19 +569,19 @@ impl Store {
         Ok(Some((id.to_owned(), exact_root)))
     }
 
-    pub(crate) fn delegates_copy(&self, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+    pub(crate) fn delegates_copy(&self, cwd: &str) -> Result<Option<ProjectCopy>, ProjectError> {
         let Ok(Some((id, _))) = self.copy_id_in_path(cwd) else {
             return Ok(None);
         };
-        Ok(self
+        let details = self
             .conn
             .query_row(
-                "SELECT json_extract(details,'$.working.path'),json_extract(details,'$.source.path')
-                 FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0",
+                "SELECT details FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get::<_, String>(0),
             )
-            .optional()?)
+            .optional()?;
+        details.as_deref().map(read_copy).transpose()
     }
 
     fn copy_by_id(&self, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {

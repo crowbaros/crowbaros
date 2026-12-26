@@ -1,7 +1,7 @@
 //! Codex marks a repository as trusted when a session that may write there
 //! begins, which changes its own default access for that folder.
 
-mod copies;
+pub(super) mod copies;
 
 use super::*;
 use crate::projects::copies::git;

@@ -1,6 +1,6 @@
 use crate::harness::{
     AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
-    PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort,
+    PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort, texts_in,
 };
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
@@ -82,7 +82,13 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         above: SettingsAbove::Repository,
         adds: &[(".codex/agents", SettingsAbove::Repository)],
         limits: None,
-        uses: |_, text| text.contains("hooks").then(|| text.to_owned()).into_iter().collect(),
+        uses: |_, text| {
+            let hooks = Some(text).filter(|text| text.contains("hooks"));
+            let read = hooks.map(|text| {
+                serde_json::from_str(text).map_or_else(|_| vec![text.to_owned()], |hooks| texts_in(&hooks))
+            });
+            read.unwrap_or_default()
+        },
     },
     person_settings: |config| PersonSettings {
         home: config.home_dir(),

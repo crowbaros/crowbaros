@@ -304,8 +304,8 @@ impl Service {
         };
         pending.stage = Stage::Reading;
         if let Some(harness) = self.probe_harness_mut(instance) {
-            if let Some((copy, source)) = copy {
-                harness.prepare_copy(&copy, &source);
+            if let Some(copy) = copy {
+                harness.prepare_copy(&copy);
             }
             match &probe.model {
                 Some(model) => harness.probe_efforts(&probe.dir, model),

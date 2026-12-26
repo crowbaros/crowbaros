@@ -452,11 +452,12 @@ fn prepare(
     let request = progress.request;
     let copies = state.join("copies");
     let settings = settings::found(&root, source, &copies, progress)?;
+    progress.kept = settings.kept().cloned().collect();
     let id = format!("c-{}", crate::sys::random_hex(12));
     let mut stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
     if git.is_none() {
-        files::copy_current(&root, &stage.directory, None, &settings.files, progress)?;
+        files::copy_current(&root, &stage.directory, None, progress)?;
         seen::confirm(&root, progress)?;
     }
     settings::confirm(&settings, &root, source, &copies, &stage.directory, progress)?;
@@ -525,6 +526,7 @@ struct Progress<'a> {
     committed: BTreeMap<PathBuf, Committed>,
     submodules: BTreeSet<PathBuf>,
     seen: BTreeMap<PathBuf, Seen>,
+    kept: BTreeSet<PathBuf>,
     written: Vec<Written>,
     info_exclude: Option<String>,
     ignores: Ignores,
@@ -555,6 +557,7 @@ impl<'a> Progress<'a> {
             committed: BTreeMap::new(),
             submodules: BTreeSet::new(),
             seen: BTreeMap::new(),
+            kept: BTreeSet::new(),
             written: Vec::new(),
             info_exclude: None,
             ignores: Ignores::default(),

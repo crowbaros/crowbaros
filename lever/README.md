@@ -4056,6 +4056,8 @@ always helps. The last column says what else does.
 | The parent's folder, or one between it and the copied root, has its own `.git`, such as a linked worktree or a submodule | Add that folder as a project |
 | The copy would lack the parent's folder or have it empty, because it is ignored, excluded or not in the chosen `start` | Leave out `start` or `exclude`, or add the folder as a project |
 | A settings file that can limit the harness is a link or is named in `exclude`, or it lies where the copy wouldn't get it: above the project, or in a subfolder that the parent works in | |
+| A script or plugin that those settings name is a link or is named in `exclude`, or its path leads out of the folder through `..` | Name a file inside the folder |
+| Those settings name a file with a [sensitive name](#create-project-copy-project-copies-cancel-project-copy), such as `.env`, that isn't committed or was changed since. A hook that only protects the file counts too, because Lever can't tell it from one that uses it | |
 | The harness would follow a file above the copy that it doesn't follow in the project | |
 | A deny or ask rule names a path in the folder, in the project's settings, the person's own or managed ones, or such a file can't be read | Write the rule without the folder's path |
 | A sensitive variable of the harness decides where the person's settings are, such as `HOME` or `CLAUDE_CONFIG_DIR`, or holds them, as `OPENCODE_CONFIG_CONTENT` does | Make the variable a plain one |
@@ -4070,10 +4072,18 @@ always helps. The last column says what else does.
   `.mcp.json`, must be the same in both. For a parent with Full access that
   counts only in a folder whose settings name hooks or plugins, or that has
   plugins or tools of its own.
+  The scripts and plugins that those settings name come along the same way,
+  also when Git ignores them.
 - **What Lever can't find.** Paths are found when a rule spells them out, or
   begins with `~/` or `$HOME`. Lever doesn't find a pattern for a folder above
   the project, a path through another link or a full path in Codex's own rules.
-  Such a rule may not hold in the copy.
+  Such a rule may not hold in the copy. A script is found when a command names
+  it from the project or from the folder of its settings file, with quotes and
+  escapes read as a shell reads them. Lever doesn't find a name that a command
+  puts together, a file named from a folder that the command changes to, a whole
+  folder of scripts, or what a script itself uses. When Git ignores such a file,
+  the copy lacks it, and the reply lists it with the files left out. A script
+  above the project that a command reaches with `cd ..` isn't in the copy either.
 - **OpenCode** follows its settings, agents, plugins and tools in every folder
   above the one it works in, and Lever keeps copies below your home folder. With
   an `opencode.json` or such an `.opencode` folder right in your home folder, a
@@ -4086,7 +4096,17 @@ always helps. The last column says what else does.
   you reviewed for the project count in its copy. If the copy lacks one or has
   another version, the turn fails before anything is sent.
 - **Claude Code** takes a project's allow rules only in a folder you trust, so a
-  delegate in a copy may ask more often. The deny rules hold.
+  delegate in a copy may ask more often. The deny rules hold. A tool server you
+  turned off for the project, or for a folder the work was given from, is off in
+  the copy too. Lever changes nothing in your Claude Code settings for that. If
+  it can't read them, or the harness's own arguments give `--settings` as a file,
+  the turn fails before anything is sent.
+- **Antigravity** is held to the rules in `antigravity-cli/settings.json`,
+  `config/config.json` and `config/projects`, and to the hooks and plugins in a
+  project's `.agents` folder. A project listed in `config/projects` with a deny
+  or ask rule gets no copies for it. Lever doesn't see a permission preset saved
+  for one project. This follows the CLI's documentation and its program, and was
+  not tried with an account.
 
 ##### Starting after other tasks
 

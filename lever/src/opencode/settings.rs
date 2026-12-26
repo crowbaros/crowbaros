@@ -4,7 +4,6 @@ use super::permissions::{ALLOW, config_folder, settings_paths};
 use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use crowbar_protocol::lever::OPENCODE_CONFIG_DIR_ENV;
 use serde_json::Value;
-use std::ffi::OsStr;
 use std::path::Path;
 
 const CONTENT: &str = "OPENCODE_CONFIG_CONTENT";
@@ -83,15 +82,12 @@ fn uses(_: &Path, text: &str) -> Vec<String> {
 }
 
 fn limits(path: &Path, text: &str) -> Option<Vec<String>> {
-    let kind = path.extension().and_then(OsStr::to_str);
-    if kind == Some("md") {
-        return Some(agent_rules(text));
-    }
     let mut rules = Vec::new();
     match parse_jsonc(text) {
         Some(settings) => limiting(&settings, &mut rules),
-        None if matches!(kind, Some("json" | "jsonc")) && !text.trim().is_empty() => return None,
-        None => {}
+        None if path.extension().is_some_and(|kind| kind == "md") => rules = agent_rules(text),
+        None if text.trim().is_empty() => {}
+        None => return None,
     }
     Some(rules)
 }

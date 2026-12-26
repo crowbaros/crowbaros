@@ -1,4 +1,5 @@
 pub(crate) mod actions;
+pub(crate) mod checkouts;
 pub(crate) mod copies;
 mod entries;
 mod folders;

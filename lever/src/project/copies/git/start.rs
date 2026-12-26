@@ -155,7 +155,7 @@ pub(super) fn save(
     for file in &written {
         progress.check()?;
         let indexed = index.get_path(&file.path, 0).map(|item| item.id);
-        if indexed.is_none() && progress.is_setting(&file.path) && repository.is_path_ignored(&file.path)? {
+        if indexed.is_none() && progress.kept.contains(&file.path) && repository.is_path_ignored(&file.path)? {
             continue;
         }
         let id = match file.known {

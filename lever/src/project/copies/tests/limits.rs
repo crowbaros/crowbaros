@@ -1,10 +1,11 @@
+use super::super::guards::tests::quoted;
 use super::repository::{at, changed_in, delegate, git, message, pipe, put};
 use super::*;
 use crate::factory::describe;
-use crowbar_protocol::lever::HarnessKind::{self, ClaudeCode, Codex, OpenCode};
+use crowbar_protocol::lever::HarnessKind::{self, Antigravity, ClaudeCode, Codex, OpenCode};
 use std::os::unix::fs::PermissionsExt;
 
-const KINDS: [HarnessKind; 3] = [ClaudeCode, Codex, OpenCode];
+const KINDS: [HarnessKind; 4] = [ClaudeCode, Codex, OpenCode, Antigravity];
 const NOWHERE: &str = "/nobody";
 
 fn limited(source: &Path, kind: HarnessKind) -> CopySource {
@@ -32,6 +33,14 @@ fn limiting_files(kind: HarnessKind) -> Vec<String> {
             ".codex/hooks.json",
             ".codex/rules/one.rules",
             ".codex/rules/more/two.rules",
+        ],
+        Antigravity => &[
+            ".agents/hooks.json",
+            ".agents/plugins/one/hooks.json",
+            ".agent/plugins/two/scripts/check",
+            "_agents/plugins.json",
+            "_agent/hooks.json",
+            ".gemini/config.json",
         ],
         _ => &[
             "opencode.json",
@@ -310,18 +319,262 @@ fn a_copy_from_another_start_keeps_every_program_that_guards_the_folder() {
             }
 
             put(source, ".gitignore", file);
-            let left_out = |reason| {
-                let copy = made(&without).unwrap();
+            let is_named = file != ".claude/hooks/lib/rules";
+            let left_out = |asked: &CreateProjectCopy, reason| {
+                let copy = made(asked).unwrap();
                 assert!(!at(&copy).join(file).exists());
                 let named = |row: &CopyExclusions| row.reason == reason && row.examples.contains(&file.to_owned());
                 assert!(copy.exclusions.iter().any(named), "{file} {:?}", copy.exclusions);
             };
-            left_out(CopyExclusion::Ignored);
+            for asked in [&without, &request()] {
+                if is_named {
+                    let copy = made(asked).unwrap();
+                    assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"strict", "{file}");
+                    assert_eq!(changed_in(at(&copy), None), Default::default(), "{file}");
+                } else {
+                    left_out(asked, CopyExclusion::Ignored);
+                }
+            }
             refused(&lax, "differs from the one in");
             fs::remove_file(source.join(".gitignore")).unwrap();
             fs::rename(source.join(file), fixture.root.join("kept")).unwrap();
             symlink(fixture.root.join("kept"), source.join(file)).unwrap();
-            left_out(CopyExclusion::Link);
+            for asked in [&without, &request()] {
+                if is_named {
+                    assert_eq!(message(made(asked)), cannot_take(file));
+                } else {
+                    left_out(asked, CopyExclusion::Link);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kept {
+    Committed,
+    Edited,
+    Untracked,
+    Ignored,
+    Generated,
+    Sensitive,
+    Linked,
+    HardLinked,
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 64, failure_persistence: None, ..Default::default() })]
+
+    #[test]
+    fn a_guard_is_in_the_finished_copy_as_it_is_in_the_folder_or_the_copy_is_refused_by_its_name(
+        kind in proptest::sample::select(KINDS.to_vec()),
+        kept in proptest::sample::select(vec![
+            Kept::Committed, Kept::Edited, Kept::Untracked, Kept::Ignored,
+            Kept::Generated, Kept::Sensitive, Kept::Linked, Kept::HardLinked,
+        ]),
+        name in "[a-z][a-z '$&=,\u{e9}-]{0,6}[a-z]",
+        style in 0..6usize,
+        runs in proptest::bool::ANY,
+        is_current in proptest::bool::ANY,
+        acts_freely in proptest::bool::ANY,
+    ) {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        let folder = match kept {
+            Kept::Generated => "target",
+            Kept::Sensitive => "secrets",
+            _ => "own tools",
+        };
+        let file = format!("{folder}/{name}");
+        let settings = match kind {
+            OpenCode => ("opencode.json", serde_json::json!({"plugin":[format!("./{file}")]})),
+            _ => {
+                let hook = serde_json::json!({"type":"command","command":format!("exec {}", quoted(&file, style))});
+                let hooks = serde_json::json!({"hooks":{"PreToolUse":[{"hooks":[hook]}]}});
+                let file = match kind {
+                    Codex => ".codex/hooks.json",
+                    Antigravity => ".agents/hooks.json",
+                    _ => ".claude/settings.json",
+                };
+                (file, hooks)
+            }
+        };
+        put(source, settings.0, settings.1.to_string());
+        if matches!(kept, Kept::Committed | Kept::Edited) {
+            put(source, &file, "first");
+        }
+        fixture.commit("first");
+        let place = source.join(&file);
+        if !matches!(kept, Kept::Committed) {
+            put(source, &file, "strict");
+        }
+        match kept {
+            Kept::Ignored => put(source, ".gitignore", "/own tools/\n"),
+            Kept::Linked | Kept::HardLinked => {
+                let other = fixture.root.join("kept");
+                fs::rename(&place, &other).unwrap();
+                if matches!(kept, Kept::Linked) {
+                    symlink(other, &place).unwrap();
+                } else {
+                    fs::hard_link(other, &place).unwrap();
+                }
+            }
+            _ => {}
+        }
+        if runs {
+            fs::set_permissions(&place, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut from = limited(source, kind);
+        from.task.as_mut().unwrap().acts_freely = acts_freely;
+        let asked = &starts()[usize::from(!is_current)];
+        let is_taken = match kept {
+            Kept::Committed => is_current || !runs,
+            Kept::Edited | Kept::Untracked => is_current,
+            Kept::Ignored | Kept::Generated => true,
+            Kept::Sensitive | Kept::Linked | Kept::HardLinked => false,
+        };
+        match fixture.made(asked, from) {
+            Ok(copy) => {
+                proptest::prop_assert!(is_taken, "{kept:?} {file}");
+                let copied = at(&copy).join(&file);
+                proptest::prop_assert_eq!(fs::read(&copied).unwrap(), fs::read(&place).unwrap());
+                proptest::prop_assert_eq!(copied.metadata().unwrap().permissions().mode() & 0o100 != 0, runs);
+                proptest::prop_assert_eq!(changed_in(at(&copy), None), Default::default());
+            }
+            Err(error) => {
+                proptest::prop_assert!(!is_taken, "{kept:?} {file} {error:?}");
+                proptest::prop_assert!(error.message().contains(&file), "{error:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_guard_named_through_the_folder_above_refuses_the_copy_and_one_that_never_leaves_the_folder_guards_the_copy_too() {
+    let command = |used: &str| format!("sh \\\"$CLAUDE_PROJECT_DIR\\\"/{used}");
+    for (kind, settings, used, file) in [
+        (ClaudeCode, ".claude/settings.json", "../guard.sh", None),
+        (
+            ClaudeCode,
+            ".claude/settings.json",
+            "tools/../scripts/guard.sh",
+            Some("scripts/guard.sh"),
+        ),
+        (ClaudeCode, ".claude/settings.json", "../source/scripts/guard.sh", None),
+        (Codex, ".codex/hooks.json", "../source/scripts/guard.sh", None),
+        (ClaudeCode, ".claude/settings.json", "linked/../guard.sh", None),
+        (Antigravity, ".agents/plugins.json", "../../own rules", None),
+        (ClaudeCode, ".claude/settings.json", "../own rules/guard.sh", None),
+        (Codex, ".codex/hooks.json", "../guard.sh", None),
+        (
+            Antigravity,
+            ".agents/hooks.json",
+            "../scripts/guard.sh",
+            Some("scripts/guard.sh"),
+        ),
+        (Antigravity, ".agents/hooks.json", "../../guard.sh", None),
+        (OpenCode, "opencode.json", "../guard.sh", None),
+        (
+            OpenCode,
+            "opencode.json",
+            "tools/../scripts/guard.sh",
+            Some("scripts/guard.sh"),
+        ),
+        (
+            OpenCode,
+            ".opencode/opencode.json",
+            "../scripts/guard.sh",
+            Some("scripts/guard.sh"),
+        ),
+        (OpenCode, ".opencode/opencode.json", "../../guard.sh", None),
+    ] {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        put(source, "tools/note", "note");
+        put(&fixture.root, "own rules/deep/note", "note");
+        symlink(fixture.root.join("own rules/deep"), source.join("linked")).unwrap();
+        let text = match kind {
+            OpenCode => hooked(kind, used),
+            _ => hooked(
+                kind,
+                &command(&format!("{used}\\\"\\\"")).replace("own rules", "own\\\\ rules"),
+            ),
+        };
+        put(source, settings, text);
+        fixture.commit("first");
+        let made = || {
+            let mut from = limited(source, kind);
+            from.task.as_mut().unwrap().acts_freely = true;
+            fixture.made(&request(), from)
+        };
+        if !used.ends_with("own rules") {
+            made().unwrap();
+        }
+        put(source, ".gitignore", "guard.sh\n");
+        put(&fixture.root, "guard.sh", "exit 2");
+        put(&fixture.root, "own rules/guard.sh", "exit 2");
+        put(source, "scripts/guard.sh", "exit 2");
+        if let Some(file) = file {
+            let copy = made().unwrap();
+            assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"exit 2", "{settings} {used}");
+            let beside = Path::new(settings).parent().unwrap();
+            let read_in = if matches!(kind, Antigravity | OpenCode) {
+                beside
+            } else {
+                Path::new("")
+            };
+            let guard = at(&copy).join(read_in).join(used);
+            let ran = std::process::Command::new("/bin/sh").arg(guard).status().unwrap();
+            assert_eq!(ran.code(), Some(2), "{settings} {used}");
+        } else {
+            let said = message(made());
+            let named = said.strip_prefix("A copy can’t take ").unwrap();
+            assert!(
+                used.contains(named.split_once(", which").unwrap().0.trim_start_matches(".claude/")),
+                "{settings} {used} {said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hook_that_only_looks_for_a_climbing_path_or_a_committed_name_is_no_reason_to_refuse_a_copy() {
+    for command in [
+        "python3 -c \"import sys; sys.exit(2 if '..' in sys.stdin.read() else 0)\"",
+        "python3 -c \"import sys; sys.exit(2 if '../' in sys.stdin.read() else 0)\"",
+        r"jq -r .tool_input.file_path | grep -q '\.\./' && exit 2",
+        r"grep -qE '(^|/)\.\.(/|$)' && exit 2",
+        "case \"$(cat)\" in *../../*|*/..*) exit 2;; esac",
+        "ls .. ../ ../.. \"$CLAUDE_PROJECT_DIR\"/.. scripts/..",
+        "python3 -c \"import sys; t = sys.stdin.read(); sys.exit(2 if any(p in t for p in ['.env', 'package-lock.json', '.git/']) else 0)\"",
+    ] {
+        for (kind, settings) in [
+            (ClaudeCode, ".claude/settings.json"),
+            (Codex, ".codex/hooks.json"),
+            (Antigravity, ".agents/hooks.json"),
+        ] {
+            let fixture = Fixture::repository();
+            let source = &fixture.source;
+            let hook = serde_json::json!({"hooks":[{"type":"command","command":command}]});
+            let hooks = serde_json::json!({"hooks":{"PreToolUse":[hook]}}).to_string();
+            put(source, settings, &hooks);
+            put(source, "scripts/note", "note");
+            put(source, "package-lock.json", "{}");
+            put(source, ".env", "MODE=test");
+            fixture.commit("first");
+            let copy = fixture.made(&request(), limited(source, kind)).unwrap();
+            assert_eq!(
+                fs::read(at(&copy).join(settings)).unwrap(),
+                hooks.as_bytes(),
+                "{command}"
+            );
+            put(source, ".env", "MODE=own");
+            let made = fixture.made(&request(), limited(source, kind));
+            if command.contains(".env") {
+                assert_eq!(message(made), cannot_take(".env"));
+            } else {
+                made.unwrap();
+            }
         }
     }
 }
@@ -570,6 +823,123 @@ fn a_rule_in_settings_that_a_variable_holds_counts_like_one_in_a_file() {
     }
 }
 
+fn with_own_settings(at: &Home, kind: HarnessKind, env: &[(&str, &str)]) -> std::result::Result<ProjectCopy, String> {
+    let spec = describe(kind);
+    let mut config = crate::settings::to_harness_config(&spec.builtin_instance.unwrap()());
+    config.env.push(("HOME".into(), at.home.to_str().unwrap().into()));
+    config
+        .env
+        .extend(env.iter().map(|(name, value)| ((*name).into(), (*value).into())));
+    let mut source = limited(&at.project, kind);
+    let task = source.task.as_mut().unwrap();
+    task.acts_freely = true;
+    task.settings.above = SettingsAbove::Never;
+    task.person = spec.person_settings(&config);
+    task.person.files.retain(|file| !file.starts_with("/etc"));
+    let made = at.fixture.made(&request(), source);
+    made.map_err(|error| error.message().to_owned())
+}
+
+fn cannot_read(file: &str) -> String {
+    format!(
+        "Lever can’t read {file}, so it can’t tell whether its rules would hold in a copy. Work in the folder, or ask the person."
+    )
+}
+
+#[test]
+fn explicit_settings_of_opencode_count_whatever_their_name_and_refuse_the_copy_when_they_cannot_be_read() {
+    let at = Home::new();
+    let below = format!("{}/private/*", at.project.display());
+    let own = at.home.join("own.conf");
+    let own = own.to_str().unwrap();
+    let rule = format!(r#"{{"permission":{{"edit":{{"{below}":"deny"}}}}}}"#);
+    for (text, refused) in [
+        (rule.as_str(), Some(None)),
+        ("{", Some(Some(()))),
+        ("\"deny\"", Some(Some(()))),
+        ("{}", None),
+        (" ", None),
+    ] {
+        fs::write(own, text).unwrap();
+        for (env, shown) in [
+            (("OPENCODE_CONFIG", own), own),
+            (("OPENCODE_CONFIG_CONTENT", text), "OPENCODE_CONFIG_CONTENT"),
+        ] {
+            let expected = refused.map(|unreadable| match unreadable {
+                Some(()) => cannot_read(shown),
+                None => refusal(shown, &below),
+            });
+            assert_eq!(with_own_settings(&at, OpenCode, &[env]).err(), expected, "{text:?}");
+        }
+    }
+    put(&at.home, ".config/opencode/agent/notes.txt", "not an agent");
+    put(&at.project, ".opencode/agent/notes.txt", "not an agent");
+    with_own_settings(&at, OpenCode, &[]).unwrap();
+}
+
+#[test]
+fn the_persons_own_rules_of_antigravity_refuse_a_copy_they_would_not_hold_in() {
+    let at = Home::new();
+    let full = at.project.display().to_string();
+    let rules = |list: &str, rule: &str| format!(r#"{{"permissions":{{"{list}":["command(rm)","{rule}"]}}}}"#);
+    let project = |list: &str| {
+        format!(
+            r#"{{"projectResources":{{"resources":[{{"folderUri":"file://{full}"}}]}},"permissionGrants":{{"permissionGrants":{{"{list}":["command(rm)"]}}}}}}"#
+        )
+    };
+    let key = format!("read_file({full}/key)");
+    for file in [
+        "antigravity-cli/settings.json",
+        "config/config.json",
+        "config/projects/p-1.json",
+    ] {
+        let file = format!(".gemini/{file}");
+        let shown = at.home.join(&file).display().to_string();
+        for (text, refused) in [
+            (rules("deny", &key), Some(refusal(&shown, &format!("{full}/key")))),
+            (
+                rules("ask", "write_file(~/code/proj/key)"),
+                Some(refusal(&shown, "~/code/proj/key")),
+            ),
+            (rules("allow", &key), None),
+            (rules("deny", "read_file(/elsewhere)"), None),
+            ("{".into(), Some(cannot_read(&shown))),
+        ] {
+            put(&at.home, &file, &text);
+            assert_eq!(with_own_settings(&at, Antigravity, &[]).err(), refused, "{text}");
+        }
+        for list in ["deny", "ask", "allow"] {
+            put(&at.home, &file, project(list));
+            let refused = file.contains("projects") && list != "allow";
+            let refused = refused.then(|| refusal(&shown, &full));
+            assert_eq!(with_own_settings(&at, Antigravity, &[]).err(), refused, "{file} {list}");
+        }
+        fs::remove_file(at.home.join(&file)).unwrap();
+    }
+}
+
+#[test]
+fn a_state_file_of_claude_code_that_cannot_be_read_refuses_the_copy() {
+    let at = Home::new();
+    let own = at.home.join("own");
+    for (env, file) in [
+        (vec![], ".claude.json"),
+        (vec![], ".claude/.config.json"),
+        (vec![("CLAUDE_CONFIG_DIR", own.to_str().unwrap())], "own/.claude.json"),
+        (vec![("CLAUDE_CONFIG_DIR", own.to_str().unwrap())], "own/.config.json"),
+    ] {
+        put(&at.home, file, r#"{"projects":{}}"#);
+        with_own_settings(&at, ClaudeCode, &env).unwrap();
+        put(&at.home, file, "{");
+        let shown = at.home.join(file).display().to_string();
+        assert_eq!(
+            with_own_settings(&at, ClaudeCode, &env).unwrap_err(),
+            cannot_read(&shown)
+        );
+        fs::remove_file(at.home.join(file)).unwrap();
+    }
+}
+
 #[test]
 fn a_rule_for_another_folder_or_one_that_allows_does_not_refuse_a_copy() {
     let at = Home::new();
@@ -606,33 +976,28 @@ fn a_settings_file_that_cannot_be_read_refuses_the_copy_and_a_missing_one_does_n
     let at = Home::new();
     at.copy(ClaudeCode).unwrap();
     let own = at.home.join("own.json");
-    let unreadable = |file: &str| {
-        format!(
-            "Lever can’t read {file}, so it can’t tell whether its rules would hold in a copy. Work in the folder, or ask the person."
-        )
-    };
     let shown = own.display().to_string();
     for bytes in [&b"{"[..], b"\xff\xfe", b"[\"rules\""] {
         for kind in [ClaudeCode, OpenCode] {
             fs::write(&own, bytes).unwrap();
-            assert_eq!(at.copy(kind).unwrap_err(), unreadable(&shown), "{kind:?}");
+            assert_eq!(at.copy(kind).unwrap_err(), cannot_read(&shown), "{kind:?}");
             fs::remove_file(&own).unwrap();
             let file = &limiting_files(kind)[0];
             put(&at.project, file, bytes);
-            assert_eq!(at.copy(kind).unwrap_err(), unreadable(file), "{kind:?}");
+            assert_eq!(at.copy(kind).unwrap_err(), cannot_read(file), "{kind:?}");
             fs::remove_file(at.project.join(file)).unwrap();
         }
     }
     pipe(&own);
-    assert_eq!(at.copy(ClaudeCode).unwrap_err(), unreadable(&shown));
+    assert_eq!(at.copy(ClaudeCode).unwrap_err(), cannot_read(&shown));
     fs::remove_file(&own).unwrap();
     File::create_new(&own).unwrap().set_len(8 * 1024 * 1024 + 1).unwrap();
-    assert_eq!(at.copy(ClaudeCode).unwrap_err(), unreadable(&shown));
+    assert_eq!(at.copy(ClaudeCode).unwrap_err(), cannot_read(&shown));
     fs::remove_file(&own).unwrap();
     symlink("own", at.home.join("own")).unwrap();
     assert_eq!(
         at.copy(ClaudeCode).unwrap_err(),
-        unreadable(&at.home.join("own").display().to_string())
+        cannot_read(&at.home.join("own").display().to_string())
     );
     fs::remove_file(at.home.join("own")).unwrap();
     symlink("gone", &own).unwrap();

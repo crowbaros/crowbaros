@@ -460,14 +460,14 @@ pub(super) fn prepare(
         if let Some(index) = &index {
             snapshot.staged(progress, index, git.written())?;
         }
-        files::copy_current(root, dest, Some(&snapshot.to), &settings.files, progress)?;
+        files::copy_current(root, dest, Some(&snapshot.to), progress)?;
     } else {
-        settings::copy(settings, root, dest, progress)?;
         if let Some(task) = &source.task
             && !settings.followed(task).is_empty()
         {
             git.follow_index(progress, |path| settings.follow(path, task))?;
         }
+        settings::copy(settings, root, dest, progress)?;
     }
     snapshot.index.write()?;
     let compared = compared(source, &objects, (dest, &repository), id, progress)?;

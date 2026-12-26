@@ -2656,8 +2656,8 @@ impl Service {
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
-            if let Some((copy, source)) = copy {
-                harness.prepare_copy(&copy, &source);
+            if let Some(copy) = copy {
+                harness.prepare_copy(&copy);
             }
             // Re-seed historical act/subagent IDs so a restarted harness's references resolve cleanly.
             harness.prepare_fork(fork);

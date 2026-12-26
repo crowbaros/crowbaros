@@ -20,7 +20,7 @@ use access::Access;
 #[cfg(test)]
 pub(crate) use access::opened_mode;
 use copies::InCopy;
-use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
+use crowbar_protocol::lever::{CODEX_HOME_ENV, ProjectCopy, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
@@ -841,8 +841,8 @@ impl Harness for Codex {
         self.protocol.launch = launch;
         self.protocol.checked_prompt = None;
     }
-    fn prepare_copy(&mut self, copy: &str, source: &str) {
-        self.protocol.copies.add(copy, source);
+    fn prepare_copy(&mut self, copy: &ProjectCopy) {
+        self.protocol.copies.add(&copy.working.path, &copy.source.path);
     }
     fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;
