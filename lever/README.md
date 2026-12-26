@@ -4110,8 +4110,9 @@ always helps. The last column says what else does.
   A file with a sensitive name, such as `.env`, that a hook names is left out
   and listed too, or stays as it was committed. A hook that only protects it
   works as before. One that reads its rules from it can do less in the copy.
-  Lever knows a script by its `#!` line, its permission to run or an ending such
-  as `.sh` or `.js`, and a link only by its ending.
+  Lever knows a script by its `#!` line or an ending such as `.sh` or `.js`, and
+  a link only by its ending. Permission to run doesn't count, so a compiled
+  program with a sensitive name is left out and listed too.
 - **OpenCode** follows its settings, agents, plugins and tools in every folder
   above the one it works in, and Lever keeps copies below your home folder. With
   an `opencode.json` or such an `.opencode` folder right in your home folder, a

@@ -430,8 +430,7 @@ proptest::proptest! {
         let is_taken = match kept {
             Kept::Committed => is_current || !runs,
             Kept::Edited | Kept::Untracked => is_current,
-            Kept::Ignored | Kept::Generated => true,
-            Kept::Sensitive => !runs,
+            Kept::Ignored | Kept::Generated | Kept::Sensitive => true,
             Kept::Linked | Kept::HardLinked => false,
         };
         match fixture.made(asked, from) {
@@ -588,7 +587,7 @@ enum Private {
 }
 
 #[test]
-fn a_file_with_a_sensitive_name_that_a_hook_names_is_left_out_and_listed_unless_it_is_a_program() {
+fn a_file_with_a_sensitive_name_that_a_hook_names_is_left_out_and_listed_unless_it_is_a_script() {
     let kinds = [
         (ClaudeCode, ".claude/settings.json"),
         (Codex, ".codex/hooks.json"),
@@ -602,15 +601,17 @@ fn a_file_with_a_sensitive_name_that_a_hook_names_is_left_out_and_listed_unless_
         Private::Ignored,
         Private::Linked,
     ];
-    for (at_file, (file, text, runs, is_program, is_program_as_a_link)) in [
+    for (at_file, (file, text, runs, is_script, is_script_as_a_link)) in [
         (".env", "MODE=own", false, false, false),
+        (".env", "MODE=own", true, false, false),
+        ("certs/dev.pem", "", true, false, false),
         ("web/.env.local", "MODE=own", false, false, false),
         ("secrets/list", "one", false, false, false),
         (".claude/hooks/.env", "", false, false, false),
         ("deploy.key", "", false, false, false),
         (".env.sh", "exit 2", false, true, true),
         ("secrets/check", "#!/bin/sh\nexit 2", false, true, false),
-        ("secrets/check", "exit 2", true, true, false),
+        ("secrets/check", "exit 2", true, false, false),
         (".secrets/guard.mjs", "export {}", false, true, true),
     ]
     .into_iter()
@@ -650,10 +651,11 @@ fn a_file_with_a_sensitive_name_that_a_hook_names_is_left_out_and_listed_unless_
             }
             let is_refused = match state {
                 Private::Committed => false,
-                Private::Linked => is_program_as_a_link,
-                _ => is_program,
+                Private::Linked => is_script_as_a_link,
+                _ => is_script,
             };
-            for asked in &starts() {
+            for (asked, keeps_modes) in starts().iter().flat_map(|asked| [(asked, "true"), (asked, "false")]) {
+                git(source, &["config", "core.fileMode", keeps_modes]);
                 let made = fixture.made(asked, limited(source, kind));
                 if is_refused {
                     let said = message(made);

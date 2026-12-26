@@ -270,17 +270,17 @@ pub(super) fn found(root: &File, source: &CopySource, copies: &Path, progress: &
     Ok(settings)
 }
 
-fn is_program(path: &Path, found: &Found) -> Result<bool> {
+fn is_script(path: &Path, found: &Found) -> Result<bool> {
     let kind = path.extension().and_then(OsStr::to_str);
     if kind.is_some_and(|kind| SCRIPTS.contains(&kind)) {
         return Ok(true);
     }
-    let Found::File(file, meta) = found else {
+    let Found::File(file, _) = found else {
         return Ok(false);
     };
     let mut start = [0; 2];
     let len = file.read_at(&mut start, 0)?;
-    Ok(is_executable(meta) || start[..len] == *b"#!")
+    Ok(start[..len] == *b"#!")
 }
 
 fn climbing(root: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -337,7 +337,7 @@ fn find_guards(
         }
         let mut parts = path.ancestors();
         let is_private = parts.any(|part| excluded_name(part) == Some(CopyExclusion::Sensitive));
-        if is_private && !is_program(&path, &found)? {
+        if is_private && !is_script(&path, &found)? {
             settings.private.insert(path);
         } else {
             settings.guards.insert(path);
