@@ -38,10 +38,11 @@ has what is between.
   in it, with the same window IDs and dock icons. With no Chrome open, the ones that
   were tried [did not](#what-does-not-work).
 - **Remove.** None raised an ask. The launcher entry, the icon and the record were
-  gone, and a list of the files in those folders was the same as before the first
-  install. Each removal said that the browser keeps the site's data and sign-in,
-  and Chromium's profile still held a database of each site but Discord. For Discord
-  and Todoist, the launcher was looked at again and offered to install them.
+  gone, and a list of the files in those folders, without `mimeapps.list` and lock
+  files, was the same as before the first install. Each removal said that the browser
+  keeps the site's data and sign-in, and Chromium's profile still held a database of
+  each site but Discord. For Discord and Todoist, the launcher was looked at again and
+  offered to install them.
 
 ## Google Chrome
 

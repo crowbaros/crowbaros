@@ -768,9 +768,9 @@ names the packages that are the app, and leaves what they need to XBPS.
   browser.
 - **Telegram** is the one that Void keeps well behind its maker. Its maker's release for
   Linux is a `.tar.xz` alone, which [a tarball](#a-tarball) of a recipe cannot be.
-- **Tailscale** has no `[[void.undo]]`, so once someone has signed in, the person's
-  permission to manage it stays in `/var/lib/tailscale` beside the sign-in, and
-  `void.stays` says so. The command that takes it back, `tailscale set --operator=`,
+- **Tailscale** has no `[[void.undo]]`. By its source, once someone has signed in, the
+  person's permission to manage it stays in `/var/lib/tailscale` beside the sign-in,
+  and `void.stays` says so. The command that takes it back, `tailscale set --operator=`,
   needs the service to run. With the service stopped or off it fails, and that would
   stop the removal. That failure was
   [tried](../../../docs/development/catalog-web-apps-2026-12-26.md#tailscales-permission).
