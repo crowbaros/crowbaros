@@ -84,7 +84,7 @@ pub(super) fn receive(view: &Entity<AgentSurface>, win: &mut VisualTestContext, 
     win.run_until_parked();
 }
 
-fn tab_to(win: &mut VisualTestContext, label: &str) {
+pub(super) fn tab_to(win: &mut VisualTestContext, label: &str) {
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert!(
         tree.nodes.iter().any(|_| {

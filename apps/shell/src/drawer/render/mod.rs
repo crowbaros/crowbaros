@@ -318,6 +318,16 @@ impl Render for AgentSurface {
             self.scroll.guard_request_keys = false;
         }
         self.scroll.stops.retain_visible(window);
+        if self.stop_focus().focused(window).is_some()
+            && let Some(previous) = window.focused(cx)
+        {
+            cx.defer_in(window, move |this, w, cx| {
+                if previous.is_focused(w) && !previous.is_rendered(w) {
+                    let rest = this.model.read(cx).agent.resting_focus();
+                    this.apply_view_effect(super::ViewEffect::Focus(rest), Some(w), cx);
+                }
+            });
+        }
         self.restore_search_focus_after_draw(window, cx);
         self.clear_selection_frame_for_render();
         self.let_go_of_previews(window, cx);

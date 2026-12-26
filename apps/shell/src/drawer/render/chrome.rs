@@ -1739,6 +1739,7 @@ impl AgentSurface {
                 });
             }
         }
+        let waits = items.len();
         for (_, act) in state.background_commands() {
             items.push(WaitingItem::Command {
                 act,
@@ -1756,6 +1757,7 @@ impl AgentSurface {
         let folded = controller.waits_folded;
         let running = |act: &agent::Act| act.state == agent::types::ActState::Background;
         let total = items.len();
+        let commands = total - waits;
         let held = items
             .iter()
             .filter(|item| matches!(item, WaitingItem::Lever(w) if wait_is_held(w)))
@@ -1815,11 +1817,15 @@ impl AgentSurface {
                 WaitingItem::Command { act, .. } if running(act) => format!("Running · {}", act.display_title()),
                 WaitingItem::Command { act, .. } => format!("Waiting · {}", act.display_title()),
             }
-        } else if items
-            .iter()
-            .all(|item| matches!(item, WaitingItem::Command {act,..} if running(act)))
-        {
-            format!("{total} running")
+        } else if waits == 0 {
+            format!("{commands} running")
+        } else if commands > 0 {
+            let held = if held > 0 {
+                format!(" ({held} held)")
+            } else {
+                String::new()
+            };
+            format!("{commands} running · {waits} waiting{held}")
         } else if held > 0 {
             format!("Waiting · {total} waits ({held} held)")
         } else {
@@ -1833,10 +1839,11 @@ impl AgentSurface {
         let details_button = div()
             .id("agent-waits-fold")
             .role(Role::Button)
-            .aria_label(if folded {
-                "Show waiting details"
-            } else {
-                "Hide waiting details"
+            .aria_label(match (commands > 0, folded) {
+                (true, true) => "Show work details",
+                (true, false) => "Hide work details",
+                (false, true) => "Show waiting details",
+                (false, false) => "Hide waiting details",
             })
             .aria_expanded(!folded)
             .relative()

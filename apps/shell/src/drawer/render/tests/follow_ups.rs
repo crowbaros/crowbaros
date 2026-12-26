@@ -267,6 +267,51 @@ fn the_drawer_follows_a_late_server_and_a_helpers_command_even_after_their_turn(
 }
 
 #[gpui::test]
+fn running_commands_and_waits_stay_distinct_with_keyboard_access_to_both_stops(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        receive(
+            &view,
+            win,
+            json!({"event":"act","thread":"source","turn":3,"act":"check",
+            "kind":"command","title":"cargo test","state":"background"}),
+        );
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        receive(
+            &view,
+            win,
+            json!({"reply":"waits","waits":[{
+                "wait":"time","thread":"source","on":"time","what":"Check again",
+                "repeat":true,"next":4_000_000_000_u64,"set":1,"turns":1,"came":false
+            }]}),
+        );
+        assert_eq!(shown(win, Role::Status, "1 running · 1 waiting"), 1, "{width}");
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        super::focus_button(win, "Show work details");
+        super::press_and_hold(win, "space");
+        assert_eq!(shown(win, Role::Button, "Hide work details"), 1);
+        let command_stop = "Stop background work from this turn";
+        assert_eq!(shown(win, Role::Button, command_stop), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop wait"), 1, "{width}");
+        super::forks::tab_to(win, command_stop);
+        super::focus_button(win, "Stop wait");
+        receive(&view, win, json!({"reply":"waits","waits":[]}));
+        assert_eq!(shown(win, Role::Status, "Running · cargo test"), 1, "{width}");
+        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
+        super::focus_button(win, "Stop");
+        receive(
+            &view,
+            win,
+            json!({"event":"act","thread":"source","turn":3,"act":"check",
+            "kind":"command","title":"cargo test","state":"done"}),
+        );
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w), "{width}"));
+        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+    }
+}
+
+#[gpui::test]
 fn a_stop_beside_an_earlier_command_never_selects_the_new_turn(cx: &mut TestAppContext) {
     use crate::agent::controller::{AgentEffect, AgentIntent, ThreadAction};
     use crate::agent::types::AgentCommand;
