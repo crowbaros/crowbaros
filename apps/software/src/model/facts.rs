@@ -109,12 +109,19 @@ pub struct InIt {
     pub opens: Option<String>,
 }
 
-pub(super) fn opens(details: &Details) -> Option<String> {
-    let Details::Package(details) = details else {
-        return None;
+pub(super) fn opens(item: &AppItem, details: Option<&Details>) -> Option<String> {
+    let known = match details {
+        Some(Details::Package(details)) if item.is_installed() && details.package.installed => {
+            details.package.app.as_ref().map(|app| (&app.entry, details))
+        }
+        _ => None,
     };
-    let entry = &details.package.app.as_ref()?.entry;
-    details.opens.contains(entry).then(|| entry.clone())
+    match known {
+        Some((entry, details)) if item.opens.as_ref().is_none_or(|opens| opens == entry) => {
+            details.opens.contains(entry).then(|| entry.clone())
+        }
+        _ => item.opens.clone(),
+    }
 }
 
 pub(super) fn within(details: &Details, can_open: bool) -> Option<Within> {

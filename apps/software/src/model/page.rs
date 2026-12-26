@@ -275,9 +275,8 @@ fn buttons(item: &AppItem, shelf: &Shelf) -> Vec<Button> {
 /// without them is shown first.
 pub fn page(item: &AppItem, details: &Loaded<Details>, shelf: &Shelf) -> AppPage {
     let read = details.ready();
-    let opens = item.opens.clone();
     let item = &AppItem {
-        opens: opens.or_else(|| read.filter(|_| item.is_installed()).and_then(facts::opens)),
+        opens: facts::opens(item, read),
         ..facts::with_needs(item, read)
     };
     let job = running(&item.id, shelf);

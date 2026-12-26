@@ -624,12 +624,17 @@ fn the_app_of_a_package_is_opened_whatever_brought_the_package() {
         let id = package(name);
         let item = shelf.item(&id).unwrap();
         assert_eq!(item.opens, None);
+        let could_be_opened = AppItem {
+            opens: Some(entry.into()),
+            ..item.clone()
+        };
         let Ok(Details::Package(told)) = machine.show(&id, false) else {
             panic!("{name} is a package");
         };
-        let shown = |told: &PackageDetails, shelf: &Shelf| {
-            page(&item, &Loaded::Ready(Details::Package(Box::new(told.clone()))), shelf)
+        let page_of = |item: &AppItem, told: &PackageDetails, shelf: &Shelf| {
+            page(item, &Loaded::Ready(Details::Package(Box::new(told.clone()))), shelf)
         };
+        let shown = |told: &PackageDetails, shelf: &Shelf| page_of(&item, told, shelf);
         let page = shown(&told, &shelf);
         assert_eq!(labels(&page.head), buttons, "{name}");
         let Head::Buttons(drawn) = &page.head else {
@@ -646,6 +651,12 @@ fn the_app_of_a_package_is_opened_whatever_brought_the_package() {
         let mut hidden = told.clone();
         hidden.opens.retain(|open| open != entry);
         assert_eq!(labels(&shown(&hidden, &shelf).head), &buttons[1..], "{name}");
+        let page = page_of(&could_be_opened, &hidden, &shelf);
+        assert_eq!(
+            labels(&page.head),
+            &buttons[1..],
+            "{name}, hidden since the list was read"
+        );
         shelf.asked = Some(JobView::of_a_removal(&item));
         assert_eq!(labels(&shown(&told, &shelf).head), ["job"]);
     }
