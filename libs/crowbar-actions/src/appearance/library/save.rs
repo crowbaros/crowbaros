@@ -64,6 +64,11 @@ fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option
     kept.map(str::to_owned)
 }
 
+/// Whether the picture the desktop has after saving this theme came from that save or an earlier one.
+fn gives_wallpaper(theme: &WorkingTheme, kept: Option<&str>) -> bool {
+    kept.is_some() && (theme.kept_by_save || theme.illustrated().is_none() || kept != theme.kept.as_deref())
+}
+
 /// Read a theme with its first picture selected, whatever the desktop shows.
 pub(super) fn read_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, ActionError> {
     let store = paths.theme_store();
@@ -175,13 +180,12 @@ pub(super) fn save_unless(
         )
         .collect();
     let kept = kept_after(&store, theme, &entry.theme);
-    let gave = kept.is_some() && (theme.illustrated().is_none() || kept != theme.kept);
     Ok(WorkingTheme {
         name: entry.theme.name.clone(),
         pictures,
         selected: theme.selected.map(|at| if theme.puts_first() { 0 } else { at }),
+        kept_by_save: gives_wallpaper(theme, kept.as_deref()),
         kept,
-        kept_by_save: theme.kept_by_save || gave,
         saved: Some(entry.theme),
         left: lacks,
         ..theme.clone()
@@ -233,7 +237,7 @@ pub fn save_and_apply(
         let desktop = paths.theme_store().display_appearance().unwrap_or_default();
         if !desktop.wallpaper_pinned() {
             let kept = own_background(&desktop, theme).map(str::to_owned);
-            saved.kept_by_save = kept.is_some() && (saved.kept_by_save || kept != saved.kept);
+            saved.kept_by_save = gives_wallpaper(&saved, kept.as_deref());
             saved.kept = kept;
         }
     }

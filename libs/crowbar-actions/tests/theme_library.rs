@@ -1566,3 +1566,40 @@ fn wallpapers_of_an_earlier_opening_follow_the_desktop_of_a_theme_that_saved_non
         counts_as_applied_exactly_when_applying_changes_nothing(true, acts).unwrap();
     }
 }
+
+#[test]
+fn a_save_under_a_plain_desktop_makes_no_earlier_wallpaper_a_choice() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(&home, "bay");
+    theme = home.open("bay");
+    theme.select(1).unwrap();
+    let (mut theme, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    theme.remove(0).unwrap();
+    let left = theme.clone();
+    assert_eq!((left.selected(), left.chose_wallpaper()), (Some(0), false));
+    theme.remove(0).unwrap();
+    theme = home.save(&theme);
+    home.add(
+        &mut theme,
+        &home.picture("more.bmp", [190; 3], [15; 3]),
+        PictureUse::Add,
+    );
+    let plain = AppearanceChange {
+        wallpaper: Some(WallpaperChange::Plain(Plain::Solid)),
+        ..Default::default()
+    };
+    appearance::apply(&home.paths, &plain).unwrap();
+    let saved = home.save(&theme);
+    let back = saved.returned_to(&left);
+    assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+}
