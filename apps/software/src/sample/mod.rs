@@ -14,11 +14,36 @@ pub use details::{details, details_from};
 
 use crate::model::item::ItemId;
 use crate::model::job::{Doing, JobView};
+use crowbar_vendor_apps::Website;
+use std::path::Path;
 
 pub(crate) const MB: u64 = 1_000_000;
 
 pub fn app(name: &str) -> ItemId {
     ItemId::App(name.into())
+}
+
+/// Google Calendar as it is found at its address, with the picture that
+/// `icons` has for it.
+pub fn website(icons: &Path) -> Website {
+    Website {
+        address: "https://calendar.google.com/".into(),
+        name: "Google Calendar".into(),
+        icon: std::fs::read(icons.join("google-calendar.png")).ok(),
+        unread: None,
+    }
+}
+
+/// That website on its way in.
+pub fn adding() -> JobView {
+    JobView {
+        name: "Google Calendar (calendar.google.com)".into(),
+        doing: Doing::Add,
+        stage: "Looking it up",
+        percent: None,
+        item: ItemId::Website("https://calendar.google.com/".into()),
+        ..installing()
+    }
 }
 
 /// Spotify on its way in, at 62%.

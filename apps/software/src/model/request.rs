@@ -29,6 +29,11 @@ pub fn of(act: &Act, shelf: &Shelf) -> Option<JobRequest> {
         } => Some(JobRequest::RemovePackages {
             packages: vec![name.clone()],
         }),
+        Act::AddWebsite { address, name, icon } => Some(JobRequest::AddWebsite {
+            address: address.clone(),
+            name: name.clone(),
+            icon: icon.clone(),
+        }),
         _ => None,
     }
 }

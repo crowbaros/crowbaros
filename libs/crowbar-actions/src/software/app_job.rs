@@ -17,7 +17,7 @@ use crate::job::{
 use crate::root_helper;
 use crate::vendor_apps::recipe::AppKind;
 use crate::vendor_apps::{
-    VendorAppUpdateItem, VendorAppsAddWebsiteArgs, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
+    ShownWebsite, VendorAppUpdateItem, VendorAppsInstallArgs, VendorAppsPort, VendorAppsRemoveArgs,
 };
 use crowbar_ipc::root_helper::{RootAct, RootReply};
 use std::path::Path;
@@ -112,6 +112,14 @@ fn steps_of(request: &JobRequest, kind: Option<AppKind>) -> Result<&'static [Ste
     }
 }
 
+fn as_kept(request: &JobRequest) -> JobRequest {
+    let mut kept = request.clone();
+    if let JobRequest::AddWebsite { icon, .. } = &mut kept {
+        *icon = None;
+    }
+    kept
+}
+
 fn last_that_can_stop(steps: &[Step]) -> Option<usize> {
     let at = |name| steps.iter().position(|step| step.step == name);
     at(StepName::Ask).or_else(|| at(StepName::Install)?.checked_sub(1))
@@ -158,7 +166,7 @@ impl Machine<'_> {
                 self.vendor_apps.label(name)
             }
             JobRequest::InstallPackages { packages } | JobRequest::RemovePackages { packages } => packages.join(", "),
-            JobRequest::AddWebsite { address, name, .. } => name.as_ref().unwrap_or(address).clone(),
+            JobRequest::AddWebsite { name, .. } => name.clone(),
             JobRequest::UpdateEverything { .. } => String::new(),
         }
     }
@@ -172,7 +180,7 @@ impl Machine<'_> {
         let writer = self.jobs.hold()?.begin(
             JobKind::App,
             NewJob {
-                request: request.clone(),
+                request: as_kept(request),
                 title: self.title(request),
                 steps,
                 update: None,
@@ -258,12 +266,12 @@ impl Machine<'_> {
                 went?;
             }
             JobRequest::AddWebsite { address, name, icon } => {
-                let args = VendorAppsAddWebsiteArgs {
-                    address: address.clone(),
-                    name: name.clone(),
-                    icon: icon.clone(),
+                let shown = ShownWebsite {
+                    address,
+                    name,
+                    icon: icon.as_deref(),
                 };
-                vendor_apps.add_website(&args, &on)?;
+                vendor_apps.add_shown_website(&shown, &on)?;
             }
             JobRequest::UpdateEverything { .. } => return Err(not_for_one_app()),
         }

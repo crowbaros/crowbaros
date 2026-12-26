@@ -2,7 +2,7 @@ use super::*;
 use crate::describe::describe;
 use crate::error::ErrorKind;
 use crate::job::{OnProgress, Progress};
-use crate::vendor_apps::{VendorAppDiscardResult, VendorAppsNextArgs};
+use crate::vendor_apps::{ShownWebsite, VendorAppDiscardResult, VendorAppsNextArgs};
 use crate::windows::WindowList;
 use serde_json::json;
 use std::fs;
@@ -85,6 +85,14 @@ impl VendorAppsPort for NoVendorApps {
     fn add_website(
         &self,
         _: &VendorAppsAddWebsiteArgs,
+        _: OnProgress<'_>,
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        Self::none()
+    }
+
+    fn add_shown_website(
+        &self,
+        _: &ShownWebsite<'_>,
         _: OnProgress<'_>,
     ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
         Self::none()
@@ -514,6 +522,14 @@ impl VendorAppsPort for FakeVendorApps {
             root_acts_ran: 0,
             next: None,
         })
+    }
+
+    fn add_shown_website(
+        &self,
+        _: &ShownWebsite<'_>,
+        _: OnProgress<'_>,
+    ) -> Result<crate::vendor_apps::VendorAppInstallResult, ActionError> {
+        unreachable!("only a job adds a website that was shown")
     }
 
     fn remove(

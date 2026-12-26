@@ -20,7 +20,7 @@ fn requests() -> [JobRequest; 6] {
         JobRequest::RemovePackages { packages: packages() },
         JobRequest::AddWebsite {
             address: "example.org".into(),
-            name: None,
+            name: name(),
             icon: None,
         },
     ]

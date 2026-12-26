@@ -1027,7 +1027,18 @@ that takes no other program's word for who is asking.
   its name comes from its address. No script runs. An icon is drawn into a PNG
   of our own from the site's PNG or ICO. A site's SVG is never drawn. One of a
   hundred bytes can take minutes, or more memory than the machine has, and only
-  drawing it would tell.
+  drawing it would tell. An SVG that the person chooses as the icon can do the
+  same. For Software's form, `crowbar vendor-apps draw-icon` draws it in a
+  process of its own, which ends after 20 seconds of processor time, at 1 GiB of
+  memory, or when the person goes on without it.
+- **A website is added as the person saw it.** Software hands the name and the
+  drawn PNG to the job as part of its request, or says that there is no icon. The
+  job reads no site and draws no file. The job's file leaves the picture out.
+  `vendor-apps add-website`, which shows nothing first, reads the site for what it
+  was not given.
+- **A page that a website leads to speaks for it only on the same host, or where
+  one host is below the other**, as `www.example.org` is below `example.org`. Two
+  hosts below a third can have two owners, as those below `github.io` have.
 
 ### Which thread is asking
 

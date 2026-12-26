@@ -41,7 +41,7 @@ pub(crate) use packages::in_use as packages_in_use;
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
 pub(crate) use query::{discard_recipe, is_installed, kind, list_apps, save_recipe, show_app, size, told_by_recipe};
-pub(crate) use web::{add_website, known};
+pub(crate) use web::{NAMED_FOR_A_WEBSITE, add_shown_website, add_website, look_up_site};
 
 pub(crate) struct Context {
     pub(crate) home: Home,

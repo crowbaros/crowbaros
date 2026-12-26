@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::{AppItem, From, Mine};
+use super::item::{AppItem, From};
 use super::shelf::Shelf;
 
 pub const PART_OF_THE_SYSTEM: &str =
@@ -26,8 +26,7 @@ pub fn count_words(count: usize) -> String {
 /// What a row says under an app's name: `From Google · 158.0.8104.71`, or
 /// `Web app`.
 pub fn line(app: &AppItem) -> String {
-    let is_a_website_of_their_own = app.is_web() && app.mine != Mine::No;
-    if app.has_no_recipe() || is_a_website_of_their_own {
+    if app.has_no_recipe() || app.names_its_host() {
         return app.line.clone();
     }
     let Some(version) = &app.version else {

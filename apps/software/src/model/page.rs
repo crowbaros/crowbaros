@@ -7,6 +7,7 @@ use super::item::{AppItem, From, IconRef, ItemId, Mine, State, WEB_APP};
 use super::job::{Doing, How, JobView};
 use super::shelf::{Loaded, Shelf};
 use super::system::SystemRow;
+use crowbar_actions::apps::end_of_host;
 
 /// The page of an app or a package, in the order it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,16 +89,22 @@ pub enum RowEnd {
 
 const WAITS: &str = "It waits for the network.";
 
+const LONGEST_IN_THE_SIDEBAR: usize = 40;
+const LONGEST_IN_THE_BAR: usize = 28;
+
 /// What runs now, for the pages that are not about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Working {
     pub name: String,
+    /// The host of a website that CrowbarOS doesn't ship, whole or its end.
+    pub host: Option<String>,
     /// What it does, as a screen reader names it.
     pub title: String,
     pub stage: &'static str,
     pub percent: Option<u8>,
     /// The page that shows it.
     pub at: Route,
+    short: String,
 }
 
 impl Working {
@@ -106,9 +113,10 @@ impl Working {
         with_percent(self.stage, self.percent)
     }
 
-    /// `Installing Spotify · 62%`.
+    /// `Installing Spotify · 62%`. A website goes by its host there, since one
+    /// line has no room for its name too.
     pub fn in_short(&self) -> String {
-        with_percent(&self.title, self.percent)
+        with_percent(&self.short, self.percent)
     }
 }
 
@@ -121,19 +129,34 @@ pub fn working(shelf: &Shelf) -> Option<Working> {
         let title = "Updating everything";
         return Some(Working {
             name: title.into(),
+            host: None,
             title: title.into(),
+            short: title.into(),
             stage: update.stage,
             percent: update.percent,
             at: Route::Updates,
         });
     }
     let job = shelf.job.as_ref().filter(|job| job.ended.is_none())?;
+    let (name, host) = match job.website() {
+        Some((name, host)) => (name.to_owned(), Some(host)),
+        None => shelf
+            .item(&job.item)
+            .and_then(|app| Some((app.named_host()?, app.name)))
+            .map_or_else(|| (job.name.clone(), None), |(host, name)| (name, Some(host))),
+    };
+    let short = host.as_deref().map_or_else(
+        || job.title(),
+        |host| format!("{} {}", job.doing.words(), end_of_host(host, LONGEST_IN_THE_BAR)),
+    );
     Some(Working {
-        name: job.name.clone(),
+        name,
+        host: host.map(|host| end_of_host(&host, LONGEST_IN_THE_SIDEBAR)),
         title: job.title(),
+        short,
         stage: job.stage,
         percent: job.percent,
-        at: Route::Item(job.item.clone()),
+        at: Route::of(&job.item),
     })
 }
 
@@ -146,7 +169,7 @@ pub fn busy(shelf: &Shelf) -> Option<String> {
     Some(format!("{} is being {}. One at a time.", job.name, job.doing.done()))
 }
 
-fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
+pub(super) fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
     busy(shelf).or_else(|| (needs_network && !shelf.online).then(|| WAITS.into()))
 }
 
@@ -218,7 +241,7 @@ pub fn remove_package_button(row: &SystemRow, shelf: &Shelf) -> Option<Button> {
 
 fn open(item: &AppItem, entry: &str, look: Look) -> Button {
     let app = match &item.id {
-        ItemId::App(_) => item.label(),
+        ItemId::App(_) | ItemId::Website(_) => item.label(),
         ItemId::Package(_) => item.name.clone(),
     };
     button("Open", &app, Act::Open(entry.into()), look, None)
@@ -402,8 +425,9 @@ fn no_recipe(item: &AppItem, details: Option<&Details>) -> Option<Panel> {
         From::Void => "It still works, and it is updated with the system. You can remove it.",
         From::Maker(_) | From::Place(_) => "It still works, and nothing updates it. You can remove it.",
     };
+    let what = item.line.rsplit(" · ").next();
     Some(Panel {
-        title: item.line.clone(),
+        title: what.unwrap_or(&item.line).to_owned(),
         words: refused.map_or_else(|| still.into(), |why| format!("{why} {still}")),
         is_alert: false,
         button: None,
@@ -454,6 +478,7 @@ fn waiting_update(item: &AppItem) -> Option<Panel> {
 impl Doing {
     pub(super) const fn done(self) -> &'static str {
         match self {
+            Self::Add => "added",
             Self::Install => "installed",
             Self::Update => "updated",
             Self::Remove => "removed",

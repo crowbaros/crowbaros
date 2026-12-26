@@ -2,15 +2,18 @@
 
 use super::*;
 use crowbar_ui::crowbar_theme::typography::TextSize;
+use crowbaros_software::model::act::Tab;
 use crowbaros_software::sample::{self, app};
 
 fn routes() -> Vec<Route> {
     vec![
         Route::Discover(None),
+        Route::Discover(Some(Tab::WebApps)),
         Route::Installed,
         Route::Updates,
         Route::System(Listed::Installed),
         Route::System(Listed::AllOfVoid),
+        Route::Website,
         Route::Item(app("spotify")),
         Route::Item(ItemId::Package("notion".into())),
         Route::Remove(app("google-chrome")),
@@ -38,7 +41,7 @@ fn every_page_holds_its_controls_at_every_width_and_text_size(cx: &mut TestAppCo
     }
 }
 
-fn assert_nothing_leaves(page: &mut Shown<'_>, width: f32, at: &str) {
+pub(super) fn assert_nothing_leaves(page: &mut Shown<'_>, width: f32, at: &str) {
     let tree = page.tree();
     let scale = f64::from(page.win.update(|w, _| w.scale_factor()));
     for control in tree.controls.iter().filter(|control| !control.hidden) {
@@ -155,7 +158,7 @@ fn the_groups_are_tabs_that_the_arrows_turn_and_leave_no_way_back(cx: &mut TestA
     page.keys("tab");
     assert_eq!(page.focused(), "Discord");
     page.keys("shift-tab home left");
-    assert_eq!(page.focused(), "Services");
+    assert_eq!(page.focused(), "Web apps");
     page.keys("alt-left");
     assert_eq!(page.route(), Route::Installed);
 }

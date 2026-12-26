@@ -18,7 +18,8 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
     if found.is_empty() && matches!(found.void, Loaded::Ready(())) {
         let title = pen.title(format!("Nothing called “{query}”"), w, cx);
         let why = muted("page-line", Role::Status, NOT_FOUND, p);
-        return page().child(stack(12.).pt(px(24.)).child(title).child(prose(p).child(why)));
+        let nothing = stack(12.).pt(px(24.)).child(title).child(prose(p).child(why));
+        return page().child(nothing.children(super::website::offer(view, query, w, cx)));
     }
     let mut body = page().child(pen.title(format!("“{query}”"), w, cx));
     if !found.apps.is_empty() {

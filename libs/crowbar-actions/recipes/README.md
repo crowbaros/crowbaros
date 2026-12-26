@@ -558,7 +558,8 @@ tell them apart. The second is refused, and the refusal names the app that has i
 
 ### What is read from a website
 
-With `--name` and `--icon`, nothing. Otherwise its page, once:
+With `--name` and `--icon`, nothing. Software reads the page for its form, and what
+the form showed is added without reading it again. Otherwise its page, once:
 
 - **Where from.** `https` alone, at most 5 redirects, no cookie kept, no script
   run. Each request goes only to a host whose every address is on the public
@@ -583,8 +584,9 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   drawing is refused.
 - **A page that is not its own.** A website often leads to a sign-in page, or to
   another owner's site. Nothing is taken from such a page. A page is its own when
-  one of the two hosts is below the other, as `www.example.org` is below
-  `example.org`, or both are below one registered name.
+  it is on the same host, or one of the two hosts is below the other, as
+  `www.example.org` is below `example.org`. Two hosts below a third can have two
+  owners, as those below `github.io` have.
 
 ## A Void app
 

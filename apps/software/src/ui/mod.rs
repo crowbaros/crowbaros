@@ -4,6 +4,7 @@
 //! [`Act`], and knows nothing of the window.
 
 mod discover;
+mod field;
 mod frame;
 #[cfg(feature = "gallery")]
 pub(crate) mod gallery;
@@ -20,20 +21,22 @@ mod tabs;
 mod tests;
 pub(crate) mod updates;
 mod view;
+mod website;
 
 use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
 use crowbar_ui::crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::{UiPalette, WindowControlFocus, titlebar, watch_component_theme, window_controls};
 use crowbaros_software::calls::{Machine, Said, Watching};
-use crowbaros_software::model::act::{Act, Fold, Listed, Route};
+use crowbaros_software::model::act::{Act, Fold, FormAct, Listed, Route, Tab as DiscoverTab};
 use crowbaros_software::model::installed::apps as installed_apps;
-use crowbaros_software::model::item::{ItemId, State};
+use crowbaros_software::model::item::{AppItem, ItemId, State};
 use crowbaros_software::model::job::{How, JobView};
 use crowbaros_software::model::links::{LEADS_NOWHERE, Opening, opening};
 use crowbaros_software::model::page::{Details, busy, in_the_trash};
 use crowbaros_software::model::request;
 use crowbaros_software::model::search::PACKAGES_AT_ONCE;
 use crowbaros_software::model::shelf::{Loaded, Part, Reading, Shelf};
+use crowbaros_software::model::website::{ADD_A_WEBSITE, app_of, is_added, under_way};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, KeyDownEvent, MouseDownEvent, Pixels, Point, Role,
     ScrollHandle, Subscription, Task, Window, actions, div, prelude::*, relative, rgb,
@@ -41,12 +44,13 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use layout::Layout;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use updates::{Updates, UpdatesEvent};
 use view::{MAIN, Opened, Pen, TITLE, View};
+use website::{SiteForm, Submitted};
 
 actions!(
     software,
@@ -83,6 +87,8 @@ pub(crate) struct Software {
     pen: Pen,
     search: Entity<InputState>,
     updates: Entity<Updates>,
+    site: Entity<SiteForm>,
+    arrives: Option<JobView>,
     scroll: ScrollHandle,
     tabs: ScrollHandle,
     seen: Option<FocusHandle>,
@@ -90,10 +96,11 @@ pub(crate) struct Software {
     held: RefCell<Option<(usize, String)>>,
     are_strips_in_the_page: bool,
     layout: Layout,
+    tabs_fit: Option<(Layout, Pixels, Pixels)>,
     root: FocusHandle,
     window_controls: WindowControlFocus,
     _watching: Watching,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 7],
 }
 
 pub(super) enum Notice {
@@ -159,6 +166,7 @@ impl Software {
             cx.notify();
         });
         let search = cx.new(|cx| InputState::new(w, cx).placeholder(frame::SEARCH));
+        let site = cx.new(|cx| SiteForm::new(machine.clone(), w, cx));
         let window = cx.weak_entity();
         let subscriptions = [
             cx.subscribe_in(&search, w, |this, field, event, w, cx| {
@@ -183,6 +191,13 @@ impl Software {
                 }
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
+            cx.observe(&site, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&site, w, |this, site, _: &Submitted, w, cx| {
+                let add = site.read(cx).add(&this.shelf);
+                if add.blocked.is_none() {
+                    this.act(add.act, w, cx);
+                }
+            }),
             cx.on_focus_lost(w, |this, w, cx| {
                 let next = match this.hand_over() {
                     Some(id) => this.pen.focus(&id, cx),
@@ -230,6 +245,8 @@ impl Software {
             ),
             search,
             updates,
+            site,
+            arrives: None,
             scroll: ScrollHandle::new(),
             tabs: ScrollHandle::new(),
             seen: None,
@@ -237,6 +254,7 @@ impl Software {
             held: RefCell::default(),
             are_strips_in_the_page: false,
             layout: Layout::Sidebar,
+            tabs_fit: None,
             root: cx.focus_handle(),
             window_controls: WindowControlFocus::new(cx),
             _watching: Self::watch(&machine, w, cx),
@@ -290,6 +308,7 @@ impl Software {
             eprintln!("PACKAGES loaded={}", packages.rows.len());
         }
         let is_catalog = matches!(reading, Reading::Catalog { .. });
+        let was_adding = under_way(&self.shelf).cloned();
         if let Reading::Job { app, .. } = &reading
             && self.begins != Some(Begins::Asked)
         {
@@ -301,11 +320,21 @@ impl Software {
             self.updates.update(cx, |updates, cx| updates.found(ready, cx));
         }
         let (was_shown, was_online) = (self.item_shown(), self.shelf.online);
+        let were_there: HashSet<String> = self.shelf.apps().filter_map(|app| app.opens.clone()).collect();
         let mut again = self.shelf.take(reading);
         if !again.is_empty()
             && let Loaded::Ready(details) = &mut self.opened.details
         {
             details.forget_what_was_left();
+        }
+        let is_new = |app: &&AppItem| app.opens.as_ref().is_some_and(|entry| !were_there.contains(entry));
+        for picture in self
+            .shelf
+            .apps()
+            .filter(is_new)
+            .filter_map(|app| app.icon.picture.as_ref())
+        {
+            logo::forget(picture, cx);
         }
         let has_changed = was_shown != self.item_shown();
         if was_shown.is_none() && has_changed && matches!(self.route, Route::Remove(_)) && self.is_at_rest(w, cx) {
@@ -347,7 +376,35 @@ impl Software {
         for part in again {
             self.read(part, w, cx);
         }
+        if let Some(job) = was_adding.filter(|job| is_added(&job.item, &self.shelf)) {
+            self.arrives = Some(JobView { can_stop: false, ..job });
+            self.read(Part::Catalog, w, cx);
+        }
+        self.show_what_arrived(is_catalog, w, cx);
         cx.notify();
+    }
+
+    fn show_what_arrived(&mut self, is_catalog: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(job) = &self.arrives else {
+            return;
+        };
+        if let Some(app) = app_of(&job.item, &self.shelf) {
+            let page = Route::Item(app.id.clone());
+            let is_done_with = self.site.read(cx).is_done_with(&job.item);
+            self.arrives = None;
+            if is_done_with {
+                self.site.update(cx, |site, cx| site.empty(w, cx));
+                if self.route == Route::Website {
+                    self.show(page, String::new(), w, cx);
+                }
+            }
+        } else if is_catalog {
+            self.arrives = None;
+        }
+    }
+
+    fn adding(&self) -> Option<&JobView> {
+        under_way(&self.shelf).or(self.arrives.as_ref())
     }
 
     fn is_gone(&self, route: &Route) -> bool {
@@ -521,6 +578,7 @@ impl Software {
             self.notice = None;
             self.held.take();
             self.scroll.set_offset(Point::default());
+            self.show_the_open_tab();
             cx.notify();
             return;
         }
@@ -543,6 +601,8 @@ impl Software {
         }
         if matches!(self.route, Route::Remove(_)) && self.item_shown().is_some() {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
+        } else if self.route == Route::Website {
+            w.focus(&self.resting_place(cx), cx);
         } else if !w.last_input_was_keyboard() && self.route != Route::Search {
             w.focus(&self.root, cx);
         } else if matches!(self.route, Route::Item(_) | Route::Remove(_)) {
@@ -554,6 +614,9 @@ impl Software {
         self.turn += 1;
         if self.route == Route::Updates {
             self.updates.update(cx, Updates::leave_the_result);
+        }
+        if self.route == Route::Website {
+            self.site.update(cx, |site, _| site.leave());
         }
         self.leave_the_job(&route, w, cx);
         self.route = route;
@@ -568,27 +631,37 @@ impl Software {
         self.opened.are_details_open = false;
         self.scroll.set_offset(Point::default());
         self.tabs.set_offset(Point::default());
+        self.show_the_open_tab();
         if self.search.read(cx).value().as_str() != query {
             self.search.update(cx, |field, cx| field.set_value(query, w, cx));
         }
         if self.route == Route::Updates {
             self.updates.update(cx, Updates::open);
         }
+        if self.route == Route::Website {
+            self.site.update(cx, |site, cx| site.arrive(w, cx));
+        }
         self.read_details(cx);
         cx.notify();
     }
 
+    fn show_the_open_tab(&self) {
+        if let Route::Discover(Some(open)) = &self.route
+            && let Some(at) = DiscoverTab::all().position(|tab| tab == *open)
+        {
+            self.tabs.scroll_to_item(at + 1);
+        }
+    }
+
     fn leave_the_job(&self, to: &Route, w: &Window, cx: &mut Context<Self>) {
-        let (Route::Item(shown) | Route::Remove(shown)) = &self.route else {
+        let Some(job) = self.shelf.job.as_ref().filter(|job| job.ended.is_some()) else {
             return;
         };
-        let stays = matches!(to, Route::Item(next) | Route::Remove(next) if next == shown);
-        if let Some(job) = &self.shelf.job
-            && job.item == *shown
-            && job.ended.is_some()
-            && !stays
-            && !self.shelf.is_gone(shown)
-        {
+        let shows_it = |route: &Route| match route {
+            Route::Item(id) | Route::Remove(id) => *id == job.item,
+            route => *route == Route::Website && Route::of(&job.item) == Route::Website,
+        };
+        if shows_it(&self.route) && !shows_it(to) && !self.is_gone(&self.route) {
             self.mark_seen(job.job.clone(), w, cx);
         }
     }
@@ -614,6 +687,7 @@ impl Software {
     fn back_words(&self) -> String {
         match self.where_back_leads() {
             Route::Search => "Search".into(),
+            Route::Website => ADD_A_WEBSITE.into(),
             Route::Item(id) | Route::Remove(id) => self
                 .shelf
                 .item(&id)
@@ -677,7 +751,9 @@ impl Software {
     fn clear(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.opened.are_pages_open {
             self.toggle_pages(w, cx);
-        } else if matches!(self.route, Route::Remove(_) | Route::Search) {
+        } else if self.route == Route::Website && self.site.update(cx, |site, cx| site.stop(w, cx)) {
+            self.turn += 1;
+        } else if matches!(self.route, Route::Remove(_) | Route::Search | Route::Website) {
             self.go_back(w, cx);
         } else {
             self.search.update(cx, |field, cx| field.set_value("", w, cx));
@@ -697,7 +773,7 @@ impl Software {
     }
 
     fn toggle_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let of_it = self.shelf.job.as_ref().map(|job| Route::Item(job.item.clone()));
+        let of_it = self.shelf.job.as_ref().map(|job| Route::of(&job.item));
         let Some(page) = of_it.filter(|page| *page != self.route) else {
             self.opened.are_details_open = !self.opened.are_details_open;
             return;
@@ -757,6 +833,9 @@ impl Software {
     fn resting_place(&self, cx: &mut Context<Self>) -> FocusHandle {
         let id = match &self.route {
             _ if self.opened.are_pages_open => frame::BAR,
+            Route::Website if self.adding().is_some() => MAIN,
+            Route::Website if self.seen == Some(self.pen.focus(website::LEAVE_OUT, cx)) => website::CHOOSE,
+            Route::Website => return self.site.read(cx).begins_at(cx),
             Route::Updates => return self.updates.update(cx, Updates::resting_place),
             Route::Item(id) | Route::Remove(id) if self.shelf.item(id).is_none() && !self.shelf.is_gone(id) => {
                 item_page::BACK
@@ -825,6 +904,11 @@ impl Software {
                 && !matches!(self.route, Route::Item(_))
             {
                 hands_over = Some(After::Install(id.clone()));
+            }
+            if let Act::AddWebsite { address, name, .. } = &act {
+                self.shelf.asked = Some(JobView::of_a_website(address, name));
+                self.site.update(cx, |site, cx| site.stop(w, cx));
+                w.focus(&self.pen.focus(MAIN, cx), cx);
             }
             let from = w.focused(cx);
             self.hands_over = hands_over.map(|to| HandOver { from, to, job: None });
@@ -895,7 +979,17 @@ impl Software {
                 self.open(Opening::RemoveOwnerOf(entry), w, cx);
             }
             Act::ShowMore => self.opened.shown += PACKAGES_AT_ONCE,
-            Act::Install(_) | Act::Update(_) | Act::Remove { .. } => self.begins = None,
+            Act::Form(act) => {
+                let goes = matches!(act, FormAct::Begin(_)).then_some(Route::Website);
+                let leaves = act == FormAct::Cancel;
+                self.site.update(cx, |site, cx| site.does(act, w, cx));
+                if let Some(route) = goes {
+                    self.go(route, w, cx);
+                } else if leaves {
+                    self.go_back(w, cx);
+                }
+            }
+            Act::Install(_) | Act::Update(_) | Act::Remove { .. } | Act::AddWebsite { .. } => self.begins = None,
         }
         cx.notify();
     }
@@ -965,7 +1059,11 @@ impl Software {
 
     fn page(&self, view: &View<'_>, w: &mut Window, cx: &mut Context<Self>) -> Div {
         match &self.route {
-            Route::Discover(group) => discover::body(view, *group, w, cx),
+            Route::Discover(tab) => discover::body(view, *tab, w, cx),
+            Route::Website => self.site.update(cx, |site, cx| match self.adding() {
+                Some(job) => site.adding(view, job, w, cx),
+                None => site.page(view, w, cx),
+            }),
             Route::Search => results::body(view, w, cx),
             Route::Installed => installed::body(view, w, cx),
             Route::System(listed) => system::body(view, *listed, w, cx),
@@ -987,6 +1085,7 @@ impl Software {
                 .item(id)
                 .map_or_else(|| id.name().to_owned(), |item| item.name),
             Route::Search => "Search".into(),
+            Route::Website => ADD_A_WEBSITE.into(),
             route => frame::PAGES[frame::page_of(route)].0.into(),
         }
     }
@@ -1011,6 +1110,11 @@ impl Render for Software {
         let p: UiPalette = self.pen.p;
         let layout = Layout::fit(p, w);
         self.layout = layout;
+        let tabs_fit = Some((layout, w.viewport_size().width, p.interface.px(crowbar_ui::TEXT_BODY)));
+        if self.tabs_fit != tabs_fit {
+            self.tabs_fit = tabs_fit;
+            self.show_the_open_tab();
+        }
         if layout == Layout::Sidebar {
             self.opened.are_pages_open = false;
         }

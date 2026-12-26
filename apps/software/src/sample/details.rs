@@ -57,6 +57,7 @@ pub fn details_from(id: &ItemId, icons: &Path) -> Option<Details> {
             })
         }
         ItemId::Package(name) => Some(Details::Package(Box::new(package(name, icons)?))),
+        ItemId::Website(_) => None,
     }
 }
 

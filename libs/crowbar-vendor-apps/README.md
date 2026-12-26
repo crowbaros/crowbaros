@@ -55,9 +55,16 @@ publication. Theme packages supply no vendor recipe or program to run.
   over and over, and starts and measures nothing. `packages_in_use` tells it which Void packages the installed
   apps need. It installs, updates and removes through jobs that the `crowbar`
   command carries out.
-- `look_up_site` is for a form that shows a website before it is added: its
-  address as the browser will open it, its name and icon, and why it could not be
-  read, or which app has it already. `JobRequest::AddWebsite` then adds it.
+- `look_up_site` is for Software's form, which shows a website before it is added:
+  first its address as the browser will open it, or which app has it already, and
+  then its name and icon, or why it could not be read. It asks the site for nothing
+  more once nobody waits for the answer. `website_address` tells whether a text is
+  an address at all. `website_icon` draws the file a person chose as the icon. It
+  starts `crowbar vendor-apps draw-icon` for that, which is no action: it reads the
+  file's path from its input, limits itself to 20 seconds of processor time and
+  1 GiB of memory, and ends early once nobody waits for the picture.
+  `JobRequest::AddWebsite` then adds the website as the form showed it, with that
+  picture or with none, and reads its site no second time.
 - Base's [update check](../../base/README.md#the-update-check) runs the
   `crowbar` command's `software check`, and does not link this crate.
 

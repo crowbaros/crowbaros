@@ -75,6 +75,7 @@ catalog! {
     Info => "info",
     Keyboard => "keyboard",
     Line => "line",
+    Link => "link",
     List => "list",
     Lock => "lock",
     Microphone => "microphone",

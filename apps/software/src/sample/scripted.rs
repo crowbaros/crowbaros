@@ -2,12 +2,13 @@
 
 use super::details::once_added;
 use super::{catalog, details_from, installed, installing, packages_with, updates, void_from};
+use crate::calls::website::{Awaited, Hears};
 use crate::calls::{Machine, Said, Tell, Watching};
 use crate::model::item::ItemId;
 use crate::model::page::Details;
 use crate::model::shelf::{Loaded, Part, Reading};
 use crowbar_actions::job::JobRequest;
-use crowbar_vendor_apps::InUse;
+use crowbar_vendor_apps::{InUse, LookedUp};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -25,6 +26,19 @@ struct Script {
     refusal: Option<String>,
     asked: Vec<Asked>,
     tell: Option<Tell>,
+    sites: HashMap<String, Site>,
+    look_ups: Vec<Request<LookedUp>>,
+    drawings: Vec<Request<Vec<u8>>>,
+}
+
+struct Site {
+    answers: Vec<Said<LookedUp>>,
+    has_more: bool,
+}
+
+struct Request<T> {
+    tell: Hears<Said<T>>,
+    goes_on: Box<dyn Fn() -> bool + Send>,
 }
 
 impl Script {
@@ -57,6 +71,8 @@ pub enum Asked {
     Seen(String),
     Open(String),
     Discard(String),
+    LookUp(String),
+    DrawIcon(PathBuf),
 }
 
 impl Scripted {
@@ -128,6 +144,52 @@ impl Scripted {
         self.script().refusal = Some(why.into());
     }
 
+    /// Answers every look-up of `typed` with these, in order, and then nothing
+    /// more. Any other stays open for [`Scripted::finds`].
+    pub fn has_site(&self, typed: &str, answers: Vec<Said<LookedUp>>) {
+        let site = Site {
+            answers,
+            has_more: false,
+        };
+        self.script().sites.insert(typed.into(), site);
+    }
+
+    /// Answers every look-up of `typed` with these, in order, and leaves it
+    /// open.
+    pub fn finds_later(&self, typed: &str, answers: Vec<Said<LookedUp>>) {
+        let site = Site {
+            answers,
+            has_more: true,
+        };
+        self.script().sites.insert(typed.into(), site);
+    }
+
+    /// Answers the look-up that began as the `nth` of those that stayed open,
+    /// whether or not anybody still waits for it.
+    pub fn finds(&self, nth: usize, answer: Said<LookedUp>) {
+        (self.script().look_ups[nth].tell)(answer);
+    }
+
+    /// Whether anybody still waits for the `nth` look-up that stayed open.
+    pub fn is_wanted(&self, nth: usize) -> bool {
+        (self.script().look_ups[nth].goes_on)()
+    }
+
+    /// Ends every look-up that stayed open, with no more answers.
+    pub fn ends_looking(&self) {
+        self.script().look_ups.clear();
+    }
+
+    /// Answers the request to draw an icon that was the `nth`.
+    pub fn draws(&self, nth: usize, picture: Said<Vec<u8>>) {
+        (self.script().drawings[nth].tell)(picture);
+    }
+
+    /// Whether anybody still waits for the `nth` icon to be drawn.
+    pub fn is_drawing(&self, nth: usize) -> bool {
+        (self.script().drawings[nth].goes_on)()
+    }
+
     /// What was asked since the last time, in order.
     pub fn asked(&self) -> Vec<Asked> {
         std::mem::take(&mut self.script().asked)
@@ -192,5 +254,27 @@ impl Machine for Scripted {
 
     fn discard(&self, app: &str) -> Said<()> {
         self.act(Asked::Discard(app.into()))
+    }
+
+    fn look_up_site(&self, typed: &str, tell: Hears<Said<LookedUp>>) -> Awaited {
+        let looking = Awaited::default();
+        let mut script = self.script();
+        script.asked.push(Asked::LookUp(typed.into()));
+        let site = script.sites.get(typed);
+        site.into_iter().flat_map(|site| &site.answers).cloned().for_each(&tell);
+        if site.is_none_or(|site| site.has_more) {
+            let goes_on = Box::new(looking.goes_on());
+            script.look_ups.push(Request { tell, goes_on });
+        }
+        looking
+    }
+
+    fn draw_icon(&self, file: &Path, tell: Hears<Said<Vec<u8>>>) -> Awaited {
+        let drawing = Awaited::default();
+        let goes_on = Box::new(drawing.goes_on());
+        let mut script = self.script();
+        script.asked.push(Asked::DrawIcon(file.into()));
+        script.drawings.push(Request { tell, goes_on });
+        drawing
     }
 }

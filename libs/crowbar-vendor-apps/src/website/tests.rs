@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Cursor;
+use std::os::unix::fs::PermissionsExt;
 
 #[derive(Clone, Debug)]
 enum Served {
@@ -201,7 +202,8 @@ fn nothing_is_taken_from_a_sign_in_page_or_another_owner_s_that_a_site_leads_to(
         assert!(!web.asked().contains(&theirs.to_string()));
     }
     for (asked, own) in [
-        (asked, "https://www.google.com/calendar/"),
+        ("https://notion.example/", "https://www.notion.example/"),
+        ("https://app.notion.example/", "https://notion.example/"),
         ("https://zdf.de/", "https://www.zdf.de/"),
         ("https://www.ard.de/", "https://ard.de/"),
         ("https://bbc.co.uk/", "https://www.bbc.co.uk/"),
@@ -215,6 +217,9 @@ fn nothing_is_taken_from_a_sign_in_page_or_another_owner_s_that_a_site_leads_to(
     }
     for (asked, other) in [
         ("https://one.co.uk/", "https://two.co.uk/"),
+        ("https://one.github.io/", "https://two.github.io/"),
+        ("https://github.io.example/", "https://github.io/"),
+        (asked, "https://www.google.com/calendar/"),
         ("https://one.com.au/", "https://www.two.com.au/"),
         ("https://zdf.de/", "https://notzdf.de/"),
         ("https://1.2.3.4/", "https://9.2.3.4/"),
@@ -224,6 +229,40 @@ fn nothing_is_taken_from_a_sign_in_page_or_another_owner_s_that_a_site_leads_to(
             (other, page("<title>Another</title>")),
         ]);
         assert_ne!(look_up(&web, asked).name, "Another", "{asked}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_as_an_icon_is_refused_in_plain_words() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let too_large = vec![b' '; (1 << 20) + 1];
+    for (path, why) in [
+        (folder.path().join("gone.png"), "it isn't there."),
+        (folder.path().join("."), "it isn't a file."),
+        (
+            file("large.png", &too_large),
+            "a PNG is at most 1 MiB, and an SVG at most 256 KiB.",
+        ),
+        (
+            file("large.svg", &too_large[..(256 << 10) + 1]),
+            "an SVG is at most 256 KiB.",
+        ),
+    ] {
+        let said = from_file(&path).unwrap_err();
+        assert!(said.ends_with(&format!("” can't be the icon: {why}")), "{said}");
+    }
+    let locked = file("locked.png", b"");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_err() {
+        assert_eq!(
+            from_file(&locked).unwrap_err(),
+            "“locked.png” can't be the icon: you aren't allowed to read it."
+        );
     }
 }
 

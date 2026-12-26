@@ -96,14 +96,18 @@ fn an_installed_web_app_is_listed_as_one_and_a_website_of_the_persons_own_by_its
 fn a_web_app_without_a_recipe_still_works_and_misses_no_update() {
     let mut shelf = shelf();
     shelf.catalog.push(AppItem {
-        line: "Its recipe is gone".into(),
+        line: "Website at news.ycombinator.com · Its recipe is gone".into(),
         mine: Mine::No,
         revision: None,
         ..sample::own_website()
     });
     let item = shelf.item(&sample::own_website().id).unwrap();
-    assert_eq!(installed::line(&item), "Its recipe is gone");
+    assert_eq!(
+        installed::line(&item),
+        "Website at news.ycombinator.com · Its recipe is gone"
+    );
     let shown = page(&item, &Loaded::Loading, &shelf);
+    assert_eq!(shown.panels[0].title, "Its recipe is gone");
     assert_eq!(shown.panels[0].words, "It still works. You can remove it.");
     assert_eq!(labels(&shown.head), ["Open", "Remove…"]);
 }
