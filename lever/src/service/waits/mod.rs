@@ -614,6 +614,7 @@ impl Service {
         if let Some(tid) = self.cgroups.thread_id_for_orphan(&orphan) {
             self.waits
                 .record_process_exit(&tid, orphan.pid, orphan.start_time, orphan.command, orphan.status);
+            self.retired_child_exited(&tid);
         }
     }
 

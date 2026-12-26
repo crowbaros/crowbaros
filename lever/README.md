@@ -717,8 +717,8 @@ child is detected and reaped right away, even if a surviving descendant still
 holds standard output open. Lever reaps only what came to it that way: a child
 that Lever started and left in Lever's own process group is left for the code that
 started it to wait for. A process that outlives a graceful idle stop
-stays in the thread's group until it ends or the thread is archived or
-deleted.
+stays in the thread's group until it ends. Stop, Stop All, archive and
+delete reach the group even after the harness has gone.
 
 One Lever runs for each state directory. Before it opens its log, its
 `running` marker, its database, or its sockets, Lever takes an exclusive
@@ -1329,11 +1329,11 @@ ACP today:
     Stop cancels the session's running prompt. Lever steers only while
     the session still confirms the mode the turn started in. Other
     server versions queue messages.
-- **An update that comes after its turn ended goes to the thread's newest
-  turn.** ACP gives an update no turn. Lever takes what the harness has said
-  before it hears a peer, so an update that is already there when the next
-  message arrives stays with the turn it came in. One that comes later still
-  is recorded with the turn that is working then.
+- **Updates after a turn ends.** A result for a known background command
+  stays with the turn that started it. ACP gives other updates no turn.
+  Lever takes what the harness has said before it hears a peer, so an update
+  that is already there when the next message arrives stays with the turn
+  it came in. One that comes later goes to the turn working then.
 - **Requests from the harness.** Lever tells the harness it reads and writes no
   files and runs no terminals for it, and answers those requests with
   JSON-RPC's "method not found". A `session/request_permission` becomes a

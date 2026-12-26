@@ -78,6 +78,66 @@ fn stop_ends_a_child_even_if_it_never_binds_a_socket() {
     assert_eq!(resume(&mut peer, &thread)["working"], false);
 }
 
+#[test]
+fn stop_and_stop_all_reach_only_the_children_that_survived_an_idle_harness() {
+    stop_surviving_children(None);
+    if let Some(group) = crate::thread_processes::DelegatedCgroupGuard::try_create() {
+        stop_surviving_children(Some(&group.root));
+    }
+}
+
+fn stop_surviving_children(group: Option<&Path>) {
+    let dir = TempDir::new();
+    fs::write(dir.0.join("record-pids"), "").unwrap();
+    let lever = quick_idle_in(
+        &dir.0,
+        codex_instance("fixture", "Fixture", &dir.0),
+        group.unwrap_or(&dir.0.join("no-cgroups")),
+        400,
+    );
+    let mut peer = handshake(&lever.person);
+    let children = ["first", "second", "third"].map(|name| {
+        let work = dir.0.join(name);
+        let thread = launch_listener(
+            &mut peer,
+            &work,
+            r#"import os, time
+from pathlib import Path
+
+Path("child").write_text(str(os.getpid()))
+deadline = time.monotonic() + 30
+while Path("probe.py").exists() and not Path("finish").exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+"#,
+        );
+        let harness = read_pid_file(&dir.0.join(format!("pids-{thread}")));
+        let child = read_pid_file(&work.join("child"));
+        (thread, harness, child)
+    });
+    for (thread, harness, child) in &children {
+        wait_until("the harness to retire", || {
+            !alive(*harness) && lever.log_text().contains(&format!("for {thread} after idle timeout"))
+        });
+        assert!(alive(*child));
+        if let Some(root) = group {
+            assert!(root.join("threads").join(thread).is_dir());
+        }
+    }
+    let [(first, _, a), (second, _, b), (_, _, c)] = children;
+    fs::write(dir.0.join("third/finish"), "").unwrap();
+    wait_until("the third child to finish on its own", || !alive(c));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":first}))["reply"], "ok");
+    wait_within(Duration::from_secs(4), "the first child to stop", || !alive(a));
+    assert!(alive(b));
+    assert_eq!(call(&mut peer, json!({"op":"stop-all"}))["stopped"], json!([second]));
+    wait_within(Duration::from_secs(4), "the second child to stop", || !alive(b));
+    assert_eq!(call(&mut peer, json!({"op":"stop-all"}))["stopped"], json!([]));
+    if let Some(root) = group {
+        assert!(!root.join("threads").join(first).exists());
+        assert!(!root.join("threads").join(second).exists());
+    }
+}
+
 fn start_second(peer: &mut UnixStream, work: &Path, thread: &str) -> u32 {
     fs::write(work.join("probe.py"), LISTENER).unwrap();
     let _ = fs::remove_file(work.join("server"));

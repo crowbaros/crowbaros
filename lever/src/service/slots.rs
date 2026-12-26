@@ -1630,13 +1630,17 @@ impl Service {
     }
 
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
-        self.harnesses.slots.iter().filter_map(|(key, slot)| {
+        let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
             let thread = key.thread_id()?;
             slot.processes.may_have_work().then(|| thread.to_string())
-        })
+        });
+        active.chain(self.cgroups.retired_threads().cloned())
     }
 
     pub(super) fn stop_process_group(&mut self, thread: &str) -> bool {
+        if self.cgroups.retired(thread) {
+            return true;
+        }
         let record = self.recorded();
         let commands = record.has_moved_command(thread);
         let working = record.works(thread);
@@ -2054,6 +2058,11 @@ impl Service {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.remove_harness_slot(key) {
+            if slot.processes.may_have_work()
+                && let Some(thread) = key.thread_id()
+            {
+                self.cgroups.retire(thread);
+            }
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             let departing = slot.harness.stop();
@@ -2171,6 +2180,14 @@ impl Service {
         if let Some(tid) = key.thread_id() {
             self.cgroups.remove_if_empty(tid);
             self.cgroups.prune_fallback_groups(tid, keep);
+        }
+    }
+
+    pub(super) fn retired_child_exited(&mut self, thread: &str) {
+        if self.cgroups.retired(thread) && self.thread_harness(thread).is_none() {
+            let key = HarnessKey::Thread(thread.into());
+            let keep = self.active_harness_pids(Some(&key));
+            self.forget_thread_group_if_gone(&key, &keep);
         }
     }
 
