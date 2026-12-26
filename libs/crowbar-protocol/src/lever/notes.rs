@@ -50,6 +50,10 @@ fn readable(text: &str) -> String {
     shown
 }
 
+pub fn note_hides_text(text: &str) -> bool {
+    readable(text) != text
+}
+
 /// Where a note's source leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteSource<'a> {
@@ -65,10 +69,7 @@ impl<'a> NoteSource<'a> {
     /// Reads a link to a message, an `http` or `https` address or a path
     /// that never leaves the folder it starts in.
     pub fn parse(source: &'a str) -> Option<Self> {
-        if source.is_empty()
-            || source.trim() != source
-            || source.contains(char::is_control)
-            || readable(source) != source
+        if source.is_empty() || source.trim() != source || source.contains(char::is_control) || note_hides_text(source)
         {
             return None;
         }
@@ -120,7 +121,7 @@ impl NoteDraft {
     /// around them. The joiners inside emoji and in scripts that need them
     /// do not count.
     pub fn hides_text(&self) -> bool {
-        readable(&self.text) != self.text
+        note_hides_text(&self.text)
     }
 
     /// The draft as it is saved, or what to change first. Characters that

@@ -410,7 +410,7 @@ fn save_wait(dir: &TempDir, thread: &str) {
             id: "w-0123456789ac".into(),
             thread_id: thread.to_owned(),
             kind: "time".into(),
-            spec: r#"{"every":3600}"#.into(),
+            spec: r#"{"every":3600,"note":"Check the build log."}"#.into(),
             what: "Every hour".into(),
             repeat: true,
             held: None,
@@ -477,7 +477,7 @@ fn a_wait_checks_its_project_before_claiming_the_event_and_refreshes_offers_once
         handle
             .calls()
             .iter()
-            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, text, .. } if text.contains("Every hour")))
+            .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, text, .. } if text.starts_with("Check the build log.\n\n[A wait you set came: Every hour.]")))
     );
     finish_turn(&mut svc, &handle, &mut log, &thread, 2);
     svc.on_wake(&mut log);

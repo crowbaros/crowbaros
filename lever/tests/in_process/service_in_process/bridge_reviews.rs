@@ -468,6 +468,46 @@ fn targets_report_an_unreadable_count_without_guessing_or_starting_work() {
 }
 
 #[test]
+fn a_bridge_wait_needs_a_trigger_and_a_public_note_before_it_asks() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _, _, auth, session) = caller(&dir, HarnessKind::OpenCode);
+    handle.require_bridge_confirmation();
+    let call = |args: &Value| {
+        json!({"op":"mcp-call","auth":auth,"session":session,"meta_session":"main",
+        "tool":"set_wait","arguments":args})
+    };
+    for (args, reason) in [
+        (json!({"on":"time","in_minutes":30}), "Add 'note'"),
+        (
+            json!({"on":"time","in_minutes":30,"note":"<shared-clipboard>private</shared-clipboard>"}),
+            "shared",
+        ),
+        (json!({}), "'on'"),
+        (json!({"in_minutes":30,"note":"Read the report."}), "'on'"),
+        (json!({"on":"unknown"}), "'on'"),
+    ] {
+        let out = svc.handle_request(2, false, true, &call(&args), &mut log);
+        assert!(out.broadcasts.is_empty(), "{args}");
+        let reply = out.reply.unwrap();
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["text"].as_str().unwrap().contains(reason), "{reply}");
+    }
+    let valid = json!({"on":"time","in_minutes":30,"note":"Read the report."});
+    let held = svc.handle_request(2, false, true, &call(&valid), &mut log);
+    assert!(held.reply.is_none());
+    let card = &held
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap()
+        .message;
+    assert_eq!(
+        serde_json::from_str::<Value>(card["detail"].as_str().unwrap()).unwrap(),
+        valid
+    );
+}
+
+#[test]
 fn confirming_group_stop_rechecks_the_turn_that_asked_and_the_outstanding_return() {
     for expire in [false, true] {
         let dir = TempDir::new();

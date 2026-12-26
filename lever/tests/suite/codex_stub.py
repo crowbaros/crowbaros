@@ -1016,7 +1016,7 @@ for line in sys.stdin:
             callers = {"stale wait": "worker", "unknown wait": "other",
                        "empty wait": "", "invalid wait": 42}
             request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
-                       "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20}}}
+                       "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20, "note": "Check the build log."}}}
             if text in ("child project", "move parent"):
                 request["params"] = {"name": "make_project", "arguments": {"name": "sample"}}
             if text != "no metadata":

@@ -2109,7 +2109,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(
         waits
             .out
-            .contains("A notification arrives  (came, waiting to start a turn)"),
+            .ends_with("    Check the backup log.\n    Report failed uploads here.\nw-2  t-2  A notification arrives  (came, waiting to start a turn)\n"),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
@@ -2279,6 +2279,28 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
+}
+
+#[test]
+fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note() {
+    let detail = format!("Include the final entry in {}. End.", "報告".repeat(150));
+    let note = format!("Review the build log.\n\n{detail}");
+    let lab = Lab::with_script(json!({"modes":true,"turns":[{"steps":[
+        {"kind":"mcp_call","id":"w1","tool":"set_wait",
+         "arguments":{"on":"time","in_minutes":600,"note":note},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w2","tool":"set_wait",
+         "arguments":{"on":"notification_arrived","app":"Editor"},"reply":"Watching."}
+    ]}]}));
+    assert_eq!(lab.run(&["--mode", "full-access", "Watch the build"], "").status, 0);
+    let waits = lab.run(&["waits"], "");
+    assert_eq!(waits.status, 0, "{waits:?}");
+    let lines = waits.out.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 5, "{waits:?}");
+    assert!(lines[0].contains("  At ") && lines[0].contains("(next "));
+    assert_eq!(lines[1], "    Review the build log.");
+    assert_eq!(lines[2], "");
+    assert_eq!(lines[3], format!("    {detail}"));
+    assert!(lines[4].ends_with("  A notification comes from Editor  (once)"));
 }
 
 #[test]

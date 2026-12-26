@@ -1605,7 +1605,7 @@ pub(super) fn waits_thread() -> ResumedThread {
     ];
     let mut second = turn(
         2,
-        "[A wait you set came: Process 4182 (npm) ends.]\n{\"matched\":true,\"event\":\"process_exited\",\"process\":{\"pid\":4182,\"command\":\"npm\",\"exit_code\":0,\"signal\":null}}\nThe wait w-b0a1c2d3e4f5 has ended.",
+        "Check build.log for errors and warnings.\n\n[A wait you set came: Process 4182 (npm) ends.]\n{\"matched\":true,\"event\":\"process_exited\",\"process\":{\"pid\":4182,\"command\":\"npm\",\"exit_code\":0,\"signal\":null}}\nThe wait w-b0a1c2d3e4f5 has ended.",
         "The build ended with exit code 0. Its log shows 214 pages built and no warnings.",
         TurnState::Done,
         (2400, 2390),
@@ -1634,6 +1634,7 @@ pub(super) fn wait(
         thread: "t-site".into(),
         on: on.into(),
         what: what.into(),
+        note: None,
         repeat,
         held: held.map(Into::into),
         next,
@@ -1643,9 +1644,7 @@ pub(super) fn wait(
     }
 }
 
-/// The waits Lever lists: the site thread's three, one of them held for
-/// coming too often.
-pub(super) fn waits() -> AgentEvent {
+pub(super) fn backup_wait() -> WaitWire {
     use chrono::TimeZone;
     let morning = chrono::Local::now()
         .date_naive()
@@ -1653,8 +1652,15 @@ pub(super) fn waits() -> AgentEvent {
         .and_then(|day| day.and_hms_opt(7, 0, 0))
         .and_then(|at| chrono::Local.from_local_datetime(&at).single())
         .map(|at| at.timestamp());
+    WaitWire {
+        note: Some("Check the site's backup log and report any failures.".into()),
+        ..wait("w-c1d2e3f4a5b6", "time", "Every day", true, None, morning, 3)
+    }
+}
+
+pub(super) fn waits() -> AgentEvent {
     AgentEvent::Waits(vec![
-        wait("w-c1d2e3f4a5b6", "time", "Every day", true, None, morning, 3),
+        backup_wait(),
         wait(
             "w-d2e3f4a5b6c7",
             "window_opened",

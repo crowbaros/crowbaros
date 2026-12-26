@@ -1,3 +1,5 @@
+import json
+
 from scenarios import drafts, drawer, project_timing
 from scenarios.agent_threads import StubModelSession
 
@@ -5,6 +7,7 @@ from scenarios.agent_threads import StubModelSession
 RETURN = 'Check this route again'
 ANSWER = 'The route is still open.'
 NOTE = 'Keep this draft for later'
+WAIT_NOTE = 'Check the news feed and report any errors.'
 IDLE = 'route-1'
 WATCH = 'news-1'
 
@@ -12,11 +15,12 @@ WATCH = 'news-1'
 def seed_script(database, folders):
     rows = [(IDLE, 'Riverside route', folders[0], 1700000000),
             (WATCH, 'Watch the news', folders[1], 1700000010)]
+    clock = json.dumps({'every': 3600, 'note': WAIT_NOTE})
     return project_timing.seed_script(database, folders, rows) + f"""
     db.execute('''INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
-                  VALUES ('w-clock',?,'time','{{"every":3600}}','Hourly',1,4102444800,1),
+                  VALUES ('w-clock',?,'time',?,'Hourly',1,4102444800,1),
                          ('w-news',?,'notification_arrived','{{"app":"Archive fixture news"}}',
-                          'News',1,NULL,2)''', ({WATCH!r}, {WATCH!r}))
+                          'News',1,NULL,2)''', ({WATCH!r}, {clock!r}, {WATCH!r}))
     (Path({folders[1]!r}) / 'chapter.txt').write_text('Chapter one')
 """
 
@@ -36,7 +40,12 @@ def run(session):
 
 def held(waits, reason):
     return (len(waits) == 2 and {w['on'] for w in waits} == {'time', 'notification_arrived'}
+            and all(w.get('note') == (WAIT_NOTE if w['on'] == 'time' else None) for w in waits)
             and all(w.get('held') == reason for w in waits))
+
+
+def drawer_waits(view):
+    return [w for w in view['state'].get('waits', []) if w['thread'] == WATCH]
 
 
 def saved(rows, project, thread, archived):
@@ -134,6 +143,7 @@ def exercise(stub, idle, project, folder):
     session.wait('the new thread is waiting for a decision', lambda:
                  [link['thread'] for link in drawer.waiting_links(session.agent_view())] == [thread], timeout=60)
     session.check('the timer and the other wait are active', held(waits(), None))
+    expect('the drawer has the reminder note', lambda v: held(drawer_waits(v), None))
     review(project)
     capture('05-consequences')
     session.key('esc')
@@ -168,6 +178,7 @@ def exercise(stub, idle, project, folder):
     session.key('ret')
     expect('restore brings back both records without resuming', lambda v:
            stub.control(v, 'project-heading:' + project) and saved(v['state']['threads'], project, thread, False))
+    expect('the drawer keeps the held reminder note', lambda v: held(drawer_waits(v), 'stop'))
     drafts.listing(stub, project, [draft['id']])
     session.check('no answer, command or automatic restart',
                   held(waits(), 'stop') and stub.stub_requests() == calls and not any(r.get('tool_output') for r in calls)

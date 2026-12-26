@@ -436,8 +436,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   even when the Codex settings ask for a fast speed. Fast can use more
   credits.
 - **Waits.** `crowbar-agent waits` lists every wait that outlasts its turn,
-  each with its ID, its thread, what it waits on, and how it stands: held,
-  came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends
+  each with its ID, its thread, what it waits on and how it stands. It
+  shows holds, events that came and when a schedule comes next. The full
+  note, when present, follows on indented lines. `crowbar-agent end-wait W` ends
   one. A message sent from a terminal lifts the hold a Stop put on its
   thread's waits, as one sent from the Agent's surface does.
 

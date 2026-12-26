@@ -274,7 +274,9 @@ pub(crate) fn format_tool_call(
         } else {
             "other"
         };
-        let detail = if tool == mcp::TOOL_LAUNCH_THREAD {
+        let detail = if tool == mcp::TOOL_SET_WAIT {
+            None
+        } else if tool == mcp::TOOL_LAUNCH_THREAD {
             Some(mcp::launch_request_detail(input))
         } else if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             Some(mcp::project_request_detail(tool, input))
@@ -460,6 +462,8 @@ pub(crate) fn format_permission_request(
         if tool == mcp::TOOL_GENERATE_IMAGE {
             formatted.kind = mcp::TOOL_GENERATE_IMAGE;
             formatted.detail = None;
+        } else if tool == mcp::TOOL_SET_WAIT {
+            formatted.detail = mcp::wait_request_detail(input);
         } else if mcp::THREAD_ACTIONS.contains(&tool) {
             formatted.detail = mcp::thread_action_request(tool, input);
         } else if let Some(detail) = mcp::os_action_input_detail(tool, input) {
