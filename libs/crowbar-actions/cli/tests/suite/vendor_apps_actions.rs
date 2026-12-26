@@ -190,7 +190,8 @@ pub(super) fn spawn_fake_root_helper(
     let listener = UnixListener::bind(sock).unwrap();
     std::thread::spawn(move || {
         let mut seen = Vec::new();
-        for reply in replies {
+        let mut replies = replies.into_iter().peekable();
+        while replies.peek().is_some() {
             let (stream, _) = listener.accept().unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
@@ -200,6 +201,12 @@ pub(super) fn spawn_fake_root_helper(
                 .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
                 .unwrap();
             let req: RootRequest = framed.read_frame_before(deadline).unwrap();
+            if matches!(&req, RootRequest::Act { act, .. } if *act == RootAct::snapshots_list()) {
+                let result = json!({ "snapshots": [], "pending": null });
+                framed.write_frame_before(&RootReply::Ok { result }, deadline).unwrap();
+                continue;
+            }
+            let reply = replies.next().unwrap();
             seen.push(req);
             if matches!(reply, RootReply::Ok { .. }) {
                 framed

@@ -30,9 +30,9 @@ made, nothing is updated: say why and let the person decide. Never pass
 
 After `crowbar snapshots restore`, the restart undoes what changes on the system
 until then. So installs, removals and updates of Void packages, and of apps that need
-them, are refused with "Restart first." Say so, and that they can go on after the
-restart. Never run `xbps` as root to get around it. An app whose recipe runs commands
-as root is not refused, but the restart undoes those too, so leave it until then.
+them or run commands as root, are refused with "Restart first." Say so, and that they
+can go on after the restart. Never run `xbps` or another command as root to get around
+it.
 Websites, and apps that are only in the home, can still be added.
 
 When the person names an app, look in `crowbar vendor-apps list` first. It has the

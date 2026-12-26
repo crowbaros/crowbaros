@@ -39,6 +39,8 @@ fn refusal(message: &str) -> RootReply {
     }
 }
 
+const WITHOUT_FILES: usize = 4;
+
 static CHANGES: LazyLock<Vec<RootAct>> = LazyLock::new(|| {
     vec![
         RootAct::software_install(&["tor".into()], None),
@@ -101,19 +103,26 @@ fn no_caller_changes_software_while_a_restore_waits_and_nobody_is_asked() {
 proptest! {
     #[test]
     fn a_list_waits_for_the_restart_if_and_only_if_an_act_of_it_changes_software(
-        acts in prop::collection::vec(prop_oneof![
-            1 => prop::sample::select(CHANGES.clone()).prop_map(|act| (act, true)),
-            4 => prop::sample::select(GOES_ON.clone()).prop_map(|act| (act, false)),
-        ], 1..6),
+        (acts, comes_at_the_ask) in any::<bool>().prop_flat_map(|comes_at_the_ask| {
+            let changes = if comes_at_the_ask { &CHANGES[..WITHOUT_FILES] } else { &CHANGES[..] };
+            let acts = prop::collection::vec(prop_oneof![
+                1 => prop::sample::select(changes.to_vec()).prop_map(|act| (act, true)),
+                4 => prop::sample::select(GOES_ON.clone()).prop_map(|act| (act, false)),
+            ], 1..6);
+            (acts, Just(comes_at_the_ask))
+        }),
     ) {
-        let backend = waiting(PERSON);
+        let mut backend = waiting(PERSON);
+        backend.restore_waits = (!comes_at_the_ask).into();
+        backend.restore_comes_at_the_ask = comes_at_the_ask;
         let waits = acts.iter().any(|(_, waits)| *waits);
         let count = acts.len();
         let acts = acts.into_iter().map(|(act, _)| act).collect();
         let reply = asked(&backend, RootRequest::Batch { acts, thread_id: None });
         if waits {
             prop_assert_eq!(reply, refusal(RESTORE_WAITS));
-            prop_assert_eq!((backend.asked_as().len(), backend.executed().len()), (0, 0));
+            let asks = usize::from(comes_at_the_ask);
+            prop_assert_eq!((backend.asked_as().len(), backend.executed().len()), (asks, 0));
         } else {
             prop_assert!(matches!(reply, RootReply::Ok { .. }), "{:?}", reply);
             prop_assert_eq!(backend.executed().len(), count);
@@ -134,7 +143,7 @@ fn what_is_there_can_be_read_while_a_restore_waits() {
 
 #[test]
 fn a_restore_that_comes_while_the_question_waits_keeps_the_yes_from_changing_software() {
-    for act in CHANGES.iter().take(4) {
+    for act in &CHANGES[..WITHOUT_FILES] {
         let mut backend = waiting(PERSON);
         backend.restore_waits = false.into();
         backend.restore_comes_at_the_ask = true;

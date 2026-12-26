@@ -62,7 +62,7 @@ pub(crate) struct Calls {
     check: fn(&Jobs) -> Result<UpdatesFound, ActionError>,
     start: fn(&Jobs, bool) -> Result<UpdateReport, ActionError>,
     cancel: fn(&Jobs, &str) -> Result<(), ActionError>,
-    snapshots: fn() -> Result<SnapshotInventory, ActionError>,
+    snapshots: fn() -> Result<Option<SnapshotInventory>, ActionError>,
     go_back: fn(&str) -> Result<(), ActionError>,
     restart: fn() -> Result<(), ActionError>,
 }
@@ -72,7 +72,7 @@ impl Calls {
         check: |jobs| updates::check(jobs, &crowbar_vendor_apps::Engine),
         start,
         cancel: |jobs, id| updates::cancel(jobs, &root_helper::default_socket_path(), id),
-        snapshots: snapshots::list,
+        snapshots: snapshots::list_if_readable,
         go_back: |label| snapshots::restore(label).map(drop),
         restart: || power::run_act(PowerAct::Restart).map(drop),
     };
@@ -400,8 +400,8 @@ impl Updates {
                 return;
             };
             let _ = this.update(cx, |page, cx| {
-                page.goes_back_to.clone_from(&there.pending);
-                page.snapshots = of_updates(there);
+                page.goes_back_to = there.as_ref().and_then(|there| there.pending.clone());
+                page.snapshots = there.map_or_default(of_updates);
                 cx.notify();
             });
         }));

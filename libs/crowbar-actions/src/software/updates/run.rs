@@ -708,6 +708,13 @@ impl Update<'_> {
         answered.map_err(|error| {
             Box::new(if told.is_a_no(&error) {
                 Ended::with(UpdateOutcome::Refused, error.message)
+            } else if error.message == RESTORE_WAITS {
+                Ended::without_snapshot(NoSnapshot {
+                    reason: NoSnapshotReason::RestorePending,
+                    message: error.message,
+                    free: None,
+                    needed: None,
+                })
             } else if told.snapshot_began && !told.snapshot_made && !root_helper::lost_the_answer(&error) {
                 Ended::without_snapshot(NoSnapshot {
                     reason: NoSnapshotReason::Failed,

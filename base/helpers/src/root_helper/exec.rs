@@ -1,4 +1,4 @@
-use super::acts::{CoreAct, ResolvedAct, SoftwareAct, XBPS_PKGDB};
+use super::acts::{CoreAct, ResolvedAct, SoftwareAct, XBPS_PKGDB, refuse_while_a_restore_waits};
 use super::plan::ResolvedPlan;
 use super::update::TakeTurn;
 use super::{Backend, Failure, result_value};
@@ -643,6 +643,12 @@ pub(super) fn run_approved_plan(
     take_turn: TakeTurn<'_>,
 ) -> (RootReply, String, String) {
     let mut running = Some(hold_acts());
+    if plan.changes_software()
+        && let Err((code, message)) = refuse_while_a_restore_waits(backend)
+    {
+        let outcome = format!("error:{}", code.as_str());
+        return (RootReply::Error { code, message }, op, outcome);
+    }
     // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
     emit(RootReply::Running);
     // Re-check caller_closed after acquiring ACT_LOCK so an act stopped while waiting never runs.
@@ -682,7 +688,7 @@ pub(super) fn run_approved_plan(
                 format!("error:{}", code.as_str()),
             ),
         },
-        ResolvedPlan::Single(act) => match act.run(caller_closed, backend, emit_output) {
+        ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, caller_closed, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
             Err((code, message)) => (
                 RootReply::Error { code, message },

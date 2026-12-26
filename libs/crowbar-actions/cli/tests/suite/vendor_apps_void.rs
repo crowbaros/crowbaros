@@ -8,8 +8,8 @@ use super::software_updates::{Machine, says};
 use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::job::{AppOutcome, JobRequest, NextStep, StepName, StepState};
 use crowbar_ipc::root_helper::{
-    AskRefusal, OutputStream, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, SystemFilesInstalled,
-    SystemFilesOf,
+    AskRefusal, OutputStream, RESTORE_WAITS, RootAct, RootAction, RootErrorCode, RootReply, RootRequest,
+    SystemFilesInstalled, SystemFilesOf,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -220,8 +220,12 @@ fn asks_what_root_has(request: &RootRequest) -> Option<String> {
     is_it.then(|| args["name"].as_str().unwrap().to_string())
 }
 
+fn lists_snapshots(request: &RootRequest) -> bool {
+    acts_of(request) == [RootAct::snapshots_list()]
+}
+
 fn asked(told: &Receiver<RootRequest>) -> Vec<String> {
-    let needs_a_yes = |request: &RootRequest| asks_what_root_has(request).is_none();
+    let needs_a_yes = |request: &RootRequest| asks_what_root_has(request).is_none() && !lists_snapshots(request);
     let requests: Vec<RootRequest> = told.try_iter().filter(needs_a_yes).collect();
     assert!(requests.len() <= 1, "one yes: {requests:?}");
     let words = |act: &RootAct| match act {
@@ -1160,6 +1164,25 @@ fn an_app_installed_by_hand_has_its_setup_left_and_its_own_service_goes_with_its
         asked(&told),
         ["services disable tailscaled", "software remove tailscale"]
     );
+}
+
+#[test]
+fn a_setup_with_only_its_commands_left_waits_for_the_restart_that_goes_back_to_a_snapshot() {
+    let void = Void::new();
+    void.tailscale();
+    void.has("tailscale");
+    void.turns_on("tailscaled");
+    let told = void.answers(Answer::Yes);
+    void.machine.goes_back_to("before-work");
+    let refused = void.refused(&["vendor-apps", "install", "tailscale"]);
+    assert!(refused.contains(RESTORE_WAITS), "{refused}");
+    assert_eq!(asked(&told), [""; 0]);
+    assert_eq!(void.noted(".set-up.json"), Value::Null);
+    assert_eq!(void.show("tailscale")["setup"]["unfinished"], true);
+
+    void.json(&["vendor-apps", "install", "tailscale"]);
+    assert_eq!(asked(&told), ["/usr/bin/tailscale set --operator=alex"]);
+    assert_eq!(void.noted(".set-up.json")["tailscale"]["commands_ran"], true);
 }
 
 #[test]

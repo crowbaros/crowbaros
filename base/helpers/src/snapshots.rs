@@ -185,16 +185,14 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<SnapshotInve
 /// while still conflicting with exclusive `create`/`rollback` operations.
 pub(crate) fn list_inventory() -> std::result::Result<SnapshotInventory, ChangeError> {
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let lock = File::open(&store).map_err(|e| (RootErrorCode::IoError, e.to_string()))?;
-    lock.try_lock_shared().map_err(|_| {
-        (
-            RootErrorCode::Conflict,
-            "Another snapshot operation is in progress".into(),
-        )
-    })?;
-    let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
+    inventory_of(&store, &running)
+}
+
+fn inventory_of(store: &Path, running: &str) -> std::result::Result<SnapshotInventory, ChangeError> {
+    let _lock = hold(store, File::try_lock_shared)?;
+    let boot = selected(store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
     let pending = boot.as_deref().filter(|s| *s != running);
-    collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
+    collect_inventory(store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
 }
 
 fn confirm(op: Change, name: &str) -> Result<()> {
@@ -617,6 +615,22 @@ mod tests {
         });
         let held = hold(store.path(), File::try_lock);
         assert!(held.is_ok(), "{held:?}");
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn a_listing_waits_for_a_change_to_end() {
+        let store = tempfile::tempdir().unwrap();
+        let change = File::open(store.path()).unwrap();
+        change.try_lock().unwrap();
+        let selected = store.path().join("selected.cfg");
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            fs::write(selected, "set crowbar_path=/home\n").unwrap();
+            drop(change);
+        });
+        let read = inventory_of(store.path(), "/").unwrap_err();
+        assert_eq!(read.0, RootErrorCode::CorruptState, "{}", read.1);
         ends.join().unwrap();
     }
 

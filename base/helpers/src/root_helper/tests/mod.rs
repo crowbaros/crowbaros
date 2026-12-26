@@ -90,6 +90,7 @@ pub(super) struct FakeBackend {
     pub(super) cores: Vec<(&'static str, u64)>,
     pub(super) restore_waits: AtomicBool,
     pub(super) restore_comes_at_the_ask: bool,
+    pub(super) restore_comes_with_act: Option<usize>,
     pub(super) update_snapshots: Result<Vec<String>, (RootErrorCode, String)>,
     pub(super) snapshot_fails: Option<(RootErrorCode, String)>,
     pub(super) made_for_updates: Mutex<Vec<(String, Vec<String>)>>,
@@ -142,6 +143,7 @@ impl FakeBackend {
             cores: vec![("core.crowbar-lever.812.1765300000", 3 << 20)],
             restore_waits: AtomicBool::new(false),
             restore_comes_at_the_ask: false,
+            restore_comes_with_act: None,
             update_snapshots: Ok(Vec::new()),
             snapshot_fails: None,
             made_for_updates: Mutex::new(Vec::new()),
@@ -279,7 +281,8 @@ impl Backend for FakeBackend {
             on_output(OutputStream::Stderr, "ERROR: simulated failure\n");
             return Err((RootErrorCode::IoError, "simulated failure".into()));
         }
-        if matches!(act, ResolvedAct::Snapshots(SnapshotAct::Restore { .. })) {
+        let goes_back = matches!(act, ResolvedAct::Snapshots(SnapshotAct::Restore { .. }));
+        if goes_back || self.restore_comes_with_act == Some(idx) {
             self.restore_waits.store(true, Ordering::Relaxed);
         }
         Ok(json!({ "ok": true, "step": idx }))

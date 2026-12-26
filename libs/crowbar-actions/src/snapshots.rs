@@ -2,7 +2,7 @@
 //! System snapshot OS actions (`snapshots list`, `snapshots create`,
 //! `snapshots restore`).
 
-use crate::error::ActionError;
+use crate::error::{ActionError, ErrorKind};
 use crate::root_helper;
 pub use crowbar_ipc::root_helper::{
     RESTORE_WAITS, STORAGE_TOP, Snapshot, SnapshotChange, SnapshotInventory, update_snapshot_time,
@@ -43,6 +43,22 @@ pub(crate) fn list_answer_at(socket: &Path) -> root_helper::Answered<SnapshotInv
             .map(Ok)
             .map_err(|e| ActionError::corrupt_state(format!("Unreadable snapshot inventory from root helper: {e}"))),
         Err(refused) => Ok(Err(refused)),
+    }
+}
+
+/// As [`list`], or `None` when the root helper answers that it cannot read
+/// where snapshots are kept. It knows of no restore then and refuses nothing
+/// for one. An error says nothing about whether one waits.
+pub fn list_if_readable() -> Result<Option<SnapshotInventory>, ActionError> {
+    list_if_readable_at(&root_helper::default_socket_path())
+}
+
+/// Same as [`list_if_readable`] targeting an explicit root helper socket path.
+pub fn list_if_readable_at(socket: &Path) -> Result<Option<SnapshotInventory>, ActionError> {
+    match list_answer_at(socket)? {
+        Ok(there) => Ok(Some(there)),
+        Err(error) if matches!(error.kind, ErrorKind::Unavailable | ErrorKind::CorruptState) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -95,7 +111,6 @@ fn change_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ErrorKind;
     use crowbar_ipc::frames::{self, FramedStream};
     use crowbar_ipc::root_helper::{
         MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
@@ -258,6 +273,26 @@ mod tests {
             assert_eq!(err.kind, ErrorKind::InvalidInput, "{bad:?}");
             let err = restore_at(&missing.0, bad).unwrap_err();
             assert_eq!(err.kind, ErrorKind::InvalidInput, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_is_told_from_an_answer_that_did_not_come() {
+        let sock = TempSocket::new("away");
+        assert!(list_if_readable_at(&sock.0).is_err());
+        for (code, is_unreadable) in [
+            (RootErrorCode::Unavailable, true),
+            (RootErrorCode::CorruptState, true),
+            (RootErrorCode::Conflict, false),
+            (RootErrorCode::IoError, false),
+        ] {
+            let sock = TempSocket::new("readable");
+            let message = "It went wrong".into();
+            let server = answer_once(&sock, RootReply::Error { code, message });
+            let read = list_if_readable_at(&sock.0);
+            assert_eq!(read == Ok(None), is_unreadable, "{read:?}");
+            assert_eq!(read.is_err(), !is_unreadable, "{read:?}");
+            server.join().unwrap();
         }
     }
 

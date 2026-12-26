@@ -58,6 +58,9 @@ in an update's result waits by the same rule. A web app, and an app that is in t
 alone, can still be added and removed, since the restart leaves the home as it is.
 Software looks whether a restore waits when it opens, each time its window is in front
 again, once a job has ended and when the person goes back to a snapshot on **Updates**.
+When no answer comes, as while the root helper starts again, it keeps to the last one.
+When the root helper answers that it cannot read where snapshots are kept, it refuses
+nothing, so Software no longer waits either.
 
 An install can leave a step to the person, such as signing in to Tailscale. The app's
 page has it as its primary action, and any other page leads there once the install is

@@ -9,9 +9,9 @@ use crate::vendor_apps::*;
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::{
-    AppPackages, AppPackagesPart, CleanUpRequest, MAX_KEPT_PACKAGES, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct,
-    RootErrorCode, RootReply, RootRequest, Snapshot, SnapshotInventory, UpdateAnswer, UpdatePart, UpdateRequest,
-    UpdateStep, UpdateStepState,
+    AppPackages, AppPackagesPart, CleanUpRequest, MAX_KEPT_PACKAGES, MAX_REQUEST_FRAME, PROTOCOL_VERSION,
+    RESTORE_WAITS, RootAct, RootErrorCode, RootReply, RootRequest, Snapshot, SnapshotInventory, UpdateAnswer,
+    UpdatePart, UpdateRequest, UpdateStep, UpdateStepState,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -843,6 +843,40 @@ fn a_snapshot_that_fails_after_the_yes_changes_nothing() {
     assert!(result.updated.is_empty());
     assert!(rig.states().contains(&(StepName::Snapshot, StepState::Failed)));
     assert!(rig.states().contains(&(StepName::Apps, StepState::Skipped)));
+}
+
+#[test]
+fn a_restore_that_comes_while_the_question_waits_is_the_reason_and_not_a_snapshot_that_failed() {
+    let refused = || {
+        Says::Word(RootReply::Error {
+            code: RootErrorCode::Conflict,
+            message: RESTORE_WAITS.into(),
+        })
+    };
+    let while_the_snapshot_is_made = vec![
+        Says::Word(RootReply::Running),
+        step(UpdateStep::Snapshot, UpdateStepState::Begins),
+        step(UpdateStep::Snapshot, UpdateStepState::Failed),
+        refused(),
+    ];
+    for (without_snapshot, says) in [
+        (false, vec![refused()]),
+        (true, vec![refused()]),
+        (false, while_the_snapshot_is_made),
+    ] {
+        let mut rig = Rig::new();
+        rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
+        rig.says = says;
+        let (report, _) = rig.update(without_snapshot);
+        let said = format!("Nothing was updated. {RESTORE_WAITS}");
+        assert_eq!(report.unwrap_err(), ActionError::unavailable(said));
+        assert!(rig.did().is_empty());
+        let report = UpdateReport::read(&rig.jobs).unwrap();
+        let result = report.result().unwrap();
+        assert_eq!(result.outcome, UpdateOutcome::NoSnapshot);
+        let why = result.no_snapshot.as_ref().unwrap();
+        assert_eq!(why.reason, NoSnapshotReason::RestorePending);
+    }
 }
 
 #[test]

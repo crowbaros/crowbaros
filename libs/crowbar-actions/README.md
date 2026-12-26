@@ -171,7 +171,8 @@ conventions:
        snapshot and stays as it is on a restore. Until the restart the root
        helper [refuses to change software](../../base/helpers/README.md) for
        every caller, a vendor app's Void packages, services and system files
-       included. What changes only the home goes on.
+       included. A vendor app with only commands left to run as root is refused
+       by `crowbar vendor-apps` itself, before the ask. What changes only the home goes on.
    - Software actions (see [Software](#software) below):
      - `software search` (`mutates: false`, `needs_root: false`) — searches
        Void's repositories for packages matching a name or description as the
@@ -1365,7 +1366,7 @@ ask and no snapshot: an app is in the home, which no snapshot holds.
 | It was called off, or its starter went, before the yes | none: `state` is `cancelled` | 5 |
 | Nobody answered a thread's ask within 150 s of its start, or the look took that long. The error says which | none: `state` is `cancelled` | 4 |
 | No snapshot could be made | `no_snapshot`, with `reason` and, for a full disk, `free` and `needed` | 4 |
-| The system goes back to a snapshot at the next restart. `--without-snapshot` is refused then too, as `failed` | `no_snapshot`, with `reason` `restore_pending` | 4 |
+| The system goes back to a snapshot at the next restart, with `--without-snapshot` too, or the person chose that while the ask waited | `no_snapshot`, with `reason` `restore_pending` | 4 |
 | Another job runs | its file is not touched | 3 |
 | Void was not reached and no app has an update, or the root helper went away | `failed` | 4 |
 

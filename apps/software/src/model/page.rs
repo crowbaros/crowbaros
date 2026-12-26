@@ -192,13 +192,17 @@ pub fn busy(shelf: &Shelf) -> Option<String> {
 }
 
 pub(super) fn blocked(shelf: &Shelf, needs_network: bool) -> Option<String> {
-    busy(shelf).or_else(|| (needs_network && !shelf.online).then(|| WAITS.into()))
+    busy(shelf).or_else(|| network_waits(needs_network, shelf))
+}
+
+fn network_waits(needs_network: bool, shelf: &Shelf) -> Option<String> {
+    (needs_network && !shelf.online).then(|| WAITS.into())
 }
 
 fn install_waits(id: &ItemId, needs_network: bool, shelf: &Shelf) -> Option<String> {
     busy(shelf)
         .or_else(|| shelf.is_undone_by_the_restart(id).then(|| RESTORE_WAITS.into()))
-        .or_else(|| blocked(shelf, needs_network))
+        .or_else(|| network_waits(needs_network, shelf))
 }
 
 fn running<'a>(id: &ItemId, shelf: &'a Shelf) -> Option<&'a JobView> {

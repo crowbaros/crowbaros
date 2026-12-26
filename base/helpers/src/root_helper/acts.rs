@@ -226,7 +226,7 @@ impl ResolvedAct {
         matches!(self, Self::Command { .. } | Self::Service { .. })
     }
 
-    const fn changes_software(&self) -> bool {
+    pub(super) const fn changes_software(&self) -> bool {
         match self {
             Self::Software(_) | Self::SystemFiles(_) => true,
             Self::Service { verb, .. } => matches!(verb, ServiceAct::Enable),

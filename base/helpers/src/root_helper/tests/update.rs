@@ -531,17 +531,31 @@ fn nothing_is_cleaned_up_unless_the_caller_goes_on() {
 
 #[test]
 fn a_restore_that_comes_while_the_question_waits_leaves_every_part_undone() {
+    for snapshot in [true, false] {
+        let mut backend = person();
+        backend.restore_comes_at_the_ask = true;
+        let request = UpdateRequest {
+            snapshot,
+            ..everything(&["spotify"])
+        };
+        let refused = RootReply::Error {
+            code: RootErrorCode::Conflict,
+            message: RESTORE_WAITS.into(),
+        };
+        assert_eq!(frames_of(&backend, &request, None).unwrap(), [refused]);
+        assert_eq!((backend.asked_as().len(), backend.executed().len()), (1, 0));
+        assert!(backend.made_for_updates.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_restore_that_comes_during_an_update_leaves_the_parts_after_it_undone() {
     let mut backend = person();
-    backend.restore_comes_at_the_ask = true;
-    let request = UpdateRequest {
-        snapshot: false,
-        ..everything(&["spotify"])
-    };
-    let answer = answer(&frames_of(&backend, &request, None).unwrap());
-    let why = Some(RESTORE_WAITS.to_string());
-    assert_eq!(answer.system.unwrap().message, why);
-    assert_eq!(answer.apps[0].message, why);
-    assert!(backend.executed().is_empty());
+    backend.restore_comes_with_act = Some(0);
+    let answer = answer(&frames_of(&backend, &everything(&["spotify"]), None).unwrap());
+    assert!(answer.system.unwrap().ok);
+    assert_eq!(answer.apps[0].message.as_deref(), Some(RESTORE_WAITS));
+    assert_eq!(backend.executed(), [system()]);
 }
 
 #[test]

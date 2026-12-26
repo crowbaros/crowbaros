@@ -33,8 +33,8 @@ const STAND_INS: Calls = Calls {
     restart: || Err(ActionError::permission_denied("Refused at Fulcrum's ask.")),
 };
 
-fn stored(labels: &[&str], pending: Option<&str>) -> SnapshotInventory {
-    SnapshotInventory {
+fn stored(labels: &[&str], pending: Option<&str>) -> Option<SnapshotInventory> {
+    Some(SnapshotInventory {
         snapshots: labels
             .iter()
             .map(|label| Snapshot {
@@ -44,7 +44,7 @@ fn stored(labels: &[&str], pending: Option<&str>) -> SnapshotInventory {
             })
             .collect(),
         pending: pending.map(str::to_string),
-    }
+    })
 }
 
 fn note(jobs: &Jobs, what: &str) {
@@ -1138,7 +1138,7 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     let mut waits = without_room();
     waits.no_snapshot = Some(NoSnapshot {
         reason: NoSnapshotReason::RestorePending,
-        message: "Restart first.".into(),
+        message: RESTORE_WAITS.into(),
         free: None,
         needed: None,
     });
@@ -1149,7 +1149,7 @@ fn a_restore_that_waits_is_shown_with_one_primary_action(cx: &mut TestAppContext
     page.set(|app, _| app.goes_back_to = None);
     let tree = assert_window_tree(page.win);
     tree.assert_visible(Role::Heading, "A restart is waiting");
-    tree.assert_visible(Role::Alert, "Restart first.");
+    tree.assert_visible(Role::Alert, RESTORE_WAITS);
 
     page.set(|app, cx| {
         app.calls.snapshots = || Ok(stored(&[LABEL], None));
@@ -1239,6 +1239,27 @@ fn a_restore_asked_for_elsewhere_is_known_once_the_window_is_back(cx: &mut TestA
     assert_window_tree(page.win).assert_visible(Role::Status, RESTORE_WAITS);
 }
 
+#[gpui::test]
+fn a_restore_is_forgotten_only_once_root_says_that_the_store_cannot_be_read(cx: &mut TestAppContext) {
+    let mut page = Screen::open(cx);
+    page.turn_to(Route::Discover(None));
+    let mut says_so_after = |read: fn() -> Result<Option<SnapshotInventory>, ActionError>| {
+        page.set(|app, cx| {
+            app.calls.snapshots = read;
+            app.read_snapshots(cx);
+        });
+        page.win.run_until_parked();
+        assert_window_tree(page.win).find(Role::Status, RESTORE_WAITS).is_some()
+    };
+    let waits = || Ok(stored(&["before-work"], Some("before-work")));
+    assert!(says_so_after(waits));
+    assert!(says_so_after(|| Err(ActionError::unavailable(
+        "The root helper is unavailable"
+    ))));
+    assert!(!says_so_after(|| Ok(None)));
+    assert!(says_so_after(waits));
+}
+
 fn without_room() -> UpdateResult {
     let mut stopped = result(UpdateOutcome::NoSnapshot);
     stopped.no_snapshot = Some(NoSnapshot {
@@ -1274,10 +1295,13 @@ fn a_snapshot_that_failed_says_why_in_a_sentence_and_leaves_raw_output_to_detail
             "What the system said is under Details. ",
         ),
         (
-            "A rollback is already staged for the next boot",
-            "A rollback is already staged for the next boot. ",
+            "Another snapshot operation is in progress",
+            "Another snapshot operation is in progress. ",
         ),
-        ("Restart first.", "Restart first. "),
+        (
+            "The root helper disconnected during reply.",
+            "The root helper disconnected during reply. ",
+        ),
     ] {
         let why = NoSnapshot {
             reason: NoSnapshotReason::Failed,
