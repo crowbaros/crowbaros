@@ -10,8 +10,8 @@ use std::time::SystemTime;
 const NAMED: &str = "fs-";
 
 /// Which folder a path led to: its filesystem, inode and, where the filesystem
-/// keeps one, creation time. The text is saved and sent as it is. Compare a
-/// saved one with [`same_folder`].
+/// keeps one, creation time. The text is saved and sent as it is, and equal
+/// texts name one folder.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct DirectoryIdentity(pub String);
@@ -38,11 +38,6 @@ impl DirectoryIdentity {
             metadata.created().ok(),
         )))
     }
-
-    /// Whether both name one folder, as [`same_folder`] decides.
-    pub fn same_folder(&self, other: &Self) -> bool {
-        same_folder(&self.0, &other.0)
-    }
 }
 
 impl<'de> Deserialize<'de> for DirectoryIdentity {
@@ -61,12 +56,6 @@ impl fmt::Debug for DirectoryIdentity {
     }
 }
 
-/// The part of a [`DirectoryIdentity`] text that says nothing of the filesystem.
-/// Two texts that [`same_folder`] matches share it.
-pub fn folder_part(identity: &str) -> &str {
-    identity.split_once(':').map_or(identity, |(_, folder)| folder)
-}
-
 /// The part of a [`DirectoryIdentity`] text that stays the same for a folder
 /// that encloses another when a system snapshot is restored, which gives the
 /// same folders another filesystem ID. The whole text where it names a device,
@@ -76,26 +65,6 @@ pub fn enclosing_part(identity: &str) -> &str {
         Some((place, folder)) if names_filesystem(place) && has_creation_time(folder) => &identity[place.len()..],
         _ => identity,
     }
-}
-
-/// Whether two [`DirectoryIdentity`] texts name one folder.
-///
-/// Equal texts do. A text that names an anonymous device, which the kernel
-/// numbers anew at each mount, also matches one that names its filesystem when
-/// the inode and creation time agree. Without a creation time, or in a form
-/// this version doesn't know, only equal texts match.
-pub fn same_folder(saved: &str, current: &str) -> bool {
-    if saved == current {
-        return true;
-    }
-    let (Some((saved, folder)), Some((current, other))) = (saved.split_once(':'), current.split_once(':')) else {
-        return false;
-    };
-    folder == other && has_creation_time(folder) && (renamed(saved, current) || renamed(current, saved))
-}
-
-fn renamed(device: &str, filesystem: &str) -> bool {
-    names_filesystem(filesystem) && device_or_inode(device).is_some_and(anonymous)
 }
 
 fn names_filesystem(place: &str) -> bool {
@@ -157,10 +126,6 @@ mod tests {
             directory_identity(self.device, self.filesystem, self.inode, created)
         }
 
-        fn earlier_text(self) -> String {
-            Self { filesystem: 0, ..self }.text()
-        }
-
         fn named(self) -> bool {
             major(self.device) == 0 && self.filesystem != 0
         }
@@ -188,15 +153,7 @@ mod tests {
         ) {
             let place = Place { device: makedev(0, 1), ..place };
             let mounted_again = Place { device: makedev(0, minor), ..place };
-            let timed = place.created.is_some_and(|n| n != 0);
-            prop_assert_eq!(
-                same_folder(&place.text(), &mounted_again.text()),
-                place.filesystem != 0 || minor == 1
-            );
-            prop_assert_eq!(
-                same_folder(&place.earlier_text(), &mounted_again.text()),
-                place.filesystem != 0 && timed || place.filesystem == 0 && minor == 1
-            );
+            prop_assert_eq!(place.text() == mounted_again.text(), place.filesystem != 0 || minor == 1);
         }
 
         #[test]
@@ -208,39 +165,10 @@ mod tests {
             };
             let alike = a.inode == b.inode && a.created == b.created;
             prop_assert_eq!(a.text() == b.text(), one_filesystem && alike);
-            if a.named() == b.named() {
-                prop_assert_eq!(same_folder(&a.text(), &b.text()), one_filesystem && alike);
-            }
         }
 
         #[test]
-        fn an_earlier_identity_matches_only_the_same_inode_and_creation_time_on_a_mounted_filesystem(
-            saved in place(), current in place(),
-        ) {
-            let alike = saved.inode == current.inode && saved.created == current.created;
-            let expected = alike && if current.named() {
-                major(saved.device) == 0 && current.created.is_some_and(|n| n != 0)
-            } else {
-                saved.device == current.device
-            };
-            prop_assert_eq!(same_folder(&saved.earlier_text(), &current.text()), expected);
-            prop_assert_eq!(same_folder(&current.text(), &saved.earlier_text()), expected);
-            if expected {
-                prop_assert!(folder_part(&saved.earlier_text()) == folder_part(&current.text()));
-            }
-        }
-
-        #[test]
-        fn an_unknown_form_matches_only_itself(text in "(fs-|v9-)?[0-9a-z:-]{0,16}", place in place()) {
-            prop_assert!(same_folder(&text, &text));
-            let longer = format!("{}:{text}", place.text());
-            prop_assert!(!same_folder(&longer, &place.text()));
-            let unknown = format!("v9-{}", place.text());
-            prop_assert!(!same_folder(&unknown, &place.text()));
-        }
-
-        #[test]
-        fn a_malformed_text_matches_only_itself(
+        fn a_malformed_text_is_its_own_enclosing_part(
             place in prop_oneof![
                 "fs-[0-9a-f]{0,15}", "fs-[0-9a-f]{17,20}", "fs-0{16}", "fs-[0-9a-f]{15}[A-F]", "fs-[+][0-9a-f]{15}",
                 "fs-v2-[0-9a-f]{0,16}", "[+-][1-9]{1,3}", "0[0-9]{0,3}", "[1-9]{1,2} ", "[1-9]{40}", "",
@@ -249,24 +177,18 @@ mod tests {
         ) {
             let malformed = format!("{place}:8:9");
             prop_assert_eq!(enclosing_part(&malformed), &malformed);
-            for known in ["45:8:9", "2050:8:9", "fs-0000000000000007:8:9"] {
-                prop_assert!(!same_folder(&malformed, known));
-            }
             for folder in [format!("8:{number}"), format!("{number}:9")] {
                 let named = format!("fs-0000000000000007:{folder}");
-                let device = format!("45:{folder}");
-                prop_assert!(!same_folder(&device, &named));
                 prop_assert_eq!(enclosing_part(&named), &named);
             }
         }
 
         #[test]
-        fn an_inode_no_filesystem_can_have_matches_only_itself(
+        fn a_text_with_an_inode_no_filesystem_can_have_is_its_own_enclosing_part(
             inode in prop_oneof![1..=u128::from(u64::MAX), u128::from(u64::MAX) + 1..=u128::MAX],
         ) {
             let known = u64::try_from(inode).is_ok();
             let named = format!("fs-0000000000000007:{inode}:9");
-            prop_assert_eq!(same_folder(&format!("45:{inode}:9"), &named), known);
             prop_assert_eq!(enclosing_part(&named) != named, known);
         }
 
@@ -303,8 +225,6 @@ mod tests {
             assert_eq!(text(Some(first)), format!("{place}:8:1000000000"));
             assert_eq!(text(Some(second)), format!("{place}:8:1000000001"));
             assert_eq!(text(None), format!("{place}:8"));
-            assert!(!same_folder(&text(Some(first)), &text(Some(second))));
-            assert!(!same_folder(&text(None), &text(Some(first))));
         }
     }
 
@@ -317,7 +237,7 @@ mod tests {
         std::os::unix::fs::symlink(&folder, dir.join("alias")).unwrap();
         let identity = DirectoryIdentity::at(&folder).unwrap();
         assert!(identity == DirectoryIdentity::of(&File::open(&folder).unwrap()).unwrap());
-        assert!(!identity.same_folder(&DirectoryIdentity::at(&dir).unwrap()));
+        assert!(identity != DirectoryIdentity::at(&dir).unwrap());
         for path in ["alias", "text"] {
             let refused = DirectoryIdentity::at(&dir.join(path)).unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::NotADirectory);

@@ -1190,26 +1190,23 @@ fn another_project_a_guessed_id_and_two_unassigned_threads_give_no_authority_or_
 }
 
 #[test]
-fn a_side_attached_or_promoted_is_never_sent_to_or_stopped_by_another_thread() {
+fn an_attached_side_is_never_sent_to_or_stopped_by_another_thread() {
     let mut pair = Pair::new("full-access");
     let mut guess = pair.stop();
     guess["arguments"]["thread_id"] = json!("t-ffffffffffff");
     let refused = pair.response(&guess);
     assert_eq!(refused["ok"], false);
-    for independent in [false, true] {
-        pair.db
-            .execute(
-                "INSERT OR REPLACE INTO thread_sides(child,parent,parent_turn,independent,instance,model,effort,cwd,folder_id,access)
-                 VALUES (?1,?2,1,?3,'fake','example','high',?4,'folder','read-only')",
-                (&pair.target, &pair.caller, independent, pair.project.to_str().unwrap()),
-            )
-            .unwrap();
-        for call in [pair.send("queue"), pair.stop()] {
-            assert_eq!(pair.response(&call), refused);
-        }
+    pair.db
+        .execute(
+            "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd) VALUES (?1,?2,1,'fake',?3)",
+            (&pair.target, &pair.caller, pair.project.to_str().unwrap()),
+        )
+        .unwrap();
+    for call in [pair.send("queue"), pair.stop()] {
+        assert_eq!(pair.response(&call), refused);
     }
     pair.assert_no_delivery();
-    pair.db.execute("DELETE FROM thread_sides", []).unwrap();
+    pair.db.execute("UPDATE thread_sides SET independent=1", []).unwrap();
     assert_eq!(result(&pair.response(&pair.stop()))["stopped"], true);
 }
 
@@ -2659,8 +2656,8 @@ fn startup_check_and_not_signed_in_stay_hidden_from_unauthorized_targets() {
 
         pair.db
             .execute(
-                "INSERT INTO thread_sides(child,parent,parent_turn,independent,instance,model,effort,cwd,folder_id,access)
-                 VALUES (?1,?2,1,0,'fake','example','high',?3,'folder','read-only')",
+                "INSERT INTO thread_sides(child,parent,parent_turn,independent,instance,cwd)
+                 VALUES (?1,?2,1,0,'fake',?3)",
                 (&pair.target, &pair.caller, pair.project.to_str().unwrap()),
             )
             .unwrap();

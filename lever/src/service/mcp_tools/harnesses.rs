@@ -45,7 +45,7 @@ impl Lookup {
             && matches!(record.archived(thread), Ok(false))
             && !meta.has_pending_move()
             && meta.cwd == self.cwd
-            && meta.harness_instance == service.slot_instance_id(&key)
+            && service.slot_instance_id(&key).as_ref() == Some(&meta.harness_instance)
             && meta.harness_session_id.as_deref() == harness.session_for_thread(thread)
     }
 

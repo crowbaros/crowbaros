@@ -144,8 +144,8 @@ fn payload(reply: Value) -> Value {
 fn wait_thread_returns_idle_and_finished_turns_without_touching_the_target() {
     let mut w = Work::start();
     w.db.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at,project_id,project_state,needs_history)
-         VALUES ('t-new','Just opened','/book',1,1,'p-one','matched',1);",
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,project_id,project_state,needs_history)
+         VALUES ('t-new','fake','Fake','ask-first','Just opened','/book',1,1,'p-one','matched',1);",
     )
     .unwrap();
     let idle = payload(w.call(2, json!({"thread_id":"t-new"}), None).unwrap());
@@ -500,14 +500,14 @@ fn wait_thread_cannot_read_through_assignments_in_either_direction_even_after_pr
             (&w.caller, &w.target)
         };
         w.db.execute(
-            "INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-             VALUES ('group',?1,1,'job','hash',1)",
+            "INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES ('group','folder',?1,1,'job','hash',1)",
             [parent],
         )
         .unwrap();
         w.db.execute(
-            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             SELECT 'task','group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
+            "INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             SELECT 'task','high',0,1,0,'group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
             [child],
         )
         .unwrap();
@@ -517,8 +517,8 @@ fn wait_thread_cannot_read_through_assignments_in_either_direction_even_after_pr
         w.db.execute_batch("UPDATE tasks SET state='done',ended_at=2").unwrap();
         assert_eq!(w.wait(2).unwrap(), missing);
         w.db.execute(
-            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
-             VALUES (?1,'former-parent',1,'group','task','fake','example','high','/book','read-only','commands',1)",[&child]).unwrap();
+            "INSERT INTO promotions(child_thread,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+             VALUES (?1,'folder','former-parent',1,'group','task','fake','example','high','/book','read-only','commands',1)",[&child]).unwrap();
         w.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups")
             .unwrap();
         assert_eq!(w.wait(2).unwrap(), missing);

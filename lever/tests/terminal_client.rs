@@ -771,16 +771,16 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     let mut db = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,2);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('parent','opencode','OpenCode','ask-first','Plan','/tmp',1,2);
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
            VALUES ('parent',1,'Question','done',1,2);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-           VALUES ('group','parent',1,'key','hash',3);",
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+           VALUES ('group','folder','parent',1,'key','hash',3);",
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-           VALUES ('check','group',0,'opencode','example','/tmp','read-only','commands','working',3,?1,1)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('check','high',0,1,0,'group',0,'opencode','example','/tmp','read-only','commands','working',3,?1,1)",
         [&child],
     )
     .unwrap();
@@ -791,8 +791,8 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     .unwrap();
     if independent {
         tx.execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
-             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
+            "INSERT INTO promotions (child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+             SELECT t.child_thread,1,'folder',g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
             ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id",
         )
         .unwrap();
@@ -2217,7 +2217,7 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Check','/tmp',2,4);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('child','opencode','OpenCode','ask-first','Check','/tmp',2,4);
          INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
          VALUES ('child',1,'Private brief','Private answer','done',2,3),
                 ('child',2,'Other question','Other answer','done',4,5);",
@@ -2225,25 +2225,25 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     .unwrap();
     for i in 1..=18 {
         tx.execute(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-             VALUES (?1,?2,1,?1,'hash',1)",
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES (?1,'folder',?2,1,?1,'hash',1)",
             [&format!("group-{i:02}"), &parent],
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,error,created_at,ended_at)
-             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','commands','refused','Unavailable',2,2)",
+            "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,error,created_at,ended_at)
+             VALUES (?1,'high',0,1,0,?2,1,'second','two','/tmp','read-only+never','commands','refused','Unavailable',2,2)",
             [format!("task-{i:02}"), format!("group-{i:02}")],
         )
         .unwrap();
     }
     tx.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','commands','done',2,3,'child',1);"
+        "INSERT INTO tasks (id,at,seq,person_chose,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first-task',0,1,0,'group-03',0,'first','one','high','/tmp','read-only+never','commands','done',2,3,'child',1);"
     ).unwrap();
     tx.execute(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('empty',?1,1,'empty','hash',2)",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('empty','folder',?1,1,'empty','hash',2)",
         [&parent],
     )
     .unwrap();

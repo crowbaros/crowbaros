@@ -843,7 +843,7 @@ fn a_child_keeps_its_receipt_and_can_be_reassigned_once_the_parents_access_is_co
     lever.kill_and_wait();
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch("UPDATE threads SET access_session_id=NULL; UPDATE task_groups SET folder_id=NULL;")
+        .execute("UPDATE threads SET access_session_id=NULL", [])
         .unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
@@ -867,8 +867,9 @@ fn a_child_keeps_its_receipt_and_can_be_reassigned_once_the_parents_access_is_co
     let read = |given: &Value| json!({"name":"task_result","arguments":{"task":given["tasks"][0]["task"]}});
     let n = send_calls(&dir.0, &mut peer, &parent, json!([read(&first), read(&next)]));
     let results = tool_results(&mut peer, &parent, n);
-    assert!(results["replies"][0]["error"].is_string(), "{results}");
-    assert_eq!(results["replies"][1]["id"], next["tasks"][0]["task"], "{results}");
+    for (reply, given) in [&first, &next].into_iter().enumerate() {
+        assert_eq!(results["replies"][reply]["id"], given["tasks"][0]["task"], "{results}");
+    }
     let db = rusqlite::Connection::open(db).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row

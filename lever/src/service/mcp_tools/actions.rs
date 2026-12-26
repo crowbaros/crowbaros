@@ -14,7 +14,7 @@ use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::mcp::{Delivery, SEND_APPROVAL_TITLE, STOP_APPROVAL_TITLE, ThreadAction, unsafe_launch_character};
-use crate::project::SavedFolder;
+use crate::project::FolderFingerprint;
 use crate::store::{NewRequest, ThreadMeta};
 use crowbar_protocol::lever::{AccessMode, TurnState, thread_link};
 use serde_json::json;
@@ -58,7 +58,7 @@ enum Ends {
 #[derive(PartialEq, Eq)]
 struct Target {
     meta: ThreadMeta,
-    launch_folder: Option<SavedFolder>,
+    launch_folder: Option<FolderFingerprint>,
     title: String,
     queue: Vec<String>,
     stopped: bool,
@@ -76,7 +76,7 @@ impl Target {
     fn read(service: &Service, id: &str, parent: bool) -> Option<Self> {
         let record = service.recorded();
         let meta = record.meta(id).ok()??;
-        let instance = meta.harness_instance.as_deref()?;
+        let instance = meta.harness_instance.as_str();
         if meta.working_turn != record.working_turn_number(id)
             || meta.has_pending_move()
             || meta.needs_history
@@ -266,7 +266,7 @@ impl Action {
             target
         };
         let prior = &target.meta;
-        let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
+        let current = prior.harness_instance.as_str();
         let id = args.instance.as_deref().unwrap_or(current);
         let instance = service
             .instance_config(id)
@@ -353,7 +353,7 @@ impl Action {
         let target_mode = &self.permit.target_mode;
         let id = instance.id.as_str();
         let thread = self.permit.target.as_str();
-        let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
+        let current = prior.harness_instance.as_str();
         if !within(target_mode, &prior.mode)
             || instance.kind.configured_access() != AccessMode::parse(target_mode).is_some()
             || instance.kind.configured_access()
@@ -455,7 +455,7 @@ impl Action {
         let mode = &permit.target_mode;
         let switches = self.request.as_ref().map_or_default(|request| {
             let meta = &target.meta;
-            let stays = request.instance.is_none() || request.instance == meta.harness_instance;
+            let stays = request.instance.as_ref().is_none_or(|id| *id == meta.harness_instance);
             let keeps_model = request.model.is_none() || request.model == meta.model;
             let on = (stays && keeps_model).then(|| service.switches_on(meta).join(", "));
             on.unwrap_or_default()
@@ -608,8 +608,7 @@ impl Action {
                 || self
                     .target
                     .launch_folder
-                    .as_ref()
-                    .is_some_and(|expected| !expected.holds(&verified.destination))
+                    .is_some_and(|expected| expected != FolderFingerprint::checked(&verified.destination))
             {
                 return Poll::Ready(Err(unavailable()));
             }
@@ -714,8 +713,7 @@ impl Action {
                     if self.permit.verified.as_ref().is_some_and(|verified| {
                         self.target
                             .launch_folder
-                            .as_ref()
-                            .is_some_and(|expected| !expected.holds(&verified.destination))
+                            .is_some_and(|expected| expected != FolderFingerprint::checked(&verified.destination))
                     }) {
                         return Poll::Ready(Err(unavailable()));
                     }
@@ -746,8 +744,7 @@ impl Action {
         if self
             .target
             .launch_folder
-            .as_ref()
-            .is_some_and(|expected| !expected.holds(&verified.destination))
+            .is_some_and(|expected| expected != FolderFingerprint::checked(&verified.destination))
         {
             return Poll::Ready(Err(unavailable()));
         }

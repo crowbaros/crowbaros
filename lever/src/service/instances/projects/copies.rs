@@ -8,9 +8,7 @@ use crate::project::ProjectError;
 use crate::project::copies::{self, CopySource, SetAside};
 use crate::service::wire::{PeerReply, RequestOutcome, error_outcome, error_reply, store_failed};
 use crate::store::CopyLaunch;
-use crowbar_protocol::lever::{
-    CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply, same_folder,
-};
+use crowbar_protocol::lever::{CopyFolder, CreateProjectCopy, ErrorCode, LaunchThread, ProjectCopy, Reply};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -352,9 +350,7 @@ impl Service {
         let folder = source.project.clone();
         if request.branch.is_some()
             && pending.iter().any(|job| {
-                !job.cancelled()
-                    && job.request.branch == request.branch
-                    && same_folder(&job.folder.identity, &folder.identity)
+                !job.cancelled() && job.request.branch == request.branch && job.folder.identity == folder.identity
             })
         {
             return refused(ProjectError::Invalid(copies::BRANCH_TAKEN.into()));

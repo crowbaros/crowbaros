@@ -77,7 +77,7 @@ pub(super) struct Recorder<'a> {
 pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
-    pub(super) task: Option<String>,
+    pub(super) task: String,
     pub(super) can_delegate: bool,
 }
 
@@ -1258,36 +1258,24 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
-        if let Some(DelegateThread {
-            parent,
-            instance,
-            can_delegate,
-        }) = self.store.delegate_thread(thread)?
-        {
-            if !parent.access.limited() {
-                return Ok(None);
-            }
-            return Ok(Some((
-                ReadOnlyLink {
-                    thread: parent.thread,
-                    independent: parent.independent,
-                    task: Some(parent.task),
-                    can_delegate,
-                },
-                instance,
-            )));
-        }
-        Ok(self.store.side_link(thread)?.filter(|side| side.read_only).map(|side| {
-            (
-                ReadOnlyLink {
-                    thread: side.parent,
-                    independent: side.independent,
-                    task: None,
-                    can_delegate: false,
-                },
-                side.instance,
-            )
-        }))
+        let delegate = self.store.delegate_thread(thread)?;
+        Ok(delegate.filter(|delegate| delegate.parent.access.limited()).map(
+            |DelegateThread {
+                 parent,
+                 instance,
+                 can_delegate,
+             }| {
+                (
+                    ReadOnlyLink {
+                        thread: parent.thread,
+                        independent: parent.independent,
+                        task: parent.task,
+                        can_delegate,
+                    },
+                    instance,
+                )
+            },
+        ))
     }
 
     pub(super) fn side_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
@@ -1324,7 +1312,7 @@ impl<'a> Recorded<'a> {
         Ok(self
             .store
             .side_link(thread)?
-            .filter(SideLink::works_beside)
+            .filter(|side| !side.independent)
             .map(|side| side.parent))
     }
 
@@ -1375,10 +1363,6 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn side_source_matches(&self, source: &crowbar_protocol::lever::SideSource) -> Result<bool, String> {
         self.store.side_source_matches(source)
-    }
-
-    pub(super) fn side_folder_matches(&self, child: &str, folder: &CheckedFolder) -> Result<bool, String> {
-        self.store.side_folder_matches(child, folder)
     }
 
     pub(super) fn native_side(&self, child: &str, instance: &str) -> Option<crate::harness::NativeFork> {
@@ -1936,13 +1920,7 @@ impl<'a> Recorder<'a> {
         ProjectCatalog::new(self.store, self.store.save_project_start(change)?)
     }
 
-    pub(super) fn open_project(
-        &self,
-        folder: &Folder,
-        refreshed: &[Folder],
-        project: Option<&str>,
-    ) -> Result<String, ProjectError> {
-        self.store.refresh_folders(refreshed)?;
+    pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         self.store.open_project(folder, project)
     }
 
@@ -1952,7 +1930,6 @@ impl<'a> Recorder<'a> {
         recovered: &crate::project::RecoveredFolder,
         threads: &[crate::store::RecoveredThread],
     ) -> Result<Vec<WaitRecord>, ProjectError> {
-        self.store.refresh_folders(&recovered.refreshed)?;
         self.store
             .recover_project_folder(request, recovered, threads, unix_now())
     }
@@ -2322,10 +2299,6 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
         self.store.set_planning(thread, session)
-    }
-
-    pub(super) fn release_side(&mut self, side: &str, mode: &str, keep_session: bool) -> Result<bool, String> {
-        self.store.release_side(side, mode, keep_session, unix_now())
     }
 
     pub(super) fn side_prompt(&self, child: &str) -> Result<Option<String>, String> {
@@ -3648,7 +3621,6 @@ impl<'a> Recorder<'a> {
         meta: &ThreadMeta,
         old_session: Option<&str>,
     ) -> Result<(ProjectCatalog, bool), ProjectError> {
-        self.store.refresh_folders(&destination.refreshed)?;
         let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,

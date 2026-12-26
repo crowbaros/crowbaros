@@ -35,10 +35,6 @@ pub struct SideOrigin {
     pub turn: u64,
     pub independent: bool,
     pub context: SideContext,
-    /// The Side answers questions with the read-only access it was given
-    /// before Side could work, until the person chooses a mode for it.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1009,22 +1005,6 @@ pub enum WorkingFolderIdentity {
     Alias(BTreeMap<String, DirectoryIdentity>),
 }
 
-impl WorkingFolderIdentity {
-    /// Whether both lead to the same registered folders.
-    pub fn same_folder(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Registered(saved), Self::Registered(current)) => saved.same_folder(current),
-            (Self::Alias(saved), Self::Alias(current)) => {
-                saved.len() == current.len()
-                    && saved
-                        .iter()
-                        .all(|(path, identity)| current.get(path).is_some_and(|other| identity.same_folder(other)))
-            }
-            _ => false,
-        }
-    }
-}
-
 impl ProjectSummary {
     pub fn refresh_label(&mut self, saved: &[Self]) {
         if let Some(current) = saved.iter().find(|p| p.id == self.id) {
@@ -1037,14 +1017,7 @@ impl ProjectSummary {
     /// Whether both keep their primary folder at the same path and in the same place.
     pub fn same_primary_folder(&self, other: &Self) -> bool {
         self.primary == other.primary
-            && match (
-                self.folder_identities.get(&self.primary),
-                other.folder_identities.get(&other.primary),
-            ) {
-                (Some(saved), Some(current)) => saved.same_folder(current),
-                (None, None) => true,
-                _ => false,
-            }
+            && self.folder_identities.get(&self.primary) == other.folder_identities.get(&other.primary)
     }
 
     pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {

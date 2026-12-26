@@ -955,8 +955,8 @@ mod tests {
 
     #[test]
     fn delegate_work_counts_only_delivered_capture_audits() {
-        let delivered = json!({"kind":"window","bytes":190,"mime":"image/png"});
-        let unchanged = json!({"kind":"display","bytes":0,"mime":"unchanged"});
+        let delivered = json!({"kind":"window","bytes":190,"mime":"image/png","timestamp":1});
+        let unchanged = json!({"kind":"display","bytes":0,"mime":"unchanged","timestamp":1});
         let Some(agent::AgentEvent::Resumed(history)) = parse_agent_event(&json!({
             "reply":"resumed","thread":"parent","turns":[
                 {"turn":1,"message":"Inspect","acts":[
@@ -964,8 +964,8 @@ mod tests {
                     {"act":"b","kind":"other","title":"capture_display","state":"done","detail":unchanged.to_string()},
                     {"act":"c","kind":"other","title":"capture_window","state":"failed","detail":delivered.to_string()},
                     {"act":"d","kind":"other","title":"capture_window","state":"done","detail":"unavailable"}]},
-                {"turn":2,"message":"Inspect again","shares":[delivered,unchanged,{"kind":"clipboard","mime":"text/plain","bytes":42}],
-                 "steered":[{"text":"Include the display","at":0,"shares":[{"kind":"display","bytes":120,"mime":"image/jpeg"}]}],
+                {"turn":2,"message":"Inspect again","shares":[delivered,unchanged,{"kind":"clipboard","mime":"text/plain","bytes":42,"timestamp":1}],
+                 "steered":[{"text":"Include the display","at":0,"shares":[{"kind":"display","bytes":120,"mime":"image/jpeg","timestamp":1}]}],
                  "acts":[{"act":"e","kind":"other","title":"capture_window","state":"done","detail":delivered.to_string()}]}]
         })) else {
             panic!()

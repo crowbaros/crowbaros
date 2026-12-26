@@ -105,8 +105,8 @@ fn fork_before_message_and_steer_keep_only_preceding_history_and_preserve_steer_
 
     let saved_parent = store.get_thread("parent").unwrap().unwrap();
     assert_eq!(saved_parent.turns[0].steered.len(), 2);
-    assert_eq!(saved_parent.turns[0].steered[0].created_at, Some(100));
-    assert_eq!(saved_parent.turns[0].steered[1].created_at, Some(200));
+    assert_eq!(saved_parent.turns[0].steered[0].created_at, 100);
+    assert_eq!(saved_parent.turns[0].steered[1].created_at, 200);
 
     let before_turn_2 = ForkThread {
         thread: "parent".into(),
@@ -208,7 +208,7 @@ fn fork_before_message_and_steer_keep_only_preceding_history_and_preserve_steer_
     assert_eq!(s1.turns[0].answer, "Prefix one. Prefix two. ");
     assert_eq!(s1.turns[0].steered.len(), 1);
     assert_eq!(s1.turns[0].steered[0].text, "First nudge");
-    assert_eq!(s1.turns[0].steered[0].created_at, Some(100));
+    assert_eq!(s1.turns[0].steered[0].created_at, 100);
 
     let path = store.path().to_owned();
     store.close().unwrap();

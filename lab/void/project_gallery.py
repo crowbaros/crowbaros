@@ -264,14 +264,11 @@ def quoted_images(*args):
     with gallery_scene('viewed-image-removed', *args) as (run, capture, _, _):
         reach_quote(run, capture, 4, 3)
         capture(4, 'removed')
-    with gallery_scene('viewed-image-side', *args) as (run, capture, _, _):
-        reach_quote(run, capture, 1, 2)
-        capture(5, 'text-only')
     with gallery_scene('viewed-images-subagent', *args) as (run, capture, _, _):
         reach_quote(run, capture, dividers + 1, 3)
-        capture(6, 'pane')
+        capture(5, 'pane')
         run('wtype', '-s', '100', '-k', 'Return')
-        capture(7, 'pane-staged')
+        capture(6, 'pane-staged')
 
 
 def videos(*args):

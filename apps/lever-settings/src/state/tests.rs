@@ -3182,17 +3182,8 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         project.start.instance = Some("opencode".into());
         project.start.effort = Some("high".into());
         project.start.mode = Some("ask-first".into());
-        for identity in [
-            "41:257:1797534084000000001",
-            "fs-00000000000000a1:257:1797534084000000001",
-        ] {
-            project.folder_identities.insert(
-                project.primary.clone(),
-                crowbar_protocol::lever::DirectoryIdentity(identity.into()),
-            );
-            page.replace(Ok(vec![project.clone()]));
-            assert!(page.choices.is_some(), "{identity}");
-        }
+        page.replace(Ok(vec![project.clone()]));
+        assert!(page.choices.is_some());
         match changed {
             "folder" => project.primary = "/another/Book".into(),
             "identity" => {

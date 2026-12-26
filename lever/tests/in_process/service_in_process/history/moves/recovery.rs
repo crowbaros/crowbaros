@@ -343,8 +343,8 @@ fn locating_a_folder_preserves_an_unopened_archived_session_only_until_history_i
             "external",
             "Terminal",
             original.to_str().unwrap(),
-            Some("fake"),
-            Some("Fake"),
+            "fake",
+            "Fake",
             "external-session",
             "ask-first",
             1,
@@ -490,14 +490,14 @@ fn recovery_holds_finished_task_results_instead_of_returning_them_to_the_new_fol
     let (repair, recovered) = h.locate_renamed_manual();
     let original = h.saved_cwd(&h.target);
     h.db.execute(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-         VALUES ('finished',?1,1,'key','hash','collecting',10)",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+         VALUES ('finished','folder',?1,1,'key','hash','collecting',10)",
         [&h.target],
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-         VALUES ('answer','finished',0,'fake','m',?1,'read-only','commands','done',10,11)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         VALUES ('answer','high',0,1,0,'finished',0,'fake','m',?1,'read-only','commands','done',10,11)",
         [&original],
     )
     .unwrap();

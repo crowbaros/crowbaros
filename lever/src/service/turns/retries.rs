@@ -280,7 +280,7 @@ impl Service {
             .meta(thread)
             .ok()
             .flatten()
-            .and_then(|meta| self.resolve_thread_instance(&meta))
+            .map(|meta| meta.harness_instance)
             .filter(|_| self.is_thread_instance_runnable(thread));
         let Some(instance) = instance else {
             return self.fail_turn(thread, turn, UNAVAILABLE, log);

@@ -103,7 +103,7 @@ pub(crate) struct Act {
     /// How many bytes of the turn's answer had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
     /// subagent has answered, over all its messages that are no prompt. An
-    /// act from a record kept before Lever marked it has none.
+    /// act read from a harness's own history can have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,12 +223,6 @@ impl Act {
         self.is_read_clipboard() || self.is_read_selection() || self.is_capture() || self.window_read().is_some()
     }
 
-    /// Whether this act is a legacy raw Codex `"Compact context"` act from before
-    /// Lever emitted structured compaction rows.
-    pub(crate) fn is_legacy_compaction(&self) -> bool {
-        self.kind == "other" && self.title.trim().eq_ignore_ascii_case("compact context")
-    }
-
     pub(crate) fn is_command(&self) -> bool {
         matches!(self.kind.as_str(), "command" | "execute" | "shell" | "bash")
             && !self.is_share_read()
@@ -249,7 +243,7 @@ impl Act {
     }
 
     pub(crate) fn is_waiting_command(&self) -> bool {
-        if !self.unfinished() || self.is_share_read() || self.is_legacy_compaction() {
+        if !self.unfinished() || self.is_share_read() {
             return false;
         }
         if self.kind == "wait" {
@@ -623,14 +617,6 @@ pub(crate) fn compaction_state_for_turn(state: &TurnState) -> CompactionState {
     }
 }
 
-pub(crate) fn compaction_state_for_legacy_act(turn_state: &TurnState, act: &Act) -> CompactionState {
-    match act.state {
-        ActState::Done => CompactionState::Completed,
-        ActState::Failed => CompactionState::Failed,
-        ActState::Pending | ActState::Working | ActState::Background => compaction_state_for_turn(turn_state),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "lowercase")]
 pub(crate) enum SubagentState {
@@ -814,7 +800,7 @@ impl Subagent {
         }
         let (held, shown) = turn.live_acts(&self.acts, Some(&self.id), self.answered_len(), hold);
         Some(LiveFooter {
-            compaction: live_legacy_compaction(&self.acts),
+            compaction: None,
             thought: None,
             act: shown.first().copied(),
             held,
@@ -1394,7 +1380,6 @@ pub(crate) enum TimelineItem<'a> {
     InspectViewer(&'a str, crowbar_protocol::viewer::Presentation),
     GeneratedImage(&'a GeneratedImageCard),
     Compaction(&'a Compaction),
-    LegacyCompaction(&'a Act),
     Thought(&'a Thought),
     WorkBurst {
         key: String,
@@ -1440,7 +1425,6 @@ impl LiveFooter<'_> {
         self.act.is_some_and(|shown| shown.id == act.id)
             || self.held.iter().any(|held| held.id == act.id)
             || self.waiting_commands.iter().any(|waiting| waiting.id == act.id)
-            || matches!(self.compaction, Some(LiveCompaction::Legacy(shown)) if shown.id == act.id)
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -1484,19 +1468,9 @@ fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec
     } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));
-    } else if act.is_legacy_compaction() {
-        flush_work_entries(pending, items);
-        items.push(TimelineItem::LegacyCompaction(act));
     } else {
         pending.push(WorkEntry::Act(act));
     }
-}
-
-fn live_legacy_compaction(acts: &[Act]) -> Option<LiveCompaction<'_>> {
-    acts.iter()
-        .rev()
-        .find(|act| act.is_legacy_compaction() && act.unfinished())
-        .map(LiveCompaction::Legacy)
 }
 
 fn flush_work_entries<'a>(pending: &mut Vec<WorkEntry<'a>>, out: &mut Vec<TimelineItem<'a>>) {
@@ -1820,18 +1794,11 @@ impl Turn {
         if !matches!(self.state, TurnState::Working) || self.is_background_compaction() {
             return None;
         }
-        let has_structured_compaction = !self.compactions.is_empty();
         let live_compaction = self
             .compactions
             .iter()
             .rev()
-            .find(|c| matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress))
-            .map(LiveCompaction::Structured)
-            .or_else(|| {
-                (!has_structured_compaction)
-                    .then(|| live_legacy_compaction(&self.acts))
-                    .flatten()
-            });
+            .find(|c| matches!(c.state, crowbar_protocol::lever::CompactionState::InProgress));
 
         let (held, shown) = self.live_acts(&self.acts, None, self.answer_bytes(), hold);
 
@@ -1896,7 +1863,6 @@ impl Turn {
                 act.unfinished()
                     && (!self.preparing_command(act, subagent)
                         || (newest == Some(act.id.as_str()) && act.at.unwrap_or(0) >= answered))
-                    && !act.is_legacy_compaction()
                     && (subagent.is_some() || !self.command_in_waiting_bar(act))
             })
             .partition(|act| hold(act))
@@ -1926,16 +1892,12 @@ impl Turn {
         live: Option<&LiveFooter<'_>>,
         requested: Option<&Act>,
     ) -> Vec<TimelineItem<'_>> {
-        let exclude_compaction_id = live.and_then(|f| match f.compaction {
-            Some(LiveCompaction::Structured(c)) => Some(c.id.as_str()),
-            _ => None,
-        });
+        let exclude_compaction_id = live.and_then(|f| f.compaction.map(|c| c.id.as_str()));
         let exclude_thought_id = live.and_then(|f| f.thought.map(|t| t.id.as_str()));
         let exclude_act = |act: &Act| {
             self.preparing_command(act, None)
                 || live.is_some_and(|f| f.shows(act) || requested.is_some_and(|a| a.id == act.id && a.is_command()))
         };
-        let has_structured_compaction = !self.compactions.is_empty();
         let task_groups: Vec<&[TaskSummary]> = self.tasks.chunk_by(|a, b| a.group == b.group).collect();
 
         let placeless = self.acts.iter().all(|a| a.at.is_none())
@@ -1951,7 +1913,6 @@ impl Turn {
         if placeless {
             enum PlacelessWork<'a> {
                 Compaction(&'a Compaction),
-                LegacyCompaction(&'a Act),
                 Thought(&'a Thought),
                 Act(&'a Act),
                 Subagent(&'a Subagent),
@@ -1973,13 +1934,7 @@ impl Turn {
                 if exclude_act(a) {
                     continue;
                 }
-                if a.is_legacy_compaction() {
-                    if !has_structured_compaction {
-                        work.push((a.seq.unwrap_or(u64::MAX), 0, idx, PlacelessWork::LegacyCompaction(a)));
-                    }
-                } else {
-                    work.push((a.seq.unwrap_or(u64::MAX), 2, idx, PlacelessWork::Act(a)));
-                }
+                work.push((a.seq.unwrap_or(u64::MAX), 2, idx, PlacelessWork::Act(a)));
             }
             for (idx, s) in self.subagents.iter().enumerate() {
                 work.push((s.seq.unwrap_or(u64::MAX), 3, idx, PlacelessWork::Subagent(s)));
@@ -1990,10 +1945,6 @@ impl Turn {
                     PlacelessWork::Compaction(c) => {
                         flush_work_entries(&mut pending, &mut items);
                         items.push(TimelineItem::Compaction(c));
-                    }
-                    PlacelessWork::LegacyCompaction(a) => {
-                        flush_work_entries(&mut pending, &mut items);
-                        items.push(TimelineItem::LegacyCompaction(a));
                     }
                     PlacelessWork::Thought(t) => pending.push(WorkEntry::Thought(t)),
                     PlacelessWork::Act(a) => place_act(a, &mut pending, &mut items),
@@ -2022,7 +1973,6 @@ impl Turn {
 
         enum Positioned<'a> {
             Compaction(&'a Compaction),
-            LegacyCompaction(&'a Act),
             Thought(&'a Thought),
             Act(&'a Act),
             Subagent(&'a Subagent),
@@ -2063,16 +2013,7 @@ impl Turn {
             if exclude_act(a) {
                 continue;
             }
-            if a.is_legacy_compaction() {
-                if !has_structured_compaction {
-                    events.push((
-                        (prev, 0, a.seq.unwrap_or(u64::MAX), 0, idx),
-                        Positioned::LegacyCompaction(a),
-                    ));
-                }
-            } else {
-                events.push(((prev, 0, a.seq.unwrap_or(u64::MAX), 2, idx), Positioned::Act(a)));
-            }
+            events.push(((prev, 0, a.seq.unwrap_or(u64::MAX), 2, idx), Positioned::Act(a)));
         }
         prev = max_work_at;
         for (idx, s) in self.subagents.iter().enumerate() {
@@ -2124,10 +2065,6 @@ impl Turn {
                 Positioned::Compaction(c) => {
                     flush_work_entries(&mut pending, &mut items);
                     items.push(TimelineItem::Compaction(c));
-                }
-                Positioned::LegacyCompaction(a) => {
-                    flush_work_entries(&mut pending, &mut items);
-                    items.push(TimelineItem::LegacyCompaction(a));
                 }
                 Positioned::Thought(t) => pending.push(WorkEntry::Thought(t)),
                 Positioned::Act(a) => place_act(a, &mut pending, &mut items),
@@ -2532,22 +2469,11 @@ pub(crate) fn share_request_view(turn_state: &TurnState, request: &ShareRequest)
     }
 }
 
-/// Active compaction shown in the live bottom footer of a working turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LiveCompaction<'a> {
-    Structured(&'a Compaction),
-    Legacy(&'a Act),
-}
-
-impl LiveCompaction<'_> {
+impl Compaction {
     /// Elapsed label while compaction is in progress: `"Compacting for <elapsed>"`
     /// when `started` is known and positive elapsed time has passed, else `"Compacting…"`.
     pub(crate) fn label(&self, now: i64) -> String {
-        let started = match self {
-            Self::Structured(c) => c.started,
-            Self::Legacy(_) => None,
-        };
-        match started.map(|s| now.saturating_sub(s)).filter(|&secs| secs > 0) {
+        match self.started.map(|s| now.saturating_sub(s)).filter(|&secs| secs > 0) {
             Some(secs) => format!("Compacting for {}", format_elapsed(secs)),
             None => "Compacting…".to_string(),
         }
@@ -2556,7 +2482,8 @@ impl LiveCompaction<'_> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LiveFooter<'a> {
-    pub(crate) compaction: Option<LiveCompaction<'a>>,
+    /// Active compaction shown in the live bottom footer of a working turn.
+    pub(crate) compaction: Option<&'a Compaction>,
     pub(crate) thought: Option<&'a Thought>,
     pub(crate) act: Option<&'a Act>,
     pub(crate) held: Vec<&'a Act>,

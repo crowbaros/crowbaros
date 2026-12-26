@@ -1,6 +1,4 @@
 use super::*;
-use crate::common::mounted::{other_mount, parts, save_earlier_identities};
-use crate::common::wait_until;
 
 const MESSAGE: &str = "Read the prepared book";
 
@@ -181,58 +179,45 @@ fn an_idle_copy_runs_all_reviewed_steps_in_order_and_stays_idle_on_reuse() {
 }
 
 #[test]
-fn a_copy_made_before_an_update_keeps_its_actions_trust_and_setup() {
-    for renumbered in [false, true] {
-        let dir = TempDir::mounted();
-        let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf x >> runs");
-        let args = launch(&action["project"]);
-        let (thread, path) = review(&dir.0, &mut peer, &args);
-        let trusted = project(&mut peer)["trusted_setup"].clone();
-        lever.kill_and_wait();
-        let device = parts(&dir.0).0;
-        let device = if renumbered { other_mount(device) } else { device };
-        save_earlier_identities(&lever.database(), &dir.0, device);
+fn a_copy_keeps_its_actions_trust_and_setup_across_a_restart() {
+    let dir = TempDir::mounted();
+    let (mut lever, mut peer, _, action) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf x >> runs");
+    let args = launch(&action["project"]);
+    let (thread, path) = review(&dir.0, &mut peer, &args);
+    let trusted = project(&mut peer)["trusted_setup"].clone();
+    lever.kill_and_wait();
 
-        let (mut lever, mut peer) = restart(&dir.0);
-        let work = dir.0.join("work");
-        let mut drawer = watch(&lever);
-        wait_until("the project to take its folder's current identity", || {
-            let listed = call(&mut drawer, json!({"op":"projects"}));
-            listed["projects"][0]["folder_identities"][work.to_str().unwrap()]
-                .as_str()
-                .is_some_and(|identity| identity.starts_with("fs-"))
-        });
-        let listed = project(&mut peer);
-        assert_eq!(listed["copies"][0]["path"], json!(path), "{listed}");
-        assert_eq!(listed["trusted_setup"], trusted, "{listed}");
-        let run = |revision: &Value| {
-            json!({"op":"run-project-script","project":action["project"],"script_id":"tests",
-                "copy_path":path,"expected_revision":revision})
-        };
-        let ran = call(&mut peer, run(&listed["revision"]));
-        assert_eq!(ran["reply"], "project-script", "{ran}");
-        assert_eq!(ran["cwd"], json!(path));
-        let launched = call(&mut peer, args);
-        assert_eq!(launched["thread_id"], thread, "{launched}");
-        wait_for_done(&mut peer, &thread);
-        assert_eq!(fs::read(path.join("runs")).unwrap(), b"x");
-        let saved = call(
-            &mut peer,
-            json!({"op":"update-project","project":action["project"],
-                "expected_revision":listed["revision"],"trusted_setup":trusted}),
-        );
-        assert_eq!(saved["reply"], "project-updated", "{saved}");
-        assert_eq!(project(&mut peer)["trusted_setup"], trusted);
+    let (mut lever, mut peer) = restart(&dir.0);
+    let listed = project(&mut peer);
+    assert_eq!(listed["copies"][0]["path"], json!(path), "{listed}");
+    assert_eq!(listed["trusted_setup"], trusted, "{listed}");
+    let run = |revision: &Value| {
+        json!({"op":"run-project-script","project":action["project"],"script_id":"tests",
+            "copy_path":path,"expected_revision":revision})
+    };
+    let ran = call(&mut peer, run(&listed["revision"]));
+    assert_eq!(ran["reply"], "project-script", "{ran}");
+    assert_eq!(ran["cwd"], json!(path));
+    let launched = call(&mut peer, args);
+    assert_eq!(launched["thread_id"], thread, "{launched}");
+    wait_for_done(&mut peer, &thread);
+    assert_eq!(fs::read(path.join("runs")).unwrap(), b"x");
+    let saved = call(
+        &mut peer,
+        json!({"op":"update-project","project":action["project"],
+            "expected_revision":listed["revision"],"trusted_setup":trusted}),
+    );
+    assert_eq!(saved["reply"], "project-updated", "{saved}");
+    assert_eq!(project(&mut peer)["trusted_setup"], trusted);
 
-        fs::rename(&path, dir.0.join("original")).unwrap();
-        fs::create_dir(&path).unwrap();
-        let replaced = project(&mut peer);
-        assert_eq!(replaced["copies"], json!([]));
-        assert_eq!(replaced["trusted_setup"], json!([]));
-        assert_eq!(call(&mut peer, run(&replaced["revision"]))["reply"], "error");
-        assert!(!path.join("runs").exists());
-        lever.kill_and_wait();
-    }
+    fs::rename(&path, dir.0.join("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    let replaced = project(&mut peer);
+    assert_eq!(replaced["copies"], json!([]));
+    assert_eq!(replaced["trusted_setup"], json!([]));
+    assert_eq!(call(&mut peer, run(&replaced["revision"]))["reply"], "error");
+    assert!(!path.join("runs").exists());
+    lever.kill_and_wait();
 }
 
 #[test]

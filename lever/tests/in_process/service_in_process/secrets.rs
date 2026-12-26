@@ -533,13 +533,13 @@ fn read_only_delegation_overrides_a_writable_harness_mode() {
         let mut s = Session::new("full-access");
         let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
         db.execute(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                       VALUES ('group',?1,1,'check','identity',1)",
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                       VALUES ('group','folder',?1,1,'check','identity',1)",
             [&s.thread],
         )
         .unwrap();
-        db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-                       VALUES('item','group',0,'fake','example','/tmp','read-only',?2,'working',2,?1,1)",[&s.thread, access]).unwrap();
+        db.execute("INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                       VALUES('item','high',0,1,0,'group',0,'fake','example','/tmp','read-only',?2,'working',2,?1,1)",[&s.thread, access]).unwrap();
         let result = s.service.handle_request(2, false, true, &s.call, &mut s.log);
         assert!(result.broadcasts.is_empty());
         assert_eq!(result.reply.unwrap()["ok"], false);

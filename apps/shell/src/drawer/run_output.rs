@@ -5,11 +5,11 @@ use crowbar_protocol::lever::ProjectScriptRun;
 use gpui::{Pixels, ScrollHandle, px};
 use std::sync::Arc;
 
-type Part = fn(&ProjectScriptRun) -> (&str, bool, u64);
+type Part = fn(&ProjectScriptRun) -> (&str, u64);
 
 const STREAMS: [Part; 2] = [
-    |run| (&run.stdout, run.stdout_truncated, run.stdout_omitted_bytes),
-    |run| (&run.stderr, run.stderr_truncated, run.stderr_omitted_bytes),
+    |run| (&run.stdout, run.stdout_omitted_bytes),
+    |run| (&run.stderr, run.stderr_omitted_bytes),
 ];
 
 #[derive(Default)]
@@ -34,7 +34,6 @@ pub(super) struct RunOutput {
 pub(super) struct Shown<'a> {
     pub(super) scroll: &'a ScrollHandle,
     pub(super) text: &'a str,
-    pub(super) truncated: bool,
     pub(super) omitted: u64,
 }
 
@@ -79,11 +78,10 @@ impl RunOutput {
 
     pub(super) fn shown(&self) -> [Option<Shown<'_>>; 2] {
         let mut parts = self.streams.iter().zip(STREAMS).map(|(stream, part)| {
-            let (text, truncated, omitted) = part(stream.shown.as_ref()?);
+            let (text, omitted) = part(stream.shown.as_ref()?);
             Some(Shown {
                 scroll: &stream.scroll,
                 text,
-                truncated,
                 omitted,
             })
         });

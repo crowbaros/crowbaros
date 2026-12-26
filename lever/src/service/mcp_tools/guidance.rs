@@ -8,8 +8,6 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const FOLLOWS_BRIEF: &str = "Delegated work follows its brief.";
-const READ_ONLY_SIDE: &str =
-    "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions.";
 const READ_ONLY: &str = "A read-only session gets no skills and none of the other Crowbar tools.";
 
 impl Service {
@@ -60,14 +58,9 @@ impl Service {
             _ => return Err((ErrorCode::NoThread, "This thread is no longer available.")),
         };
         let project = self.recorded().guided_project(thread, &meta.cwd);
-        let instance = meta
-            .harness_instance
-            .as_deref()
-            .and_then(|id| self.instance_config(id))
-            .cloned();
+        let instance = self.instance_config(&meta.harness_instance).cloned();
         let restricted = self.restricted_bridge(thread);
         let follows_brief = self.recorded().follows_brief(thread);
-        let side = !matches!(self.recorded().side_link(thread), Ok(None));
         let cwd = PathBuf::from(&meta.cwd);
         let top = project
             .as_deref()
@@ -80,7 +73,7 @@ impl Service {
                 harness.reads = GuidanceFiles::NONE;
             }
             if follows_brief {
-                harness.withheld = Some(if side { READ_ONLY_SIDE } else { FOLLOWS_BRIEF }.into());
+                harness.withheld = Some(FOLLOWS_BRIEF.into());
             }
             harness
         });

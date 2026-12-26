@@ -4,8 +4,7 @@
 
 use super::super::Store;
 use super::super::records::{TaskFiles, shown_path};
-use crate::project::history::common_base;
-use crate::project::{Folder, ThreadAtWork};
+use crate::project::ThreadAtWork;
 use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, TaskChanges, TaskOverlap, TaskSummary};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -271,23 +270,6 @@ impl Store {
                 row.get::<_, String>(0).map(PathBuf::from)
             })
             .map_err(failed)
-    }
-
-    /// The folder that a project's comparisons name files from now. One made
-    /// before Lever saved it with each comparison has nothing better.
-    fn comparison_base(&self, project: &str) -> rusqlite::Result<PathBuf> {
-        let folders = self
-            .conn
-            .prepare_cached("SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid")?
-            .query_map([project], |row| {
-                Ok(Folder {
-                    path: row.get(0)?,
-                    identity: row.get(1)?,
-                    device: None,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(common_base(&folders).map_or_default(Path::to_owned))
     }
 
     /// Saves the files a harness said it changed, each with the newest turn
@@ -789,10 +771,7 @@ impl Store {
         let mut compared = Vec::new();
         while let Some(row) = rows.next()? {
             let project: String = row.get(12)?;
-            let base = match row.get::<_, Option<String>>(15)? {
-                Some(base) => base.into(),
-                None => self.comparison_base(&project)?,
-            };
+            let base: Option<String> = row.get(15)?;
             let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or_default();
             compared.push(Compared {
                 writer: Writer::read(row)?,
@@ -800,7 +779,7 @@ impl Store {
                 at: row.get(16)?,
                 files: files
                     .iter()
-                    .filter_map(|file| full_path(&base, Path::new(&file.path)))
+                    .filter_map(|file| full_path(Path::new(base.as_deref()?), Path::new(&file.path)))
                     .collect(),
                 project,
             });

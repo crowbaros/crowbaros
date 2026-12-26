@@ -68,10 +68,8 @@ struct ReadThreadResponse {
     thread_id: String,
     title: String,
     cwd: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instance: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    harness_name: Option<String>,
+    instance: String,
+    harness_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     state: ThreadState,
@@ -246,10 +244,8 @@ struct ThreadListItem {
     parent: bool,
     title: String,
     cwd: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instance: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    harness_name: Option<String>,
+    instance: String,
+    harness_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     state: ThreadState,
@@ -394,7 +390,7 @@ pub(crate) fn list_threads(
     let req = parse_list_threads_args(arguments)?;
     let parent = store
         .side_link(caller)?
-        .filter(crate::store::SideLink::works_beside)
+        .filter(|side| !side.independent)
         .map(|side| side.parent);
     let (summaries, total) = store.agent_history_page(caller, unavailable, req.offset, req.limit)?;
 
@@ -1181,8 +1177,8 @@ mod tests {
             project: None,
             title,
             cwd: "/home/person/Projects/demo",
-            harness_instance: Some("opencode"),
-            harness_name: Some("OpenCode"),
+            harness_instance: "opencode",
+            harness_name: "OpenCode",
             mode: "ask-first",
         });
         let turn = store
@@ -1607,8 +1603,8 @@ mod tests {
                     project: None,
                     title: "Error thread",
                     cwd: "/home/person",
-                    harness_instance: Some("opencode"),
-                    harness_name: Some("OpenCode"),
+                    harness_instance: "opencode",
+                    harness_name: "OpenCode",
                     mode: "ask-first",
                 }),
                 "Run build",
@@ -1683,9 +1679,9 @@ mod tests {
                 id: "t-disc",
                 title: "External session",
                 cwd: "/home/person",
-                harness_instance: Some("claude"),
+                harness_instance: "claude",
                 session_continuation_key: Some("claude:home:/home/person/.claude"),
-                harness_name: Some("Claude Code"),
+                harness_name: "Claude Code",
                 harness_session_id: "ses-ext-1",
                 mode: "ask-first",
                 created: 100,
@@ -1707,8 +1703,8 @@ mod tests {
                     project: None,
                     title: "Working",
                     cwd: "/home/person",
-                    harness_instance: Some("opencode"),
-                    harness_name: Some("OpenCode"),
+                    harness_instance: "opencode",
+                    harness_name: "OpenCode",
                     mode: "ask-first",
                 }),
                 "Analyze logs",

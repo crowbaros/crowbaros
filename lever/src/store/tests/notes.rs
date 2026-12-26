@@ -262,8 +262,8 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
             .conn
             .execute_batch(&format!(
                 "DELETE FROM thread_sides;
-                 INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access,independent)
-                 VALUES('t-1','p',1,'i','m','e','/w','f','x',{independent});"
+                 INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,independent)
+                 VALUES('t-1','p',1,'i','/w',{independent});"
             ))
             .unwrap();
         let kept = add(&format!("Side {independent}"), "crowbar-thread://t-1#turn-1");

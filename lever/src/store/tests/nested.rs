@@ -345,8 +345,8 @@ fn a_restart_ends_a_child_whose_own_work_was_not_over() {
     tree.store
         .conn
         .execute_batch(
-            "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-             VALUES ('native','helper',1,'session','Check','working',12,1);",
+            "INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+             VALUES ('native','opencode','helper',1,'session','Check','working',12,1);",
         )
         .unwrap();
     tree.reopen();

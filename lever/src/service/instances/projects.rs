@@ -137,7 +137,7 @@ pub(in super::super) struct ProjectCaller {
 pub(in super::super) struct ProjectSource {
     cwd: String,
     turn: Option<u64>,
-    instance: Option<String>,
+    instance: String,
     session: Option<String>,
     mode: String,
 }
@@ -1888,7 +1888,7 @@ mod tests {
             expected: ProjectSource {
                 cwd: "/work".into(),
                 turn: Some(1),
-                instance: None,
+                instance: "opencode".into(),
                 session: None,
                 mode: "ask-first".into(),
             },
@@ -1915,12 +1915,10 @@ mod tests {
                 },
                 cwd: "/work/Book".into(),
                 created: false,
-                refreshed: Vec::new(),
                 enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),
-                    device: None,
                 },
             })),
             ..Default::default()
@@ -1992,9 +1990,7 @@ mod tests {
                     folder: crate::project::Folder {
                         path: "/work/Book".into(),
                         identity: "1:2".into(),
-                        device: None,
                     },
-                    refreshed: Vec::new(),
                     project: None,
                 })),
                 ..Default::default()

@@ -335,18 +335,6 @@ impl Beside {
         query.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
-    fn saved_read_only(mode: &str) -> Self {
-        let mut beside = Self::new(mode);
-        let side = beside.pair.caller.clone();
-        beside.end(&side, 1);
-        beside
-            .pair
-            .db
-            .execute_batch("UPDATE thread_sides SET read_only=1; UPDATE threads SET mode='read-only' WHERE id=(SELECT child FROM thread_sides)")
-            .unwrap();
-        beside
-    }
-
     fn turns(&self, thread: &str) -> i64 {
         self.pair
             .db
@@ -1518,52 +1506,6 @@ fn side_work_lever_cannot_compare_stops_when_the_parent_gets_less_access() {
             "{unknown}"
         );
     }
-}
-
-#[test]
-fn a_message_lever_refuses_leaves_a_saved_read_only_side_as_it_was() {
-    let mut beside = Beside::saved_read_only("full-access");
-    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
-    let send = |more: Value| {
-        let mut send = json!({"op":"send","thread":side,"mode":"ask-first","text":"Go on"});
-        send.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        send
-    };
-    let read_only = |beside: &Beside| -> bool {
-        beside
-            .pair
-            .db
-            .query_row("SELECT read_only FROM thread_sides", [], |r| r.get(0))
-            .unwrap()
-    };
-    let bad_image = send(json!({"images":[{"mime_type":"image/png","data_base64":"bm90IGFuIGltYWdl"}]}));
-    let archive = |beside: &Beside, on: bool| {
-        beside
-            .pair
-            .db
-            .execute(
-                "UPDATE threads SET archived=?1 WHERE id=?2",
-                rusqlite::params![on, side],
-            )
-            .unwrap();
-    };
-    for (request, archived) in [
-        (bad_image, false),
-        (send(json!({"instance":"elsewhere"})), false),
-        (send(json!({})), true),
-    ] {
-        archive(&beside, archived);
-        let refused = beside.person(request.clone());
-        assert_eq!(refused["reply"], "error", "{request} {refused}");
-        assert!(read_only(&beside), "{request} {refused}");
-        assert_eq!(beside.mode(), "read-only");
-        archive(&beside, false);
-    }
-    let sent = beside.person(send(json!({})));
-    assert_eq!(sent["turn"], 2, "{sent}");
-    assert!(!read_only(&beside));
-    assert_eq!(beside.mode(), "ask-first");
-    assert_ne!(side, parent);
 }
 
 #[test]

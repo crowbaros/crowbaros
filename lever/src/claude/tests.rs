@@ -1853,7 +1853,7 @@ fn claude_limited_delegate_refuses_extra_arguments_before_starting_the_cli() {
         limited: Some(LimitedSession {
             collaborate: false,
             delegates: false,
-            access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
+            access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             cwd: "/tmp".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -2185,7 +2185,7 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
                 limited: Some(crate::harness::LimitedSession {
                     collaborate: false,
                     delegates: false,
-                    access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
+                    access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                     cwd: "/tmp".into(),
                     model: "sonnet".into(),
                     effort: "high".into(),

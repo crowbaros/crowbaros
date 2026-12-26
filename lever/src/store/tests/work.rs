@@ -82,10 +82,10 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             store.finish_turn(child, 1, state, None, 20).unwrap();
             store.finish_task(child, 1, 20).unwrap();
         };
-        assert_eq!(give("own", "one", false), Some(false));
+        assert!(!give("own", "one", false));
         ends("own", &TurnState::Failed);
         assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
-        assert_eq!(give("direct", "two", true), Some(true));
+        assert!(give("direct", "two", true));
         assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
         ends("direct", &TurnState::Failed);
         let standing = |turn| -> Vec<_> {
@@ -99,22 +99,19 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             .execute("UPDATE task_groups SET delivery='held',on_hold=1", [])
             .unwrap();
         assert_eq!((standing(1).len(), standing(2).len()), (1, 1));
-        assert_eq!(give("again", "two", false), Some(true));
+        assert!(give("again", "two", false));
         ends("again", &TurnState::Done);
-        store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
-        assert_eq!(give("unknown", "two", false), None);
-        ends("unknown", &TurnState::Done);
         store.conn.execute("UPDATE tasks SET person_chose=0", []).unwrap();
         store
             .conn
             .execute("UPDATE turns SET delegate='{}' WHERE thread_id='parent'", [])
             .unwrap();
-        assert_eq!(give("named", "three", false), Some(true));
+        assert!(give("named", "three", false));
         store.close().unwrap();
     }
 }
 
-fn chose(store: &Store, child: &str) -> Option<bool> {
+fn chose(store: &Store, child: &str) -> bool {
     store
         .conn
         .query_row("SELECT person_chose FROM tasks WHERE child_thread=?1", [child], |row| {
@@ -131,7 +128,7 @@ fn a_delegate_is_held_until_it_is_independent_and_is_never_a_restricted_session(
     let id = give(&store, "child", "accept-edits");
     let link = store.delegate_link("child").unwrap().unwrap();
     assert_eq!((link.parent.as_str(), link.mode.as_str()), ("parent", "accept-edits"));
-    assert!(link.works_beside() && link.same_folder);
+    assert!(!link.independent && link.same_folder);
     assert!(store.limited_session("child", &link.instance).unwrap().is_none());
     store
         .conn
@@ -292,7 +289,7 @@ fn two_children_are_warned_about_the_file_both_edited_and_about_nothing_else() {
 #[test]
 fn an_edit_the_parent_made_before_the_child_began_or_after_it_reported_is_no_overlap() {
     let family = Family::new("overlap-order");
-    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.store.create_turn("parent", "Go on", None, 6).unwrap();
     family.edits("parent", 2, "/tmp/a.rs", 11);
     family.give("one", &[]);
     assert!(family.edits("one", 1, "/tmp/a.rs", 13).is_empty());
@@ -408,7 +405,7 @@ fn a_child_in_a_subfolder_is_told_the_files_as_its_parent_named_them() {
 #[test]
 fn files_with_one_name_in_two_folders_are_not_one_file() {
     let family = Family::new("overlap-folders");
-    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.store.create_turn("parent", "Go on", None, 6).unwrap();
     family.give("one", &[]);
     family.edits("one", 1, "README.md", 13);
     assert!(family.edits("parent", 2, "/other/README.md", 14).is_empty());
@@ -465,7 +462,7 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
 #[test]
 fn an_edit_and_an_assignment_in_one_second_keep_their_order() {
     let family = Family::new("overlap-second");
-    family.store.create_turn("parent", "Go on", None, None, 12).unwrap();
+    family.store.create_turn("parent", "Go on", None, 12).unwrap();
     family.edits("parent", 2, "a.md", 12);
     family.give("one", &["a.md"]);
     assert!(family.edits("one", 1, "a.md", 12).is_empty());
@@ -549,7 +546,7 @@ fn a_folder_added_to_the_project_later_changes_no_earlier_turn() {
 #[test]
 fn what_the_parent_edited_before_the_handover_is_not_counted_against_the_child() {
     let family = Family::new("overlap-handover");
-    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.store.create_turn("parent", "Go on", None, 6).unwrap();
     family.edits("parent", 2, "a.md", 11);
     family.give("one", &[]);
     family.edits("one", 1, "a.md", 13);
@@ -616,7 +613,7 @@ fn a_late_report_is_its_childs_own_and_accounts_for_the_file_only_where_the_fold
         family.compares("two", &["a.md"]);
         assert_eq!((family.warnings("one").len(), family.warnings("two").len()), (1, 1));
         let harness = Some(TurnOrigin::Harness);
-        assert_eq!(family.store.create_turn("one", "", None, harness, 16).unwrap(), 2);
+        assert_eq!(family.store.create_turn("one", "", harness, 16).unwrap(), 2);
         let mut told = family.edits("one", 2, "a.md", 17);
         told.sort();
         let both = [("one".to_owned(), 1), ("two".to_owned(), 1)];
@@ -641,7 +638,7 @@ fn a_late_report_is_its_childs_own_and_accounts_for_the_file_only_where_the_fold
 #[test]
 fn what_the_parent_reported_stays_its_own_after_the_same_turn_reads_the_result() {
     let family = Family::new("changes-read");
-    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.store.create_turn("parent", "Go on", None, 6).unwrap();
     family.give("one", &[]);
     family.edits("parent", 2, "a.md", 13);
     family.ends("one", 20);
@@ -655,7 +652,7 @@ fn what_the_parent_reported_stays_its_own_after_the_same_turn_reads_the_result()
         .store
         .finish_turn("parent", 2, &TurnState::Done, None, 20)
         .unwrap();
-    family.store.create_turn("parent", "Go on", None, None, 20).unwrap();
+    family.store.create_turn("parent", "Go on", None, 20).unwrap();
     family.edits("parent", 3, "notes.md", 20);
     assert_eq!(
         unattributed(),
@@ -696,7 +693,7 @@ fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worke
                 }
                 let case = format!("{editor} {own_turns} {made} {next:?}");
                 let family = Family::new("changes-when");
-                family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+                family.store.create_turn("parent", "Go on", None, 6).unwrap();
                 family.give("two", &[]);
                 let edits = |made: bool, at| {
                     if !made {
@@ -709,7 +706,7 @@ fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worke
                             .finish_turn(editor, turn, &TurnState::Done, None, at)
                             .unwrap();
                         let harness = Some(TurnOrigin::Harness);
-                        turn = family.store.create_turn(editor, "", None, harness, at).unwrap();
+                        turn = family.store.create_turn(editor, "", harness, at).unwrap();
                     }
                     family.edits(editor, turn, "a.md", at);
                     if own_turns {
@@ -736,7 +733,7 @@ fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worke
                 let mut unattributed = if during { vec![] } else { vec!["a.md"] };
                 if let Some(file) = next {
                     let harness = Some(TurnOrigin::Harness);
-                    let turn = family.store.create_turn("quiet", "", None, harness, 80).unwrap();
+                    let turn = family.store.create_turn("quiet", "", harness, 80).unwrap();
                     edits(during_next, 90);
                     family
                         .store
@@ -809,7 +806,7 @@ fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
         (files["reported"].clone(), files["comparison"].clone())
     };
     assert_eq!(compared(), (serde_json::json!(["a.md"]), "complete".into()));
-    let begin = |origin, at| family.store.create_turn("one", "", None, origin, at).unwrap();
+    let begin = |origin, at| family.store.create_turn("one", "", origin, at).unwrap();
     assert_eq!(begin(Some(TurnOrigin::Harness), 15), 2);
     family.edits("two", 1, "b.md", 16);
     let mut told = family.edits("one", 2, "b.md", 17);
@@ -839,7 +836,7 @@ fn a_file_is_new_to_a_turn_once_and_its_edit_is_newer_whenever_another_turn_bega
     };
     assert_eq!(edited("a.md"), (true, true));
     assert_eq!(edited("a.md"), (false, false));
-    family.store.create_turn("parent", "Go on", None, None, 14).unwrap();
+    family.store.create_turn("parent", "Go on", None, 14).unwrap();
     assert_eq!(edited("a.md"), (false, true));
     assert_eq!(edited("b.md"), (true, true));
     family.close();

@@ -45,7 +45,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
                 .finished
         };
         let turn = store
-            .create_turn(delivery, "Clock", None, Some(TurnOrigin::Wait), 11)
+            .create_turn(delivery, "Clock", Some(TurnOrigin::Wait), 11)
             .unwrap();
         assert!(finished());
         let queued = store
@@ -164,9 +164,9 @@ fn project_restore_inverts_exactly_its_own_membership_for_every_prior_archive_an
     store.conn.execute_batch(
         "INSERT INTO projects(id,name) VALUES ('p-one','One'),('p-two','Two');
          INSERT INTO project_folders(project,path,identity,main) VALUES ('p-one','/one','one',1),('p-two','/two','two',1);
-         INSERT INTO threads(id,project_id,project_state,title,cwd,created_at,updated_at)
-            VALUES ('a','p-one','chosen','A','/one',1,1),('b','p-one','matched','B','/one',2,2),
-                   ('c','p-two','chosen','C','/two',3,3);",
+         INSERT INTO threads(id,harness_instance,harness_name,mode,project_id,project_state,title,cwd,created_at,updated_at)
+            VALUES ('a','opencode','OpenCode','ask-first','p-one','chosen','A','/one',1,1),('b','opencode','OpenCode','ask-first','p-one','matched','B','/one',2,2),
+                   ('c','opencode','OpenCode','ask-first','p-two','chosen','C','/two',3,3);",
     ).unwrap();
     for mask in 0..64 {
         for (index, thread) in ["a", "b", "c"].into_iter().enumerate() {
@@ -363,8 +363,8 @@ fn incoming_sessions_use_known_folders_in_bounded_batches_without_importing_hist
                     &thread,
                     "Chapter",
                     dir.to_str().unwrap(),
-                    None,
-                    None,
+                    "opencode",
+                    "OpenCode",
                     &thread,
                     STARTING_MODE,
                     1,
@@ -410,7 +410,17 @@ fn a_redirected_alias_keeps_the_saved_owner_without_sharing_history_after_rematc
     let owner = store.open_project(&folder(&book), None).unwrap();
     for (id, path) in [("book", &book), ("alias", &alias), ("trip", &trip)] {
         store
-            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .create_discovered_thread(
+                id,
+                id,
+                path.to_str().unwrap(),
+                "opencode",
+                "OpenCode",
+                id,
+                STARTING_MODE,
+                1,
+                1,
+            )
             .unwrap();
     }
     let allowed = |a, b| store.agent_history_access(a, b).unwrap().is_some();
@@ -453,7 +463,7 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
     store.open_project(&folder(&shared), Some(&b)).unwrap();
     let cwd = shared.to_str().unwrap();
     store
-        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .create_discovered_thread("work", "Work", cwd, "opencode", "OpenCode", "work", STARTING_MODE, 1, 1)
         .unwrap();
     index(&store, &home);
     let ambiguous = summary_of(&store, "work");
@@ -626,8 +636,8 @@ fn an_inferred_owner_is_rechecked_after_a_subfolder_returns() {
             "work",
             "Work",
             draft.to_str().unwrap(),
-            None,
-            None,
+            "opencode",
+            "OpenCode",
             "work",
             STARTING_MODE,
             1,
@@ -670,8 +680,8 @@ fn reopening_a_project_retries_a_temporarily_missing_working_folder() {
             "work",
             "Work",
             pages.to_str().unwrap(),
-            None,
-            None,
+            "opencode",
+            "OpenCode",
             "work",
             STARTING_MODE,
             1,
@@ -768,7 +778,17 @@ fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     let outer = store.open_project(&folder(&book), None).unwrap();
     for (id, path) in [("pages", &pages), ("chapter", &chapter), ("other", &chapter)] {
         store
-            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .create_discovered_thread(
+                id,
+                id,
+                path.to_str().unwrap(),
+                "opencode",
+                "OpenCode",
+                id,
+                STARTING_MODE,
+                1,
+                1,
+            )
             .unwrap();
     }
     index(&store, &home);
@@ -831,7 +851,7 @@ fn a_person_can_still_choose_a_verified_enclosing_project_after_a_nested_folder_
     let inner = store.open_project(&folder(&pages), None).unwrap();
     let cwd = pages.to_str().unwrap();
     store
-        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .create_discovered_thread("work", "Work", cwd, "opencode", "OpenCode", "work", STARTING_MODE, 1, 1)
         .unwrap();
     index(&store, &home);
     assert_eq!(summary_of(&store, "work").project_choices.len(), 2);
@@ -905,7 +925,7 @@ fn a_returning_folder_retries_membership_even_if_another_folder_returned_first()
     store.open_project(&folder(&art), Some(&id)).unwrap();
     let cwd = book.to_str().unwrap();
     store
-        .create_discovered_thread("work", "Work", cwd, None, None, "work", STARTING_MODE, 1, 1)
+        .create_discovered_thread("work", "Work", cwd, "opencode", "OpenCode", "work", STARTING_MODE, 1, 1)
         .unwrap();
     index(&store, &home);
     assert_eq!(store.stored_project("work", cwd).unwrap().unwrap().0, id);
@@ -976,13 +996,33 @@ fn removed_projects_reject_new_members_stale_choices_and_additional_folders() {
     store.open_project(&folder(&shared), Some(&other)).unwrap();
     let cwd = shared.to_str().unwrap();
     store
-        .create_discovered_thread("choice", "Choice", cwd, None, None, "choice", STARTING_MODE, 1, 1)
+        .create_discovered_thread(
+            "choice",
+            "Choice",
+            cwd,
+            "opencode",
+            "OpenCode",
+            "choice",
+            STARTING_MODE,
+            1,
+            1,
+        )
         .unwrap();
     index(&store, &home);
     assert_eq!(summary_of(&store, "choice").project_choices.len(), 2);
     let original = book.to_str().unwrap();
     store
-        .create_discovered_thread("old", "Old", original, None, None, "old", STARTING_MODE, 1, 1)
+        .create_discovered_thread(
+            "old",
+            "Old",
+            original,
+            "opencode",
+            "OpenCode",
+            "old",
+            STARTING_MODE,
+            1,
+            1,
+        )
         .unwrap();
     index(&store, &home);
     assert_eq!(summary_of(&store, "old").project.as_ref(), Some(&id));
@@ -1004,8 +1044,8 @@ fn removed_projects_reject_new_members_stale_choices_and_additional_folders() {
             "later",
             "Later",
             book.to_str().unwrap(),
-            None,
-            None,
+            "opencode",
+            "OpenCode",
             "later",
             STARTING_MODE,
             2,
@@ -1055,46 +1095,43 @@ fn an_ancestor_symlink_cannot_restore_a_missing_project() {
     fs::remove_dir_all(home).unwrap();
 }
 
-fn location(path: &str, identity: &str, device: Option<u64>) -> Folder {
+fn location(path: &str, identity: &str) -> Folder {
     Folder {
         path: path.into(),
         identity: identity.into(),
-        device,
     }
 }
 
-fn earlier_digest(folder: &Folder) -> Vec<u8> {
-    let saved = Vec::from(FolderFingerprint::checked(std::slice::from_ref(folder)).saved());
-    saved[1..].to_vec()
-}
-
 #[test]
-fn a_move_saved_with_a_device_number_returns_only_to_the_original_previous_folder() {
+fn a_move_returns_only_to_the_original_previous_folder() {
     let disk = "2050:5:9";
-    let drive = "41:5:9";
     let named = "fs-00000000000000a1:5:9";
-    for (number, (saved, identity, device, returns)) in [
-        (disk, disk, 2050, true),
-        (disk, "2050:5:10", 2050, false),
-        (disk, "2050:6:9", 2050, false),
-        (drive, named, 41, true),
-        (drive, "fs-00000000000000a1:5:10", 41, false),
-        (drive, named, 42, false),
+    for (number, (saved, identity, returns)) in [
+        (disk, disk, true),
+        (disk, "2050:5:10", false),
+        (disk, "2050:6:9", false),
+        (named, named, true),
+        (named, "fs-00000000000000a1:5:10", false),
+        ("41:5:9", named, false),
     ]
     .into_iter()
     .enumerate()
     {
-        let store = store_in_temp(&format!("earlier-move-{number}"));
+        let store = store_in_temp(&format!("returning-move-{number}"));
         let path = store.path().to_owned();
         begin_thread(&store, "moved", "Moved");
-        let book = location("/work/Book", "2050:7:9", Some(2050));
+        let book = location("/work/Book", "2050:7:9");
         let project = store.open_project(&book, None).unwrap();
         store
             .conn
             .execute(
                 "UPDATE threads SET cwd=?1,project_id=?2,project_state='chosen',
                  moved_from_cwd='/work/Old',moved_from_folder=?3 WHERE id='moved'",
-                params![book.path, project, earlier_digest(&location("/work/Old", saved, None))],
+                params![
+                    book.path,
+                    project,
+                    FolderFingerprint::checked(&[location("/work/Old", saved)])
+                ],
             )
             .unwrap();
         store.close().unwrap();
@@ -1106,7 +1143,7 @@ fn a_move_saved_with_a_device_number_returns_only_to_the_original_previous_folde
         }))
         .unwrap();
         let checked = CheckedMove {
-            folders: vec![location("/work/Old", identity, Some(device))],
+            folders: vec![location("/work/Old", identity)],
             origin: None,
         };
         let moved = store.move_to_project(&request, &checked, None, None, 3);
@@ -1123,60 +1160,11 @@ fn a_move_saved_with_a_device_number_returns_only_to_the_original_previous_folde
 }
 
 #[test]
-fn a_snapshot_of_a_removed_projects_folder_opens_only_while_that_folder_is_still_in_place() {
-    let mounted = Path::new("/dev/shm").join(format!("crowbar-removed-{}", std::process::id()));
-    let book = mounted.join("Book");
-    fs::create_dir_all(&book).unwrap();
-    let current = folder(&book);
-    let part = crowbar_protocol::lever::folder_part(&current.identity);
-    let earlier = format!("240:{part}");
-    let snapshot = location(
-        mounted.join("Snapshot").to_str().unwrap(),
-        &format!("fs-0000000000000001:{part}"),
-        None,
-    );
-    let store = store_in_temp("removed-identity");
-    let home = store.path().parent().unwrap().to_owned();
-    let id = store
-        .open_project(&location(&current.path, &earlier, None), None)
-        .unwrap();
-    store.remove_project(&id).unwrap();
-    let open = || {
-        let saved = store.reserved_project_folders().unwrap();
-        store.refresh_folders(&snapshot.refreshed_lookalikes(&saved)).unwrap();
-        let opened = store.open_project(&snapshot, None);
-        let hidden = store.hidden_projects().unwrap().remove(0);
-        (opened, hidden.folder_identities[&current.path].0.clone())
-    };
-    let away = mounted.join("Away");
-    fs::rename(&book, &away).unwrap();
-    let (refused, identity) = open();
-    assert!(refused.is_err());
-    assert_eq!(identity, earlier);
-    std::os::unix::fs::symlink(&away, &book).unwrap();
-    assert!(open().0.is_err());
-    fs::remove_file(&book).unwrap();
-    fs::create_dir(&book).unwrap();
-    assert!(open().0.is_err());
-    fs::remove_dir(&book).unwrap();
-    fs::rename(&away, &book).unwrap();
-    let (opened, identity) = open();
-    assert_eq!(identity, current.identity);
-    let opened = opened.unwrap();
-    assert_ne!(opened, id);
-    let listed = store.projects().unwrap();
-    assert_eq!(listed.iter().map(|p| &p.id).collect::<Vec<_>>(), [&opened]);
-    store.close().unwrap();
-    fs::remove_dir_all(home).unwrap();
-    fs::remove_dir_all(mounted).unwrap();
-}
-
-#[test]
 fn the_folder_scan_never_waits_on_a_removed_project() {
     let store = store_in_temp("removed-scan");
     let home = store.path().parent().unwrap().to_owned();
     let open = |number: u32| {
-        let folder = location(&format!("/share/{number}"), &format!("41:{number}:9"), None);
+        let folder = location(&format!("/share/{number}"), &format!("41:{number}:9"));
         store.open_project(&folder, None).unwrap()
     };
     for number in 1..4 {
@@ -1190,10 +1178,10 @@ fn the_folder_scan_never_waits_on_a_removed_project() {
 
 #[test]
 fn a_restart_keeps_the_folder_checks_saved_with_queued_messages() {
-    let store = store_in_temp("earlier-queue");
+    let store = store_in_temp("saved-queue");
     let path = store.path().to_owned();
-    let folder = location("/work/Book", "2050:5:9", Some(2050));
-    let checked = serde_json::to_string(&earlier_digest(&folder)).unwrap();
+    let folder = location("/work/Book", "2050:5:9");
+    let checked = serde_json::to_string(&FolderFingerprint::checked(&[folder])).unwrap();
     store
         .conn
         .execute_batch(&format!(
@@ -1205,10 +1193,7 @@ fn a_restart_keeps_the_folder_checks_saved_with_queued_messages() {
     let Some(crate::store::QueuedFolder::Checked(saved)) = store.queued_folder("checked").unwrap() else {
         panic!("the queued message lost its folder check");
     };
-    let matches = |identity| {
-        let now = location("/work/Book", identity, Some(2050));
-        saved.matches(&FolderFingerprint::checked(&[now]))
-    };
+    let matches = |identity| saved == FolderFingerprint::checked(&[location("/work/Book", identity)]);
     assert!(matches("2050:5:9"));
     assert!(!matches("2050:5:10"));
     assert!(store.queued_folder("unchecked").unwrap() == Some(crate::store::QueuedFolder::Unchecked));
@@ -1217,54 +1202,10 @@ fn a_restart_keeps_the_folder_checks_saved_with_queued_messages() {
 }
 
 #[test]
-fn a_restored_folder_is_not_missing_when_the_project_already_lists_its_current_identity() {
-    let store = store_in_temp("restored-twice");
-    let path = store.path().to_owned();
-    let named = "fs-00000000000000a1:5:9";
-    let book = location("/work/Book", "41:5:9", None);
-    let project = store.open_project(&book, None).unwrap();
-    store
-        .conn
-        .execute(
-            "INSERT INTO project_folders(project,path,identity,main) VALUES (?1,'/work/Other',?2,0)",
-            [&project, named],
-        )
-        .unwrap();
-    store
-        .conn
-        .execute("UPDATE project_folders SET missing=1 WHERE path=?1", [&book.path])
-        .unwrap();
-    let request: RecoverProjectFolder = serde_json::from_value(serde_json::json!({
-        "project":project,"path":book.path,"identity":book.identity,"action":{"kind":"try-again"},
-    }))
-    .unwrap();
-    let recovered = RecoveredFolder {
-        folder: location(&book.path, named, Some(42)),
-        refreshed: Vec::new(),
-        enclosing: Vec::new(),
-        working: BTreeMap::new(),
-    };
-    store.recover_project_folder(&request, &recovered, &[], 2).unwrap();
-    let missing: bool = store
-        .conn
-        .query_row(
-            "SELECT missing FROM project_folders WHERE path=?1",
-            [&book.path],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(!missing);
-    store.close().unwrap();
-    fs::remove_dir_all(path.parent().unwrap()).unwrap();
-}
-
-#[test]
 fn locating_a_moved_folder_keeps_the_actions_that_run_in_it() {
     let store = store_in_temp("moved-actions");
     let path = store.path().to_owned();
-    let project = store
-        .open_project(&location("/work/Book", "41:5:9", None), None)
-        .unwrap();
+    let project = store.open_project(&location("/work/Book", "41:5:9"), None).unwrap();
     let scripts = serde_json::json!([
         {"id":"scale","name":"Scale maps","command":"make maps","folder":"/work/art"},
         {"id":"check","name":"Check maps","command":"make check","folder":"/work/art"},
@@ -1292,8 +1233,7 @@ fn locating_a_moved_folder_keeps_the_actions_that_run_in_it() {
     }))
     .unwrap();
     let recovered = RecoveredFolder {
-        folder: location("/work/pictures", "41:5:10", None),
-        refreshed: Vec::new(),
+        folder: location("/work/pictures", "41:5:10"),
         enclosing: Vec::new(),
         working: BTreeMap::new(),
     };
@@ -1311,16 +1251,14 @@ fn locating_a_moved_folder_keeps_the_actions_that_run_in_it() {
 }
 
 #[test]
-fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity() {
+fn a_branch_of_a_source_folder_is_reserved_once() {
     let store = store_in_temp("branch-reserved");
     let path = store.path().to_owned();
-    let project = store
-        .open_project(&location("/work/Book", "41:5:9", None), None)
-        .unwrap();
-    let copy = |key: &str, identity: &str| {
+    let project = store.open_project(&location("/work/Book", "41:5:9"), None).unwrap();
+    let copy = |key: &str| {
         let copy: ProjectCopy = serde_json::from_value(serde_json::json!({
             "id":format!("copy-{key}"),"project":project,"key":key,"start":"current",
-            "source":{"path":"/work/Book","identity":identity},
+            "source":{"path":"/work/Book","identity":"41:5:9"},
             "working":{"path":format!("/copies/{key}"),"identity":format!("1:2:{key}")},
             "git":{"branch":"edition","revision":"a1"},
             "created_at":4,"files":0,"bytes":0,"exclusions":[],
@@ -1337,12 +1275,8 @@ fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity(
         };
         store.save_copy(&request, &copy)
     };
-    copy("3", "41:5:9").unwrap();
-    store
-        .conn
-        .execute("UPDATE project_folders SET identity='fs-00000000000000a1:5:9'", [])
-        .unwrap();
-    let refused = copy("4", "fs-00000000000000a1:5:9").unwrap_err();
+    copy("3").unwrap();
+    let refused = copy("4").unwrap_err();
     assert!(refused.message().contains("already uses this branch"), "{refused:?}");
     store.close().unwrap();
     fs::remove_dir_all(path.parent().unwrap()).unwrap();

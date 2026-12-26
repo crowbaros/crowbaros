@@ -311,7 +311,7 @@ impl Life {
                     parent: self.parent.into(),
                     turn: 1,
                     group: self.group.clone(),
-                    instance: None,
+                    instance: "claude-code".into(),
                     cwd: "/tmp".into(),
                 };
                 self.store.hold_group(&target).unwrap();
@@ -562,9 +562,9 @@ const INTERRUPTED: &str = "UPDATE turns SET state='interrupted',ended_at=20 WHER
 const DONE: &str = "UPDATE turns SET state='done',ended_at=20 WHERE thread_id='{child}';
     UPDATE tasks SET state='done',ended_at=20 WHERE id='{task}';";
 const DELETED: &str = "DELETE FROM threads WHERE id='{child}';";
-const INDEPENDENT: &str = "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,
+const INDEPENDENT: &str = "INSERT INTO promotions (child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,
         model,effort,cwd,access,limited_to)
-    SELECT '{child}','parent',1,group_id,id,instance,model,effort,cwd,access,limited_to FROM tasks WHERE id='{task}';";
+    SELECT '{child}',1,'folder','parent',1,group_id,id,instance,model,effort,cwd,access,limited_to FROM tasks WHERE id='{task}';";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
@@ -630,7 +630,7 @@ fn what_became_of_both_prerequisites_decides_whether_a_task_starts_waits_or_ends
         (
             &[
                 INTERRUPTED,
-                "INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES ('{child}',1,'Go on',0,20)",
+                "INSERT INTO steers (thread_id,seq,turn_number,text,at,created_at) VALUES ('{child}',1,1,'Go on',0,20)",
             ],
             Lost,
         ),

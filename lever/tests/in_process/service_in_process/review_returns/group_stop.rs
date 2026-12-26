@@ -350,8 +350,8 @@ fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_u
 
 fn promote_check(db: &rusqlite::Connection) {
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
-         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
+        "INSERT INTO promotions (child_thread,child_turn,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+         SELECT t.child_thread,1,'folder',g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
         ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.id='check'",
     ).unwrap();
 }
@@ -373,15 +373,15 @@ fn stop_promoted_report(group: PromotedGroup) {
         promote_check(&db);
         match group {
             PromotedGroup::DonePeer => db.execute_batch(
-                "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('finished','Review','/tmp',1,2);
+                "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('finished','fake','Fake','ask-first','Review','/tmp',1,2);
                  INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
                    VALUES ('finished',1,'Review','Keep this finding','done',1,2);
-                 INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-                   VALUES ('peer','group',1,'fake','example','/tmp','read-only','commands','done',1,2,'finished',1)",
+                 INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                   VALUES ('peer','high',0,1,0,'group',1,'fake','example','/tmp','read-only','commands','done',1,2,'finished',1)",
             ).unwrap(),
             PromotedGroup::RefusedPeer => db.execute_batch(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,error)
-                   VALUES ('peer','group',1,'fake','example','/tmp','read-only','commands','refused',1,2,'Model unavailable.')",
+                "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,error)
+                   VALUES ('peer','high',0,1,0,'group',1,'fake','example','/tmp','read-only','commands','refused',1,2,'Model unavailable.')",
             ).unwrap(),
             PromotedGroup::Alone => {}
             PromotedGroup::Ready => {
@@ -695,8 +695,8 @@ fn a_pending_start_and_both_unsettled_turns_stay_stopped_across_a_restart() {
     let second = second_assignment(&mut svc, &handle, &mut log, &db, "group", 1);
     handle.take_calls();
     db.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at)
-         VALUES ('pending','group',2,'fake','example','/tmp','read-only','commands','starting',4)",
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at)
+         VALUES ('pending','high',0,1,0,'group',2,'fake','example','/tmp','read-only','commands','starting',4)",
     )
     .unwrap();
     let reply = svc.handle_request(1, true, false, &stop(), &mut log);

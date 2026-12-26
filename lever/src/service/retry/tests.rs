@@ -8,7 +8,6 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
         turn: 1,
         changes: None,
         message: "Find the backup".into(),
-        context: None,
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -47,13 +46,12 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
         steered: vec![
             SteerRecord {
                 text: "Look in the attic".into(),
-                context: None,
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
                 at: 0,
-                seq: None,
-                created_at: None,
+                seq: 1,
+                created_at: 0,
             };
             steers
         ],

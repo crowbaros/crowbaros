@@ -2,9 +2,9 @@ use super::{
     CopyLaunch, LaunchRecord, NewThread, SavedAccess, Store, ThreadProject, ThreadState, TurnOrigin, switches_column,
 };
 use crate::project::actions::CopySetup;
-use crate::project::{Folder, FolderFingerprint, ProjectError, SavedFolder};
+use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{
-    CreateProjectCopy, EarlierLaunch, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
+    CreateProjectCopy, EarlierLaunch, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -192,20 +192,16 @@ impl Store {
                     coalesce(l.configured_access,0),
                     t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
-                        AND f.path=t.cwd AND same_folder(f.identity,l.folder_identity))),
+                        AND f.path=t.cwd AND f.identity=l.folder_identity)),
                     t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
-                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread),
-                    coalesce(l.folder_identity,f.folder_identity)
+                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",
                 params![thread, cwd],
                 |r| {
                     Ok((
-                        SavedFolder {
-                            fingerprint: r.get(0)?,
-                            identity: r.get(7)?,
-                        },
+                        r.get(0)?,
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
@@ -273,7 +269,7 @@ impl Store {
         let prior = self
             .conn
             .query_row(
-                "SELECT r.digest,l.receipt,t.id,first.state,l.folder_identity,l.folder_fingerprint FROM launch_requests r
+                "SELECT r.digest,l.receipt,t.id,first.state,l.folder_fingerprint FROM launch_requests r
              LEFT JOIN thread_launches l ON l.thread=r.thread
              LEFT JOIN threads t ON t.id=l.thread AND t.project_id IS ?3 AND t.cwd=?4
                 AND t.archived=0 AND t.project_state='chosen'
@@ -281,9 +277,7 @@ impl Store {
              WHERE r.caller=?1 AND r.request_id=?2 AND r.preparing_copy IS NULL",
                 params![source.unwrap_or_default(), key, project, cwd],
                 |row| {
-                    let saved = row.get::<_, Option<_>>(4)?.zip(row.get(5)?);
-                    let saved = saved.map(|(identity, fingerprint)| SavedFolder { identity, fingerprint });
-                    let held = saved.is_some_and(|saved| saved.holds(folders));
+                    let held = row.get::<_, Option<_>>(4)? == Some(FolderFingerprint::checked(folders));
                     Ok((
                         row.get::<_, Vec<u8>>(0)?,
                         row.get::<_, Option<String>>(1)?,
@@ -347,7 +341,7 @@ impl Store {
                     self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
                 }
                 if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd
-                    || !same_folder(&copy.working.identity, &folder.identity) || receipt.copy_start.as_ref() != Some(&copy.start)
+                    || copy.working.identity != folder.identity || receipt.copy_start.as_ref() != Some(&copy.start)
                 {
                     return Err("The selected copy no longer matches the launch.".into());
                 }
@@ -367,8 +361,8 @@ impl Store {
                     project: Some(&project),
                     title: &receipt.title,
                     cwd: &receipt.cwd,
-                    harness_instance: Some(&receipt.instance),
-                    harness_name: Some(&receipt.harness_name),
+                    harness_instance: &receipt.instance,
+                    harness_name: &receipt.harness_name,
                     mode: &receipt.mode,
                 },
                 now,
@@ -387,7 +381,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not record the destination: {e}"))?;
             if let Some(message) = &launch.request.message {
-                let turn = self.create_turn(thread, message, None, source.map(|_| TurnOrigin::Launch), now)?;
+                let turn = self.create_turn(thread, message, source.map(|_| TurnOrigin::Launch), now)?;
                 if source.is_none() {
                     self.person_wrote(thread, turn, None)?;
                 }
@@ -402,7 +396,7 @@ impl Store {
                         source,
                         turn,
                         folder.identity,
-                        fingerprint.saved(),
+                        fingerprint,
                         launch.configured_access,
                         json
                     ],

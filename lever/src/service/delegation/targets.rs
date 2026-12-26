@@ -175,19 +175,15 @@ impl Service {
             return Ok((giving, mode));
         };
         let as_saved = parent_instance.is_none() && parent_mode.is_none();
-        let session = self.resolve_session_instance(parent);
+        let session = parent.session_owner();
         let id = if as_saved {
-            session.clone()
+            session
         } else {
-            parent_instance
-                .map(str::to_owned)
-                .or_else(|| self.resolve_thread_instance(parent))
-                .or_else(|| session.clone())
+            parent_instance.unwrap_or(&parent.harness_instance)
         };
         let mode = parent_mode.unwrap_or(&parent.mode);
-        let instance = id
-            .as_deref()
-            .and_then(|id| self.instance_config(id))
+        let instance = self
+            .instance_config(id)
             .filter(|instance| instance.enabled && sides::known(mode));
         let confirmed = if as_saved {
             self.results_fit(tid, parent).map_err(storage)?

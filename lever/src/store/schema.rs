@@ -355,13 +355,13 @@ CREATE TABLE threads (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     cwd TEXT NOT NULL,
-    harness_instance TEXT,
+    harness_instance TEXT NOT NULL,
     session_instance TEXT,
     session_continuation_key TEXT,
-    harness_name TEXT,
+    harness_name TEXT NOT NULL,
     harness_session_id TEXT,
     model TEXT,
-    mode TEXT,
+    mode TEXT NOT NULL,
     effort TEXT,
     switches TEXT,
     needs_history INTEGER NOT NULL DEFAULT 0,
@@ -425,7 +425,7 @@ CREATE TABLE thread_moves (
     UNIQUE(thread_id, turn_number)
 );
 CREATE TABLE ignored_sessions (
-    harness_instance TEXT NOT NULL DEFAULT 'opencode',
+    harness_instance TEXT NOT NULL,
     harness_session_id TEXT NOT NULL,
     reason TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -435,7 +435,7 @@ CREATE TABLE ignored_sessions (
 );
 CREATE INDEX idx_ignored_sessions_ck ON ignored_sessions(continuation_key, harness_session_id);
 CREATE TABLE quiet_sessions (
-    harness_instance TEXT NOT NULL DEFAULT 'opencode',
+    harness_instance TEXT NOT NULL,
     harness_session_id TEXT NOT NULL,
     stamp TEXT NOT NULL,
     PRIMARY KEY (harness_instance, harness_session_id)
@@ -451,7 +451,6 @@ CREATE TABLE turns (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
     message TEXT NOT NULL,
-    context TEXT,
     shares TEXT,
     answer TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL,
@@ -500,7 +499,7 @@ CREATE TABLE thoughts (
     harness_thought_id TEXT,
     text TEXT NOT NULL DEFAULT '',
     seq INTEGER NOT NULL,
-    at INTEGER,
+    at INTEGER NOT NULL,
     UNIQUE(thread_id, turn_number, harness_thought_id)
 );
 CREATE INDEX thoughts_by_turn ON thoughts(thread_id, turn_number);
@@ -513,7 +512,7 @@ CREATE TABLE compactions (
     started_at INTEGER NOT NULL,
     ended_at INTEGER,
     seq INTEGER NOT NULL,
-    at INTEGER,
+    at INTEGER NOT NULL,
     UNIQUE(thread_id, turn_number, harness_compaction_id)
 );
 CREATE INDEX compactions_by_turn ON compactions(thread_id, turn_number);
@@ -552,7 +551,7 @@ CREATE TABLE subagents (
     id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
-    harness_instance TEXT,
+    harness_instance TEXT NOT NULL,
     harness_session_id TEXT NOT NULL,
     title TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -579,10 +578,9 @@ CREATE TABLE steers (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
     text TEXT NOT NULL,
-    context TEXT,
     shares TEXT,
     at INTEGER NOT NULL,
-    seq INTEGER,
+    seq INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     images TEXT,
     documents TEXT,
@@ -595,7 +593,6 @@ CREATE TABLE queued (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     turn_number INTEGER NOT NULL,
     text TEXT NOT NULL,
-    context TEXT,
     from_surface INTEGER NOT NULL DEFAULT 0,
     from_person INTEGER NOT NULL DEFAULT 0,
     had_shares INTEGER NOT NULL DEFAULT 0,
@@ -660,7 +657,7 @@ CREATE TABLE task_groups (
     created_at INTEGER NOT NULL,
     recovery_version INTEGER NOT NULL DEFAULT 0,
     purpose TEXT,
-    folder_id TEXT,
+    folder_id TEXT NOT NULL,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed')),
     report TEXT NOT NULL DEFAULT 'group',
     on_hold INTEGER NOT NULL DEFAULT 0,
@@ -706,7 +703,7 @@ CREATE TABLE tasks (
     position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
     instance TEXT NOT NULL,
     model TEXT NOT NULL,
-    effort TEXT,
+    effort TEXT NOT NULL,
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
     limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
@@ -718,8 +715,8 @@ CREATE TABLE tasks (
     child_turn INTEGER,
     purpose TEXT,
     stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
-    at INTEGER,
-    seq INTEGER,
+    at INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
     stop_queue_through INTEGER,
     chosen TEXT,
     why TEXT,
@@ -729,7 +726,7 @@ CREATE TABLE tasks (
     starts INTEGER NOT NULL DEFAULT 1,
     start_failure TEXT,
     last_start_failed INTEGER NOT NULL DEFAULT 0,
-    person_chose INTEGER CHECK(person_chose IN (0,1)),
+    person_chose INTEGER NOT NULL CHECK(person_chose IN (0,1)),
     deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
     replaced_turn INTEGER,
     return_turn INTEGER,
@@ -771,8 +768,8 @@ CREATE TABLE promotions (
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
     limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
-    child_turn INTEGER,
-    folder_id TEXT,
+    child_turn INTEGER NOT NULL,
+    folder_id TEXT NOT NULL,
     discussion_profile INTEGER NOT NULL DEFAULT 0,
     can_delegate INTEGER NOT NULL DEFAULT 0 CHECK(can_delegate IN (0,1))
 );
@@ -892,15 +889,10 @@ CREATE TABLE thread_sides (
     parent_turn INTEGER NOT NULL,
     independent INTEGER NOT NULL DEFAULT 0,
     instance TEXT NOT NULL,
-    model TEXT NOT NULL,
-    effort TEXT NOT NULL,
     cwd TEXT NOT NULL,
-    folder_id TEXT NOT NULL,
-    access TEXT NOT NULL,
     native_source TEXT,
     context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
     history TEXT,
-    read_only INTEGER NOT NULL DEFAULT 1,
     chosen TEXT
 );
 CREATE INDEX attached_sides ON thread_sides(parent) WHERE independent=0;

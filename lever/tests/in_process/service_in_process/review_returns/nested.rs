@@ -2,14 +2,14 @@ use super::*;
 
 fn given_by_the_child(db: &rusqlite::Connection, child: &str) {
     db.execute_batch(&format!(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('below','Below','/tmp',4,4);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('below','fake','Fake','ask-first','Below','/tmp',4,4);
          INSERT INTO turns (thread_id,turn_number,message,state,origin,created_at)
            VALUES ('below',1,'A brief','working','assignment',4);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,report,within_task)
            SELECT 'given','{child}',1,'below',request_hash,'collecting',4,folder_id,'each',
              (SELECT id FROM tasks WHERE child_thread='{child}') FROM task_groups WHERE id='group';
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-           VALUES ('further','given',0,'fake','example','/tmp','read-only','files-only','working',4,'below',1);",
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('further','high',0,1,0,'given',0,'fake','example','/tmp','read-only','files-only','working',4,'below',1);",
     ))
     .unwrap();
 }

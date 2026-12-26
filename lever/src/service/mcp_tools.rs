@@ -323,7 +323,7 @@ impl Service {
     fn collaborator(&self, thread: &str) -> bool {
         self.limited_giver(thread)
             || self.limited_tools(thread).contains(&mcp::TOOL_TASK_MESSAGE)
-                && matches!(self.recorded().read_only_thread(thread), Ok(Some((source, _))) if !source.independent && source.task.is_some())
+                && matches!(self.recorded().read_only_thread(thread), Ok(Some((source, _))) if !source.independent)
     }
 
     pub(super) fn takes_task_calls(&self, thread: &str) -> bool {

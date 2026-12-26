@@ -163,7 +163,6 @@ impl AgentSurface {
             let context = match state.side() {
                 None => "Starts with the parent’s access and text where available. Nothing returns automatically."
                     .to_owned(),
-                Some(side) if side.read_only => "Read-only, as when it was saved. Choose a mode to let it work.".into(),
                 Some(side) => match side.context {
                     SideContext::Checking => "Opening with the parent’s access and context.".into(),
                     SideContext::Native => format!("Native copy through parent turn {}.", side.turn),

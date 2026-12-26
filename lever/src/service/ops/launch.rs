@@ -26,7 +26,7 @@ impl Service {
         let catalog_folder = request.catalog_folder;
         let (saved, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
-                FolderFingerprint::checked(record.folders).saved(),
+                FolderFingerprint::checked(record.folders),
                 revision,
                 true,
                 record.configured_access,
@@ -69,7 +69,7 @@ impl Service {
                     return Ok(None);
                 };
                 (
-                    folder.saved.fingerprint,
+                    folder.saved,
                     self.folder_rules(target.cwd.clone()).revision,
                     folder.first,
                     folder.configured_access && !chose_mode,
@@ -83,7 +83,7 @@ impl Service {
                 "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
             ));
         }
-        if catalog_folder.is_some_and(|checked| !saved.matches(&checked) && !saved.changed_form(&checked)) {
+        if catalog_folder.is_some_and(|checked| saved != checked) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The launch folder changed. Restore the original folder before sending the message.",
@@ -108,9 +108,7 @@ impl Service {
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),
             session,
-            fingerprint: catalog_folder
-                .or_else(|| saved.current())
-                .or_else(|| self.session_catalog_folder(&target.thread_id)),
+            fingerprint: Some(saved),
             revision,
         })))
     }
@@ -328,7 +326,7 @@ impl Service {
                 .is_ok_and(|launch| {
                     launch
                         .zip(result.launch_folders())
-                        .is_some_and(|(launch, folders)| launch.saved.holds(folders))
+                        .is_some_and(|(launch, folders)| launch.saved == FolderFingerprint::checked(folders))
                 })
             && chosen.revision == self.project_revision()
             && result.launch_settings_current
@@ -368,7 +366,7 @@ impl Service {
                 !meta.has_pending_move()
                     && meta.cwd == chosen.cwd
                     && meta.working_turn == Some(turn)
-                    && meta.harness_instance.as_ref() == Some(instance)
+                    && meta.harness_instance == *instance
                     && meta.session_instance.as_ref() == Some(instance)
                     && meta.harness_session_id.as_ref() == Some(&session)
                     && meta.mode == active.mode

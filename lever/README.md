@@ -933,8 +933,7 @@ there for now.
   leaves the person's message as it is and says so in the thread's details.
 
 A running session keeps what it started with. [Side](#ask-side) follows the
-person's instructions as any thread does. A Side that is still read-only gets
-them once the person chooses a mode for it. A child with its [parent's
+person's instructions as any thread does. A child with its [parent's
 access](#access-of-a-delegate) gets them too, in its parent's project. A
 read-only child follows its brief. Titles and image runs get none. If the
 Agent's home cannot be read, the session starts without them and a note in the
@@ -2034,9 +2033,9 @@ ACP today:
     discovery for that instance, even with extra watch paths. For threads
     started in Lever it saves a fingerprint of the resolved account folder
     so it can verify the same folder after a restart without recording the
-    private path. An older thread with only a default folder recorded
-    cannot establish which private folder it used. Lever refuses to resume
-    that session even if the private folder has stayed the same.
+    private path. A thread from before the path was kept in the keyring
+    has only its open folder recorded, so Lever cannot tell which private
+    folder it used and refuses to resume that session.
 
     A [background scan](src/claude/discovery.rs) reads
     `projects/<project>/<uuid>.jsonl` without launching Claude Code.
@@ -2704,9 +2703,8 @@ no turn or Model call for one.
   and to a child with its [parent's access](#access-of-a-delegate). The child gets the
   notes alone. It sees where each came from but can't list or read those
   threads, so it gives its parent the link. An attached Side can look notes
-  up, unless it keeps the read-only access it had before Side could work. It
-  can't suggest one. A read-only child and a thread without a project get
-  nothing. Notes of another project are never found, named or
+  up. It can't suggest one. A read-only child and a thread without a project
+  get nothing. Notes of another project are never found, named or
   counted.
 - **What it returns.** Each match has its `kind`, `text`, `date` and
   `source`, newest first, with `corrected` when it changed on a later day.
@@ -3403,9 +3401,8 @@ release a held report, through the person or surface socket.
 
 Each summary in a held group includes `recovery` with a common `revision` and a
 `state`. Only `unsent` can resume in a batch. A saved observation before
-dispatch, evidence of work or a record too old to establish dispatch makes an
-eligible task `uncertain`. A repeat needs a fresh individual decision after
-every interruption. A child with its parent's access can have changed files, so
+dispatch or evidence of work makes an eligible task `uncertain`. A repeat
+needs a fresh individual decision after every interruption. A child with its parent's access can have changed files, so
 Lever never sends its brief again and offers only its saved results. When the
 record shows that its prompt never left Lever, the task says so and the parent
 can give the work again. While asking for confirmation, the terminal follows
@@ -3493,9 +3490,9 @@ For a Codex child, Lever checks the account, workspace and session
 folder when assigning the task, even before the child has a session.
 Lever checks them again when you choose to resume or send again and
 before sending the brief. If they have changed, restore the original
-settings and sign-in. If an older assignment has no record of the
-original account, you can still return saved results or give a new
-assignment. Lever cannot send that brief through recovery.
+settings and sign-in. If Lever has no record of the original account,
+you can still return saved results or give a new assignment. Lever cannot
+send that brief through recovery.
 
 These checks use the user and workspace IDs that Codex supplies.
 When an ID is missing, Lever compares the email address or workspace
@@ -3536,9 +3533,7 @@ dispatch keeps this flag true for the earlier attempt. Deleting a child
 preserves the outcome and this flag. The task loses its child link, progress
 and `progress_turn`. Later handoffs and reports carry the warning without
 the deleted material. A report already delivered stays in the parent’s
-history. If the child was deleted before Lever saved this flag, an
-interruption still counts as uncertain. A failed or stopped task alone
-cannot tell Lever that a repeat went unsent.
+history.
 
 In a group that reports together, the report stays on hold while any
 interruption remains unresolved. In one that reports each result, only the
@@ -3640,12 +3635,6 @@ and what it can’t do. Lever enforces those limits.
 
 A harness that [can’t prove which session calls](#the-agents-task-tools)
 can’t send a message. Its first prompt tells Side to say so.
-
-A Side saved before Side could work has `read_only` set. It keeps the
-[verified read-only session](#read-only-sessions) it started with, takes text
-only and has no Crowbar bridge, across restarts and after independence,
-until the person chooses a mode. Then Lever starts an ordinary session with
-the Side’s own conversation as history.
 
 The [Side checks](tests/suite/codex/side.rs) use a scripted Codex app
 server, and the [service checks](tests/in_process/service_in_process/thread_actions/sides.rs)
@@ -4596,7 +4585,7 @@ gets these fields, in reports, handoffs and `task_result`:
 - `person_chose_target` is true for a direct request, for work given on a
   message with a [delegation target](#send) and for what the person approved
   in place of either. It stays true when the parent gives the same target
-  again after a failure. It is absent on a task from before Lever recorded this.
+  again after a failure.
 - `note` in a `task_result` says when the answer to this task, or the reader's own
   answer, waits for the person because work below it was interrupted.
 - `partial` on a task that failed after its prompt was sent has up to 4,096
@@ -4614,8 +4603,7 @@ task. The choice stands until both have happened:
 2. The person began a later turn with a message of their own. A message Lever
    sent, such as the answer to an act as root or a task's results, doesn't
    count. Nor does one from another thread or from a command a thread ran, also
-   when the person sends it again. Turns from before Lever recorded who wrote
-   them don't count either, so Lever can ask once more there.
+   when the person sends it again.
 
 If the person stops the group, the choice needs no later turn. It ends once
 they have written since the work was given, or since Lever last told the parent
@@ -6456,8 +6444,7 @@ missing, as in `[1,204,388 bytes left out here]`. `stdout_truncated` and
 `stderr_truncated` say whether a stream was cut. `stdout_omitted_bytes`
 and `stderr_omitted_bytes` give the exact number of bytes the command
 printed that the text leaves out. Read the amount there, because a
-command can print a line like that one itself. An earlier Lever kept only
-the first 32 KiB and sends no amount. Bytes that are not UTF-8 become
+command can print a line like that one itself. Bytes that are not UTF-8 become
 U+FFFD. [Setup of a new copy](#launch-thread) reports a failure to the
 person with the same text.
 
@@ -6499,9 +6486,8 @@ run them from the [project menu in the drawer](../apps/shell/README.md#how-it-be
 
 Each saved folder has an identity, a text that clients keep and send back
 as it is. It joins the filesystem, the inode and, where the filesystem
-keeps one, the creation time in nanoseconds with colons. Compare two with
-`same_folder` in [`crowbar-protocol`](../libs/crowbar-protocol/README.md),
-never as text.
+keeps one, the creation time in nanoseconds with colons. Two equal texts
+name one folder.
 
 A disk filesystem such as ext4 is named by its device number. A filesystem
 without a device of its own, such as Btrfs, gets a new number at each
@@ -6510,17 +6496,6 @@ place in the list when a restart changes that number. A snapshot has
 another filesystem ID and is a different folder. Where such a filesystem
 reports no ID, as many network filesystems do, the device number stays in
 use and a new mount can still need **Change folder**.
-
-A saved identity can hold a device number where the current form has a
-filesystem ID. It still names its folder when the inode and creation time
-match and neither filesystem has a device of its own. The first check of a
-listed project's folder saves the current form. A removed project keeps the
-device number, which also matches a snapshot of its folder. When the person
-opens such a snapshot, Lever first checks the removed project's own folder. If
-that is still in place, Lever saves its current form and the snapshot becomes a
-project of its own. If it is gone, Lever refuses the snapshot, since it can't
-tell a snapshot from the folder moved there. An identity with no creation time,
-or in a form Lever doesn't know, matches only the same text.
 
 Queued messages, launches, forks, cached model catalogs and moves out of
 **No project** also keep a fingerprint of the working folder and every folder
@@ -7161,8 +7136,7 @@ project or launching in the original folder never runs setup.
 * A copy prepared separately with `create-project-copy` can receive
   grants before its first launch. Without a grant or pending review,
   choosing an existing copy leaves setup to the person. A copy that has
-  already belonged to a thread never runs automatic setup again. Copies
-  saved before Lever recorded setup history are treated as already used.
+  already belonged to a thread never runs automatic setup again.
 
 Watch [project script events](#run-project-script-and-cancel-project-script)
 for the reserved thread ID, output and status. Stop by run ID, by
@@ -7493,10 +7467,9 @@ it ran. Shares, desktop context and allowances for one use are not repeated.
 `"retry":{"ask":"..."}` says that work may happen twice. Lever asks unless the
 record shows that nothing ran. It asks after any act, subagent, assignment,
 changed file, partial reply or later message the turn took, and after a request
-the person answered. It also asks when the turn was cut off, when something of
-it is missing from the record, and for a turn that failed before Lever kept
-track of that. `ask` is a question for the person that names the first act it
-has. Without `"repeat":true`, Lever refuses the request with `may-repeat` and
+the person answered. It also asks when the turn was cut off and when something
+of it is missing from the record. `ask` is a question for the person that
+names the first act it has. Without `"repeat":true`, Lever refuses the request with `may-repeat` and
 the question as it then stands. That can be a new one, such as while Lever
 still compares the files of the turn.
 
@@ -7750,24 +7723,24 @@ once moves have been committed or failed, `"moves":[...]` lists each move
 record ordered by `turn`. Each turn carries when it began (`"started"`) and, once it
 has ended, when (`"ended"`), in seconds. The reply carries the thread's
 `"mode"`, and each turn the mode it began in (`"mode"`, absent for turns
-recorded before modes), its requests (`"requests":[...]`, each as the
+read from a harness's own history), its requests (`"requests":[...]`, each as the
 [`request` event](#events) has it, without `event`, `thread`, and `turn`), and
 its subagents (`"subagents":[...]`, each with Lever's `subagent` ID, `title`,
 `state`, `started`, optional `ended`, `error`, `at`, and `order`, `messages`
 with `role` and `text`, and `acts`), its reasoning traces (`"thoughts":[...]`,
-each with Lever's `thought` ID, `text`, optional `at`, and optional `order`,
+each with Lever's `thought` ID, `text`, `at`, and `order`,
 omitted when empty and cut/paged like answers via `read-text`), and its context
 compactions (`"compactions":[...]`, each with Lever's `compaction` ID, `state`,
-`started`, optional `ended`, optional `at`, and optional `order`, omitted when
+`started`, optional `ended`, `at`, and `order`, omitted when
 empty). A turn the harness took messages into while it worked carries them in
-the order it took them (`"steered":[...]`, each with its `text`, the `context`
-it carried when it had one, `at` for how many bytes of the turn's `answer` had
-come when the harness took it, optional `created_at` in Unix seconds, and optional `order` sharing the thread-wide
+the order it took them (`"steered":[...]`, each with its `text`, `at` for how
+many bytes of the turn's `answer` had come when the harness took it,
+`created_at` in Unix seconds, and `order` sharing the thread-wide
 chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 `tasks`; an act of the turn carries the same `at` and `order` for where it
 began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
-`queued` ID, its `text`, the `context` it carried when it had one, and a `state`
+`queued` ID, its `text`, and a `state`
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
@@ -8282,7 +8255,7 @@ which the examples below leave out:
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across
-  timeline items. An act kept before Lever recorded its place carries no `at`):
+  timeline items. An act read from a harness's own history can carry no `at`):
 
   ```json
   {"event":"act","thread":"t-01a2b3c4d5e6","turn":1,"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":19,"order":1}
@@ -8426,8 +8399,7 @@ which the examples below leave out:
   messages and acts share one sequence, so each prompt stands after the acts
   with a lower `order`. The prompt that starts a subagent has `0`, even when
   its first acts came sooner. The messages of a resumed turn carry the same
-  `order`. A message Lever recorded before it kept the order has none, and
-  neither do those it reads from a harness's own history:
+  `order`. Those Lever reads from a harness's own history have none:
 
   ```json
   {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files.","order":2}

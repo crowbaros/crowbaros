@@ -1,7 +1,7 @@
 use super::{IN_PLACE, Store};
 use crate::excerpts;
-use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE, kept_access};
-use crate::store::{AttachedDelegate, CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
+use crate::harness::{ForkTurn, NativeFork, kept_access};
+use crate::store::{AttachedDelegate, HandoffKind, PriorMessage, SideLink, SideStart};
 use crowbar_protocol::lever::{AccessMode, SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
@@ -14,7 +14,6 @@ pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<SideOrigin>> {
         thread,
         turn: row.get::<_, i64>("side_turn")? as u64,
         independent: row.get("side_independent")?,
-        read_only: row.get("side_read_only")?,
         context: match row.get::<_, String>("side_context")?.as_str() {
             "native" => SideContext::Native,
             "handoff" => SideContext::Handoff,
@@ -37,7 +36,7 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT parent AS side_parent,parent_turn AS side_turn,independent AS side_independent,
-                        context AS side_context,read_only AS side_read_only FROM thread_sides WHERE child=?1",
+                        context AS side_context FROM thread_sides WHERE child=?1",
             )
             .and_then(|mut q| q.query_row([child], origin))
             .optional()
@@ -88,8 +87,7 @@ impl Store {
     fn delegate_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
         self.conn
             .prepare_cached(&format!(
-                "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
-                        CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,
+                "SELECT c.id,g.parent_thread,t.instance,c.mode,t.chosen,p.mode,
                         coalesce(p.archived,0),{IN_PLACE},c.archived,{BEFORE_MOVE},
                         nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
@@ -106,7 +104,6 @@ impl Store {
                         parent: r.get(1)?,
                         instance: r.get(2)?,
                         independent: false,
-                        read_only: false,
                         own_mode: r.get::<_, Option<String>>(4)?.unwrap_or_else(|| mode.clone()),
                         mode,
                         parent_mode: r.get(5)?,
@@ -153,35 +150,34 @@ impl Store {
     }
 
     pub(crate) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {
-        self.side_links("NOT s.read_only AND (NOT s.independent OR s.chosen IS NOT NULL)", [])
+        self.side_links("NOT s.independent OR s.chosen IS NOT NULL", [])
     }
 
     fn side_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
         self.conn
             .prepare_cached(&format!(
-                "SELECT s.child,s.parent,s.instance,s.independent,s.read_only,coalesce(c.mode,'{STARTING_MODE}'),
-                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
+                "SELECT s.child,s.parent,s.instance,s.independent,c.mode,
+                        s.chosen,p.mode,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
                         nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
             ))
             .and_then(|mut q| {
                 q.query_map(params, |r| {
-                    let mode: String = r.get(5)?;
+                    let mode: String = r.get(4)?;
                     Ok(SideLink {
                         side: r.get(0)?,
                         parent: r.get(1)?,
                         instance: r.get(2)?,
                         independent: r.get(3)?,
-                        read_only: r.get(4)?,
-                        own_mode: r.get::<_, Option<String>>(6)?.unwrap_or_else(|| mode.clone()),
+                        own_mode: r.get::<_, Option<String>>(5)?.unwrap_or_else(|| mode.clone()),
                         mode,
-                        parent_mode: r.get(7)?,
-                        parent_archived: r.get(8)?,
-                        same_folder: r.get(9)?,
-                        archived: r.get(10)?,
-                        before_move: r.get(11)?,
-                        parent_session: r.get(12)?,
-                        parent_plans: r.get(13)?,
+                        parent_mode: r.get(6)?,
+                        parent_archived: r.get(7)?,
+                        same_folder: r.get(8)?,
+                        archived: r.get(9)?,
+                        before_move: r.get(10)?,
+                        parent_session: r.get(11)?,
+                        parent_plans: r.get(12)?,
                         delegate: false,
                     })
                 })?
@@ -295,41 +291,6 @@ impl Store {
             .optional()
             .map(Option::flatten)
             .map_err(|e| format!("could not read the mode of the last turn: {e}"))
-    }
-
-    pub(crate) fn release_side(&self, child: &str, mode: &str, keep_session: bool, now: i64) -> Result<bool, String> {
-        self.all_or_none("change Side access", || {
-            if self
-                .conn
-                .execute(
-                    "UPDATE thread_sides SET read_only=0 WHERE child=?1 AND read_only=1",
-                    [child],
-                )
-                .map_err(failed)?
-                != 1
-            {
-                return Ok(false);
-            }
-            if keep_session {
-                self.conn
-                    .execute(
-                        "INSERT INTO ignored_sessions(harness_instance,harness_session_id,reason,created_at,thread_id,continuation_key)
-                         SELECT session_instance,harness_session_id,'moved',?2,id,session_continuation_key FROM threads
-                         WHERE id=?1 AND session_instance<>'' AND harness_session_id<>''
-                         ON CONFLICT(harness_instance,harness_session_id) DO UPDATE SET thread_id=excluded.thread_id",
-                        params![child, now],
-                    )
-                    .map_err(failed)?;
-            }
-            self.conn
-                .execute(
-                    "UPDATE threads SET mode=?1,mode_named=1,harness_session_id=NULL,session_continuation_key=NULL,access_config=NULL,
-                         access_session_id=NULL,needs_handoff=1,handoff_kind=?2,updated_at=?3 WHERE id=?4",
-                    params![mode, HandoffKind::Side.as_str(), now, child],
-                )
-                .map(|_| true)
-                .map_err(failed)
-        })
     }
 
     pub(crate) fn prior_side_message(
@@ -455,22 +416,6 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn side_folder_matches(&self, child: &str, folder: &CheckedFolder) -> Result<bool, String> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
-                 LEFT JOIN threads p ON p.id=s.parent WHERE c.id=?1 AND c.archived=0
-                 AND c.cwd=s.cwd AND s.cwd=?2 AND same_folder(s.folder_id,?3) AND c.mode=s.access
-                 AND c.harness_instance=s.instance AND c.session_instance=s.instance
-                 AND c.model=s.model AND c.effort=s.effort AND c.project_choices IS NULL
-                 AND (s.independent OR (p.archived=0 AND p.cwd=s.cwd AND p.project_id IS c.project_id
-                 AND p.project_choices IS NULL AND p.project_state NOT IN ('opening','unavailable'))))",
-                params![child, folder.cwd, folder.identity],
-                |r| r.get(0),
-            )
-            .map_err(failed)
-    }
-
     pub(crate) fn begin_side(&self, start: &SideStart<'_>, now: i64) -> Result<u64, String> {
         let source = &start.request.source;
         let mode = start.mode;
@@ -479,28 +424,47 @@ impl Store {
                 return Err("The source or draft changed before Side could start.".into());
             }
             let history = self.side_history(&source.thread, start.parent_turn).map_err(failed)?;
-            self.conn.execute(
-                "INSERT INTO threads(id,title,cwd,project_id,project_state,harness_instance,harness_name,
+            self.conn
+                .execute(
+                    "INSERT INTO threads(id,title,cwd,project_id,project_state,harness_instance,harness_name,
                       session_instance,session_continuation_key,mode,model,effort,created_at,updated_at,
                       needs_handoff,handoff_kind)
                  SELECT ?1,?2,cwd,project_id,project_state,harness_instance,harness_name,
                       harness_instance,session_continuation_key,?3,model,effort,?4,?4,1,?6 FROM threads WHERE id=?5",
-                params![start.child, start.title, mode, now, source.thread, HandoffKind::Side.as_str()],
-            ).map_err(failed)?;
-            self.conn.execute(
-                "INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access,history,read_only,native_source)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,
+                    params![
+                        start.child,
+                        start.title,
+                        mode,
+                        now,
+                        source.thread,
+                        HandoffKind::Side.as_str()
+                    ],
+                )
+                .map_err(failed)?;
+            self.conn
+                .execute(
+                    "INSERT INTO thread_sides(child,parent,parent_turn,instance,cwd,history,native_source)
+                 VALUES(?1,?2,?3,?4,?5,?6,
                    (SELECT harness_session_id FROM threads JOIN turns ON thread_id=threads.id
                     WHERE threads.id=?2 AND turn_number=?3 AND state='done' AND ended_at IS NOT NULL))",
-                params![start.child,source.thread,start.parent_turn as i64,source.instance,source.model,source.effort,
-                        source.cwd,start.folder.identity,mode,history],
-            ).map_err(failed)?;
+                    params![
+                        start.child,
+                        source.thread,
+                        start.parent_turn as i64,
+                        source.instance,
+                        source.cwd,
+                        history
+                    ],
+                )
+                .map_err(failed)?;
             self.inherit_access(start.child, &source.thread)?;
-            self.conn.execute(
-                "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
-                params![start.request.draft_key,start.child],
-            ).map_err(failed)?;
-            let turn = self.create_turn(start.child, &start.request.text, None, None, now)?;
+            self.conn
+                .execute(
+                    "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
+                    params![start.request.draft_key, start.child],
+                )
+                .map_err(failed)?;
+            let turn = self.create_turn(start.child, &start.request.text, None, now)?;
             self.person_wrote(start.child, turn, None)?;
             Ok(turn)
         })
@@ -554,7 +518,7 @@ impl Store {
         let mut query = self.conn.prepare(
             "SELECT continuation_ref,message,answer FROM turns t WHERE thread_id=?1 AND turn_number BETWEEN 1 AND ?2
              AND state='done' AND ended_at IS NOT NULL AND NOT import_pending AND continuation_ref<>''
-             AND context IS NULL AND shares IS NULL AND origin IS NULL AND images IS NULL AND documents IS NULL
+             AND shares IS NULL AND origin IS NULL AND images IS NULL AND documents IS NULL
              AND length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB))<=?3
              AND NOT EXISTS(SELECT 1 FROM steers WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
              AND NOT EXISTS(SELECT 1 FROM acts WHERE thread_id=t.thread_id AND turn_number=t.turn_number)
@@ -617,11 +581,10 @@ impl Store {
     pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str, over: &[String]) -> Result<bool, String> {
         self.all_or_none("make Side independent", || {
             let promoted = self.conn.execute(
-                "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
+                "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?3,mode) FROM threads WHERE id=s.child)
                  WHERE child=?1 AND parent=?2 AND NOT independent
-                 AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
-                     OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-                params![child,parent,LIMITED_ACCESS.id(),mode],
+                 AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd)",
+                params![child,parent,mode],
             ).map_err(failed)? == 1;
             if promoted {
                 self.forget_these_waiting_modes(child, over)?;

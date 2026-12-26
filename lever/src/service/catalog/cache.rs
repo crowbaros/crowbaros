@@ -2,7 +2,7 @@ use super::super::SendClient;
 use super::copies::WaitingRequest;
 use super::{
     CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, HarnessKey, InstanceCatalog, Log, Offers,
-    SavedFingerprint, Service, default_cwd, store_failed,
+    Service, default_cwd, store_failed,
 };
 use crate::store::Store;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, HarnessInstanceConfig};
@@ -186,9 +186,9 @@ impl Service {
         instance: &str,
         dir: &str,
         folder: FolderFingerprint,
-        queued_folder: Option<SavedFingerprint>,
+        queued_folder: Option<FolderFingerprint>,
     ) -> bool {
-        if queued_folder.is_some_and(|expected| !expected.matches(&folder)) {
+        if queued_folder.is_some_and(|expected| expected != folder) {
             return false;
         }
         if self.reuses_session(thread, instance) {
@@ -203,7 +203,7 @@ impl Service {
                         .get(dir)
                         .or_else(|| slot.unverified.get(dir).map(|(_, entry)| entry))
                 })
-                .is_none_or(|entry| entry.folder.is_none_or(|saved| saved.matches(&folder)))
+                .is_none_or(|entry| entry.folder.is_none_or(|saved| saved == folder))
     }
 
     pub(in super::super) fn select_session_folder(
@@ -247,15 +247,13 @@ impl Service {
         if meta.working_turn.is_some() || self.thread_busy(thread) {
             return None;
         }
-        let instance = instance
-            .map(str::to_owned)
-            .or_else(|| self.resolve_thread_instance(&meta))?;
-        if self.reuses_session(thread, &instance) {
+        let instance = instance.unwrap_or(&meta.harness_instance);
+        if self.reuses_session(thread, instance) {
             return Some(meta.cwd);
         }
-        let dir = self.models_dir(&instance, Some(&meta.cwd));
+        let dir = self.models_dir(instance, Some(&meta.cwd));
         self.catalog
-            .instance(&instance)?
+            .instance(instance)?
             .offers
             .contains_key(&dir)
             .then_some(dir)

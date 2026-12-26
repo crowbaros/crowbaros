@@ -38,8 +38,7 @@ impl Service {
             return Err(refused(CHANGED));
         }
         let instance = self
-            .resolve_session_instance(parent)
-            .and_then(|id| self.instance_config(&id))
+            .instance_config(parent.session_owner())
             .filter(|instance| instance.enabled)
             .ok_or_else(|| refused(UNCONFIRMED))?;
         if !sides::known(&parent.mode)
@@ -59,7 +58,7 @@ impl Service {
 
     pub(super) fn own_limit(&self, thread: &str, instance: &str) -> Result<Option<DelegateAccess>, RequestOutcome> {
         let session = self.recorded().limited_session(thread, instance).map_err(storage)?;
-        Ok(session.map(|session| session.access.unwrap_or(DelegateAccess::FilesOnly)))
+        Ok(session.map(|session| session.access))
     }
 
     /// Checks an ordinary delegate's live session against its parent right

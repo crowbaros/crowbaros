@@ -844,7 +844,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
     for i in 0..3 {
         let child_id = format!("cap-child-{i}");
         db.execute(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES (?1,'Busy',?2,10,10)",
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES (?1,'fake','Fake','ask-first','Busy',?2,10,10)",
             (&child_id, &cwd),
         )
         .unwrap();
@@ -854,8 +854,8 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             VALUES (?1,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','commands','working',10,?4,1)",
+            "INSERT INTO tasks (id,at,seq,person_chose,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,0,1,0,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','commands','working',10,?4,1)",
             rusqlite::params![format!("cap-task-{i}"), i, &cwd, &child_id],
         )
         .unwrap();
@@ -1557,7 +1557,7 @@ impl Parent {
         (message.to_owned(), results[0].clone())
     }
 
-    fn chose(&self, receipt: &Value) -> Option<bool> {
+    fn chose(&self, receipt: &Value) -> bool {
         let task = receipt["tasks"][0]["task"].as_str().unwrap();
         self.db
             .query_row("SELECT person_chose FROM tasks WHERE id=?1", [task], |row| row.get(0))
@@ -1575,7 +1575,7 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let mut parent = Parent::new(&dir);
     parent.begins(2, Some("gpt-5.4"));
     let first = parent.gives("first", target("gpt-5.4"));
-    assert_eq!(parent.chose(&first), Some(true));
+    assert!(parent.chose(&first));
     parent.child_ends(&first, failed());
     let (message, result) = parent.reported(2);
     assert_eq!(result["state"], "failed", "{result}");
@@ -1587,19 +1587,19 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     parent.must_ask("mixed", mixed, "no");
 
     let again = parent.gives("again", target("gpt-5.4"));
-    assert_eq!(parent.chose(&again), Some(true));
+    assert!(parent.chose(&again));
     parent.child_ends(&again, failed());
     let (_, result) = parent.reported(3);
     assert_eq!(result["id"], again["tasks"][0]["task"]);
     assert_eq!(result["person_chose_target"], true, "{result}");
     let approved = parent.must_ask("approved", target("gpt-5.4-mini"), "once");
-    assert_eq!(parent.chose(&approved), Some(true));
+    assert!(parent.chose(&approved));
     parent.child_ends(&approved, TurnOutcome::Done);
     let (message, result) = parent.reported(4);
     assert_eq!(result["state"], "done", "{result}");
     assert!(!message.contains("ask before using another"), "{message}");
     let next = parent.gives("next", target("gpt-5.4"));
-    assert_eq!(parent.chose(&next), Some(false));
+    assert!(!parent.chose(&next));
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
@@ -1609,7 +1609,7 @@ fn a_target_the_parent_chose_is_replaced_after_a_failure_without_a_card() {
     let mut parent = Parent::new(&dir);
     parent.begins(2, None);
     let first = parent.gives("first", target("gpt-5.4"));
-    assert_eq!(parent.chose(&first), Some(false));
+    assert!(!parent.chose(&first));
     parent.child_ends(&first, failed());
     let (message, result) = parent.reported(2);
     assert_eq!(result["person_chose_target"], false, "{result}");
@@ -1618,31 +1618,26 @@ fn a_target_the_parent_chose_is_replaced_after_a_failure_without_a_card() {
         "{message}"
     );
     let other = parent.gives("other", target("gpt-5.4-mini"));
-    assert_eq!(parent.chose(&other), Some(false));
+    assert!(!parent.chose(&other));
     parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
 #[test]
-fn a_direct_request_and_a_task_with_an_unknown_chooser_keep_their_target() {
-    for known in [true, false] {
-        let dir = TempDir::new();
-        let mut parent = Parent::new(&dir);
-        let direct = json!({"op":"delegate","thread":parent.thread,"turn":1,"key":"direct",
-            "assignments":target("gpt-5.4")});
-        let first = parent.ask(&direct);
-        assert_eq!(first["reply"], "delegated", "{first}");
-        assert_eq!(parent.chose(&first), Some(true));
-        assert_eq!(parent.ask(&direct), first);
-        if !known {
-            parent.db.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
-        }
-        parent.child_ends(&first, failed());
-        parent.prompted(2);
-        parent.must_ask("other", target("gpt-5.4-mini"), "no");
-        let again = parent.gives("again", target("gpt-5.4"));
-        assert_eq!(parent.chose(&again), known.then_some(true));
-        parent.svc.shutdown(&mut parent.log).unwrap();
-    }
+fn a_direct_request_keeps_its_target() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    let direct = json!({"op":"delegate","thread":parent.thread,"turn":1,"key":"direct",
+        "assignments":target("gpt-5.4")});
+    let first = parent.ask(&direct);
+    assert_eq!(first["reply"], "delegated", "{first}");
+    assert!(parent.chose(&first));
+    assert_eq!(parent.ask(&direct), first);
+    parent.child_ends(&first, failed());
+    parent.prompted(2);
+    parent.must_ask("other", target("gpt-5.4-mini"), "no");
+    let again = parent.gives("again", target("gpt-5.4"));
+    assert!(parent.chose(&again));
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }
 
 #[test]

@@ -30,9 +30,7 @@ fn prepared(path: &str) -> crate::project::PreparedProject {
         folder: crate::project::Folder {
             path: path.into(),
             identity: path.into(),
-            device: None,
         },
-        refreshed: Vec::new(),
         enclosing: Vec::new(),
         created: false,
     }
@@ -46,11 +44,11 @@ use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin,
 fn the_choice_of_free_models_and_what_providers_offered_start_off_and_are_kept() {
     let store = store_in_temp("model-choices");
     assert!(!store.free_hosted_models().unwrap());
-    assert!(!store.provider_models_seen().unwrap());
-    store.set_provider_models_seen(true).unwrap();
-    assert!(store.provider_models_seen().unwrap());
-    store.set_provider_models_seen(false).unwrap();
-    assert!(!store.provider_models_seen().unwrap());
+    for seen in [true, false] {
+        store.set_instance_provider_models_seen("opencode", seen).unwrap();
+        assert_eq!(store.instance_provider_models_seen("opencode").unwrap(), seen);
+        assert!(!store.instance_provider_models_seen("other").unwrap());
+    }
 }
 
 #[test]
@@ -59,7 +57,7 @@ fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind()
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('t-book', 'Old', '/tmp', 1, 1);
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('t-book', 'opencode', 'OpenCode', 'ask-first', 'Old', '/tmp', 1, 1);
              INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('t-book', 1, 'hi', 'done', 1);",
         )
         .unwrap();
@@ -70,7 +68,7 @@ fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind()
     assert_eq!(store.default_mode().unwrap(), STARTING_MODE);
 
     store.set_thread_mode("t-book", "plan", 3).unwrap();
-    let turn = store.begin_turn("t-book", None, "again", None, None, 3).unwrap();
+    let turn = store.begin_turn("t-book", None, "again", None, 3).unwrap();
     let answers = vec![("once".to_string(), "Allow once".to_string())];
     let request = store
         .insert_request(
@@ -142,8 +140,8 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id, title, cwd, mode, created_at, updated_at)
-             VALUES ('t-book', 'Old thread', '/tmp', 'ask-first', 100, 100);
+            "INSERT INTO threads (id, harness_instance, harness_name, title, cwd, mode, created_at, updated_at)
+             VALUES ('t-book', 'opencode', 'OpenCode', 'Old thread', '/tmp', 'ask-first', 100, 100);
              INSERT INTO turns (thread_id, turn_number, message, state, created_at, ended_at)
              VALUES ('t-book', 1, 'hello', 'done', 100, 101);
              INSERT INTO requests (id, thread_id, turn_number, kind, title, answers, state, seq)
@@ -182,7 +180,7 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
         Some((2, TurnState::Working, Some(TurnOrigin::Harness)))
     );
     store.finish_turn("t-book", 2, &TurnState::Done, None, 106).unwrap();
-    store.begin_turn("t-book", None, "next", None, None, 107).unwrap();
+    store.begin_turn("t-book", None, "next", None, 107).unwrap();
     assert!(
         !store.reopen_harness_turn("t-book", 2, 108).unwrap(),
         "a turn with a newer one after it stays ended"
@@ -250,8 +248,8 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             "t-ext1",
             "Thread",
             "/tmp/work",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "ses-ext-1",
             STARTING_MODE,
             90,
@@ -341,8 +339,8 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             "t-ext2",
             "Thread",
             "/tmp",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "ses-ext-2",
             "ask-first",
             90,
@@ -400,8 +398,8 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
             "t-quiet",
             "Thread",
             "/tmp",
-            None,
-            None,
+            "opencode",
+            "OpenCode",
             "ses-quiet",
             "ask-first",
             90,
@@ -427,8 +425,8 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 "t-quiet-3",
                 "Thread",
                 "/tmp",
-                None,
-                None,
+                "opencode",
+                "OpenCode",
                 "ses-quiet-3",
                 "ask-first",
                 90,
@@ -476,8 +474,8 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         project: None,
         title: "Move me",
         cwd: "/home/p",
-        harness_instance: Some("stub-1"),
-        harness_name: Some("stub"),
+        harness_instance: "stub-1",
+        harness_name: "stub",
         mode: "ask-first",
     };
     store.create_thread("t-move", &new_thread, 10).unwrap();
@@ -512,8 +510,8 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         project: None,
         title: "Other",
         cwd: "/home/p",
-        harness_instance: Some("stub-1"),
-        harness_name: Some("stub"),
+        harness_instance: "stub-1",
+        harness_name: "stub",
         mode: "ask-first",
     };
     store.create_thread("t-other", &other_thread, 50).unwrap();
@@ -549,8 +547,8 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
             "t-imp",
             "Thread",
             "/tmp/work",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "ses-imp-1",
             STARTING_MODE,
             90,
@@ -773,12 +771,11 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 project: None,
                 title: "notes",
                 cwd: "/tmp",
-                harness_instance: Some("opencode"),
-                harness_name: Some("OpenCode"),
+                harness_instance: "opencode",
+                harness_name: "OpenCode",
                 mode: "ask-first",
             }),
             "hi",
-            None,
             Some("ask-first"),
             100,
         )
@@ -876,8 +873,8 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             "t-r3-imp",
             "Thread",
             "/tmp",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "hs-ext-r3",
             STARTING_MODE,
             106,
@@ -941,8 +938,8 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
             "t-r3-disc",
             &format!("disc-title {png_lit_escaped}"),
             "/tmp",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "hs-disc-r3",
             STARTING_MODE,
             110,
@@ -974,8 +971,8 @@ fn session_ids_are_scoped_per_harness_instance() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, created_at, updated_at)
-             VALUES ('t-first', 'First chat', '/tmp', 'opencode', 'OpenCode', 'ses-shared', 1, 1);
+            "INSERT INTO threads (id, mode, title, cwd, harness_instance, harness_name, harness_session_id, created_at, updated_at)
+             VALUES ('t-first', 'ask-first', 'First chat', '/tmp', 'opencode', 'OpenCode', 'ses-shared', 1, 1);
              INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
              VALUES ('opencode', 'ses-ign', 'deleted', 1);
              INSERT INTO quiet_sessions (harness_instance, harness_session_id, stamp) VALUES ('opencode', 'ses-q', 't0');",
@@ -988,8 +985,8 @@ fn session_ids_are_scoped_per_harness_instance() {
         project: None,
         title: "Work chat",
         cwd: "/tmp",
-        harness_instance: Some("work-acp"),
-        harness_name: Some("Work ACP"),
+        harness_instance: "work-acp",
+        harness_name: "Work ACP",
         mode: STARTING_MODE,
     };
     store.create_thread("t-work", &second, 101).unwrap();
@@ -1051,12 +1048,11 @@ fn requests_table_persists_structured_questions() {
                 project: None,
                 title: "Question test",
                 cwd: "/tmp",
-                harness_instance: Some("claude-code"),
-                harness_name: Some("Claude Code"),
+                harness_instance: "claude-code",
+                harness_name: "Claude Code",
                 mode: STARTING_MODE,
             }),
             "hi",
-            None,
             None,
             1,
         )
@@ -1147,12 +1143,11 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
                 project: None,
                 title,
                 cwd: "/tmp",
-                harness_instance: Some("claude-code"),
-                harness_name: Some("Claude Code"),
+                harness_instance: "claude-code",
+                harness_name: "Claude Code",
                 mode: STARTING_MODE,
             }),
             title,
-            None,
             None,
             10,
         )
@@ -1393,9 +1388,9 @@ fn reading_one_subagents_messages_skips_other_subagents_and_needs_no_sort() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, seq) VALUES
-             ('s-1', 't-1', 1, 'session-a', 'Review', 'done', 10, 1),
-             ('s-2', 't-1', 1, 'session-b', 'Check', 'done', 10, 2);
+            "INSERT INTO subagents (id, harness_instance, thread_id, turn_number, harness_session_id, title, state, created_at, seq) VALUES
+             ('s-1', 'opencode', 't-1', 1, 'session-a', 'Review', 'done', 10, 1),
+             ('s-2', 'opencode', 't-1', 1, 'session-b', 'Check', 'done', 10, 2);
              INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES
              ('s-1', 'answer', 'Found', 2),
              ('s-2', 'answer', 'Done', 1),
@@ -1518,8 +1513,8 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
             "t-imp",
             "Thread",
             "/tmp/work",
-            Some("opencode"),
-            Some("OpenCode"),
+            "opencode",
+            "OpenCode",
             "ses-imp-1",
             STARTING_MODE,
             90,
@@ -1588,8 +1583,8 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
                 project: None,
                 title: "Draft",
                 cwd: "/tmp",
-                harness_instance: Some("opencode"),
-                harness_name: Some("OpenCode"),
+                harness_instance: "opencode",
+                harness_name: "OpenCode",
                 mode: "ask-first",
             },
             10,
@@ -1597,7 +1592,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         .unwrap();
 
     let meta = store.thread_meta("t-zero").unwrap().unwrap();
-    assert_eq!(meta.harness_instance.as_deref(), Some("opencode"));
+    assert_eq!(meta.harness_instance, "opencode");
     assert_eq!(meta.session_instance, None);
     assert_eq!(meta.pending_move, None);
 
@@ -1616,7 +1611,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         )
         .unwrap();
     let switched = store.thread_meta("t-zero").unwrap().unwrap();
-    assert_eq!(switched.harness_instance.as_deref(), Some("claude-code"));
+    assert_eq!(switched.harness_instance, "claude-code");
     assert_eq!(switched.session_instance, None);
     assert_eq!(switched.pending_move, None);
 
@@ -1633,9 +1628,9 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
             id: "t-disc-ck",
             title: "External",
             cwd: "/tmp",
-            harness_instance: Some("claude-code"),
+            harness_instance: "claude-code",
             session_continuation_key: Some("claude:home:/home/p/.claude"),
-            harness_name: Some("Claude Code"),
+            harness_name: "Claude Code",
             harness_session_id: "ses-ext",
             mode: "ask-first",
             created: 13,
@@ -1658,9 +1653,9 @@ fn a_relocation_respects_the_original_store_folder_and_persons_project_choice() 
             id: "t-disc",
             title: "External",
             cwd: "/first",
-            harness_instance: Some("claude-code"),
+            harness_instance: "claude-code",
             session_continuation_key: Some("store-a"),
-            harness_name: Some("Claude Code"),
+            harness_name: "Claude Code",
             harness_session_id: "session",
             mode: STARTING_MODE,
             created: 1,
@@ -1720,8 +1715,8 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 project: None,
                 title: "Pending move",
                 cwd: "/tmp/proj",
-                harness_instance: Some("claude-code"),
-                harness_name: Some("Claude Code"),
+                harness_instance: "claude-code",
+                harness_name: "Claude Code",
                 mode: "accept-edits",
             }),
             "turn 1",
@@ -1760,7 +1755,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
 
     assert!(store.task_handoff_pending("t-pm").unwrap());
     let meta_b = store.thread_meta("t-pm").unwrap().unwrap();
-    assert_eq!(meta_b.harness_instance.as_deref(), Some("opencode"));
+    assert_eq!(meta_b.harness_instance, "opencode");
     assert_eq!(meta_b.session_instance.as_deref(), Some("claude-code"));
     assert_eq!(meta_b.mode, "ask-first");
     assert_eq!(meta_b.effort, None);
@@ -1820,7 +1815,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
         .unwrap();
 
     let meta_c = store.thread_meta("t-pm").unwrap().unwrap();
-    assert_eq!(meta_c.harness_instance.as_deref(), Some("work-acp"));
+    assert_eq!(meta_c.harness_instance, "work-acp");
     assert_eq!(meta_c.session_instance.as_deref(), Some("claude-code"));
     let snap_c = meta_c.pending_move.as_ref().expect("preserved snapshot");
     assert_eq!(snap_c.harness_name.as_deref(), Some("Claude Code"));
@@ -1850,7 +1845,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
     assert_eq!(restored_mode, "accept-edits");
 
     let cancelled = store.thread_meta("t-pm").unwrap().unwrap();
-    assert_eq!(cancelled.harness_instance.as_deref(), Some("claude-code"));
+    assert_eq!(cancelled.harness_instance, "claude-code");
     assert_eq!(cancelled.session_instance.as_deref(), Some("claude-code"));
     assert_eq!(cancelled.mode, "accept-edits");
     assert_eq!(cancelled.effort.as_deref(), Some("high"));
@@ -1871,8 +1866,8 @@ fn atomic_commit_thread_move_handles_shared_non_shared_composed_handoff_and_fail
                 project: None,
                 title: "Commit move",
                 cwd: "/tmp/a",
-                harness_instance: Some("claude-a"),
-                harness_name: Some("Claude A"),
+                harness_instance: "claude-a",
+                harness_name: "Claude A",
                 mode: "ask-first",
             }),
             "hello",
@@ -2075,8 +2070,8 @@ fn peer_group_discovery_and_ignored_sessions_survive_source_instance_removal() {
                 project: None,
                 title: "Peer thread",
                 cwd: "/tmp",
-                harness_instance: Some("claude-a"),
-                harness_name: Some("Claude A"),
+                harness_instance: "claude-a",
+                harness_name: "Claude A",
                 mode: "ask-first",
             }),
             "hi",
@@ -2198,8 +2193,8 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
                 project: None,
                 title: "Multi move",
                 cwd: "/tmp",
-                harness_instance: Some("inst-a"),
-                harness_name: Some("Inst A"),
+                harness_instance: "inst-a",
+                harness_name: "Inst A",
                 mode: "ask-first",
             }),
             "m1",
@@ -2307,8 +2302,8 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
                 project: None,
                 title: "Unrelated",
                 cwd: "/tmp",
-                harness_instance: Some("inst-d"),
-                harness_name: Some("Inst D"),
+                harness_instance: "inst-d",
+                harness_name: "Inst D",
                 mode: "ask-first",
             }),
             "u1",
@@ -2335,8 +2330,8 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
                 project: None,
                 title: "Sibling",
                 cwd: "/tmp",
-                harness_instance: Some("inst-a2"),
-                harness_name: Some("Inst A2"),
+                harness_instance: "inst-a2",
+                harness_name: "Inst A2",
                 mode: "ask-first",
             }),
             "s1",
@@ -2426,12 +2421,11 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
                     project: None,
                     title: &format!("Thread {idx}"),
                     cwd: "/tmp",
-                    harness_instance: Some("opencode"),
-                    harness_name: Some("OpenCode"),
+                    harness_instance: "opencode",
+                    harness_name: "OpenCode",
                     mode: "ask-first",
                 }),
                 "hi",
-                None,
                 None,
                 ts,
             )
@@ -2559,10 +2553,10 @@ fn reopening_twice_changes_no_finished_task_or_turn() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('group','parent',1,'key','hash',21);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,error)
-         VALUES ('task','group',0,'second','two','/tmp','read-only+never','commands','refused',21,22,'Unavailable');",
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group','folder','parent',1,'key','hash',21);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,error)
+         VALUES ('task','high',0,1,0,'group',0,'second','two','/tmp','read-only+never','commands','refused',21,22,'Unavailable');",
         )
         .unwrap();
     store.close().unwrap();
@@ -2591,17 +2585,17 @@ fn a_refused_assignment_rolls_back_its_group_child_and_first_turn() {
         store
             .conn
             .execute_batch(
-                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-             VALUES ('group','parent',1,'key','hash',11);
-             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Check','/tmp',11,11);",
+                "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES ('group','folder','parent',1,'key','hash',11);
+             INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('child','opencode','OpenCode','ask-first','Check','/tmp',11,11);",
             )
             .unwrap();
-        store.create_turn("child", "Check", None, None, 11)?;
+        store.create_turn("child", "Check", None, 11)?;
         store.conn.execute_batch(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             VALUES ('task','group',0,'second','two','/tmp','read-only+never','commands','starting',11,'child',1);
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-             VALUES ('other','group',0,'third','three','/tmp','read-only+never','commands','refused',11,11);"
+            "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES ('task','high',0,1,0,'group',0,'second','two','/tmp','read-only+never','commands','starting',11,'child',1);
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('other','high',0,1,0,'group',0,'third','three','/tmp','read-only+never','commands','refused',11,11);"
         ).map_err(|e| e.to_string())
     });
     assert!(
@@ -2660,43 +2654,43 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
                 .unwrap();
         }
     }
-    store.create_turn("done", "Follow up", None, None, 16).unwrap();
+    store.create_turn("done", "Follow up", None, 16).unwrap();
     store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
     for id in ["again", "lost-turn", "done"] {
-        store.create_turn(id, "", None, Some(TurnOrigin::Harness), 16).unwrap();
+        store.create_turn(id, "", Some(TurnOrigin::Harness), 16).unwrap();
     }
     store
         .finish_turn("lost-turn", 2, &TurnState::Interrupted, None, 18)
         .unwrap();
     store.conn.execute_batch(
-        "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-           VALUES ('helper','worker',1,'session','Check','working',12,1),
-                  ('lost','lost-helper',1,'lost-session','Check','interrupted',12,2);
+        "INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+           VALUES ('helper','opencode','worker',1,'session','Check','working',12,1),
+                  ('lost','opencode','lost-helper',1,'lost-session','Check','interrupted',12,2);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
            VALUES ('ask','question',1,'command','Check','[]','waiting',1),
                   ('continued','again',2,'question','Which part?','[]','waiting',2),
                   ('later','done',2,'command','Check','[]','waiting',2),
                   ('unrelated','done',3,'question','Which part?','[]','waiting',3);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
-           ('first','parent',1,'a','hash','collecting',NULL,10),
-           ('second','parent',1,'b','hash','manual',NULL,10),
-           ('third','parent',1,'c','hash','suppressed',NULL,10),
-           ('fourth','parent',1,'d','hash','ready',NULL,10),
-           ('fifth','parent',1,'e','hash','delivered',1,10),
-           ('sixth','parent',1,'f','hash','collecting',NULL,10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
-           ('done','first',0,'one','example','/tmp','read-only','commands','working',10,NULL,'done',1),
-           ('failed','first',1,'one','example','/tmp','read-only','commands','starting',10,NULL,'failed',1),
-           ('stopped','first',2,'one','example','/tmp','read-only','commands','working',10,NULL,'stopped',1),
-           ('running','second',0,'one','example','/tmp','read-only','commands','starting',10,NULL,'running',1),
-           ('worker','second',1,'one','example','/tmp','read-only','commands','working',10,NULL,'worker',1),
-           ('question','second',2,'one','example','/tmp','read-only','commands','working',10,NULL,'question',1),
-           ('removed','third',0,'one','example','/tmp','read-only','commands','working',10,NULL,'removed',1),
-           ('again','third',1,'one','example','/tmp','read-only','commands','working',10,NULL,'again',1),
-           ('lost-helper','sixth',0,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-helper',1),
-           ('lost-turn','sixth',1,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-turn',1),
-           ('saved','fourth',0,'one','example','/tmp','read-only','commands','done',10,18,NULL,NULL),
-           ('refusal','fifth',0,'one','example','/tmp','read-only','commands','refused',10,11,NULL,NULL);
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
+           ('first','folder','parent',1,'a','hash','collecting',NULL,10),
+           ('second','folder','parent',1,'b','hash','manual',NULL,10),
+           ('third','folder','parent',1,'c','hash','suppressed',NULL,10),
+           ('fourth','folder','parent',1,'d','hash','ready',NULL,10),
+           ('fifth','folder','parent',1,'e','hash','delivered',1,10),
+           ('sixth','folder','parent',1,'f','hash','collecting',NULL,10);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('done','high',0,1,0,'first',0,'one','example','/tmp','read-only','commands','working',10,NULL,'done',1),
+           ('failed','high',0,1,0,'first',1,'one','example','/tmp','read-only','commands','starting',10,NULL,'failed',1),
+           ('stopped','high',0,1,0,'first',2,'one','example','/tmp','read-only','commands','working',10,NULL,'stopped',1),
+           ('running','high',0,1,0,'second',0,'one','example','/tmp','read-only','commands','starting',10,NULL,'running',1),
+           ('worker','high',0,1,0,'second',1,'one','example','/tmp','read-only','commands','working',10,NULL,'worker',1),
+           ('question','high',0,1,0,'second',2,'one','example','/tmp','read-only','commands','working',10,NULL,'question',1),
+           ('removed','high',0,1,0,'third',0,'one','example','/tmp','read-only','commands','working',10,NULL,'removed',1),
+           ('again','high',0,1,0,'third',1,'one','example','/tmp','read-only','commands','working',10,NULL,'again',1),
+           ('lost-helper','high',0,1,0,'sixth',0,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-helper',1),
+           ('lost-turn','high',0,1,0,'sixth',1,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-turn',1),
+           ('saved','high',0,1,0,'fourth',0,'one','example','/tmp','read-only','commands','done',10,18,NULL,NULL),
+           ('refusal','high',0,1,0,'fifth',0,'one','example','/tmp','read-only','commands','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
     for task in store.task_history("parent", None).unwrap().tasks {
@@ -2768,10 +2762,10 @@ fn a_suppressed_return_is_not_a_group_stop() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-           VALUES ('group','parent',1,'key','hash','suppressed',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-           VALUES ('checked','group',0,'one','example','/tmp','read-only','commands','done',10,11);",
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','folder','parent',1,'key','hash','suppressed',10);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+           VALUES ('checked','high',0,1,0,'group',0,'one','example','/tmp','read-only','commands','done',10,11);",
         )
         .unwrap();
     store.close().unwrap();
@@ -2796,11 +2790,11 @@ fn task_recovery_keeps_saved_stops_without_changing_a_finished_sibling() {
         store.finish_turn(id, 1, &TurnState::Done, None, 15).unwrap();
     }
     store.conn.execute_batch(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-           VALUES ('group','parent',1,'key','hash','collecting',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-           VALUES ('checked','group',0,'one','example','/tmp','read-only','commands','done',10,15,'one',1),
-                  ('stopping','group',1,'two','example','/tmp','read-only','commands','working',10,NULL,'two',1);"
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','folder','parent',1,'key','hash','collecting',10);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           VALUES ('checked','high',0,1,0,'group',0,'one','example','/tmp','read-only','commands','done',10,15,'one',1),
+                  ('stopping','high',0,1,0,'group',1,'two','example','/tmp','read-only','commands','working',10,NULL,'two',1);"
     ).unwrap();
     store.stop_tasks(Some("parent"), None, None).unwrap();
     store.close().unwrap();
@@ -2830,12 +2824,11 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
                 project: None,
                 title: "Parent",
                 cwd: "/tmp",
-                harness_instance: Some("codex"),
-                harness_name: Some("Codex"),
+                harness_instance: "codex",
+                harness_name: "Codex",
                 mode: "read-only",
             }),
             "Check",
-            None,
             None,
             10,
         )
@@ -2868,8 +2861,8 @@ fn access_confirmed_for_no_session_is_confirmed_again() {
         .conn
         .execute_batch(
             "UPDATE threads SET harness_instance='other' WHERE id IN ('moving','ordinary');
-             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-             VALUES ('ready','moving',1,'key','hash','ready',12);
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+             VALUES ('ready','folder','moving',1,'key','hash','ready',12);
              UPDATE threads SET pending_task_move=1 WHERE id='moving';
              UPDATE threads SET access_session_id=NULL;",
         )
@@ -2990,7 +2983,7 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
         )
         .unwrap();
     assert_eq!(store.access_config("parent").unwrap(), None);
-    let next = store.begin_turn("parent", None, "Check", None, None, 13).unwrap();
+    let next = store.begin_turn("parent", None, "Check", None, 13).unwrap();
     store
         .set_effective_access(
             "parent",
@@ -3019,12 +3012,12 @@ fn three_assignments_with_queued_questions() -> Store {
     store
         .conn
         .execute_batch(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-           VALUES ('group','parent',1,'key','hash','collecting',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-           VALUES ('first','group',0,'one','example','/tmp','read-only','commands','working',10,'one',1),
-                  ('second','group',1,'two','example','/tmp','read-only','commands','working',10,'two',1),
-                  ('third','group',2,'three','example','/tmp','read-only','commands','working',10,'three',1);
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','folder','parent',1,'key','hash','collecting',10);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('first','high',0,1,0,'group',0,'one','example','/tmp','read-only','commands','working',10,'one',1),
+                  ('second','high',0,1,0,'group',1,'two','example','/tmp','read-only','commands','working',10,'two',1),
+                  ('third','high',0,1,0,'group',2,'three','example','/tmp','read-only','commands','working',10,'three',1);
          INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
            SELECT id,child_thread,child_turn,'A later question','queued',11 FROM tasks;",
         )
@@ -3041,9 +3034,9 @@ fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts()
     db.execute_batch(
         "UPDATE turns SET assignment_start=NULL;
          UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
-           VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
-                  ('lost','parent',1,'lost','hash','held',0,12);
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
+           VALUES ('cancelled','folder','parent',1,'cancel','hash','suppressed',1,11),
+                  ('lost','folder','parent',1,'lost','hash','held',0,12);
          UPDATE tasks SET stop_scope='task',stop_queue_through=(SELECT max(seq) FROM queued) WHERE id='first';
          UPDATE tasks SET group_id='cancelled',position=0,stop_scope='task' WHERE id='second';
          UPDATE tasks SET group_id='lost',position=0,state='interrupted',ended_at=14 WHERE id='third';
@@ -3209,7 +3202,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store.limited_session("one", "one").unwrap().unwrap().access,
-        Some(crowbar_protocol::lever::DelegateAccess::FilesOnly)
+        crowbar_protocol::lever::DelegateAccess::FilesOnly
     );
     assert_eq!(
         store
@@ -3238,7 +3231,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         let store = Store::open(&path, now).unwrap();
         assert_eq!(
             store.limited_session("one", "one").unwrap().unwrap().access,
-            Some(crowbar_protocol::lever::DelegateAccess::FilesOnly)
+            crowbar_protocol::lever::DelegateAccess::FilesOnly
         );
         assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
@@ -3424,9 +3417,9 @@ fn review_results_omit_task_previews() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
-               ('parent','Parent','/tmp',1,1),
-               ('child','Child','/tmp',2,2);
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES
+               ('parent','opencode','OpenCode','ask-first','Parent','/tmp',1,1),
+               ('child','opencode','OpenCode','ask-first','Child','/tmp',2,2);
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
                ('parent',1,'Ask','Waiting','done',1,2);",
         )
@@ -3438,8 +3431,8 @@ fn review_results_omit_task_previews() {
                ('child',1,'Brief','Finished finding','working',20,NULL);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
                ('g-1','parent',1,'k-1','h-1',20,'folder-1');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
-               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);",
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
+               ('task-1','high',0,1,0,'g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);",
         )
         .unwrap();
     store
@@ -3508,14 +3501,14 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
                 project: None,
                 title: "Timeline order",
                 cwd: "/tmp",
-                harness_instance: Some("codex"),
-                harness_name: Some("Codex"),
+                harness_instance: "codex",
+                harness_name: "Codex",
                 mode: "workspace",
             },
             10,
         )
         .unwrap();
-    let turn = store.create_turn(tid, "Check it", None, None, 10).unwrap();
+    let turn = store.create_turn(tid, "Check it", None, 10).unwrap();
 
     let (_, act1) = store
         .upsert_act(
@@ -3591,13 +3584,19 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
         .unwrap();
 
     assert_eq!(act1.at, Some(0));
-    assert_eq!(th_at, Some(0));
+    assert_eq!(th_at, 0);
     assert_eq!(act2.at, Some(0));
     assert_eq!(sub.at, Some(prose_len));
-    assert_eq!(cmp.at, Some(prose_len));
-    assert!(
-        act1.seq < th_seq && th_seq < act2.seq && act2.seq < sub.seq && sub.seq < cmp.seq && cmp.seq < Some(steer_seq)
-    );
+    assert_eq!(cmp.at, prose_len);
+    let seqs = [
+        act1.seq,
+        Some(th_seq),
+        act2.seq,
+        sub.seq,
+        Some(cmp.seq),
+        Some(steer_seq),
+    ];
+    assert!(seqs.is_sorted_by(|a, b| a < b), "{seqs:?}");
 
     let loaded = store.get_thread(tid).unwrap().unwrap();
     let t = &loaded.turns[0];
@@ -3607,30 +3606,28 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
     assert_eq!(t.subagents[0].at, Some(prose_len));
     assert_eq!(t.subagents[0].seq, sub.seq);
     assert_eq!(t.compactions[0].seq, cmp.seq);
-    assert_eq!(t.steered[0].seq, Some(steer_seq));
+    assert_eq!(t.steered[0].seq, steer_seq);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn rows_with_no_recorded_place_have_none_and_review_results_omit_at_and_order() {
-    let store = store_in_temp("rows-without-place");
+fn an_imported_subagent_can_have_no_place_and_results_omit_at_and_order() {
+    let store = store_in_temp("results-without-place");
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
-               ('parent','Parent','/tmp',1,1),
-               ('child','Child','/tmp',2,2);
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES
+               ('parent','opencode','OpenCode','ask-first','Parent','/tmp',1,1),
+               ('child','opencode','OpenCode','ask-first','Child','/tmp',2,2);
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
                ('parent',1,'Ask','Waiting','done',1,2),
                ('child',1,'Brief','Finished finding','working',20,NULL);
-             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
-               ('sub-1','parent',1,'hs-1','Helper','done',10,1);
+             INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
+               ('sub-1','opencode','parent',1,'hs-1','Helper','done',10,1);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
                ('g-1','parent',1,'k-1','h-1',20,'folder-1');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
-               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);
-             INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
-               ('parent',1,'Earlier steer',3,15);",
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
+               ('task-1','high',12,7,0,'g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);",
         )
         .unwrap();
 
@@ -3639,16 +3636,9 @@ fn rows_with_no_recorded_place_have_none_and_review_results_omit_at_and_order() 
     assert_eq!(parent.turns[0].subagents[0].at, None);
     assert_eq!(parent.turns[0].subagents[0].seq, Some(1));
     assert_eq!(parent.turns[0].tasks.len(), 1);
-    assert_eq!(parent.turns[0].tasks[0].at, None);
-    assert_eq!(parent.turns[0].tasks[0].seq, None);
-    assert_eq!(parent.turns[0].steered.len(), 1);
-    assert_eq!(parent.turns[0].steered[0].text, "Earlier steer");
-    assert_eq!(parent.turns[0].steered[0].seq, None);
+    assert_eq!(parent.turns[0].tasks[0].at, Some(12));
+    assert_eq!(parent.turns[0].tasks[0].seq, Some(7));
 
-    store
-        .conn
-        .execute_batch("UPDATE tasks SET at = 12, seq = 7 WHERE id = 'task-1';")
-        .unwrap();
     let progress = store.task_progress("parent", "/tmp").unwrap();
     assert_eq!(progress.len(), 1);
     assert_eq!(progress[0].result.task.at, None);

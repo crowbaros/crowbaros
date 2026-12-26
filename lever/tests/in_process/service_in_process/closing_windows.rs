@@ -1121,8 +1121,8 @@ fn a_project_leaves_the_windows_of_attached_threads_elsewhere_alone() {
         .unwrap();
     desk.db
         .execute(
-            "INSERT INTO thread_sides (child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-             SELECT id,?2,1,harness_instance,'m','high',cwd,'folder','read-only' FROM threads WHERE id=?1",
+            "INSERT INTO thread_sides (child,parent,parent_turn,instance,cwd)
+             SELECT id,?2,1,harness_instance,cwd FROM threads WHERE id=?1",
             [&busy, &mine],
         )
         .unwrap();

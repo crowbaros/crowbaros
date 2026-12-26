@@ -16,7 +16,7 @@ use crate::observation::Observation;
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
-    ProjectCopy, ProjectCopyStatus, UpdateProject, same_folder,
+    ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
@@ -266,7 +266,7 @@ fn open_folder(path: &Path) -> io::Result<File> {
 pub(crate) fn verify(folder: &CopyFolder) -> Result<File> {
     let check = || -> io::Result<File> {
         let file = open_folder(Path::new(&folder.path))?;
-        if !same_folder(&folder.identity, &identity(&file)?) {
+        if folder.identity != identity(&file)? {
             return Err(io::Error::other("folder identity changed"));
         }
         Ok(file)
@@ -354,7 +354,7 @@ fn check_places(source: &CopySource, state: &Path, progress: &Progress<'_>) -> R
     }
     let published = |managed: &ProjectCopy| {
         let path = Path::new(&managed.working.path);
-        managed.source.same_folder(&source.project)
+        managed.source == source.project
             && path.parent() == Some(&state.join("copies"))
             && path
                 .file_name()

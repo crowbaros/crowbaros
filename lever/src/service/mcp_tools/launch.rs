@@ -13,7 +13,7 @@ use super::{
 };
 use crate::project::FolderFingerprint;
 use crate::store::{CopyLaunch, LaunchProject, LaunchRecord, NewRequest};
-use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy, same_folder};
+use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use workspace::Workspace;
@@ -144,9 +144,9 @@ impl PendingLaunch {
                     self.destination
                         .project
                         .as_ref()
-                        .is_some_and(|p| !same_folder(&p.folder.identity, &folder.identity))
+                        .is_some_and(|p| p.folder.identity != folder.identity)
                 },
-                |copy| !same_folder(&copy.working.identity, &folder.identity),
+                |copy| copy.working.identity != folder.identity,
             )
         {
             return Err(refused(CHANGED));
@@ -1187,7 +1187,7 @@ mod tests {
         let now = wire::unix_now();
         let db = rusqlite::Connection::open(&fx.db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('t-caller', 'Caller', ?1, ?2, ?2)",
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, created_at, updated_at) VALUES ('t-caller', 'opencode', 'OpenCode', 'ask-first', 'Caller', ?1, ?2, ?2)",
             rusqlite::params![fx.root.to_string_lossy().as_ref(), now],
         )
         .unwrap();
@@ -1276,7 +1276,7 @@ mod tests {
         let now = wire::unix_now();
         let db = rusqlite::Connection::open(&fx.db_path).unwrap();
         db.execute(
-            "INSERT INTO threads (id, title, cwd, project_id, project_state, created_at, updated_at) VALUES ('t-caller', 'Caller', ?1, ?2, 'chosen', ?3, ?3)",
+            "INSERT INTO threads (id, harness_instance, harness_name, mode, title, cwd, project_id, project_state, created_at, updated_at) VALUES ('t-caller', 'opencode', 'OpenCode', 'ask-first', 'Caller', ?1, ?2, 'chosen', ?3, ?3)",
             rusqlite::params![fx.root.to_string_lossy().as_ref(), fx.project.as_str(), now],
         )
         .unwrap();

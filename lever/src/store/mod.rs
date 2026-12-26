@@ -568,7 +568,6 @@ impl Store {
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
-        folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         Ok(Self {
@@ -612,14 +611,14 @@ impl Store {
         let row: Option<(String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT COALESCE(session_instance, harness_instance, ?2), session_continuation_key \
+                "SELECT COALESCE(session_instance, harness_instance), session_continuation_key \
                  FROM threads WHERE id = ?1",
-                params![thread_id, crate::settings::OPENCODE_INSTANCE_ID],
+                params![thread_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| format!("could not read thread session scope: {e}"))?;
-        Ok(row.unwrap_or_else(|| (crate::settings::OPENCODE_INSTANCE_ID.to_string(), None)))
+        row.ok_or_else(|| format!("there is no thread {thread_id}"))
     }
 
     pub(super) fn thread_instance_scope(&self, thread_id: &str) -> Result<String, String> {
@@ -648,32 +647,6 @@ impl Store {
                 params![value],
             )
             .map_err(|e| format!("could not save free_hosted_models setting: {e}"))?;
-        Ok(())
-    }
-
-    /// Whether Lever has observed Models offered while free hosted Models were
-    /// off (for example, after the person signed in to a provider).
-    pub fn provider_models_seen(&self) -> Result<bool, String> {
-        let value: Option<String> = self
-            .conn
-            .query_row("SELECT value FROM meta WHERE key = 'provider_models_seen'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(|e| format!("could not read provider_models_seen setting: {e}"))?;
-        Ok(value.as_deref() == Some("true"))
-    }
-
-    /// Saves whether Lever has observed Models offered while free hosted Models
-    /// were off.
-    pub fn set_provider_models_seen(&self, seen: bool) -> Result<(), String> {
-        let value = if seen { "true" } else { "false" };
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('provider_models_seen', ?1)",
-                params![value],
-            )
-            .map_err(|e| format!("could not save provider_models_seen setting: {e}"))?;
         Ok(())
     }
 
@@ -753,13 +726,7 @@ impl Store {
             .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
             .optional()
             .map_err(|e| format!("could not read provider_models_seen setting: {e}"))?;
-        if let Some(v) = value {
-            return Ok(v == "true");
-        }
-        if instance_id == crate::settings::OPENCODE_INSTANCE_ID {
-            return self.provider_models_seen();
-        }
-        Ok(false)
+        Ok(value.as_deref() == Some("true"))
     }
 
     /// Saves whether Lever has observed Models offered for `instance_id` while
@@ -773,9 +740,6 @@ impl Store {
                 params![key, value],
             )
             .map_err(|e| format!("could not save provider_models_seen setting: {e}"))?;
-        if instance_id == crate::settings::OPENCODE_INSTANCE_ID {
-            self.set_provider_models_seen(seen)?;
-        }
         Ok(())
     }
 }

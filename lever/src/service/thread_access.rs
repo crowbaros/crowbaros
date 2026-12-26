@@ -93,14 +93,14 @@ pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -
     let Some(instance) = service.task_slot(thread) else {
         return false;
     };
-    if Some(instance) != meta.harness_instance.as_deref() {
+    if instance != meta.harness_instance {
         return false;
     }
     let Some(sid) = harness.session_for_thread(thread) else {
         return meta.working_turn.is_none();
     };
     meta.harness_session_id.as_deref() == Some(sid)
-        && meta.harness_instance == meta.session_instance
+        && meta.session_instance.as_ref() == Some(&meta.harness_instance)
         && harness.thread_for_session(sid) == Some(thread)
         && !harness.is_subagent_session(sid)
         && harness.session_current_mode(sid) == Some(meta.mode.as_str())
@@ -179,7 +179,7 @@ impl ThreadPermit {
         };
         meta.latest_turn.is_none()
             && meta.harness_session_id.is_none()
-            && meta.harness_instance.as_deref() == Some(&self.instance.id)
+            && meta.harness_instance == self.instance.id
             && within(&self.target_mode, &meta.mode)
             && record
                 .pending_launch_folder(&self.target, &meta.cwd, &self.instance.id, &meta.mode)
@@ -354,19 +354,13 @@ impl ThreadPermit {
         let folder = self.folder(service);
         let same_folder = match (service.recorded().queued_folder(&queued.id), &folder) {
             (Ok(None), None) => true,
-            (Ok(Some(QueuedFolder::Checked(saved))), Some(folder)) => saved.matches(folder),
+            (Ok(Some(QueuedFolder::Checked(saved))), Some(folder)) => saved == *folder,
             _ => false,
         };
         same_folder
             && (!crate::factory::describe(self.instance.kind).models_follow_cwd
                 || folder.is_none_or(|folder| {
-                    service.automatic_folder_matches(
-                        &self.target,
-                        &self.instance.id,
-                        &meta.cwd,
-                        folder,
-                        Some(folder.saved()),
-                    )
+                    service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder))
                 }))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id
@@ -382,7 +376,6 @@ impl ThreadPermit {
             && !queued.from_person
             && !queued.from_surface
             && !queued.had_shares
-            && queued.context.is_none()
             && queued.documents.is_empty()
             && queued.images.is_empty()
     }
@@ -394,7 +387,7 @@ impl ThreadPermit {
         self.session
             .as_ref()
             .is_none_or(|session| meta.harness_session_id.as_ref() == Some(session))
-            && meta.harness_instance.as_ref() == Some(&self.instance.id)
+            && meta.harness_instance == self.instance.id
             && meta.cwd == self.scope.destination
             && (!self.instance.kind.configured_access()
                 || service

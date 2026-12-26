@@ -179,10 +179,6 @@ pub(crate) fn can_resume_limited(kind: HarnessKind, configured: &str, saved: &st
     }
 }
 
-pub(crate) fn limited_key_known(key: &str) -> bool {
-    !key.is_empty() && !claude::instance_only_key(key)
-}
-
 pub(crate) fn private_limited_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
@@ -369,11 +365,10 @@ impl HarnessFactory for ProductionHarnessFactory {
         }
         if let Some(limited) = &options.limited {
             let fits = match limited.access {
-                None => true,
-                Some(DelegateAccess::Commands) => config.kind == HarnessKind::Codex,
-                Some(DelegateAccess::CommandsWithScratch) => config.kind == HarnessKind::ClaudeCode,
-                Some(DelegateAccess::FilesOnly) => config.kind != HarnessKind::Codex,
-                Some(DelegateAccess::Parent) => false,
+                DelegateAccess::Commands => config.kind == HarnessKind::Codex,
+                DelegateAccess::CommandsWithScratch => config.kind == HarnessKind::ClaudeCode,
+                DelegateAccess::FilesOnly => config.kind != HarnessKind::Codex,
+                DelegateAccess::Parent => false,
             };
             if !fits {
                 return Err(HarnessSpawnError::Harness(crate::harness::task_failure::CHANGED.into()));

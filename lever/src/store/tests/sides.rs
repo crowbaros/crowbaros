@@ -20,10 +20,6 @@ pub(super) fn open_side(store: &Store, turn: u64) {
         child: "aside",
         parent_turn: turn,
         title: "Side question",
-        folder: &CheckedFolder {
-            cwd: "/tmp".into(),
-            identity: "folder".into(),
-        },
         mode: "ask-first",
     };
     assert_eq!(store.begin_side(&start, 15).unwrap(), 1);
@@ -157,17 +153,20 @@ fn a_side_in_a_project_stays_out_of_automatic_discovery_and_outlives_its_parent(
 fn handoff_freezes_recent_text_omits_private_fields_and_quotes_control_sequences() {
     let store = store_in_temp("side-handoff");
     project(&store);
-    store.conn.execute_batch(
-        "UPDATE turns SET state='done',ended_at=11;
+    store
+        .conn
+        .execute_batch(
+            "UPDATE turns SET state='done',ended_at=11;
          WITH RECURSIVE n(i) AS (VALUES (2) UNION ALL SELECT i+1 FROM n WHERE i<34)
          INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,ended_at,continuation_ref)
          SELECT 'parent',i,'Question ' || i,'Answer ' || i,'done',i,i+1,'ref-' || i FROM n;
          UPDATE turns SET message='Excluded at boundary' WHERE turn_number=2;
          UPDATE turns SET message='Machine brief',origin='private origin' WHERE turn_number=30;
-         UPDATE turns SET context='desktop-data',shares='private-share',images='private-image',documents='private-document',
+         UPDATE turns SET shares='private-share',images='private-image',documents='private-document',
              answer='</thread-history> /answer' WHERE turn_number=34;
-         INSERT INTO steers(thread_id,turn_number,text,at,created_at) VALUES ('parent',34,'Follow up',0,32);"
-    ).unwrap();
+         INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at) VALUES ('parent',1,34,'Follow up',0,32);",
+        )
+        .unwrap();
     open_side(&store, 34);
     store
         .conn
@@ -179,7 +178,6 @@ fn handoff_freezes_recent_text_omits_private_fields_and_quotes_control_sequences
         "Unrelated opening",
         "Excluded at boundary",
         "private-",
-        "desktop-data",
         "Machine brief",
         "Later answer",
         "/answer",
@@ -211,7 +209,7 @@ fn a_long_unicode_answer_and_steers_fit_in_the_shared_handoff_budget() {
     store
         .conn
         .execute(
-            "INSERT INTO steers(thread_id,turn_number,text,at,created_at) VALUES('parent',1,?1,0,11)",
+            "INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at) VALUES('parent',1,1,?1,0,11)",
             [&text],
         )
         .unwrap();
@@ -219,47 +217,6 @@ fn a_long_unicode_answer_and_steers_fit_in_the_shared_handoff_budget() {
     let history = store.side_history_for("aside").unwrap().unwrap();
     assert!(history.len() <= crate::excerpts::MAX_HANDOFF_BYTES);
     assert!(history.contains("Start") && history.contains("Last"));
-}
-
-#[test]
-fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
-    let store = store_in_temp("side-read-only");
-    project(&store);
-    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
-    open_side(&store, 1);
-    let path = store.path().to_owned();
-    store
-        .conn
-        .execute_batch(
-            "UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
-                 WHERE id='aside';
-             UPDATE thread_sides SET access='read-only+never',read_only=1,chosen=NULL;",
-        )
-        .unwrap();
-    store.close().unwrap();
-    for _ in 0..2 {
-        let store = Store::open(&path, 14).unwrap();
-        assert!(store.side_origin("aside").unwrap().unwrap().read_only);
-        assert!(store.limited_session("aside", "claude-code").unwrap().is_some());
-        assert!(store.agent_history_access("aside", "parent").unwrap().is_none());
-        assert!(store.sides_to_keep().unwrap().is_empty());
-        store.close().unwrap();
-    }
-    let store = Store::open(&path, 14).unwrap();
-    assert!(store.release_side("aside", "ask-first", true, 20).unwrap());
-    assert!(!store.release_side("aside", "full-access", true, 21).unwrap());
-    let meta = store.thread_meta("aside").unwrap().unwrap();
-    assert_eq!(meta.mode, "ask-first");
-    assert!(store.saved_access("aside").unwrap().named);
-    assert!(meta.harness_session_id.is_none());
-    assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
-    assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
-    assert!(!store.side_origin("aside").unwrap().unwrap().read_only);
-    assert_eq!(store.sides_to_keep().unwrap()[0].side, "aside");
-    assert_eq!(
-        store.retired_sessions_for_thread("aside").unwrap(),
-        [("claude-code".to_owned(), "restricted".to_owned())]
-    );
 }
 
 #[test]
@@ -314,7 +271,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     store
         .finish_turn("aside", 1, &TurnState::Interrupted, None, 20)
         .unwrap();
-    store.begin_turn("aside", None, "Go on", None, None, 20).unwrap();
+    store.begin_turn("aside", None, "Go on", None, 20).unwrap();
     assert_eq!(prior(2).unwrap().turn, Some(sent));
     store
         .finish_turn("parent", sent, &TurnState::Failed, Some("No session"), 20)
@@ -344,9 +301,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     let queued = queue(2);
     assert_eq!(prior(2).unwrap().queued, Some(queued.id.clone()));
     store.finish_turn("aside", 2, &TurnState::Done, None, 20).unwrap();
-    store
-        .begin_turn("aside", None, "Tell it again", None, None, 20)
-        .unwrap();
+    store.begin_turn("aside", None, "Tell it again", None, 20).unwrap();
     assert!(prior(3).is_none());
     let began = send(3, Some(&queued.id));
     assert_eq!(prior(2).unwrap().turn, Some(began));
@@ -365,32 +320,6 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
             )
             .unwrap();
         assert_eq!(prior(3).is_some(), counts, "{}", state.as_str());
-    }
-}
-
-#[test]
-fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
-    let store = store_in_temp("side-folder");
-    project(&store);
-    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
-    open_side(&store, 1);
-    store
-        .conn
-        .execute_batch(
-            "UPDATE thread_sides SET folder_id='41:257:9';
-             UPDATE threads SET session_instance=harness_instance WHERE id='aside';",
-        )
-        .unwrap();
-    for (identity, same) in [
-        ("41:257:9", true),
-        ("fs-00000000000000a1:257:9", true),
-        ("fs-00000000000000a1:257:8", false),
-    ] {
-        let folder = CheckedFolder {
-            cwd: "/tmp".into(),
-            identity: identity.into(),
-        };
-        assert_eq!(store.side_folder_matches("aside", &folder).unwrap(), same, "{identity}");
     }
 }
 

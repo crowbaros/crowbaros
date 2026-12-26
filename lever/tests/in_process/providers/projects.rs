@@ -46,7 +46,7 @@ impl Rig {
         Connection::open(&self.db)
             .unwrap()
             .execute(
-                "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES (?1,'Project',?2,1,1)",
+                "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES (?1,'fake','Fake','ask-first','Project',?2,1,1)",
                 [id, cwd.to_str().unwrap()],
             )
             .unwrap();

@@ -68,7 +68,7 @@ impl Store {
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
              LEFT JOIN tasks t ON t.group_id=g.id AND t.child_thread=?5 LEFT JOIN threads c ON c.id=t.child_thread
-             WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder({CHILD_FOLDER_ID},?3)
+             WHERE g.id=?1 AND g.parent_thread=?2 AND {CHILD_FOLDER_ID}=?3
                AND NOT p.archived AND coalesce(c.cwd,p.cwd)=?4 AND NOT EXISTS(
                  SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd)"
                 ),
@@ -286,7 +286,7 @@ impl Store {
             .prepare(
                 "SELECT turn_number,message,answer FROM turns t
              WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
-               AND origin IS NULL AND context IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
+               AND origin IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
                AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=?3
                AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.thread_id AND q.turn_number=t.turn_number)
                AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=t.thread_id AND s.turn_number=t.turn_number)

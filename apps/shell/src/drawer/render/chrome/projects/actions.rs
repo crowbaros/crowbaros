@@ -298,10 +298,9 @@ fn output(
     if text.is_empty() {
         return None;
     }
-    let cut = match (shown.truncated, shown.omitted) {
-        (false, _) => String::new(),
-        (true, 0) => " · Only the start is kept".into(),
-        (true, bytes) => format!(" · {} left out", crowbar_ui::file_size(bytes)),
+    let cut = match shown.omitted {
+        0 => String::new(),
+        bytes => format!(" · {} left out", crowbar_ui::file_size(bytes)),
     };
     let label = format!("{name}{cut} · Not saved");
     let line = p.mono.line(LITERAL_LINE);

@@ -45,8 +45,8 @@ fn an_unverified_process_cannot_subscribe_to_the_persons_history() {
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
     let db = Connection::open(path).unwrap();
     db.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at,needs_history)
-         VALUES ('t-book','Private draft','/book',1,1,1);",
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,needs_history)
+         VALUES ('t-book','fake','Fake','ask-first','Private draft','/book',1,1,1);",
     )
     .unwrap();
     let stale = PeerProcess {
@@ -85,9 +85,9 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
     let db = Connection::open(path).unwrap();
     db.execute_batch(
         "INSERT INTO projects (id, name) VALUES ('p-book','Book'),('p-trip','Trip');
-         INSERT INTO threads (id,title,cwd,created_at,updated_at,needs_history,project_id,project_state)
-         VALUES ('t-book','Private draft','/book',1,1,1,'p-book','matched'),
-                ('t-trip','Trip notes','/trip',2,2,0,'p-trip','chosen');",
+         INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at,needs_history,project_id,project_state)
+         VALUES ('t-book','fake','Fake','ask-first','Private draft','/book',1,1,1,'p-book','matched'),
+                ('t-trip','fake','Fake','ask-first','Trip notes','/trip',2,2,0,'p-trip','chosen');",
     )
     .unwrap();
     for person_socket in [false, true] {
@@ -503,7 +503,7 @@ fn make_project_rechecks_saved_working_folders_before_registering_a_new_root() {
     std::os::unix::fs::symlink("New", &alias).unwrap();
     assert!(h.start_make_project("New").is_none());
     h.db.execute(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('t-late','Private notes',?1,1,1)",
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('t-late','fake','Fake','ask-first','Private notes',?1,1,1)",
         [alias.to_str().unwrap()],
     )
     .unwrap();
@@ -815,14 +815,14 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     h.same_project();
     h.check_visible();
     h.db.execute(
-        "INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('group',?1,1,'job','hash',1)",
+        "INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group','folder',?1,1,'job','hash',1)",
         [&h.caller],
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-         SELECT 'task','group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
+        "INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+         SELECT 'task','high',0,1,0,'group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
         [&h.target],
     )
     .unwrap();
@@ -848,8 +848,8 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     h.db.execute_batch("UPDATE tasks SET state='done',ended_at=2").unwrap();
     check(&mut h);
     h.db.execute(
-        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
-         SELECT id,?2,1,'group','task','fake','example','high',cwd,'read-only','commands',1 FROM threads WHERE id=?1",
+        "INSERT INTO promotions(child_thread,folder_id,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         SELECT id,'folder',?2,1,'group','task','fake','example','high',cwd,'read-only','commands',1 FROM threads WHERE id=?1",
         [&h.target, &h.caller],
     ).unwrap();
     h.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups")

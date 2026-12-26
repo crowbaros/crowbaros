@@ -559,7 +559,7 @@ impl Service {
         record
             .limited_session(child, &inst.id)
             .map_err(storage)?
-            .filter(|session| session.access == Some(access))
+            .filter(|session| session.access == access)
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {
             carries_tools: factory::can_collaborate(inst.kind),
@@ -601,7 +601,7 @@ impl Service {
     pub(super) fn limited_choice(
         &self,
         choice: (&str, &str, &str),
-        saved: Option<DelegateAccess>,
+        saved: DelegateAccess,
         directory: CatalogDirectory<'_>,
         limits: &[&ProjectDelegation],
     ) -> Result<String, RequestOutcome> {
@@ -628,7 +628,7 @@ impl Service {
         let offer = self
             .read_only_offer(inst, directory.cwd.unwrap_or_default())
             .map_err(refused)?;
-        if saved.is_some_and(|saved| opened(inst.kind, offer, saved).is_err()) {
+        if opened(inst.kind, offer, saved).is_err() {
             return Err(refused(crate::harness::task_failure::CHANGED));
         }
         Ok(inst.name.clone())

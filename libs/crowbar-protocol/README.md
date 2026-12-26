@@ -70,8 +70,8 @@ links none of what is here (`xtask` checks it,
   requires the checkout’s `identity`. The shell sends it to Lever as
   `expected_identity` in `open-project` for this checkout.
 
-  Compare a saved [folder identity](../../lever/README.md#folder-identity)
-  with `same_folder`, never as text.
+  Two equal [folder identities](../../lever/README.md#folder-identity) name
+  one folder.
 
   On the shell's socket, `watch_time_format` returns a stream of
   [`Reply<TimeFormatSnapshot>`](../../base/launcher/README.md#time-format)

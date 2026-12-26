@@ -930,59 +930,11 @@ fn missing_folders_leave_both_lists_until_they_return() {
     }
 }
 
-fn save_identity(lever: &RunningLever, identity: &str, hidden: bool) {
+fn save_identity(lever: &RunningLever, identity: &str) {
     let db = rusqlite::Connection::open(lever.database()).unwrap();
-    db.execute("UPDATE project_folders SET identity=?1, missing=?2", (identity, hidden))
+    db.execute("UPDATE project_folders SET identity=?1, missing=0", [identity])
         .unwrap();
-    db.execute(
-        "UPDATE projects SET visibility=?1",
-        [if hidden { "missing" } else { "visible" }],
-    )
-    .unwrap();
-}
-
-#[test]
-fn a_project_stays_listed_and_recoverable_after_its_drive_returns_with_another_device_number() {
-    for hidden in [false, true] {
-        let dir = TempDir::new();
-        let drive = TempDir::mounted();
-        let book = drive.0.join("Book");
-        fs::create_dir(&book).unwrap();
-        let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-        let project = open(&mut handshake(&lever.surface), &book);
-        lever.kill_and_wait();
-        let (device, inode, created) = parts(&book);
-        let saved = format!("{}:{inode}:{created}", other_mount(device));
-        save_identity(&lever, &saved, hidden);
-
-        let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
-        let mut drawer = handshake(&restarted.surface);
-        let recover = |action: Value| json!({"op":"recover-project-folder","project":project,"path":book,"identity":saved,"action":action});
-        let retried = ask_lever(&mut drawer, recover(json!({"kind":"try-again"})));
-        assert_eq!(retried["project"], project, "{retried}");
-        save_identity(&lever, &saved, hidden);
-        ask_lever(&mut drawer, json!({"op":"projects","watch":true}));
-        let mut listed = Value::Null;
-        wait_until("the project to take its folder's current identity", || {
-            listed = ask_lever(&mut drawer, json!({"op":"projects"}));
-            listed["projects"][0]["folder_identities"][book.to_str().unwrap()]
-                .as_str()
-                .is_some_and(|identity| identity != saved)
-        });
-        assert_eq!(listed["projects"][0]["id"], project);
-        assert!(
-            listed.get("hidden").is_none_or(|hidden| hidden == &json!([])),
-            "{listed}"
-        );
-        assert_eq!(open(&mut drawer, &book), project);
-
-        let edition = drive.0.join("Edition");
-        fs::rename(&book, &edition).unwrap();
-        let located = ask_lever(&mut drawer, recover(json!({"kind":"locate","path":edition})));
-        assert_eq!(located["project"], project, "{located}");
-        let listed = ask_lever(&mut drawer, json!({"op":"projects"}));
-        assert_eq!(listed["projects"][0]["primary"], json!(edition));
-    }
+    db.execute("UPDATE projects SET visibility='visible'", []).unwrap();
 }
 
 #[test]
@@ -997,6 +949,7 @@ fn a_folder_that_replaced_the_original_or_is_on_another_filesystem_is_still_refu
     let (device, inode, created) = parts(&book);
     let (mount, disk) = (other_mount(device), 2050);
     for saved in [
+        format!("{mount}:{inode}:{created}"),
         format!("{mount}:{}:{created}", inode + 1),
         format!("{mount}:{inode}:{}", created - 1),
         format!("{mount}:{inode}"),
@@ -1006,7 +959,7 @@ fn a_folder_that_replaced_the_original_or_is_on_another_filesystem_is_still_refu
         format!("later-form:{inode}:{created}"),
         format!("{mount}:{inode}:{created}:later"),
     ] {
-        save_identity(&lever, &saved, false);
+        save_identity(&lever, &saved);
         let mut restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
         let mut drawer = handshake(&restarted.surface);
         ask_lever(&mut drawer, json!({"op":"projects","watch":true}));
@@ -1029,10 +982,9 @@ fn a_folder_that_replaced_the_original_or_is_on_another_filesystem_is_still_refu
 }
 
 #[test]
-fn a_thread_cannot_move_to_the_folder_it_is_already_in_under_an_earlier_identity() {
+fn a_thread_cannot_move_to_the_folder_it_is_already_in() {
     let dir = TempDir::new();
-    let drive = TempDir::mounted();
-    let book = drive.0.join("Book");
+    let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
     let script = write_script(&dir.0, &json!({"turns":[{"steps":[{"kind":"text","text":"Read"}]}]}));
     let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
@@ -1044,16 +996,11 @@ fn a_thread_cannot_move_to_the_folder_it_is_already_in_under_an_earlier_identity
     );
     let thread = sent["thread"].as_str().unwrap();
     turn_events(&mut person, thread, 1);
-    let (device, inode, created) = parts(&book);
-    let current = DirectoryIdentity::at(&book).unwrap();
-    let place = |identity: &str| json!({"project":project,"cwd":book,"folder_identity":identity});
-    let earlier = format!("{}:{inode}:{created}", other_mount(device));
-    for (from, to) in [(&earlier, &current.0), (&current.0, &earlier), (&current.0, &current.0)] {
-        let refused = ask_lever(
-            &mut person,
-            json!({"op":"move-to-project","thread":thread,"turns":1,"from":place(from),"to":place(to)}),
-        );
-        assert_eq!(refused["code"], "project-error", "{refused}");
-        assert_eq!(refused["message"], "Choose a different destination for this thread.");
-    }
+    let place = json!({"project":project,"cwd":book,"folder_identity":DirectoryIdentity::at(&book).unwrap()});
+    let refused = ask_lever(
+        &mut person,
+        json!({"op":"move-to-project","thread":thread,"turns":1,"from":place,"to":place}),
+    );
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    assert_eq!(refused["message"], "Choose a different destination for this thread.");
 }

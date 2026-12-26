@@ -531,7 +531,6 @@ impl AgentState {
                                     thread: source.thread.clone(),
                                     independent: false,
                                     context: crowbar_protocol::lever::SideContext::Checking,
-                                    read_only: false,
                                 })
                             })
                     });

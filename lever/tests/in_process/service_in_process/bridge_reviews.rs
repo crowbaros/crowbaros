@@ -58,7 +58,7 @@ fn give(auth: &str) -> serde_json::Value {
 
 pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
     db.execute(
-        "INSERT INTO threads (id,title,cwd,waits_stopped,created_at,updated_at) VALUES ('child','Review',?1,1,1,2)",
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,waits_stopped,created_at,updated_at) VALUES ('child','fake','Fake','ask-first','Review',?1,1,1,2)",
         [dir.0.to_str().unwrap()],
     )
     .unwrap();
@@ -75,8 +75,8 @@ pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &st
     )
     .unwrap();
     db.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-           SELECT 'item','group',0,'fake','example',cwd,'read-only','commands','done',1,2,'child',1 FROM threads WHERE id='child';
+        "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           SELECT 'item','high',0,1,0,'group',0,'fake','example',cwd,'read-only','commands','done',1,2,'child',1 FROM threads WHERE id='child';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
            VALUES ('tool','child',1,'call','command','Private command','done','Private log',1);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
@@ -178,7 +178,7 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
         assert!(result["answer"].is_null());
         assert_eq!(result["untrusted_evidence"], true);
         assert_eq!(result["prompt_sent"], true);
-        assert!(result.get("person_chose_target").is_none());
+        assert_eq!(result["person_chose_target"], false);
         result["error"].as_str().unwrap().to_string()
     };
     assert!(read().contains("exited unexpectedly"));
@@ -368,20 +368,20 @@ fn targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns()
     let pending = svc.handle_request(2, false, true, &targets, &mut log);
     assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
     db.execute(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('group',?1,1,'check','identity',1)",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group','folder',?1,1,'check','identity',1)",
         [&thread],
     )
     .unwrap();
     db.execute_batch(
-        "INSERT INTO threads (id,title,cwd,created_at,updated_at)
-         VALUES ('one','One','/tmp',1,2), ('two','Two','/tmp',1,2);
+        "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at)
+         VALUES ('one','fake','Fake','ask-first','One','/tmp',1,2), ('two','fake','Fake','ask-first','Two','/tmp',1,2);
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
          VALUES ('one',1,'First','done',1,2), ('two',1,'Second','done',1,2),
                 ('one',2,'Follow up','working',3,NULL);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first','group',0,'fake','example','/tmp','read-only','commands','done',1,2,'one',1),
-                ('second','group',1,'fake','example','/tmp','read-only','commands','done',1,2,'two',1);
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first','high',0,1,0,'group',0,'fake','example','/tmp','read-only','commands','done',1,2,'one',1),
+                ('second','high',0,1,0,'group',1,'fake','example','/tmp','read-only','commands','done',1,2,'two',1);
          INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
          VALUES ('next','two',1,'Follow up','queued',3), ('later','two',1,'More','queued',4);"
     ).unwrap();
@@ -410,15 +410,15 @@ fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
     let pending = svc.handle_request(2, false, true, &give(&auth), &mut log);
     assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
     db.execute(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         VALUES ('other',?1,1,'other','identity',1)",
+        "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('other','folder',?1,1,'other','identity',1)",
         [&thread],
     )
     .unwrap();
     for i in 0..3 {
         let child = format!("child-{i}");
         db.execute(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES (?1,?1,'/tmp',1,2)",
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES (?1,'fake','Fake','ask-first',?1,'/tmp',1,2)",
             [&child],
         )
         .unwrap();
@@ -428,8 +428,8 @@ fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','commands','working',2,?1,1)",
+            "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,'high',0,1,0,'other',?2,'fake','example','/tmp','read-only','commands','working',2,?1,1)",
             rusqlite::params![child, i],
         )
         .unwrap();
@@ -594,13 +594,13 @@ fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             db.execute("UPDATE threads SET harness_session_id='main' WHERE id=?1", [&thread])
                 .unwrap();
             db.execute(
-                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                       VALUES ('group',?1,1,'check','identity',1)",
+                "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                       VALUES ('group','folder',?1,1,'check','identity',1)",
                 [&thread],
             )
             .unwrap();
-            db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-                       VALUES('item','group',0,'fake','example','/tmp','read-only','commands','working',2,?1,1)",[&thread]).unwrap();
+            db.execute("INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                       VALUES('item','high',0,1,0,'group',0,'fake','example','/tmp','read-only','commands','working',2,?1,1)",[&thread]).unwrap();
             let nested = ask(&mut svc, &mut log, &list);
             assert!(
                 !nested["tools"]
@@ -711,20 +711,22 @@ fn a_changed_session_keeps_the_catalog_update_but_never_gets_the_brief() {
     let db = rusqlite::Connection::open(path).unwrap();
     let cwd = common::home_dir();
     db.execute(
-        "INSERT INTO threads (id,title,cwd,harness_instance,session_instance,harness_session_id,
+        "INSERT INTO threads (id,harness_name,title,cwd,harness_instance,session_instance,harness_session_id,
              session_continuation_key,mode,model,effort,access_instance,access_session_id,access_cwd,access_config,created_at,updated_at)
-         VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake','main',?1,'read-only',1,2),
-                ('child','Count',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
+         VALUES ('parent','OpenCode','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake','main',?1,'read-only',1,2),
+                ('child','OpenCode','Count',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
         rusqlite::params![cwd, format!("codex:{}", "a".repeat(64))],
     ).unwrap();
     db.execute_batch(
         "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
           VALUES ('parent',1,'Question','done',1,2), ('child',1,'First','done',2,3);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-          VALUES ('group','parent',1,'original','hash',2);
-         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'commands','done',2,3,id,1 FROM threads WHERE id='child';"
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+          VALUES ('group','','parent',1,'original','hash',2);
+         INSERT INTO tasks (id,at,seq,person_chose,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+          SELECT 'first',0,1,0,'group',0,'fake',model,effort,cwd,mode,'commands','done',2,3,id,1 FROM threads WHERE id='child';"
     ).unwrap();
+    let folder = folder_identity(std::path::Path::new(&common::home_dir()));
+    db.execute("UPDATE task_groups SET folder_id=?1", [folder]).unwrap();
     svc.handle_request(1, true, false, &json!({"op":"models"}), &mut log);
     handle.push_events([
         HarnessEvent::Initialized,

@@ -29,7 +29,7 @@ use crate::harness::{
     Switches, TypedSwitch,
 };
 use crate::log::Log;
-use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
+use crate::project::{Folder, FolderFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
@@ -126,7 +126,7 @@ pub(super) enum CatalogSource<'a> {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct DirectoryOffers {
-    folder: Option<SavedFingerprint>,
+    folder: Option<FolderFingerprint>,
     data: Offers,
 }
 
@@ -139,7 +139,7 @@ enum Offers {
 impl DirectoryOffers {
     fn is_for(&self, folder: Option<FolderFingerprint>) -> bool {
         match (self.folder, folder) {
-            (Some(saved), Some(folder)) => saved.matches(&folder),
+            (Some(saved), Some(folder)) => saved == folder,
             (saved, folder) => saved.is_none() && folder.is_none(),
         }
     }
@@ -748,7 +748,7 @@ impl Service {
             .entry(dir.into())
             .or_insert_with(|| {
                 Arc::new(DirectoryOffers {
-                    folder: folder.map(FolderFingerprint::saved),
+                    folder,
                     data: Offers::Efforts(HashMap::new()),
                 })
             });
@@ -879,7 +879,7 @@ impl Service {
         slot.offers.insert(
             dir.to_string(),
             Arc::new(DirectoryOffers {
-                folder: folder.map(FolderFingerprint::saved),
+                folder,
                 data: Offers::Models(cat),
             }),
         );
@@ -1074,14 +1074,12 @@ impl Service {
         let (instance_id, use_thread_commands) = if let Some(tid) = thread_id {
             match self.recorded().meta(tid) {
                 Ok(Some(meta)) => {
-                    let Some(id) = self.resolve_thread_instance(&meta) else {
-                        return error_outcome(ErrorCode::NoHarness, "No harness is available.");
-                    };
-                    if let Err(outcome) = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref()) {
+                    let id = &meta.harness_instance;
+                    if let Err(outcome) = self.resolve_runnable_instance(id, true, Some(&meta.harness_name)) {
                         return outcome;
                     }
-                    let same_session = meta.session_instance.as_deref().is_none_or(|s| s == id);
-                    (id, same_session)
+                    let same_session = meta.session_owner() == id;
+                    (meta.harness_instance, same_session)
                 }
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {tid}.")),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -1225,9 +1223,9 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let instance_id = self.resolve_thread_instance(&meta);
         if let Some(effort) = effort
-            && let Err(outcome) = self.check_effort(instance_id.as_deref(), &meta.cwd, meta.model.as_deref(), effort)
+            && let Err(outcome) =
+                self.check_effort(Some(&meta.harness_instance), &meta.cwd, meta.model.as_deref(), effort)
         {
             return outcome;
         }
@@ -1237,7 +1235,7 @@ impl Service {
         }
         self.catalog.clear_tentative_effort(thread_id);
         self.catalog.pending_effort_threads.insert(thread_id.to_string());
-        self.update_last_pick(instance_id.as_deref(), meta.model.as_deref(), Some(effort), log);
+        self.update_last_pick(Some(&meta.harness_instance), meta.model.as_deref(), Some(effort), log);
         RequestOutcome {
             reply: Some(
                 WireReply::EffortSet {
@@ -1312,8 +1310,7 @@ impl Service {
     }
 
     pub(super) fn switches_on(&self, meta: &ThreadMeta) -> Vec<String> {
-        let instance = self.resolve_thread_instance(meta);
-        let offers = instance.and_then(|id| self.switch_offers(&id, &meta.cwd, meta.model.as_deref()));
+        let offers = self.switch_offers(&meta.harness_instance, &meta.cwd, meta.model.as_deref());
         let named = |id: &String| {
             let offer = offers.into_iter().flatten().find(|offer| offer.id == *id);
             offer.map_or(id.as_str(), SwitchInfo::label).to_owned()
@@ -1338,10 +1335,9 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let instance = self.resolve_thread_instance(&meta);
         let change = Switches::from([(switch.to_string(), on)]);
         if let Err(outcome) = self.check_switches(
-            instance.as_deref(),
+            Some(&meta.harness_instance),
             &meta.cwd,
             meta.model.as_deref(),
             &meta.switches,
@@ -1769,7 +1765,7 @@ impl Service {
             if meta.working_turn.is_some() || self.thread_busy(&tid) {
                 continue;
             }
-            if self.resolve_thread_instance(&meta).as_deref() != Some(instance_id)
+            if meta.harness_instance != instance_id
                 || self.models_dir(instance_id, Some(&meta.cwd)) != *dir
                 || meta.model.as_deref() != Some(model)
                 || meta.effort.as_deref() != Some(tentative.as_str())
@@ -1804,18 +1800,11 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let current_target_id = self.resolve_thread_instance(&meta);
-        let Some(target_id) = requested_instance
-            .map(str::to_string)
-            .or_else(|| current_target_id.clone())
-        else {
-            return error_outcome(ErrorCode::NoHarness, "No harness is available.");
-        };
+        let target_id = requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let session_inst = meta.session_instance.as_deref();
         let was_pending = meta.has_pending_move();
-        let is_cross_instance = was_pending
-            || session_inst.is_some_and(|s| s != target_id)
-            || current_target_id.as_deref() != Some(target_id.as_str());
+        let is_cross_instance =
+            was_pending || session_inst.is_some_and(|s| s != target_id) || meta.harness_instance != target_id;
         if meta.working_turn.is_some()
             || self.thread_busy(thread_id)
             || (is_cross_instance && self.recorded().session_at_work(thread_id))
@@ -1823,7 +1812,7 @@ impl Service {
             return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
         }
         let for_existing = requested_instance.is_none();
-        let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
+        let recorded_name = for_existing.then_some(meta.harness_name.as_str());
         let inst = match self.resolve_runnable_instance(&target_id, for_existing, recorded_name) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
@@ -1960,12 +1949,11 @@ impl Service {
             requested_effort,
             known_modes,
         } = req;
-        let current_target_id = self.resolve_thread_instance(meta);
+        let current_target_id = meta.harness_instance.as_str();
         let session_inst = meta.session_instance.as_deref();
         let was_pending = meta.has_pending_move();
-        let changed_access_family = current_target_id
-            .as_deref()
-            .is_some_and(|id| id != instance_id && (self.configured_access(id) || self.configured_access(instance_id)));
+        let changed_access_family = current_target_id != instance_id
+            && (self.configured_access(current_target_id) || self.configured_access(instance_id));
 
         if was_pending && session_inst == Some(instance_id) {
             let cand_effort = requested_effort.or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
@@ -2034,7 +2022,7 @@ impl Service {
             };
             let base_effort = if let Some(eff) = requested_effort {
                 Some(eff)
-            } else if current_target_id.as_deref() == Some(instance_id) {
+            } else if current_target_id == instance_id {
                 meta.effort.as_deref()
             } else {
                 meta.effort
@@ -2043,9 +2031,7 @@ impl Service {
             };
             let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, base_effort, log);
             let from_cfg = self.instance_config(from_id).cloned();
-            let from_name = self
-                .resolve_thread_harness_name(Some(from_id), meta.harness_name.as_deref())
-                .unwrap_or_else(|| from_id.to_string());
+            let from_name = self.resolve_thread_harness_name(from_id, Some(&meta.harness_name));
             let update = PendingMoveUpdate {
                 target_instance: instance_id,
                 target_harness_name: target_name,
@@ -2079,7 +2065,7 @@ impl Service {
                 self.pending_move_wire(
                     snap,
                     instance_id,
-                    Some(target_name),
+                    target_name,
                     updated_meta.model.as_deref(),
                     &updated_meta.mode,
                 )
@@ -2109,7 +2095,7 @@ impl Service {
             }));
         }
 
-        if session_inst.is_none() && current_target_id.as_deref() != Some(instance_id) {
+        if session_inst.is_none() && current_target_id != instance_id {
             let (new_mode, _) = match requested_mode {
                 Some(m) => (m.to_string(), false),
                 None if changed_access_family => (CHOOSE_ACCESS.into(), true),
@@ -2185,12 +2171,10 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let current_target_id = self.resolve_thread_instance(&meta);
         let session_inst = meta.session_instance.as_deref();
         let was_pending = meta.has_pending_move();
-        let is_cross_instance = was_pending
-            || session_inst.is_some_and(|s| s != instance_id)
-            || current_target_id.as_deref() != Some(instance_id);
+        let is_cross_instance =
+            was_pending || session_inst.is_some_and(|s| s != instance_id) || meta.harness_instance != instance_id;
         if meta.working_turn.is_some()
             || self.thread_busy(thread_id)
             || (is_cross_instance && self.recorded().session_at_work(thread_id))
@@ -2389,14 +2373,8 @@ impl Service {
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let instance_id = self.resolve_thread_instance(&meta);
-        if let Err(outcome) = self.check_mode(instance_id.as_deref(), Some(&meta.cwd), mode) {
+        if let Err(outcome) = self.check_mode(Some(&meta.harness_instance), Some(&meta.cwd), mode) {
             return outcome;
-        }
-        match self.read_only_side(thread_id) {
-            Ok(Some(_)) => return self.release_side(thread_id, mode, log),
-            Ok(None) => {}
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         if meta.has_pending_move() {
             if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {
@@ -2407,9 +2385,8 @@ impl Service {
                 store_failed(log, &err);
             }
             let pending_wire = self.recorded().meta(thread_id).ok().flatten().and_then(|m| {
-                let target_id = self.resolve_thread_instance(&m)?;
                 m.pending_move.as_ref().map(|snap| {
-                    self.pending_move_wire(snap, &target_id, m.harness_name.as_deref(), m.model.as_deref(), mode)
+                    self.pending_move_wire(snap, &m.harness_instance, &m.harness_name, m.model.as_deref(), mode)
                 })
             });
             let mut outcome = mode_set(thread_id, mode);

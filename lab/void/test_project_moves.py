@@ -121,7 +121,7 @@ class ProjectMoves(unittest.TestCase):
             stub.lever_store.side_effect = lever_store
             with closing(sqlite3.connect(state / 'store.sqlite')) as db:
                 db.executescript('''
-                    CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,model);
+                    CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,harness_name,mode,model);
                     CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);
                 ''')
                 projects = []

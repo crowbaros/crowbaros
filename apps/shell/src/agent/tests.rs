@@ -6411,7 +6411,6 @@ fn subagent_timeline(turn: &Turn, sub: &Subagent, live: Option<&LiveFooter<'_>>)
             TimelineItem::GeneratedImage(card) => format!("image: {}", card.image.id),
             TimelineItem::Recording(id, _) => format!("recording: {id}"),
             TimelineItem::InspectViewer(id, _) => format!("viewer: {id}"),
-            TimelineItem::LegacyCompaction(act) => format!("compaction: {}", act.id),
             other => panic!("{other:?}"),
         })
         .collect()
@@ -8924,7 +8923,6 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         acts: vec![
             act("a1", "edit", "a.rs", Some(at_p2)),
             act("a2", "command", "cargo test", Some(at_p2)),
-            act("legacy-cmp", "other", "Compact context", Some(at_p2)),
             act("a3", "read", "b.rs", Some(at_p3)),
         ],
         thoughts: vec![
@@ -9023,14 +9021,6 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
     assert_eq!(told.len(), 9);
     assert_eq!(told[3], TimelineItem::Told(&turn.notes[0]));
     assert!(matches!(told[5], TimelineItem::Steer(s) if s.text == "Also check b.rs"));
-
-    turn.compactions.clear();
-    let with_legacy = turn.timeline();
-    assert!(
-        with_legacy
-            .iter()
-            .any(|item| matches!(item, TimelineItem::LegacyCompaction(a) if a.id == "legacy-cmp"))
-    );
 }
 
 #[test]
@@ -9526,18 +9516,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                     cut_bytes: None,
                                 },
                                 Act {
-                                    generated_image: None,
-                                    viewed_images: Vec::new(),
-                                    id: "legacy".into(),
-                                    kind: "other".into(),
-                                    title: "Compact context".into(),
-                                    state: ActState::Done,
-                                    detail: None,
-                                    at: act_at,
-                                    seq: Some(3),
-                                    cut_bytes: None,
-                                },
-                                Act {
                                     at: act_at,
                                     ..image.clone()
                                 },
@@ -9658,7 +9636,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                         let mut seen_acts = Vec::new();
                         let mut seen_thoughts = 0usize;
                         let mut seen_compactions = 0usize;
-                        let mut seen_legacy = 0usize;
                         let mut seen_subs = 0usize;
                         let mut seen_tasks = 0usize;
                         let mut seen_steers = 0usize;
@@ -9672,7 +9649,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 }
                                 TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),
                                 TimelineItem::Compaction(_) => seen_compactions += 1,
-                                TimelineItem::LegacyCompaction(_) => seen_legacy += 1,
                                 TimelineItem::Thought(_) => seen_thoughts += 1,
                                 TimelineItem::WorkBurst { key, entries } => {
                                     assert!(burst_keys.insert(key.clone()), "duplicate burst key {key}");
@@ -9700,7 +9676,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                         assert_eq!(seen_acts, vec!["a1", "image-sunset", "a2"]);
                         assert_eq!(seen_thoughts, 1);
                         assert_eq!(seen_compactions, usize::from(has_compaction));
-                        assert_eq!(seen_legacy, usize::from(!has_compaction));
                         assert_eq!(seen_subs, 1);
                         assert_eq!(seen_tasks, 1);
                         assert_eq!(seen_steers, 1);
@@ -9850,11 +9825,11 @@ fn equal_offset_steer_splits_acts_in_chronological_order() {
     assert!(matches!(items[1], TimelineItem::Steer(s) if s.text == "Run clippy instead"));
     assert!(matches!(items[2], TimelineItem::WorkBurst { ref key, .. } if key == "burst:a-2"));
 
-    let mut legacy = state.turns()[0].clone();
-    legacy.steered[0].seq = None;
-    let legacy_items = legacy.timeline();
+    let mut unplaced = state.turns()[0].clone();
+    unplaced.steered[0].seq = None;
+    let items = unplaced.timeline();
     assert!(matches!(
-        legacy_items.last(),
+        items.last(),
         Some(TimelineItem::Steer(s)) if s.text == "Run clippy instead"
     ));
 }
@@ -9968,7 +9943,6 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
     assert!(make_act("command", "tail -f build.log", ActState::Working).is_waiting_command());
     assert!(!make_act("command", "tail -f build.log", ActState::Done).is_waiting_command());
     assert!(!make_act("read", "read_clipboard", ActState::Working).is_waiting_command());
-    assert!(!make_act("other", "Compact context", ActState::Working).is_waiting_command());
 }
 
 #[test]
@@ -10149,7 +10123,7 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
     let turn = &state.turns()[0];
     let footer = turn.live_footer().expect("working turn has live footer");
     assert!(footer.has_rows());
-    assert!(matches!(footer.compaction, Some(LiveCompaction::Structured(c)) if c.id == "cmp-live"));
+    assert!(matches!(footer.compaction, Some(c) if c.id == "cmp-live"));
     assert_eq!(footer.thought.map(|t| t.id.as_str()), Some("th-live"));
     assert_eq!(footer.act.map(|a| a.id.as_str()), Some("a-live"));
     assert_eq!(footer.waiting_commands.len(), 1);

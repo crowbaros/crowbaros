@@ -115,7 +115,6 @@ class ProjectGallery(unittest.TestCase):
             'viewed-images': (thread + ['picture'], ['previous', 'quote', 'close']),
             'viewed-image-full': (['remove', 'edit', *thread, 'picture'], ['viewer', 'quote', 'close']),
             'viewed-image-removed': (thread + ['unread', 'picture'], ['viewer', 'next', 'quote', 'close']),
-            'viewed-image-side': (['picture'], ['viewer', 'quote', 'close']),
             'viewed-images-subagent': (['picture'], ['viewer', 'previous', 'quote', 'close']),
         }
         for width, dividers in [(360, 0), (760, 1), (1024, 2)]:
@@ -157,7 +156,7 @@ class ProjectGallery(unittest.TestCase):
                 project_gallery.quoted_images('shell', 'dark', 'drawer', width)
                 self.assertEqual(shots, [
                     ('quote', 'quote', None), ('staged', 'quote', 'quote'), ('limit', 'quote', 'quote'),
-                    ('unchanged', None, 'quote'), ('removed', 'quote', None), ('text-only', 'quote', None),
+                    ('unchanged', None, 'quote'), ('removed', 'quote', None),
                     ('pane', 'quote', None), ('pane-staged', 'quote', 'quote'),
                 ])
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::Folder;
+use crate::project::{Folder, FolderFingerprint};
 use crowbar_protocol::lever::{LaunchThread, ThreadLaunch, ThreadState, thread_link};
 
 #[test]
@@ -11,7 +11,6 @@ fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_reque
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
-        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     let turn = begin_thread(&store, "caller", "Prepare a copy");
@@ -88,8 +87,8 @@ fn save_draft_receipts(store: &Store, folder: &Folder, project: &str) {
                 project: Some(&ThreadProject::Chosen(project.to_owned())),
                 title: "Saved draft",
                 cwd: &folder.path,
-                harness_instance: Some("desk"),
-                harness_name: Some("Desk"),
+                harness_instance: "desk",
+                harness_name: "Desk",
                 mode: STARTING_MODE,
             }),
             "Sent once",
@@ -122,7 +121,6 @@ fn a_restart_keeps_projects_copies_catalogs_changes_and_draft_receipts_apart_fro
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
-        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     let projects = store.projects().unwrap();
@@ -198,7 +196,6 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
-        device: None,
     };
     let id = store.open_project(&folder, None).unwrap();
     let request = LaunchThread {
@@ -251,7 +248,6 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let replacement = Folder {
         path: folder.path.clone(),
         identity: "replacement".into(),
-        device: None,
     };
     let replaced = LaunchRecord {
         folders: std::slice::from_ref(&replacement),
@@ -315,7 +311,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
             .unwrap()
             .is_some()
     );
-    let follow_up = store.create_turn("t-abc", "Try again", None, None, 5).unwrap();
+    let follow_up = store.create_turn("t-abc", "Try again", None, 5).unwrap();
     store
         .finish_turn("t-abc", follow_up, &TurnState::Done, None, 6)
         .unwrap();
@@ -348,7 +344,6 @@ fn only_a_current_verified_root_confers_project_membership() {
     let root = Folder {
         path: "/tmp".into(),
         identity: "one".into(),
-        device: None,
     };
     let id = store.open_project(&root, None).unwrap();
     begin_thread(&store, "owner", "Book");
@@ -363,7 +358,6 @@ fn only_a_current_verified_root_confers_project_membership() {
         verify(&[Folder {
             path: "/tmp".into(),
             identity: "two".into(),
-            device: None,
         }]),
         None
     );
@@ -372,7 +366,6 @@ fn only_a_current_verified_root_confers_project_membership() {
             &Folder {
                 path: "/elsewhere/tmp".into(),
                 identity: "other".into(),
-                device: None,
             },
             None,
         )
@@ -406,7 +399,6 @@ fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
-        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     save_draft_receipts(&store, &folder, &project);
@@ -513,7 +505,7 @@ fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
             store.saved_access("t-draft").unwrap(),
             SavedAccess::begun(project_baseline)
         );
-        assert!(launch.saved.holds(std::slice::from_ref(&folder)));
+        assert_eq!(launch.saved, FolderFingerprint::checked(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(
             store.project_start(&project).unwrap(),

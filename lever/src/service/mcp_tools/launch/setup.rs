@@ -93,7 +93,7 @@ impl PendingLaunch {
         let mut trusted = true;
         let mut any_trusted = false;
         for script in &project.scripts {
-            if script.run_on_copy_create && copy.source.same_folder(project.root(script).map_err(project_error)?) {
+            if script.run_on_copy_create && copy.source == *project.root(script).map_err(project_error)? {
                 let granted = project.trusted_setup(script, copy);
                 trusted &= granted;
                 any_trusted |= granted;

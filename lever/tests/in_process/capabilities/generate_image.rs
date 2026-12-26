@@ -897,7 +897,7 @@ fn a_thread_can_check_only_its_own_current_artwork_destination_without_reading_s
 
 #[test]
 fn restricted_threads_refuse_before_validation_or_external_effects() {
-    for restriction in ["plan", "review", "side", "read-only"] {
+    for restriction in ["plan", "review", "read-only"] {
         let (listener, url) = unused_destination();
         let mode = if matches!(restriction, "plan" | "read-only") {
             restriction
@@ -905,24 +905,14 @@ fn restricted_threads_refuse_before_validation_or_external_effects() {
             "full-access"
         };
         let mut caller = Caller::new(mode, &url);
-        if restriction == "side" {
-            caller
-                .db
-                .execute(
-                    "INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
-                VALUES (?1,'parent',1,'fake','model','low','/tmp','folder','read-only')",
-                    [&caller.thread],
-                )
-                .unwrap();
-        }
         if restriction == "review" {
             caller.db.execute_batch(
-                "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES ('parent','Parent','/tmp',1,1);
+                "INSERT INTO threads(id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('parent','fake','Fake','ask-first','Parent','/tmp',1,1);
                  INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('parent',1,'Check','working',1);
-                 INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-                 VALUES ('group','parent',1,'check','hash',1);").unwrap();
-            caller.db.execute("INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
-                VALUES ('review','group',0,'fake','model','/tmp','read-only','commands','working',1,?1,1)",[&caller.thread]).unwrap();
+                 INSERT INTO task_groups(id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                 VALUES ('group','folder','parent',1,'check','hash',1);").unwrap();
+            caller.db.execute("INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                VALUES ('review','high',0,1,0,'group',0,'fake','model','/tmp','read-only','commands','working',1,?1,1)",[&caller.thread]).unwrap();
         }
         assert_eq!(caller.keyring.read_count(), 0);
         for input in [

@@ -80,8 +80,7 @@ fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSumma
 }
 
 fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<String, ProjectError> {
-    let mut query =
-        conn.prepare("SELECT project,identity,path FROM project_folders WHERE same_folder(identity,?1) OR path=?2")?;
+    let mut query = conn.prepare("SELECT project,identity,path FROM project_folders WHERE identity=?1 OR path=?2")?;
     let mut rows = query.query(params![folder.identity, folder.path])?;
     let mut owners = Vec::new();
     while let Some(row) = rows.next()? {
@@ -135,8 +134,7 @@ fn candidates<'a>(
     folders: impl IntoIterator<Item = &'a Folder>,
 ) -> Result<Vec<String>, ProjectError> {
     let mut matches = BTreeSet::new();
-    let mut query =
-        conn.prepare_cached("SELECT project FROM project_folders WHERE path=?2 AND same_folder(identity,?1)")?;
+    let mut query = conn.prepare_cached("SELECT project FROM project_folders WHERE path=?2 AND identity=?1")?;
     for folder in folders {
         let rows = query.query_map(params![folder.identity, folder.path], |r| r.get::<_, String>(0))?;
         for row in rows {
@@ -227,7 +225,6 @@ const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
      WHERE t.archived=0
        AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
-       AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0 AND read_only=1)
 )
 SELECT t.id, c.project, c.beside=t.id AS parent FROM eligible c, eligible t
  WHERE c.id=?1 AND (c.id=t.id OR (t.beside IS NULL AND (c.beside=t.id OR (c.project=t.project AND c.project<>''
@@ -378,7 +375,7 @@ impl Store {
         if let Some(root) = folder
             && self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_folders
-                 WHERE project=?1 AND path=?2 AND same_folder(identity,?3) AND (main OR NOT ?4)
+                 WHERE project=?1 AND path=?2 AND identity=?3 AND (main OR NOT ?4)
                  AND project IN (SELECT id FROM projects WHERE visibility='visible'))",
                 params![id, root.path, root.identity, primary],
                 |row| row.get::<_, bool>(0),
@@ -468,7 +465,6 @@ impl Store {
             Ok(Folder {
                 path: row.get(0)?,
                 identity: row.get(1)?,
-                device: None,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -505,7 +501,6 @@ impl Store {
             project.folders.push(Folder {
                 path: row.get(1)?,
                 identity: row.get(2)?,
-                device: None,
             });
             project.missing = row.get(3)?;
             if row.get::<_, bool>(4)? {
@@ -513,16 +508,6 @@ impl Store {
             }
         }
         Ok(paths)
-    }
-
-    pub(crate) fn refresh_folders(&self, folders: &[Folder]) -> Result<(), ProjectError> {
-        for folder in folders {
-            self.conn.execute(
-                "UPDATE OR IGNORE project_folders SET identity=?2 WHERE path=?1 AND same_folder(identity,?2)",
-                params![folder.path, folder.identity],
-            )?;
-        }
-        Ok(())
     }
 
     pub(crate) fn update_missing_projects(
@@ -544,12 +529,6 @@ impl Store {
                     params![id, path, missing],
                 )?;
                 restored |= !missing;
-            }
-            for (path, identity) in &project.identities {
-                changed |= tx.execute(
-                    "UPDATE OR IGNORE project_folders SET identity=?3 WHERE project=?1 AND path=?2",
-                    params![id, path, identity],
-                )? != 0;
             }
             let visibility = if project.missing { "missing" } else { "visible" };
             if tx.execute(
@@ -609,7 +588,6 @@ impl Store {
             folder: Folder {
                 path: row.get(2)?,
                 identity: row.get(3)?,
-                device: None,
             },
             defaults: read_start(row)?,
             workspace: row.get(8)?,
@@ -682,7 +660,7 @@ impl Store {
         let restore = if project.is_none() {
             tx.query_row(
                 "SELECT project FROM project_folders JOIN projects ON id=project
-                 WHERE main AND path=?1 AND same_folder(identity,?2) AND visibility!='visible'",
+                 WHERE main AND path=?1 AND identity=?2 AND visibility!='visible'",
                 params![folder.path, folder.identity],
                 |row| row.get::<_, String>(0),
             )

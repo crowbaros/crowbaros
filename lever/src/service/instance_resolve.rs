@@ -246,28 +246,15 @@ impl Service {
             .map_or(&[], |inst| factory::describe(inst.kind).known_modes)
     }
 
-    /// Resolves the instance ID owning `meta.harness_session_id` (falling back
-    /// to target `harness_instance` for legacy rows without `session_instance`).
-    pub(super) fn resolve_session_instance(&self, meta: &ThreadMeta) -> Option<String> {
-        meta.session_instance
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| self.resolve_thread_instance(meta))
-    }
-
     /// Resolves the continuation key of `meta`'s owning session instance,
     /// treating the persisted column as authoritative for existing sessions so
     /// repointing an instance later cannot misclassify which store owns the
-    /// session, and falling back to live config for legacy rows without one.
+    /// session, and falling back to live config before a thread has a session.
     pub(super) fn effective_session_continuation_key(&self, meta: &ThreadMeta) -> Option<String> {
         meta.session_continuation_key
             .clone()
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.resolve_session_instance(meta)
-                    .and_then(|id| self.continuation_key_for_instance(&id))
-            })
+            .or_else(|| self.continuation_key_for_instance(meta.session_owner()))
     }
 
     /// Builds a wire [`PendingMoveWire`] from a persisted snapshot and target
@@ -276,14 +263,12 @@ impl Service {
         &self,
         snapshot: &PendingMoveSnapshot,
         target_instance: &str,
-        target_harness_name: Option<&str>,
+        target_harness_name: &str,
         target_model: Option<&str>,
         target_mode: &str,
     ) -> PendingMoveWire {
         let target_cfg = self.instance_config(target_instance);
-        let resolved_name = self
-            .resolve_thread_harness_name(Some(target_instance), target_harness_name)
-            .unwrap_or_else(|| target_instance.to_string());
+        let resolved_name = self.resolve_thread_harness_name(target_instance, Some(target_harness_name));
         let mut wire = snapshot.to_wire(PendingMoveTarget {
             instance: target_instance,
             harness_name: &resolved_name,
@@ -312,10 +297,7 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return false;
         };
-        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return false;
-        };
-        self.resolve_send_instance(&instance_id, true, meta.harness_name.as_deref())
+        self.resolve_send_instance(&meta.harness_instance, true, Some(&meta.harness_name))
             .is_ok()
     }
 
@@ -488,39 +470,14 @@ impl Service {
         vec![self.instances_broadcast()]
     }
 
-    /// Resolves which harness instance ID owns an existing thread, including
-    /// legacy threads recorded before `harness_instance` existed.
-    pub(super) fn resolve_thread_instance(&self, meta: &ThreadMeta) -> Option<String> {
-        if let Some(id) = meta.harness_instance.as_deref().filter(|s| !s.is_empty()) {
-            return Some(id.to_string());
-        }
-        let settings = self.instances.settings();
-        if let Some(name) = meta.harness_name.as_deref()
-            && let Some(found) = settings.instances.iter().find(|i| i.name.eq_ignore_ascii_case(name))
-        {
-            return Some(found.id.clone());
-        }
-        if settings.instance(settings::OPENCODE_INSTANCE_ID).is_some() {
-            return Some(settings::OPENCODE_INSTANCE_ID.to_string());
-        }
-        self.default_instance_id()
-    }
-
     /// Resolves the display name of a thread's harness instance (preferring
     /// the current instance's name if present, else the recorded name).
-    pub(super) fn resolve_thread_harness_name(
-        &self,
-        instance_id: Option<&str>,
-        stored_name: Option<&str>,
-    ) -> Option<String> {
-        if let Some(id) = instance_id
-            && let Some(inst) = self.instance_config(id)
-        {
-            return Some(inst.name.clone());
-        }
-        stored_name
-            .map(str::to_string)
-            .or_else(|| instance_id.map(str::to_string))
+    pub(super) fn resolve_thread_harness_name(&self, instance_id: &str, stored_name: Option<&str>) -> String {
+        self.instance_config(instance_id)
+            .map(|inst| inst.name.as_str())
+            .or(stored_name)
+            .unwrap_or(instance_id)
+            .to_string()
     }
 
     /// Resolves which instance a query op (`models`, `efforts`, `commands`)

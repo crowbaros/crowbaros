@@ -1926,9 +1926,7 @@ impl AgentState {
         if self.thread() == Some(thread) {
             self.thread_options_available() && !self.takes_text_only()
         } else {
-            self.threads
-                .iter()
-                .any(|t| t.thread == thread && t.parent.is_none() && t.side.as_ref().is_none_or(|side| !side.read_only))
+            self.threads.iter().any(|t| t.thread == thread && t.parent.is_none())
         }
     }
 

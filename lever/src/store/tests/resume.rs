@@ -10,7 +10,7 @@ fn history(count: i64) -> Store {
     let store = store_in_temp("resume");
     store
         .conn
-        .execute_batch("INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('book','Book','/tmp',1,2);")
+        .execute_batch("INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('book','opencode','OpenCode','ask-first','Book','/tmp',1,2);")
         .unwrap();
     store
         .conn
@@ -60,12 +60,12 @@ fn measured_resume(count: i64) -> i32 {
              SELECT 'r-' || turn_number,thread_id,turn_number,'question','First','[]','answered',1 FROM turns;
              INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
              SELECT 'q-' || turn_number,thread_id,turn_number,'Later','dropped',1 FROM turns;
-             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,ended_at,seq)
-             SELECT 's-' || turn_number,thread_id,turn_number,'session-' || turn_number,'Check','done',1,2,1 FROM turns;
-             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-             SELECT 'g-' || turn_number,thread_id,turn_number,'caller','hash',1 FROM turns;
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-             SELECT 't-' || turn_number,'g-' || turn_number,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM turns;",
+             INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,ended_at,seq)
+             SELECT 's-' || turn_number,'opencode',thread_id,turn_number,'session-' || turn_number,'Check','done',1,2,1 FROM turns;
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             SELECT 'g-' || turn_number,'folder',thread_id,turn_number,'caller','hash',1 FROM turns;
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             SELECT 't-' || turn_number,'high',0,1,0,'g-' || turn_number,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM turns;",
         )
         .unwrap();
     store.conn.trace_v2(
@@ -137,8 +137,8 @@ fn resume_counts_actual_turns_and_only_reports_more_when_there_are_older_turns()
 fn resume_keeps_the_whole_span_back_to_each_kind_of_live_turn() {
     for sql in [
         "UPDATE turns SET state='working',ended_at=NULL WHERE turn_number=3",
-        "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-         VALUES ('s','book',3,'session','Check','working',1,1)",
+        "INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+         VALUES ('s','opencode','book',3,'session','Check','working',1,1)",
         "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
          VALUES ('r','book',3,'question','First','[]','waiting',1)",
         "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
@@ -164,17 +164,17 @@ fn resume_includes_active_groups_and_pending_returns_before_the_loaded_turns() {
     store
         .conn
         .execute_batch(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Review','/tmp',1,2);
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('child','opencode','OpenCode','ask-first','Review','/tmp',1,2);
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
              VALUES ('child',1,'Review','Child answer','done',1,2);
-             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
-               ('active','book',3,'a','hash',1), ('past','book',4,'b','hash',2), ('ready','book',5,'c','hash',3);
+             INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
+               ('active','folder','book',3,'a','hash',1), ('past','folder','book',4,'b','hash',2), ('ready','folder','book',5,'c','hash',3);
              UPDATE task_groups SET delivery='ready' WHERE id='ready';
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
-             VALUES ('finished','active',0,'one','model','/tmp','read-only','commands','done',1,2,'child',1),
-                    ('live','active',1,'two','model','/tmp','read-only','commands','starting',3,NULL,NULL,NULL),
-                    ('past','past',0,'one','model','/tmp','read-only','commands','refused',1,2,NULL,NULL),
-                    ('ready','ready',0,'one','model','/tmp','read-only','commands','done',1,2,NULL,NULL);",
+             INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+             VALUES ('finished','high',0,1,0,'active',0,'one','model','/tmp','read-only','commands','done',1,2,'child',1),
+                    ('live','high',0,1,0,'active',1,'two','model','/tmp','read-only','commands','starting',3,NULL,NULL,NULL),
+                    ('past','high',0,1,0,'past',0,'one','model','/tmp','read-only','commands','refused',1,2,NULL,NULL),
+                    ('ready','high',0,1,0,'ready',0,'one','model','/tmp','read-only','commands','done',1,2,NULL,NULL);",
         )
         .unwrap();
     let mut ask = reader(store);
@@ -200,14 +200,14 @@ fn a_recent_held_group_can_be_recovered_without_loading_every_earlier_turn() {
     let store = history(100);
     for turn in (1..=20).rev() {
         store.conn.execute(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,recovery_version)
-             VALUES ('group-'||?1,'book',?1,'a','hash',1,'held',1)", [turn]
+            "INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,recovery_version)
+             VALUES ('group-'||?1,'folder','book',?1,'a','hash',1,'held',1)", [turn]
         ).unwrap();
         store
             .conn
             .execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-             VALUES ('task-'||?1,'group-'||?1,0,'one','model','/tmp','read-only','commands','interrupted',1,2)",
+                "INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('task-'||?1,'high',0,1,0,'group-'||?1,0,'one','model','/tmp','read-only','commands','interrupted',1,2)",
                 [turn],
             )
             .unwrap();

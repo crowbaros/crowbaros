@@ -147,7 +147,7 @@ pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Opti
                 FolderRecovery::TryAgain => lines.push("You can still read the saved conversations.".into()),
                 FolderRecovery::Locate { path: next } | FolderRecovery::Change { path: next, .. } => {
                     if next == &request.path
-                        && matches!(&request.action,FolderRecovery::Change{identity,..} if !identity.same_folder(&request.identity))
+                        && matches!(&request.action,FolderRecovery::Change{identity,..} if *identity != request.identity)
                     {
                         lines.push("A different folder has replaced the original at this path.".into());
                     } else {

@@ -215,7 +215,6 @@ mod tests {
             tasks: Vec::new(),
             turn: number,
             message: format!("message {number}"),
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -337,8 +336,8 @@ mod tests {
         ended.thoughts.push(crate::store::ThoughtRecord {
             id: "th-1".into(),
             text: long.clone(),
-            at: Some(0),
-            seq: None,
+            at: 0,
+            seq: 1,
         });
         let mut sub = subagent(SubagentState::Done, &long);
         sub.acts.push(act("act-2", ActState::Done, &long));

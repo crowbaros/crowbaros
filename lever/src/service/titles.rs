@@ -555,13 +555,7 @@ impl Service {
                 .or_else(|| factory::describe(inst.kind).small_title_model.map(str::to_string));
             return Ok((inst.id, model));
         }
-        let Some(id) = self.resolve_thread_instance(meta) else {
-            return Err(error_outcome(
-                ErrorCode::NoHarness,
-                "No harness is set up to write a title.",
-            ));
-        };
-        let inst = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref())?;
+        let inst = self.resolve_runnable_instance(&meta.harness_instance, true, Some(&meta.harness_name))?;
         let model = factory::describe(inst.kind)
             .small_title_model
             .map(str::to_string)
@@ -583,16 +577,10 @@ impl Service {
         {
             return Vec::new();
         }
-        let timing = self
-            .recorded()
-            .meta(thread)
-            .ok()
-            .flatten()
-            .and_then(|meta| self.resolve_thread_instance(&meta))
-            .and_then(|id| {
-                self.instance_config(&id)
-                    .map(|inst| factory::describe(inst.kind).first_title_timing)
-            });
+        let timing = self.recorded().meta(thread).ok().flatten().and_then(|meta| {
+            self.instance_config(&meta.harness_instance)
+                .map(|inst| factory::describe(inst.kind).first_title_timing)
+        });
         let due = match (timing, at) {
             (Some(FirstTitleTiming::OnFirstMessage), FirstTitleAt::FirstMessage) => true,
             (Some(FirstTitleTiming::OnFirstTurnDoneIfUntitled), FirstTitleAt::FirstTurnDone) => {
@@ -1078,7 +1066,6 @@ mod tests {
             tasks: Vec::new(),
             turn: number,
             message: message.into(),
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -1116,9 +1103,9 @@ mod tests {
             id: "t-1".into(),
             title: title.into(),
             cwd: "/home/crowbar".into(),
-            harness_instance: Some("claude-code".into()),
+            harness_instance: "claude-code".into(),
             session_instance: Some("claude-code".into()),
-            harness_name: Some("Claude Code".into()),
+            harness_name: "Claude Code".into(),
             model: None,
             effort: None,
             switches: Default::default(),
@@ -1254,13 +1241,12 @@ mod tests {
         let mut steered = turn(1, "Tidy my notes.", "Starting on them. Skipping the drafts.");
         steered.steered = vec![crate::store::SteerRecord {
             text: "Leave the drafts alone.".into(),
-            context: None,
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
             at: "Starting on them.".len() as u64,
-            seq: None,
-            created_at: None,
+            seq: 1,
+            created_at: 0,
         }];
         assert_eq!(
             thread_markdown(&record("Notes", vec![steered])),

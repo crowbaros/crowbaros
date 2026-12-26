@@ -409,26 +409,25 @@ fn inheritance_selects_only_completed_person_and_agent_text() {
         .conn
         .execute_batch(
             "UPDATE turns SET state='done',answer='A',ended_at=10 WHERE thread_id='parent';
-         INSERT INTO thoughts(id,thread_id,turn_number,text,seq) VALUES ('thought','parent',1,'private',1);
+         INSERT INTO thoughts(id,at,thread_id,turn_number,text,seq) VALUES ('thought',0,'parent',1,'private',1);
          INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
             VALUES ('tool','parent',1,'id','read','Read','done','private',2);
-         INSERT INTO turns(thread_id,turn_number,message,state,created_at,images,documents,shares,origin,context)
-           VALUES ('parent',2,'image','done',11,'[]',NULL,NULL,NULL,NULL),
-                  ('parent',3,'document','done',12,NULL,'[]',NULL,NULL,NULL),
-                  ('parent',4,'share','done',13,NULL,NULL,'[]',NULL,NULL),
-                  ('parent',5,'report','done',14,NULL,NULL,NULL,'review',NULL),
-                  ('parent',6,'selection','done',15,NULL,NULL,NULL,NULL,'data'),
-                  ('parent',7,'interrupted','interrupted',16,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',8,'Another turn','done',17,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',9,'private input','done',18,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',10,'permission','done',19,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',11,'redirected','done',20,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',12,'<shared-clipboard>draft</shared-clipboard>','done',21,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',13,'current','working',22,NULL,NULL,NULL,NULL,NULL);
+         INSERT INTO turns(thread_id,turn_number,message,state,created_at,images,documents,shares,origin)
+           VALUES ('parent',2,'image','done',11,'[]',NULL,NULL,NULL),
+                  ('parent',3,'document','done',12,NULL,'[]',NULL,NULL),
+                  ('parent',4,'share','done',13,NULL,NULL,'[]',NULL),
+                  ('parent',5,'report','done',14,NULL,NULL,NULL,'review'),
+                  ('parent',7,'interrupted','interrupted',16,NULL,NULL,NULL,NULL),
+                  ('parent',8,'Another turn','done',17,NULL,NULL,NULL,NULL),
+                  ('parent',9,'private input','done',18,NULL,NULL,NULL,NULL),
+                  ('parent',10,'permission','done',19,NULL,NULL,NULL,NULL),
+                  ('parent',11,'redirected','done',20,NULL,NULL,NULL,NULL),
+                  ('parent',12,'<shared-clipboard>draft</shared-clipboard>','done',21,NULL,NULL,NULL,NULL),
+                  ('parent',13,'current','working',22,NULL,NULL,NULL,NULL);
          INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,answer,seq)
            VALUES ('input','parent',9,'request_secret','Example','[]','answered','provided',1),
                   ('access','parent',10,'permission','Example','[]','answered','once',1);
-         INSERT INTO steers(thread_id,turn_number,text,at,created_at) VALUES ('parent',11,'Follow this',1,21);",
+         INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at) VALUES ('parent',1,11,'Follow this',1,21);",
         )
         .unwrap();
     assert_eq!(
@@ -535,7 +534,7 @@ fn children_of_a_group_without_a_discussion_stay_out_of_one() {
 }
 
 #[test]
-fn assignments_keep_their_folder_when_its_drive_gets_another_device_number() {
+fn assignments_are_held_to_the_exact_folder_they_were_given() {
     use crate::store::records::TaskEvidence;
     let store = group();
     store
@@ -548,8 +547,7 @@ fn assignments_keep_their_folder_when_its_drive_gets_another_device_number() {
         .unwrap();
     for (identity, same) in [
         ("41:257:9", true),
-        ("fs-00000000000000a1:257:9", true),
-        ("fs-00000000000000a1:257:8", false),
+        ("fs-00000000000000a1:257:9", false),
         ("2050:257:9", false),
     ] {
         let folder = CheckedFolder {

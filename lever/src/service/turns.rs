@@ -1752,7 +1752,7 @@ impl Service {
         };
         if meta.harness_session_id.as_deref() != Some(&session)
             || meta.session_instance.as_deref() != Some(instance.as_str())
-            || meta.harness_instance.as_deref() != Some(instance.as_str())
+            || meta.harness_instance != instance
             || meta.needs_handoff
             || meta.needs_history
             || meta.has_pending_move()
@@ -3770,11 +3770,11 @@ mod tests {
         );
         let db = rusqlite::Connection::open(&path).unwrap();
         db.execute_batch(
-            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('thread','Thread','/',1,1);
+            "INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at) VALUES ('thread','opencode','OpenCode','ask-first','Thread','/',1,1);
              INSERT INTO turns (thread_id,turn_number,message,state,created_at)
                 VALUES ('thread',1,'Start','stopped',1),('thread',2,'Continue','working',2);
-             INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-                VALUES ('sub','thread',1,'launcher','Launcher','done',1,1);",
+             INSERT INTO subagents (id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+                VALUES ('sub','opencode','thread',1,'launcher','Launcher','done',1,1);",
         )
         .unwrap();
         let stopped = |service: &Service| {

@@ -274,67 +274,6 @@ fn side_during_work_gets_a_snapshot_and_each_stop_ends_only_the_commands_it_shou
 }
 
 #[test]
-fn a_side_saved_with_read_only_access_keeps_it_across_restarts_until_the_person_picks_a_mode() {
-    let dir = TempDir::new();
-    let (mut lever, mut drawer, parent) = setup(&dir.0);
-    std::fs::write(dir.0.join("record-parent"), "").unwrap();
-    std::fs::write(dir.0.join("distinct-start-id"), "").unwrap();
-    std::fs::write(dir.0.join("limited-tools"), "[]").unwrap();
-    let child = ask(&mut drawer, &parent, 1, "Why?");
-    assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
-    drop(drawer);
-    lever.kill_and_wait();
-    rusqlite::Connection::open(lever.database())
-        .unwrap()
-        .execute_batch(
-            "UPDATE thread_sides SET read_only=1,access='read-only+never';
-             UPDATE threads SET mode='read-only+never',access_config=NULL,access_session_id=NULL
-                 WHERE id IN (SELECT child FROM thread_sides);",
-        )
-        .unwrap();
-    let mut running = lever;
-    for (turn, text) in [(2, "Still there?"), (3, "And now?")] {
-        running.kill_and_wait();
-        running = start(&dir.0);
-        let mut drawer = handshake(&running.surface);
-        call(&mut drawer, json!({"op":"instances"}));
-        call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
-        let saved = resume(&mut drawer, &child);
-        assert_eq!(saved["side"]["read_only"], true);
-        let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":text}));
-        assert_eq!(sent["turn"], turn, "{sent}");
-        assert_eq!(text_of(&turn_events(&mut drawer, &child, turn)), "answered");
-        assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
-        assert_eq!(resume(&mut drawer, &child)["mode"], "read-only+never");
-    }
-    assert_eq!(
-        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
-        "Still there?\nAnd now?\n"
-    );
-    let mut drawer = handshake(&running.surface);
-    let chosen = call(
-        &mut drawer,
-        json!({"op":"set-mode","thread":child,"mode":"unrestricted"}),
-    );
-    assert_eq!(chosen["reply"], "mode-set", "{chosen}");
-    let saved = resume(&mut drawer, &child);
-    assert_eq!(saved["mode"], "unrestricted");
-    assert!(saved["side"].get("read_only").is_none());
-    let before = prompts(&dir.0).len();
-    let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Now do it"}));
-    assert_eq!(sent["turn"], 4, "{sent}");
-    assert_eq!(text_of(&turn_events(&mut drawer, &child, 4)), "answered");
-    assert_eq!(
-        std::fs::read_to_string(dir.0.join("access")).unwrap(),
-        "dangerFullAccess/never"
-    );
-    let asked = prompts(&dir.0);
-    assert_eq!(asked.len(), before + 1);
-    assert!(asked[before][0].contains("This is Side") && asked[before][0].contains("And now?"));
-    assert_eq!(asked[before].last().unwrap(), "Now do it");
-}
-
-#[test]
 fn unverified_history_or_an_unsupported_fork_starts_a_fresh_session_with_recent_text() {
     for marker in [
         "foreign-text",

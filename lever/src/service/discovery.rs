@@ -951,7 +951,9 @@ impl Service {
             }
         };
         let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
-        let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
+        let Some(harness_name) = self.instance_config(instance_id).map(|c| c.name.clone()) else {
+            return Applied::default();
+        };
         let relists_for_classification = self
             .discovery
             .by_instance
@@ -1001,7 +1003,6 @@ impl Service {
                     if let Some(expected) = ck_opt.filter(|_| needs_history || session.continuation_key.is_some()) {
                         match self.store.thread_session_scope(&tid) {
                             Ok((_, Some(saved))) if saved == expected => {}
-                            Ok((_, None)) if session.continuation_key.is_none() => {}
                             Ok(_) => continue,
                             Err(err) => {
                                 store_failed(log, &err);
@@ -1086,9 +1087,9 @@ impl Service {
                         id: &tid,
                         title,
                         cwd: &session.cwd,
-                        harness_instance: Some(instance_id),
+                        harness_instance: instance_id,
                         session_continuation_key: ck_opt,
-                        harness_name: harness_name.as_deref(),
+                        harness_name: &harness_name,
                         harness_session_id: &sid,
                         mode: &default_mode,
                         created,
@@ -1102,7 +1103,7 @@ impl Service {
                                 ThreadChange {
                                     title: Some(title.to_string()),
                                     instance: Some(instance_id.to_string()),
-                                    harness_name: harness_name.clone(),
+                                    harness_name: Some(harness_name.clone()),
                                     ..ThreadChange::default()
                                 },
                             ));
@@ -1140,20 +1141,20 @@ impl Service {
         self.discovery.hold_set_model(client, thread_id, instance, model);
     }
 
-    pub(super) fn history_instance(&self, meta: &ThreadMeta) -> Option<String> {
-        let session_inst = self.resolve_session_instance(meta)?;
+    pub(super) fn history_instance<'a>(&self, meta: &'a ThreadMeta) -> &'a str {
+        let session_inst = meta.session_owner();
+        let target_id = meta.harness_instance.as_str();
         if self
-            .resolve_runnable_instance(&session_inst, true, meta.harness_name.as_deref())
+            .resolve_runnable_instance(session_inst, true, Some(&meta.harness_name))
             .is_err()
-            && let Some(target_id) = self.resolve_thread_instance(meta)
             && target_id != session_inst
             && self.effective_session_continuation_key(meta).is_some()
-            && self.effective_session_continuation_key(meta) == self.continuation_key_for_instance(&target_id)
-            && self.resolve_runnable_instance(&target_id, false, None).is_ok()
+            && self.effective_session_continuation_key(meta) == self.continuation_key_for_instance(target_id)
+            && self.resolve_runnable_instance(target_id, false, None).is_ok()
         {
-            Some(target_id)
+            target_id
         } else {
-            Some(session_inst)
+            session_inst
         }
     }
 
@@ -1171,7 +1172,7 @@ impl Service {
             .meta(thread_id)
             .map_err(|e| (ErrorCode::StorageError, e))?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
-        if let Err(outcome) = self.resolve_runnable_instance(instance_id, true, meta.harness_name.as_deref()) {
+        if let Err(outcome) = self.resolve_runnable_instance(instance_id, true, Some(&meta.harness_name)) {
             let code = outcome
                 .reply
                 .as_ref()

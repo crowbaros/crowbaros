@@ -45,7 +45,7 @@ pub use capabilities::*;
 pub use copies::*;
 pub use delegate::*;
 pub use desktop::*;
-pub use directory::{DirectoryIdentity, enclosing_part, folder_part, same_folder};
+pub use directory::{DirectoryIdentity, enclosing_part};
 pub use failure::*;
 pub use generated_image::*;
 pub use guidance::*;

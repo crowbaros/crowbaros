@@ -1,7 +1,7 @@
 use super::{Folder, FolderRules, LaunchCallerFolder, resolve};
 use crate::project::actions::{ProjectRow, SetupGrant};
 use crate::project::copies;
-use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo, same_folder};
+use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -48,7 +48,7 @@ impl ActionFolders {
         for target in self.targets {
             let copy = self.copy.as_deref().filter(|copy| copy.working == target);
             let folders = check(target.path.clone().into(), None, copy)?;
-            if !same_folder(&target.identity, &folders.first()?.identity) || copies::verify(&target).is_err() {
+            if target.identity != folders.first()?.identity || copies::verify(&target).is_err() {
                 return None;
             }
             if primary.is_empty() {

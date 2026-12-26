@@ -79,8 +79,8 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
                  ('r1','target',1,'question','First','[]','answered',1);
              INSERT INTO notes (id,thread_id,turn_number,raw_json,plain_text,seq) VALUES
                  ('n2','target',1,'{}','Second',2), ('n1','target',1,'{}','First',1);
-             INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
-                 ('target',1,'first',0,10), ('target',1,'second',0,11);
+             INSERT INTO steers (thread_id,seq,turn_number,text,at,created_at) VALUES
+                 ('target',1,1,'first',0,10), ('target',1,1,'second',0,11);
              INSERT INTO queued (id,thread_id,turn_number,text,state,created_at) VALUES
                  ('q2','target',1,'First','dropped',10), ('q1','target',1,'Second','queued',11);",
         )
@@ -94,7 +94,7 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
             "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
                  VALUES ('r3','other',1,'question','Other','[]','answered',1);
              INSERT INTO notes (id,thread_id,turn_number,raw_json,plain_text,seq) VALUES ('n3','other',1,'{}','Other',1);
-             INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES ('other',1,'other',0,12);
+             INSERT INTO steers (thread_id,seq,turn_number,text,at,created_at) VALUES ('other',1,1,'other',0,12);
              INSERT INTO queued (id,thread_id,turn_number,text,state,created_at) VALUES ('q3','other',1,'Other','dropped',12);",
         )
         .unwrap();
@@ -131,14 +131,14 @@ fn one_changed_summary_skips_unrelated_threads_and_finished_tasks() {
         .conn
         .execute_batch(
             "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
-         INSERT INTO threads (id,title,cwd,created_at,updated_at)
-         SELECT 'book-' || n,'Book','/tmp',1,2 FROM numbers;
+         INSERT INTO threads (id,harness_instance,harness_name,mode,title,cwd,created_at,updated_at)
+         SELECT 'book-' || n,'opencode','OpenCode','ask-first','Book','/tmp',1,2 FROM numbers;
          INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
          SELECT id,1,'Question','Answer','done',1,2 FROM threads;
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-         SELECT 'g-' || id,id,1,'caller','hash',1 FROM threads;
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-         SELECT 't-' || id,'g-' || id,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM threads;
+         INSERT INTO task_groups (id,folder_id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         SELECT 'g-' || id,'folder',id,1,'caller','hash',1 FROM threads;
+         INSERT INTO tasks (id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         SELECT 't-' || id,'high',0,1,0,'g-' || id,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM threads;
          UPDATE threads SET updated_at=5 WHERE id='book-27';
          UPDATE threads SET updated_at=6 WHERE id='book-27';",
         )
