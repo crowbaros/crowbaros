@@ -285,6 +285,7 @@ impl WorkingTheme {
             });
             self.chosen = false;
         }
+        self.kept_by_save &= self.kept == own;
         self.kept = own;
         self.chosen = self.chose_wallpaper();
     }
@@ -381,8 +382,7 @@ impl WorkingTheme {
 
     /// Add wallpapers that came after the theme, as many as fit. One that is already in it stays as
     /// it is, and so does the selected wallpaper. A theme that had none now has its first one by
-    /// itself, unless the desktop has a wallpaper that stays. Going back to an earlier state of the
-    /// theme then chooses nothing.
+    /// itself, unless the desktop has a wallpaper that stays.
     pub fn add_pictures(
         &mut self,
         paths: &AppearancePaths,
@@ -398,11 +398,7 @@ impl WorkingTheme {
             }
         }
         if self.selected.is_none() {
-            let known = self.illustrated().and(self.kept.clone());
             self.follow_wallpaper(&paths.theme_store().display_appearance().unwrap_or_default());
-            if known.is_some() && self.kept.is_some() {
-                self.kept = known;
-            }
         }
         Ok(PicturesAdded {
             added: self.pictures.len() - before,

@@ -1401,9 +1401,15 @@ fn a_wallpaper_chosen_again_and_pinned_over_leaves_the_theme_applied() {
 
 #[test]
 fn wallpapers_that_arrive_after_the_desktop_changed_leave_the_earlier_ones_nobodys_choice() {
-    for elsewhere in [Act::Plain(Plain::Solid), Act::Elsewhere(1)] {
-        let acts = [Act::Reopen, Act::Remove(0), Act::Remove(0), elsewhere, Act::Arrive];
-        counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+    let plain = Act::Plain(Plain::Solid);
+    let other = Act::Elsewhere(1);
+    for elsewhere in [vec![plain], vec![other], vec![plain, Act::Arrive, other]] {
+        let acts = [
+            vec![Act::Reopen, Act::Remove(0), Act::Remove(0)],
+            elsewhere,
+            vec![Act::Arrive],
+        ];
+        counts_as_applied_exactly_when_applying_changes_nothing(false, acts.concat()).unwrap();
     }
 }
 

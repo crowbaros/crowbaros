@@ -61,6 +61,7 @@ pub struct WorkingTheme {
     selected: Option<usize>,
     chosen: bool,
     kept: Option<String>,
+    kept_by_save: bool,
     names: BTreeSet<String>,
     saved: Option<Theme>,
     left: Option<Arc<RemotePictures>>,
@@ -92,6 +93,7 @@ impl WorkingTheme {
             selected: None,
             chosen: false,
             kept: None,
+            kept_by_save: false,
             names: BTreeSet::new(),
             saved: None,
             left: None,
@@ -242,7 +244,7 @@ impl WorkingTheme {
             same.unwrap_or(picture).clone()
         };
         let (kept, chosen) = if self.illustrated().is_some() {
-            let another = self.kept.is_some() && other.selected.is_some() && other.kept != self.kept;
+            let another = self.kept_by_save && other.selected.is_some() && other.kept != self.kept;
             (&self.kept, other.chose_wallpaper() || another)
         } else {
             (&other.kept, other.chosen)
@@ -252,6 +254,7 @@ impl WorkingTheme {
             names: self.names.union(&other.names).cloned().collect(),
             credits: self.credits.clone(),
             kept: kept.clone(),
+            kept_by_save: self.kept_by_save,
             chosen,
             saved: self.saved.clone(),
             left: self.left.clone(),
