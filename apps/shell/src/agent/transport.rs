@@ -465,6 +465,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
                 AgentCommand::MarkUnread { .. } => "mark-unread",
+                AgentCommand::DrawerThread(_) => "drawer-thread",
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::OpenProject { .. } => "open-project",
                 AgentCommand::RemoveProject(_) => "remove-project",
@@ -680,6 +681,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RegenerateTitle { thread } => ClientRequest::RegenerateTitle { thread },
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
                 AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
+                AgentCommand::DrawerThread(thread) => ClientRequest::DrawerThread { thread },
                 AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
                 AgentCommand::OpenProject {
                     path,

@@ -109,6 +109,7 @@ pub(super) struct ThreadsInHand {
     /// The thread Lever was last told the person looked at, until its list
     /// says so too.
     seen_sent: Option<String>,
+    drawer_thread: Option<String>,
     finished_away: HashMap<String, FinishedTurn>,
     pub(super) result_revision: u64,
     active: HashMap<String, ActiveTurn>,
@@ -134,6 +135,7 @@ impl ThreadsInHand {
             kept_unread: None,
             opened: None,
             seen_sent: None,
+            drawer_thread: None,
             finished_away: HashMap::new(),
             result_revision: 0,
             active: HashMap::new(),
@@ -229,6 +231,7 @@ impl ThreadsInHand {
         // Re-announce seen state across reconnects in case the prior command was lost.
         if matches!(event, AgentEvent::Connected { .. } | AgentEvent::Disconnected) {
             self.seen_sent = None;
+            self.drawer_thread = None;
             self.clear_results();
             self.stopping.clear();
             self.active.clear();
@@ -423,18 +426,25 @@ impl ThreadsInHand {
         {
             self.seen_sent = None;
         }
-        if !drawer_up || !state.configured() || !state.connected() {
+        if !state.configured() || !state.connected() {
             return;
         }
-        let Some(thread) = self.looked_at(state).map(str::to_string) else {
+        let shown = drawer_up.then(|| self.visible_thread(state)).flatten();
+        if self.drawer_thread.as_deref() != shown {
+            self.drawer_thread = shown.map(str::to_owned);
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::DrawerThread(
+                self.drawer_thread.clone(),
+            )));
+        }
+        let Some(thread) = shown.filter(|&t| self.kept_unread.as_deref() != Some(t)) else {
             return;
         };
-        if !unread(&thread, state.threads()) || self.seen_sent.as_deref() == Some(thread.as_str()) {
+        if !unread(thread, state.threads()) || self.seen_sent.as_deref() == Some(thread) {
             return;
         }
-        self.seen_sent = Some(thread.clone());
+        self.seen_sent = Some(thread.to_owned());
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
-            thread,
+            thread: thread.to_owned(),
             unread: false,
         }));
     }
@@ -444,14 +454,18 @@ impl ThreadsInHand {
     /// that could not be opened never is, and one the person marked unread
     /// while it was in front stays unread until they leave it.
     pub(super) fn looked_at<'a>(&self, state: &'a AgentState) -> Option<&'a str> {
+        self.visible_thread(state)
+            .filter(|&t| self.kept_unread.as_deref() != Some(t))
+    }
+
+    fn visible_thread<'a>(&self, state: &'a AgentState) -> Option<&'a str> {
         let thread = state.thread()?;
         // The question before a delete takes the thread's place on screen.
         (!state.list_view()
             && !self.covered
             && self.opening_request.is_none()
             && !self.confirm_delete()
-            && self.has_opened(thread)
-            && self.kept_unread.as_deref() != Some(thread))
+            && self.has_opened(thread))
         .then_some(thread)
     }
 

@@ -1596,6 +1596,7 @@ impl Service {
 
     fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
         match key {
+            HarnessKey::Thread(thread) if self.drawer_shows(thread) => self.idle_timeout.saturating_mul(4),
             HarnessKey::Thread(_) => self.idle_timeout,
             HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => {
                 self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT)
@@ -2595,6 +2596,45 @@ mod tests {
             Duration::from_secs(1),
         );
         (service, dir)
+    }
+
+    #[test]
+    fn only_the_thread_in_each_open_drawer_gets_eight_minutes_from_its_last_work() {
+        let (mut service, dir) = test_service("viewed");
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        service.idle_timeout = crate::service::DEFAULT_IDLE_TIMEOUT;
+        let first = HarnessKey::Thread("t-first".into());
+        let second = HarnessKey::Thread("t-second".into());
+        let since = Instant::now() - Duration::from_secs(121);
+        for key in [&first, &second] {
+            let (harness, _) = StubHarness::new(Some("store:a"));
+            let mut slot = managed("inst-1", harness, false, false);
+            slot.idle_since = Some(since);
+            service.harnesses.slots.insert(key.clone(), slot);
+        }
+        let show = |service: &mut Service, peer, thread: Option<&str>, log: &mut Log| {
+            let frame = serde_json::json!({"op": "drawer-thread", "thread": thread});
+            service.answer_request_as(peer, false, false, crate::service::RequestSender::Person, &frame, log);
+        };
+        let expired = |service: &Service, key| service.slot_idle_remaining(key) == Some(Duration::ZERO);
+        assert_eq!(service.slot_idle_timeout(&first), Duration::from_secs(120));
+        show(&mut service, 1, Some("t-first"), &mut log);
+        assert_eq!(service.slot_idle_timeout(&first), Duration::from_secs(480));
+        assert_eq!(
+            service.slot_idle_timeout(&HarnessKey::Probe("t-first".into())),
+            Duration::from_secs(30)
+        );
+        assert!(!expired(&service, &first) && expired(&service, &second));
+        show(&mut service, 2, Some("t-first"), &mut log);
+        show(&mut service, 1, Some("t-second"), &mut log);
+        assert!(!expired(&service, &first) && !expired(&service, &second));
+        service.on_peer_gone(2);
+        assert!(expired(&service, &first) && !expired(&service, &second));
+        show(&mut service, 1, Some("t-second"), &mut log);
+        assert_eq!(service.harnesses.slots[&second].idle_since, Some(since));
+        show(&mut service, 1, None, &mut log);
+        assert!(expired(&service, &first) && expired(&service, &second));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

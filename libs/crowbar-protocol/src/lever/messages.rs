@@ -434,6 +434,9 @@ pub enum ClientRequest {
     MarkUnread {
         thread: String,
     },
+    DrawerThread {
+        thread: Option<String>,
+    },
     /// The person looked at the thread.
     Seen {
         thread: String,

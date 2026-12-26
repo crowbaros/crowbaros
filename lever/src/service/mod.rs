@@ -945,6 +945,10 @@ impl Service {
         self.peers.has_surface()
     }
 
+    fn drawer_shows(&self, thread: &str) -> bool {
+        self.peers.drawer_shows(thread)
+    }
+
     /// What Lever polls to hear the root helper answer an ask.
     fn root_ask_wake_fd(&self) -> Option<RawFd> {
         self.root_asks.wake_fd()

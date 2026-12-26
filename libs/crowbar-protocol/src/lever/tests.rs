@@ -1128,6 +1128,16 @@ fn a_threads_title_and_unread_messages_keep_their_wire_names() {
             json!({ "op": "mark-unread", "thread": "t-1" }),
         ),
         (
+            ClientRequest::DrawerThread {
+                thread: Some("t-1".into()),
+            },
+            json!({ "op": "drawer-thread", "thread": "t-1" }),
+        ),
+        (
+            ClientRequest::DrawerThread { thread: None },
+            json!({ "op": "drawer-thread", "thread": null }),
+        ),
+        (
             ClientRequest::Seen { thread: "t-1".into() },
             json!({ "op": "seen", "thread": "t-1" }),
         ),

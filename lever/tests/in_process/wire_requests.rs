@@ -147,6 +147,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::AskSide(_)
         | ClientRequest::TaskParent { .. }
         | ClientRequest::TaskEvidence { .. }
+        | ClientRequest::DrawerThread { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
@@ -371,6 +372,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::RegenerateTitle { thread: thread() },
         ClientRequest::MarkUnread { thread: thread() },
         ClientRequest::Seen { thread: thread() },
+        ClientRequest::DrawerThread { thread: Some(thread()) },
         ClientRequest::Transcript { thread: thread() },
         ClientRequest::ListProjects(Default::default()),
         ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {

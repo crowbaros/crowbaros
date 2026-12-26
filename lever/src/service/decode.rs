@@ -321,6 +321,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::RegenerateTitle { .. }
         | ClientRequest::MarkUnread { .. }
         | ClientRequest::Seen { .. }
+        | ClientRequest::DrawerThread { .. }
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
@@ -1098,6 +1099,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "mark-unread" => ClientRequest::MarkUnread {
             thread: listed_thread(value)?,
+        },
+        "drawer-thread" => ClientRequest::DrawerThread {
+            thread: if value.get("thread") == Some(&Value::Null) {
+                None
+            } else {
+                Some(listed_thread(value)?)
+            },
         },
         "seen" => ClientRequest::Seen {
             thread: listed_thread(value)?,
@@ -2224,6 +2232,8 @@ mod tests {
             ClientRequest::RegenerateTitle { thread: thread() },
             ClientRequest::MarkUnread { thread: thread() },
             ClientRequest::Seen { thread: thread() },
+            ClientRequest::DrawerThread { thread: Some(thread()) },
+            ClientRequest::DrawerThread { thread: None },
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
             ClientRequest::RemoveProject {

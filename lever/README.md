@@ -12,10 +12,9 @@ pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
 its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
-after 2 minutes (`--idle-timeout-ms`, default `120000`) with no work running
-and no request waiting on that thread. A short-lived harness process answers
-thread-less `models`, `efforts`, `commands`, and idle-thread `delete` queries
-and stops after at most 30 seconds idle.
+after 2 idle minutes, or 8 while the drawer shows that thread. A short-lived
+harness process answers thread-less `models`, `efforts`, `commands`, and
+idle-thread `delete` queries and stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -563,15 +562,21 @@ Harness instances are never passed on Lever's command line.
   nothing is set, and is cleared when its instance is removed. See
   [`regenerate-title`](#rename-regenerate-title-mark-unread-seen-and-transcript).
 
-Lever starts a dedicated harness process for each active thread when that
-thread needs it (and a short-lived harness process per instance for `models`,
-`efforts`, `commands`, or deleting an idle thread's session), stopping each
-thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
-no working turn, working subagent, command in the background, waiting request,
-or pending Model/mode change on that thread, and stopping a short-lived query harness after at most
-`min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
-thread whose harness stopped, Lever starts a fresh harness for that thread and
-picks the session up again via `session/load`.
+A thread gets its own harness on demand. Its idle clock runs while it has
+no working turn, working subagent, command in the background, waiting request
+or pending Model or mode change. Lever stops it after `--idle-timeout-ms`
+(default `120000`, 2 minutes), or four times that long while the drawer shows
+that thread. Changing the view leaves the clock where it was. On the next
+message Lever starts a fresh harness if needed and picks the session up again
+via `session/load`.
+
+On the surface socket, `{"op":"drawer-thread","thread":"t-..."}` tells Lever
+which thread the drawer shows. It replies `{"reply":"ok"}`. Send `null` for
+the thread when the drawer closes or shows something else. Each connection
+holds one view until it changes or disconnects. This starts no harness and
+leaves unread marks alone. The separate harness for queries such as `models`,
+`efforts`, `commands` and deleting an idle thread's session stops after at most
+`min(--idle-timeout-ms, 30000)` idle.
 
 Stopping a harness closes its standard input and returns to Lever's loop at
 once, so no peer waits on it. Lever sees the harness to its end on later wakes:
