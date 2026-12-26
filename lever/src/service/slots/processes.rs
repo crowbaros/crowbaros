@@ -155,7 +155,7 @@ impl Processes {
     }
 
     pub(super) fn stop_group(&mut self, commands: bool, working: bool, pending_child: bool) -> bool {
-        let children = self.has_children() || self.checking() && pending_child;
+        let children = self.has_children() || pending_child;
         self.group_stop = if commands || children {
             GroupStop::AfterReply
         } else {

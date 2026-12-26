@@ -79,6 +79,44 @@ fn stop_ends_a_child_even_if_it_never_binds_a_socket() {
 }
 
 #[test]
+fn an_immediate_message_after_stop_never_inherits_the_interrupted_turns_children() {
+    for all in [false, true] {
+        let dir = TempDir::new();
+        let pid = dir.0.join("child");
+        let script = crate::common::write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"start","stall":true,"steps":[
+                    {"kind":"spawn","pid_file":pid,"command":"exec sleep 30"},
+                    {"kind":"text","text":"Working."}]},
+                {"match":"again","steps":[{"kind":"text","text":"Again."}]}
+            ]}),
+        );
+        let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+        let mut peer = handshake(&lever.person);
+        let (thread, turn) = crate::common::send(&mut peer, None, "start");
+        read_until(&mut peer, |event| event["event"] == "text");
+        let child = read_pid_file(&pid);
+        assert!(alive(child));
+        let stop = if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":thread})
+        };
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        assert_eq!(
+            turn_events(&mut peer, &thread, turn).last().unwrap()["event"],
+            "stopped"
+        );
+        let (_, next) = crate::common::send(&mut peer, Some(&thread), "again");
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, next)), "Again.");
+        wait_within(Duration::from_secs(3), "the interrupted turn's child to stop", || {
+            !alive(child)
+        });
+    }
+}
+
+#[test]
 fn stop_and_stop_all_reach_only_the_children_that_survived_an_idle_harness() {
     stop_surviving_children(None);
     if let Some(group) = crate::thread_processes::DelegatedCgroupGuard::try_create() {

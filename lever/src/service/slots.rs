@@ -1629,22 +1629,24 @@ impl Service {
         }
     }
 
-    fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+    fn unclassified_child(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
         let (Some(thread), Some(pid)) = (key.thread_id(), slot.harness.pid()) else {
             return false;
         };
-        slot.processes.checking()
-            && self
-                .cgroups
-                .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
-                .into_iter()
-                .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+        self.cgroups
+            .thread_child_pids(thread, Some(pid), &self.active_harness_pids(Some(key)))
+            .into_iter()
+            .any(|pid| slot.processes.could_own(pid, slot.harness.terminal_helper()))
+    }
+
+    fn checking_children(&self, key: &HarnessKey, slot: &ManagedHarness) -> bool {
+        slot.processes.checking() && (slot.processes.has_children() || self.unclassified_child(key, slot))
     }
 
     pub(super) fn threads_with_processes(&self) -> impl Iterator<Item = String> + '_ {
         let active = self.harnesses.slots.iter().filter_map(|(key, slot)| {
             let thread = key.thread_id()?;
-            (slot.processes.has_children() || self.checking_children(key, slot)).then(|| thread.to_string())
+            (slot.processes.has_children() || self.unclassified_child(key, slot)).then(|| thread.to_string())
         });
         active.chain(self.cgroups.retired_threads().cloned())
     }
@@ -1661,7 +1663,7 @@ impl Service {
             .harnesses
             .slots
             .get(&key)
-            .is_some_and(|slot| !slot.processes.has_children() && self.checking_children(&key, slot));
+            .is_some_and(|slot| !slot.processes.has_children() && self.unclassified_child(&key, slot));
         self.thread_processes(thread)
             .is_some_and(|processes| processes.stop_group(commands, working, pending))
     }
