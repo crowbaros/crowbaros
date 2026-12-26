@@ -265,12 +265,21 @@ impl Isolated {
         }
     }
 
-    pub(super) fn release(&mut self) -> Result<(), ActionError> {
+    /// Lets the command start once its isolation is whole, or leaves it held when
+    /// `stop` says so first.
+    pub(super) fn release(&mut self, stop: &dyn Fn() -> bool) -> Result<(), ActionError> {
         let Some(hold) = self.open_gate()? else {
             return Ok(());
         };
         let deadline = Instant::now() + SETUP_LIMIT;
-        while !hold.settled() {
+        loop {
+            let settled = hold.settled();
+            if stop() {
+                return Ok(());
+            }
+            if settled {
+                return hold.let_go().map_err(unavailable);
+            }
             if self.child.try_wait().map_err(unavailable)?.is_some() {
                 return Ok(());
             }
@@ -279,7 +288,6 @@ impl Isolated {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        hold.let_go().map_err(unavailable)
     }
 
     pub(super) fn open_gate(&mut self) -> Result<Option<Hold>, ActionError> {

@@ -189,7 +189,7 @@ pub(super) fn run(
         return Err(stopped());
     }
     let deadline = Instant::now() + limit;
-    isolated.release()?;
+    isolated.release(&|| cancelled() || Instant::now() >= deadline)?;
     let (send, output) = sync_channel(16);
     forward(OutputStream::Stdout, isolated.child.stdout.take(), send.clone());
     forward(OutputStream::Stderr, isolated.child.stderr.take(), send);

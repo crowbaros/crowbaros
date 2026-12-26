@@ -13,11 +13,15 @@
 //! is given `--json-status-fd`. [`Hold::new`] fills that pipe, so the write
 //! waits. [`Hold::settled`] tells when the first process is done: it drops its
 //! capabilities, closes its files and loads the filter, in that order.
-//! [`Hold::let_go`] takes out exactly what was put in, because `bwrap` counts
-//! the bytes left to tell a command that ran from one that could not start.
+//!
+//! `bwrap` counts the bytes left in the pipe to tell a command that ran from
+//! one that could not start, so [`Hold::let_go`] takes out exactly what was put
+//! in. It does so in one read of a pipe of one page: after a part of it, the
+//! command could run to its end and `bwrap` count what is left of the rest.
 
+use rustix::pipe::fcntl_setpipe_size;
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +32,6 @@ pub(super) struct Hold {
     first: PathBuf,
     filters: u64,
     pipe: File,
-    pages: usize,
 }
 
 impl Hold {
@@ -36,26 +39,17 @@ impl Hold {
     /// waits for its filter, will start. `None` when it has no such pipe.
     pub(super) fn new(first: &Path) -> Option<Self> {
         let filters = filters(&fs::read_to_string(first.join("status")).ok()?)?;
-        let mut pipe = OpenOptions::new()
+        let pipe = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(last_pipe(first)?)
             .ok()?;
-        let mut pages = 0;
-        loop {
-            match pipe.write(&PAGE) {
-                Ok(written) if written == PAGE.len() => pages += 1,
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock && pages > 0 => break,
-                _ => return None,
-            }
-        }
+        fill(&pipe)?;
         Some(Self {
             first: first.to_owned(),
             filters,
             pipe,
-            pages,
         })
     }
 
@@ -64,8 +58,13 @@ impl Hold {
     }
 
     pub(super) fn let_go(mut self) -> std::io::Result<()> {
-        (0..self.pages).try_for_each(|_| self.pipe.read_exact(&mut [0; PAGE.len()]))
+        self.pipe.read_exact(&mut [0; PAGE.len()])
     }
+}
+
+pub(super) fn fill(mut pipe: &File) -> Option<()> {
+    let holds = fcntl_setpipe_size(pipe, PAGE.len()).ok()?;
+    (holds == PAGE.len() && pipe.write(&PAGE).ok()? == PAGE.len()).then_some(())
 }
 
 fn last_pipe(process: &Path) -> Option<PathBuf> {

@@ -249,18 +249,39 @@ fn a_command_waits_until_it_is_let_go() {
     let path = fixture.root_of(&id);
     let root = File::open(&path).unwrap();
     let argv = ["sh", "-c", "echo ran > /etc/motd"].map(str::to_owned);
-    let mut isolated = isolation::Isolated::prepare(isolation::bwrap, (&root, &path), "/", &argv).unwrap();
+    let prepare = || isolation::Isolated::prepare(isolation::bwrap, (&root, &path), "/", &argv).unwrap();
+    let mut stopped = prepare();
+    stopped.release(&|| true).unwrap();
+    sleep(Duration::from_millis(300));
+    drop(stopped);
+    assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
+    let mut isolated = prepare();
+    let until = Instant::now() + Duration::from_secs(30);
     let hold = isolated.open_gate().unwrap().unwrap();
     while !hold.settled() {
-        assert!(isolated.child.try_wait().unwrap().is_none());
+        assert!(isolated.child.try_wait().unwrap().is_none() && Instant::now() < until);
         sleep(Duration::from_millis(1));
     }
     sleep(Duration::from_millis(300));
     assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"welcome\n");
     hold.let_go().unwrap();
-    isolated.child.wait().unwrap();
+    while isolated.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until);
+        sleep(Duration::from_millis(1));
+    }
     assert!(matches!(isolated.ended(), isolation::Ended::Exited(0)));
     assert_eq!(fs::read(path.join("etc/motd")).unwrap(), b"ran\n");
+}
+
+#[test]
+fn a_held_pipe_is_full_with_what_one_read_takes_out() {
+    let (from, to) = rustix::pipe::pipe().unwrap();
+    let to = File::from(to);
+    assert!(hold::fill(&to).is_some());
+    assert_eq!(rustix::pipe::fcntl_getpipe_size(&to).unwrap(), 4096);
+    assert_eq!(rustix::io::ioctl_fionread(&from).unwrap(), 4096);
+    rustix::io::ioctl_fionbio(&to, true).unwrap();
+    assert_eq!(rustix::io::write(&to, &[0]), Err(rustix::io::Errno::AGAIN));
 }
 
 #[test]
