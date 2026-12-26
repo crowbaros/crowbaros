@@ -78,6 +78,7 @@ fn row(app: &AppItem, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful
         .map(|remove| pen.small(&format!("remove-{key}"), &remove, w, cx));
     let spoken = [
         Some(app.name.as_str()),
+        app.package(),
         Some(line.as_str()),
         app.whose(),
         Some("installed"),

@@ -39,6 +39,40 @@ heading, since nobody at CrowbarOS tested them. An app is found by what Void say
 of its package too. Until the installed packages are read, no package is offered
 for install.
 
+A Void package with a launcher entry is found by the names of the apps in it,
+and shown by the name and icon of the one it is known by, from [the file Base
+ships](../../docs/development/void-apps.md#in-base). That holds for an installed
+package that Void's index does not name too, and while the index cannot be read.
+An app can be a small part of its package: the only one of `nvidia`, the
+graphics driver, is "NVIDIA X Server Settings". So the package's own name always
+stands beside the app's, the line below is Void's own and says what the package
+is, and whatever installs or removes it names the package. When there is little
+room the app's name is cut before the package's.
+
+In the search a row names up to three of the other apps in the package, those
+that match what was typed first. Its page lists them all with their icons. Once
+the package is installed, the page has **Open** for the app it is known by, also
+when the package is part of CrowbarOS or was added for another, and one for each
+of the others. Only a launcher entry that the package itself brought is opened.
+One that the person hid has no **Open**, and the package keeps its name and
+icon. A collection such as `puzzles`, which is named for none of its apps, keeps
+its own name and the symbol of a package, and its apps are opened from that list
+alone.
+
+The package of the very name typed comes first, then one with an app of that
+very name. Among packages that match equally well, those with an app come before
+the rest.
+
+A package that an app of the catalog stands for is only found as that app, under
+the catalog's name and icon. An app that comes from its maker stands for a
+package too when both the package and the app it is known by have its names, as
+for Ghostty. Once that package is installed, it has its own row, since **Open**
+and **Remove…** are then about it. While the maker's app is not installed, the
+package's row stands in place of the app's in every list. That stays so while the
+installed packages are read again, and when that fails. A package that shares
+only one name with an app of the catalog, as `notion`, a window manager, does,
+is another program and always has its own row.
+
 An install, an update or a removal is a [job](../../GLOSSARY.md) that goes on when
 the window is closed. Its progress takes the place of the button on the app's page
 and in its row, and stands in the sidebar, or in the bar of a narrow window. An
@@ -66,9 +100,11 @@ why. While the offer is ticked and a program uses the app's folders, the questio
 says to close the app first, or names the other program that does, and **Remove**
 waits until it is closed. From the yes until the job for it is there, nothing
 starts the app from its page or its row. When it is not known what else needs the
-app's packages, it says that they stay. A package that CrowbarOS or another
-package needs has no **Remove…**, and says why. Removing a package takes that one
-alone. What only it needed stays until an update of everything cleans it up.
+app's packages, it says that they stay. For a Void package the question names the
+package and not its app, "Remove nvidia?", and says which apps go with it. A
+package that CrowbarOS or another package needs has no **Remove…**, and says why.
+Removing a package takes that one alone. What only it needed stays until an update
+of everything cleans it up.
 
 Without a network the pages still open. **Install**, **Update**, **Update
 everything** and **Check again** wait.

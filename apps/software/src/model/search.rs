@@ -38,8 +38,8 @@ impl Results<'_> {
 }
 
 /// Finds `query` in every name, and in the lines and words of the apps. A
-/// package that an app stands for finds that app. At most `shown` packages are
-/// listed.
+/// package is found by its own name and by those of the apps in it. One that an
+/// app stands for finds that app. At most `shown` packages are listed.
 pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     let query = Query::new(query);
     let mut stands_for: HashMap<&str, Vec<&ItemId>> = HashMap::new();
@@ -51,7 +51,8 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     let mut by_package: HashMap<&ItemId, Rank> = HashMap::new();
     let mut packages: Vec<Placed<'_>> = Vec::new();
     for row in shelf.all_packages() {
-        let Some(rank) = query.rank(row.lowered(), &[]) else {
+        let there = row.lowered();
+        let Some(rank) = query.rank(there, &[]) else {
             continue;
         };
         if let Some(apps) = stands_for.get(row.name.as_str()) {
@@ -63,8 +64,13 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
                     .or_insert(rank);
             }
         } else {
-            let is_part = rank != Rank::WholeName && is_part_of_another(&row.name);
-            packages.push((is_part, rank, row));
+            let place = Place {
+                is_part: rank != Rank::WholeName && is_part_of_another(&row.name),
+                is_another: !query.is_the_package(there),
+                rank,
+                has_no_app: !row.has_apps(),
+            };
+            packages.push((place, row));
         }
     }
     let mut apps: Vec<_> = shelf
@@ -95,10 +101,18 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
     }
 }
 
-type Placed<'a> = (bool, Rank, &'a VoidRow);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    is_part: bool,
+    is_another: bool,
+    rank: Rank,
+    has_no_app: bool,
+}
 
-fn key((is_part, rank, row): Placed<'_>) -> (bool, Rank, &str, &str) {
-    (is_part, rank, &row.lowered().name, &row.name)
+type Placed<'a> = (Place, &'a VoidRow);
+
+fn key((place, row): Placed<'_>) -> (Place, &str, &str) {
+    (place, &row.lowered().name, &row.name)
 }
 
 fn is_part_of_another(package: &str) -> bool {

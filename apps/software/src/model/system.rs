@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crowbar_actions::software::updates::listed;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const WHAT_THEY_ARE: &str = "What CrowbarOS and your apps are built from. Most people never need this page.";
@@ -16,6 +17,28 @@ pub fn count_words(count: usize) -> String {
         words.push(digit);
     }
     words
+}
+
+const NAMED_AT_MOST: usize = 3;
+
+pub(super) fn each_once<T: PartialEq>(names: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut once = Vec::new();
+    for name in names {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    once
+}
+
+pub(super) fn some_of(names: &[&str]) -> String {
+    match names.split_at_checked(NAMED_AT_MOST) {
+        Some((first, rest)) if !rest.is_empty() => {
+            let others = if rest.len() == 1 { "other" } else { "others" };
+            format!("{} and {} {others}", first.join(", "), rest.len())
+        }
+        _ => listed(names),
+    }
 }
 
 /// An installed package, as System packages lists it.

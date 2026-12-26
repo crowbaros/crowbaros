@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use super::{SMALL, app, details, labels, package, shelf, told};
+use super::{SMALL, app, details, labels, package, shelf, shelf_of, told};
+use crate::calls::Machine;
 use crate::model::act::{Act, Route};
-use crate::model::item::{AppItem, From, ItemId, Mine, State};
+use crate::model::item::{AppItem, From, ItemId, Mine, Picture, State};
 use crate::model::job::{Ended, How, JobView};
-use crate::model::page::{AppPage, Details, Fact, Head, Look, Missing, Panel, page};
+use crate::model::page::{
+    AppPage, Button, Details, Fact, Head, Look, Missing, PackageDetails, Panel, open_button, page,
+};
 use crate::model::request;
-use crate::model::shelf::{Loaded, Reading, Shelf};
-use crate::sample;
+use crate::model::shelf::{Loaded, Part, Reading, Shelf};
+use crate::model::system::Why;
+use crate::sample::{self, scripted::Scripted};
 use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppSetup};
 use proptest::prelude::*;
+use std::path::Path;
 
 fn facts(page: &AppPage) -> Vec<(&str, &str, &str)> {
     page.facts
@@ -369,7 +374,7 @@ fn an_update_that_is_ready_is_the_primary_act_of_an_app_and_waits_for_the_rest_o
     assert_eq!(krita.state, State::Installed);
     krita.state = State::UpdateReady;
     let krita = page(&krita, &details(&package("krita")), &shelf);
-    assert_eq!(labels(&krita.head), ["Remove…"]);
+    assert_eq!(labels(&krita.head), ["Open", "Remove…"]);
     let panel = &krita.panels[0];
     assert_eq!(panel.title, "An update is ready");
     assert_eq!(panel.button.as_ref().unwrap().act, Act::Go(Route::Updates));
@@ -432,11 +437,11 @@ fn a_package_says_whether_it_can_go_and_who_needs_it() {
     for (name, buttons, stays) in [
         ("mesa", &[][..], Some("mpv needs it")),
         ("git", &[], Some("Part of CrowbarOS")),
-        ("krita", &["Remove…"], None),
+        ("krita", &["Open", "Remove…"], None),
         ("notion", &["Install"], None),
     ] {
         let page = page_of(&shelf, &package(name));
-        assert!(page.is_technical);
+        assert_eq!(page.is_technical, name != "krita");
         assert_eq!(labels(&page.head), buttons, "{name}");
         let fact = page.facts.iter().find(|fact| fact.label == "Stays");
         assert_eq!(fact.map(|fact| fact.value.as_str()), stays, "{name}");
@@ -481,10 +486,168 @@ fn a_package_says_whether_it_can_go_and_who_needs_it() {
         mesa.needed_by = needed_by.iter().map(|name| (*name).into()).collect();
         let rows = vec![mesa.clone()];
         shelf.take(Reading::Packages(Loaded::Ready(
-            crate::model::shelf::InstalledPackages { rows, apps: Vec::new() },
+            crate::model::shelf::InstalledPackages {
+                rows,
+                ..Default::default()
+            },
         )));
         let page = page_of(&shelf, &package("mesa"));
         assert_eq!(page.facts.last().unwrap().value, words);
+    }
+}
+
+#[test]
+fn a_package_with_an_app_has_both_names_and_what_void_says_it_is() {
+    let icons = tempfile::tempdir().unwrap();
+    for icon in ["nvidia.png", "calibre--calibre-gui.png", "puzzles.png"] {
+        std::fs::write(icons.path().join(icon), "").unwrap();
+    }
+    let shelf = shelf_of(&Scripted::new(icons.path()));
+    for (name, shown, beside, line, title, others) in [
+        (
+            "nvidia",
+            "NVIDIA X Server Settings",
+            Some("nvidia"),
+            "NVIDIA drivers for linux",
+            None,
+            0,
+        ),
+        (
+            "calibre",
+            "Calibre",
+            Some("calibre"),
+            "Ebook management application",
+            Some("Also in it"),
+            3,
+        ),
+        (
+            "puzzles",
+            "puzzles",
+            None,
+            "Simon Tatham's Portable Puzzle Collection",
+            Some("Apps in it"),
+            12,
+        ),
+    ] {
+        let id = package(name);
+        let item = shelf.item(&id).unwrap();
+        let before = page(&item, &Loaded::Loading, &shelf);
+        let told = sample::details_from(&id, icons.path()).unwrap();
+        let after = page(&item, &Loaded::Ready(told), &shelf);
+        for page in [&before, &after] {
+            assert_eq!((page.name.as_str(), page.package.as_deref()), (shown, beside));
+            assert_eq!((page.line.as_str(), page.is_technical), (line, beside.is_none()));
+            assert_eq!(page.icon.picture.is_some(), beside.is_some(), "{name}");
+        }
+        assert_eq!(before.within, None);
+        let within = after.within;
+        assert_eq!(within.as_ref().map(|within| within.title), title);
+        assert_eq!(within.map_or(0, |within| within.apps.len()), others);
+    }
+    let puzzles = sample::details_from(&package("puzzles"), icons.path()).unwrap();
+    let item = shelf.item(&package("puzzles")).unwrap();
+    let within = page(&item, &Loaded::Ready(puzzles), &shelf).within.unwrap();
+    let black_box = within.apps.into_iter().find(|app| app.name == "Black Box").unwrap();
+    assert_eq!(black_box.line, "Ball-finding puzzle");
+    let icon = Picture::File {
+        path: icons.path().join("puzzles.png"),
+        plate: false,
+    };
+    assert_eq!(black_box.icon.picture, Some(icon));
+}
+
+#[test]
+fn each_app_in_an_installed_package_can_be_opened_until_its_removal_begins() {
+    let machine = Scripted::new(Path::new(""));
+    let id = package("puzzles");
+    let opens = |shelf: &Shelf, details: &Loaded<Details>| -> Vec<Button> {
+        let page = page(&shelf.item(&id).unwrap(), details, shelf);
+        page.within.unwrap().apps.iter().filter_map(open_button).collect()
+    };
+    let mut shelf = shelf_of(&machine);
+    assert_eq!(opens(&shelf, &machine.show(&id, false).into()), []);
+
+    let added = sample::packages_with(&["puzzles"], Path::new(""));
+    machine.set(Part::Packages, Reading::Packages(Loaded::Ready(added)));
+    let told: Loaded<Details> = machine.show(&id, false).into();
+    assert_eq!(opens(&shelf, &told), [], "it is not known to be there");
+    shelf.take(machine.read(Part::Packages));
+    let buttons = opens(&shelf, &told);
+    assert_eq!(buttons.len(), 12);
+    assert_eq!(
+        (buttons[0].name.as_str(), &buttons[0].act, buttons[0].look),
+        (
+            "Open Bridges",
+            &Act::Open("puzzles-bridges.desktop".into()),
+            Look::Quiet
+        )
+    );
+    let Loaded::Ready(Details::Package(mut one)) = told.clone() else {
+        panic!("it is a package");
+    };
+    one.opens = vec!["puzzles-cube.desktop".into()];
+    let one = opens(&shelf, &Loaded::Ready(Details::Package(one)));
+    assert_eq!(one.iter().map(|open| &*open.name).collect::<Vec<_>>(), ["Open Cube"]);
+
+    shelf.asked = Some(JobView::of_a_removal(&shelf.item(&id).unwrap()));
+    assert_eq!(opens(&shelf, &told), []);
+}
+
+#[test]
+fn the_app_of_a_package_is_opened_whatever_brought_the_package() {
+    let calibre = |why, needed_by: &[&str]| {
+        let mut there = sample::packages_with(&["calibre"], Path::new(""));
+        there.apps.clear();
+        let row = there.rows.iter_mut().find(|row| row.name == "calibre").unwrap();
+        (row.why, row.needed_by) = (why, needed_by.iter().map(|name| (*name).into()).collect());
+        there
+    };
+    for (name, there, buttons, entry) in [
+        ("chromium", sample::packages(), &["Open"][..], "chromium.desktop"),
+        ("nvidia", sample::packages(), &["Open"], "nvidia-settings.desktop"),
+        (
+            "calibre",
+            calibre(Why::NeededByOthers, &["mpv"]),
+            &["Open"],
+            "calibre-gui.desktop",
+        ),
+        (
+            "calibre",
+            calibre(Why::NotNeeded, &[]),
+            &["Open", "Remove…"],
+            "calibre-gui.desktop",
+        ),
+    ] {
+        let machine = Scripted::new(Path::new(""));
+        machine.set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+        let mut shelf = shelf_of(&machine);
+        let id = package(name);
+        let item = shelf.item(&id).unwrap();
+        assert_eq!(item.opens, None);
+        let Ok(Details::Package(told)) = machine.show(&id, false) else {
+            panic!("{name} is a package");
+        };
+        let shown = |told: &PackageDetails, shelf: &Shelf| {
+            page(&item, &Loaded::Ready(Details::Package(Box::new(told.clone()))), shelf)
+        };
+        let page = shown(&told, &shelf);
+        assert_eq!(labels(&page.head), buttons, "{name}");
+        let Head::Buttons(drawn) = &page.head else {
+            panic!("no job runs");
+        };
+        assert_eq!(drawn[0].act, Act::Open(entry.into()));
+        assert_eq!(
+            (drawn[0].name.as_str(), drawn[0].look),
+            (&*format!("Open {}", item.name), Look::Primary)
+        );
+        let below = page.within.into_iter().flat_map(|within| within.apps);
+        assert!(!below.into_iter().any(|app| app.opens.as_deref() == Some(entry)));
+
+        let mut hidden = told.clone();
+        hidden.opens.retain(|open| open != entry);
+        assert_eq!(labels(&shown(&hidden, &shelf).head), &buttons[1..], "{name}");
+        shelf.asked = Some(JobView::of_a_removal(&item));
+        assert_eq!(labels(&shown(&told, &shelf).head), ["job"]);
     }
 }
 
@@ -547,7 +710,7 @@ fn offline_only_what_needs_the_network_waits() {
         (app("slack"), &[true][..]),
         (app("localsend"), &[true, false]),
         (app("google-chrome"), &[true, false, false]),
-        (package("krita"), &[false]),
+        (package("krita"), &[false, false]),
         (package("notion"), &[true]),
     ] {
         let Head::Buttons(buttons) = page_of(&shelf, &id).head else {

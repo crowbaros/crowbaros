@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::act::Act;
-use super::facts::{stays, with_needs};
+use super::facts::{stays, what_it_has, with_needs};
 use super::item::{AppItem, ItemId, Mine, State};
 use super::job::why_it_stays;
 use super::page::{Details, busy};
@@ -15,14 +15,15 @@ use std::path::Path;
 /// The question before an app or a package is removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoveQuestion {
-    /// `Remove Google Chrome?`
+    /// `Remove Google Chrome?`, and for a Void package always the package:
+    /// `Remove nvidia?`
     pub title: String,
     /// What goes with a web app and what stays, in place of an offer.
     pub says: Option<&'static str>,
     /// The offer to move what it saved to the Trash.
     pub offer: Option<TrashOffer>,
-    /// What stays, what goes too, and where the person's own work is, one
-    /// sentence each.
+    /// The apps that go with a package, what stays, what goes too, and where the
+    /// person's own work is, one sentence each.
     pub notes: Vec<String>,
     /// What **Remove** does.
     pub act: Act,
@@ -58,6 +59,7 @@ pub fn question(item: &AppItem, details: &Loaded<Details>, trash: bool, shelf: &
     let mut offer = None;
     let mut notes = Vec::new();
     let mut says = None;
+    notes.extend(what_it_has(item, details.ready(), shelf));
     match details {
         _ if item.is_web() => {
             says = Some(WEB_GOES);

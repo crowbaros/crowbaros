@@ -4,7 +4,7 @@ use super::layout::Layout;
 use super::parts::{group_title, lines, muted, page, prose, stack};
 use super::view::{Pen, View};
 use crowbaros_software::model::act::Act;
-use crowbaros_software::model::item::ItemId;
+use crowbaros_software::model::item::{AppItem, State};
 use crowbaros_software::model::page::package_end;
 use crowbaros_software::model::search::{NOT_FOUND, NOT_TESTED, PackageHit, search};
 use crowbaros_software::model::shelf::{Loaded, Part};
@@ -25,7 +25,13 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
         let rows: Vec<_> = found
             .apps
             .into_iter()
-            .map(|app| pen.app_row(app, view, w, cx).mx_0().px_0().rounded_none())
+            .map(|app| {
+                let app = AppItem {
+                    line: view.shelf.line_with_apps(app, query),
+                    ..app.clone()
+                };
+                pen.app_row(&app, view, w, cx).mx_0().px_0().rounded_none()
+            })
             .collect();
         body = body.child(
             stack(8.)
@@ -60,20 +66,20 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
 fn package(hit: &PackageHit<'_>, view: &View<'_>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
     let pen = view.pen;
     let row = hit.row;
-    let key = ItemId::Package(row.name.clone()).key();
+    let mut item = row.item();
+    item.line = row.line_with_apps(&view.opened.query);
+    if view.shelf.package(&row.name).is_some() {
+        item.state = State::Installed;
+    }
+    let key = item.id.key();
     let end = package_end(&row.name, view.shelf);
-    let installed = if view.shelf.package(&row.name).is_some() {
-        ", installed"
-    } else {
-        ""
-    };
     let version = (view.layout == Layout::Sidebar).then(|| {
         pen.aside(row.version.clone())
             .font(pen.p.mono.font())
             .text_size(pen.p.mono.px(11.))
     });
-    pen.row(&key, format!("{}, {}{installed}", row.name, row.line))
-        .child(pen.package(&row.name, &row.line, view.layout, w, cx))
+    pen.row(&key, item.spoken())
+        .child(pen.package(&item, view.layout, w, cx))
         .children(version)
         .child(pen.row_end(&key, end, view.shelf, w, cx))
 }

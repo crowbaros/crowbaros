@@ -7,7 +7,7 @@ use super::parts::{
 };
 use crowbar_ui::{ButtonVariant, FocusPool, UiPalette, action_button, bind_activate};
 use crowbaros_software::model::act::{Act, Route};
-use crowbaros_software::model::item::{AppItem, IconRef, ItemId};
+use crowbaros_software::model::item::AppItem;
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{Button, Details, Look, RowEnd, row_end};
 use crowbaros_software::model::search::LOOKING;
@@ -23,6 +23,8 @@ pub(super) type Tell = Rc<dyn Fn(Act, &mut Window, &mut App)>;
 
 pub(super) const MAIN: &str = "main-action";
 pub(super) const TITLE: &str = "page-title";
+pub(super) const BESIDE_THE_APP: &str = "the package beside the app";
+pub(super) const PACKAGE_ICON: f32 = 28.;
 const BEFORE_THE_NAME: f32 = 1000.;
 
 #[derive(Clone)]
@@ -253,7 +255,7 @@ impl Pen {
             key: app.id.key(),
             mark: logo(&app.icon, 36., self.p, w, cx),
             title: self.titled(app, tag),
-            name: app.label(),
+            name: app.full_name(),
             line,
             opens: Act::Go(Route::Item(app.id.clone())),
         };
@@ -265,37 +267,52 @@ impl Pen {
             div()
                 .min_w_0()
                 .flex_shrink(BEFORE_THE_NAME)
+                .pl(px(6.))
                 .truncate()
                 .text_size(self.p.interface.px(12.))
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(rgb(self.p.muted))
                 .child(tag)
         });
-        let name = div().min_w_0().truncate().child(app.name.clone());
-        div().flex().items_baseline().gap(px(6.)).child(name).children(tag)
+        let mono = self.p.mono;
+        let package = app.package().map(|package| {
+            div()
+                .flex_none()
+                .max_w_full()
+                .pl(px(6.))
+                .truncate()
+                .debug_selector(|| BESIDE_THE_APP.into())
+                .font(mono.font())
+                .text_size(mono.px(11.))
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(rgb(self.p.muted))
+                .child(package.to_owned())
+        });
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .when(app.is_technical(), |name| {
+                name.font(mono.font())
+                    .text_size(mono.px(12.))
+                    .font_weight(self.p.interface.emphasis())
+            })
+            .child(app.name.clone());
+        div()
+            .flex()
+            .items_baseline()
+            .child(name)
+            .children(package)
+            .children(tag)
     }
 
-    pub(super) fn package(
-        &self,
-        name: &str,
-        line: &str,
-        layout: Layout,
-        w: &mut Window,
-        cx: &mut App,
-    ) -> Stateful<Div> {
-        let p = self.p;
-        let id = ItemId::Package(name.to_owned());
-        let symbol = IconRef::symbol(crowbaros_software::model::item::Symbol::Package);
+    pub(super) fn package(&self, package: &AppItem, layout: Layout, w: &mut Window, cx: &mut App) -> Stateful<Div> {
         let row = Named {
-            key: id.key(),
-            mark: logo(&symbol, 28., p, w, cx),
-            title: div()
-                .font(p.mono.font())
-                .text_size(p.mono.px(12.))
-                .child(name.to_owned()),
-            name: name.to_owned(),
-            line: line.to_owned(),
-            opens: Act::Go(Route::Item(id)),
+            key: package.id.key(),
+            mark: logo(&package.icon, PACKAGE_ICON, self.p, w, cx),
+            title: self.titled(package, None),
+            name: package.full_name(),
+            line: package.line.clone(),
+            opens: Act::Go(Route::Item(package.id.clone())),
         };
         self.named(row, layout, w, cx)
     }

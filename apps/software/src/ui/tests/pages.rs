@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
 use crowbaros_software::model::item::{AppItem, State};
 use crowbaros_software::model::job::{Doing, Ended, How};
 use crowbaros_software::model::remove::OFFER;
 use crowbaros_software::model::search::{LOOKING, NOT_FOUND};
-use crowbaros_software::model::shelf::InstalledPackages;
+use crowbaros_software::model::shelf::{InstalledPackages, VoidRow};
 use crowbaros_software::sample::{self, app, catalog};
 
 fn ended(job: JobView, how: How, why: Option<&str>) -> JobView {
@@ -759,4 +760,227 @@ fn a_setup_that_was_under_way_is_not_said_to_be_left_once_its_job_went_well(cx: 
         page.win.run_until_parked();
         assert_eq!(offers_to_finish(&mut page), unfinished);
     }
+}
+
+fn with_added<'a>(packages: &[&str], cx: &'a mut TestAppContext) -> Shown<'a> {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let there = sample::packages_with(packages, Path::new(""));
+    page.reads(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+    page
+}
+
+fn types(page: &mut Shown<'_>, query: &str) {
+    page.keys("ctrl-l");
+    page.win.simulate_input(query);
+    page.win.run_until_parked();
+}
+
+#[gpui::test]
+fn an_app_of_void_s_is_found_by_its_name_installed_from_its_page_and_opened(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    types(&mut page, "e-book viewer");
+    let line = "Ebook management application · With E-book viewer, E-book editor and LRF viewer";
+    page.tree()
+        .assert_visible(Role::Group, &format!("Calibre, calibre, {line}"));
+    page.tab_to("Calibre (calibre)");
+    page.keys("enter");
+    assert_eq!(page.focused(), "Calibre");
+    let tree = page.tree();
+    tree.assert_visible(Role::Label, "calibre");
+    tree.assert_visible(Role::Label, "Ebook management application");
+    tree.assert_visible(Role::Label, "Not tested by CrowbarOS.");
+    tree.assert_visible(Role::List, "Also in it");
+    tree.assert_visible(
+        Role::ListItem,
+        "E-book viewer, Viewer for E-books in all the major formats",
+    );
+    page.tab_to("Install calibre");
+    page.machine.asked();
+    page.keys("enter");
+    let request = JobRequest::InstallPackages {
+        packages: vec!["calibre".into()],
+    };
+    assert!(page.machine.asked().contains(&Asked::Start(request)));
+    let job = JobView {
+        item: ItemId::Package("calibre".into()),
+        name: "calibre".into(),
+        ..sample::installing()
+    };
+    page.job(Some(job.clone()));
+    assert_eq!(page.focused(), "Cancel Installing calibre");
+    let there = sample::packages_with(&["calibre"], Path::new(""));
+    page.machine
+        .set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+    page.job(Some(ended(job, How::Done, None)));
+    assert_eq!(page.focused(), "Open Calibre");
+    page.machine.asked();
+    page.keys("enter");
+    assert_eq!(page.machine.asked(), [Asked::Open("calibre-gui.desktop".into())]);
+}
+
+#[gpui::test]
+fn an_app_of_a_collection_is_opened_from_the_page_it_was_installed_on(cx: &mut TestAppContext) {
+    let puzzles = ItemId::Package("puzzles".into());
+    let mut page = shown(Opening::At(Route::Item(puzzles.clone())), cx);
+    assert!(page.tree().find(Role::Button, "Open Cube").is_none());
+    page.tab_to("Install puzzles");
+    page.keys("enter");
+    let job = JobView {
+        item: puzzles,
+        name: "puzzles".into(),
+        ..sample::installing()
+    };
+    page.job(Some(job.clone()));
+    let there = sample::packages_with(&["puzzles"], Path::new(""));
+    page.machine
+        .set(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+    page.job(Some(ended(job.clone(), How::Done, None)));
+    assert_eq!(page.focused(), "puzzles");
+    page.tab_to("Open Cube");
+    page.machine.asked();
+    page.keys("enter");
+    assert_eq!(page.machine.asked(), [Asked::Open("puzzles-cube.desktop".into())]);
+    page.job(Some(JobView {
+        doing: Doing::Remove,
+        stage: "Removing",
+        percent: None,
+        can_stop: false,
+        ..job
+    }));
+    assert!(page.tree().find(Role::Button, "Open Cube").is_none());
+    assert_eq!(page.focused(), "puzzles");
+}
+
+#[gpui::test]
+fn an_installed_collection_found_by_one_of_its_apps_says_which(cx: &mut TestAppContext) {
+    let mut page = with_added(&["puzzles"], cx);
+    types(&mut page, "black box");
+    let line = "Simon Tatham's Portable Puzzle Collection · With Black Box, Bridges, Cube and 9 others";
+    page.tree()
+        .assert_visible(Role::Group, &format!("puzzles, {line}, installed"));
+}
+
+#[gpui::test]
+fn a_package_that_is_more_than_its_app_is_named_in_every_step_of_its_removal(cx: &mut TestAppContext) {
+    let mut page = with_added(&["cups", "nvidia", "puzzles"], cx);
+    page.keys("ctrl-2");
+    let tree = page.tree();
+    tree.assert_visible(
+        Role::Group,
+        "NVIDIA X Server Settings, nvidia, From Void · 620.85.02, installed",
+    );
+    tree.assert_visible(Role::Group, "puzzles, From Void · 20260410.06e37f1, installed");
+    page.tab_to("Remove nvidia…");
+    page.keys("enter");
+    assert_eq!(page.focused(), "Cancel");
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "NVIDIA X Server Settings");
+    tree.assert_visible(Role::Label, "nvidia");
+    tree.assert_visible(Role::Label, "NVIDIA drivers for linux");
+    tree.assert_visible(Role::Heading, "Remove nvidia?");
+    tree.assert_visible(Role::Label, "It has NVIDIA X Server Settings.");
+    page.tab_to("Remove nvidia");
+    page.machine.asked();
+    page.keys("enter");
+    let request = JobRequest::RemovePackages {
+        packages: vec!["nvidia".into()],
+    };
+    assert_eq!(page.machine.asked(), [Asked::Start(request)]);
+    assert_eq!(page.focused(), "Removing nvidia");
+}
+
+#[gpui::test]
+fn the_package_is_beside_its_app_at_every_width_and_text_size(cx: &mut TestAppContext) {
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+    let mut page = with_added(&["nvidia"], cx);
+    for (route, query) in [
+        (Route::Installed, ""),
+        (Route::Search, "x server"),
+        (Route::Search, "budgie s"),
+    ] {
+        page.app
+            .update_in(page.win, |app, w, cx| app.go(Route::Installed, w, cx));
+        if route == Route::Search {
+            types(&mut page, query);
+        }
+        for text in [13, 20] {
+            page.win.update(|_, cx| {
+                page.app.update(cx, |app, cx| {
+                    app.pen.p = app.pen.p.with_text_size(TextSize::new(text).unwrap());
+                    cx.notify();
+                });
+            });
+            for width in [1120., 704., 460.] {
+                page.resize(width, 760.);
+                let drawn = page.win.debug_bounds(super::super::view::BESIDE_THE_APP).unwrap();
+                assert!(drawn.size.width > px(20.), "{query:?}, {text}px at {width}: {drawn:?}");
+                assert!(drawn.right() < px(width), "{query:?}, {text}px at {width}: {drawn:?}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn the_name_of_an_app_is_cut_before_that_of_its_package(cx: &mut TestAppContext) {
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+    let app = |name: &str| {
+        Box::new(PackagedApp {
+            entry: "app.desktop".into(),
+            name: name.into(),
+            line: String::new(),
+            categories: Vec::new(),
+            icon: None,
+        })
+    };
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.win.update(|_, cx| {
+        page.app.update(cx, |app, cx| {
+            app.pen.p = app.pen.p.with_text_size(TextSize::new(20).unwrap());
+            cx.notify();
+        });
+    });
+    let (package, long) = ("io.elementary.files", "x".repeat(90));
+    for (package, title, fits) in [
+        (package, "Files", true),
+        (package, "A file manager with a very long name of its own", true),
+        (&long, "Files", false),
+    ] {
+        let row = VoidRow::new(package.into(), "1_1".into(), "A package".into());
+        let rows = vec![row.with_apps(Some(app(title)), Vec::new())];
+        page.reads(Part::Void, Reading::Void(Loaded::Ready(rows)));
+        page.keys("escape");
+        types(&mut page, package);
+        let mut width_at = |width| {
+            page.resize(width, 760.);
+            let drawn = page.win.debug_bounds(super::super::view::BESIDE_THE_APP).unwrap();
+            assert!(drawn.right() < px(width), "{title} at {width}: {drawn:?}");
+            drawn.size.width
+        };
+        let whole = width_at(1700.);
+        assert!(whole > px(190.), "{title}: {whole:?}");
+        assert_eq!(width_at(460.) == whole, fits, "{title}");
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_stays_on_remove_when_it_is_known_that_the_app_can_be_opened(cx: &mut TestAppContext) {
+    let id = ItemId::Package("calibre".into());
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let mut there = sample::packages_with(&["calibre"], Path::new(""));
+    there.apps.clear();
+    page.reads(Part::Packages, Reading::Packages(Loaded::Ready(there)));
+    let told = page.machine.show(&id, false).unwrap();
+    page.machine.say(id.clone(), Err("Not now.".into()));
+    page.app
+        .update_in(page.win, |app, w, cx| app.go(Route::Item(id.clone()), w, cx));
+    page.win.run_until_parked();
+    assert!(page.tree().find(Role::Button, "Open Calibre").is_none());
+    page.tab_to("Remove calibre…");
+    page.app.update(page.win, |app, cx| {
+        app.opened.details = Loaded::Ready(told);
+        cx.notify();
+    });
+    page.win.run_until_parked();
+    page.tree().assert_visible(Role::Button, "Open Calibre");
+    assert_eq!(page.focused(), "Remove calibre…");
 }

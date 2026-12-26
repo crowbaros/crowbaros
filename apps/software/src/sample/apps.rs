@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::MB;
+use super::packaged::apps_of;
 use crate::model::item::{AppItem, From, IconRef, ItemId, Mine, Picture, State, Symbol};
 use crate::model::shelf::{InstalledApp, InstalledPackages, VoidRow};
 use crate::model::system::{SystemRow, Why};
 use crowbar_actions::vendor_apps::recipe::Group::{self, Browsers, Chat, Create, Develop, Services, Work};
+use std::collections::HashMap;
 use std::path::Path;
 
 const VOID: &str = "Void";
@@ -400,10 +402,20 @@ const PACKAGES: [(&str, &str, Why); 18] = [
     ),
 ];
 
-const ONLY_IN_VOID: [(&str, &str); 6] = [
+const ONLY_IN_VOID: [(&str, &str); 10] = [
+    (
+        "budgie-desktop-10.9.4_1",
+        "Modern desktop environment from the Solus Project",
+    ),
+    ("calibre-9.14.0_2", "Ebook management application"),
+    ("cups-2.4.21_1", "Common Unix Printing System"),
     ("inkscape-1.4.3_10", "Vector-based drawing program"),
     ("ncspot-1.5.0_1", "Terminal Spotify client"),
     ("notion-4.0.4_1", "Tabbed, tiling window manager"),
+    (
+        "puzzles-20260410.06e37f1_1",
+        "Simon Tatham's Portable Puzzle Collection",
+    ),
     ("spotifyd-0.4.2_1", "Spotify daemon"),
     ("spotify-player-0.25.2_1", "Spotify player for the terminal"),
     ("todoist-0.25.0_1", "Todoist CLI Client"),
@@ -443,15 +455,65 @@ pub fn packages() -> InstalledPackages {
     });
     let rest = filler(HOW_MANY_DRAWN, HOW_MANY_INSTALLED + ONLY_IN_VOID.len())
         .map(|name| row(name, "1.0_1", "Shared library", Why::NeededByOthers));
+    let rows: Vec<_> = drawn.chain(rest).collect();
     InstalledPackages {
-        rows: drawn.chain(rest).collect(),
+        named: named(&rows, Path::new("")),
+        rows,
         apps: Vec::new(),
     }
 }
 
+fn named(rows: &[SystemRow], icons: &Path) -> HashMap<String, VoidRow> {
+    let rows = rows
+        .iter()
+        .map(|row| of_void(row.name.clone(), &row.version, &row.line, icons));
+    let with_apps = rows.filter(VoidRow::has_apps);
+    with_apps.map(|row| (row.name.clone(), row)).collect()
+}
+
+fn of_void(name: String, version: &str, line: &str, icons: &Path) -> VoidRow {
+    let (app, others) = apps_of(&name, icons);
+    let others = others.into_iter().map(|app| app.name).collect();
+    VoidRow::new(name, version.into(), line.into()).with_apps(app, others)
+}
+
+/// The installed packages once the person added these of Void's too, each with
+/// its launcher entries.
+pub fn packages_with(added: &[&str], icons: &Path) -> InstalledPackages {
+    let mut there = packages();
+    there.rows.retain(|row| !added.contains(&row.name.as_str()));
+    let of_void = void_from(icons);
+    for row in of_void.iter().filter(|row| added.contains(&row.name.as_str())) {
+        let app = AppItem {
+            state: State::Installed,
+            bytes: Some(3 * MB),
+            ..row.item()
+        };
+        there.rows.push(SystemRow {
+            name: row.name.clone(),
+            version: row.version.clone(),
+            line: row.line.clone(),
+            why: Why::Added,
+            needed_by: Vec::new(),
+            unfinished: None,
+            bytes: app.bytes,
+        });
+        let opens = apps_of(&row.name, icons).0.map(|app| app.entry);
+        there.apps.push(AppItem { opens, ..app });
+    }
+    there.rows.sort_by_key(|row| row.name.to_lowercase());
+    there.named = named(&there.rows, icons);
+    there
+}
+
 /// Void's index, filled up in the same way.
 pub fn void() -> Vec<VoidRow> {
-    let row = |name: String, version: &str, line: &str| VoidRow::new(name, version.into(), line.into());
+    void_from(Path::new(""))
+}
+
+/// The same index with the icons of its apps in `icons`.
+pub fn void_from(icons: &Path) -> Vec<VoidRow> {
+    let row = |name: String, version: &str, line: &str| of_void(name, version, line, icons);
     let there = PACKAGES.iter().map(|(package, line, _)| (*package, *line));
     let mut drawn: Vec<_> = there
         .chain(ONLY_IN_VOID)

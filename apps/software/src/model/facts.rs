@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::item::{AppItem, From, Mine, State};
+use super::item::{AppItem, From, IconRef, ItemId, Mine, State};
 use super::search::NOT_TESTED;
-use super::shelf::{CROWBAR, Shelf};
+use super::shelf::{CROWBAR, Shelf, VoidRow};
+use super::system::{each_once, some_of};
 use super::version::version_in;
 use crowbar_actions::software::SoftwarePackage;
 use crowbar_actions::software::updates::listed;
@@ -11,7 +12,6 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_actions::vendor_apps::recipe::paragraphs;
 
 const A_LITTLE: u64 = 5_000_000;
-const NAMED_AT_MOST: usize = 3;
 /// What is said of a web app that no installed browser can open.
 pub const NO_BROWSER: &str = "None of your browsers can open it in a window of its own. Install Chromium for it.";
 const A_SYSTEM_PACKAGE: &str = "Your yes once, to install a system package";
@@ -60,6 +60,9 @@ pub struct PackageDetails {
     pub download: Option<u64>,
     /// The other packages an install adds.
     pub also: Vec<String>,
+    /// The IDs of the launcher entries of its apps that it brought and that are
+    /// there now.
+    pub opens: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +90,74 @@ pub(super) fn with_needs(item: &AppItem, details: Option<&Details>) -> AppItem {
     item.needed_by
         .extend(setup.map_or_default(|setup| setup.needed_by.clone()));
     item
+}
+
+/// The apps in a Void package besides the one that names its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Within {
+    pub title: &'static str,
+    pub apps: Vec<InIt>,
+}
+
+/// One app in a package. It comes and goes with the package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InIt {
+    pub name: String,
+    pub line: String,
+    pub icon: IconRef,
+    /// The ID of the launcher entry its **Open** starts, once it is there.
+    pub opens: Option<String>,
+}
+
+pub(super) fn opens(details: &Details) -> Option<String> {
+    let Details::Package(details) = details else {
+        return None;
+    };
+    let entry = &details.package.app.as_ref()?.entry;
+    details.opens.contains(entry).then(|| entry.clone())
+}
+
+pub(super) fn within(details: &Details, can_open: bool) -> Option<Within> {
+    let Details::Package(details) = details else {
+        return None;
+    };
+    let package = &details.package;
+    let apps = package.other_apps.iter().map(|app| InIt {
+        name: app.name.clone(),
+        line: app.line.clone(),
+        icon: IconRef::of_a_packaged(app),
+        opens: Some(app.entry.clone()).filter(|entry| can_open && details.opens.contains(entry)),
+    });
+    (!package.other_apps.is_empty()).then(|| Within {
+        title: if package.app.is_some() {
+            "Also in it"
+        } else {
+            "Apps in it"
+        },
+        apps: apps.collect(),
+    })
+}
+
+pub(super) fn what_it_has(item: &AppItem, details: Option<&Details>, shelf: &Shelf) -> Option<String> {
+    let ItemId::Package(package) = &item.id else {
+        return None;
+    };
+    let told = match details {
+        Some(Details::Package(details)) => Some(&details.package),
+        _ => None,
+    };
+    let told = told
+        .into_iter()
+        .flat_map(|package| package.app.as_deref().into_iter().chain(&package.other_apps));
+    let mut apps = each_once(told.map(|app| app.name.as_str()));
+    if apps.is_empty() {
+        apps.extend(shelf.row(package).into_iter().flat_map(VoidRow::apps));
+    }
+    if apps.is_empty() && !item.is_technical() {
+        apps.push(&item.name);
+    }
+    let says_no_more = matches!(apps[..], [only] if only.eq_ignore_ascii_case(package));
+    (!apps.is_empty() && !says_no_more).then(|| format!("It has {}.", listed(&apps)))
 }
 
 pub(super) fn about(item: &AppItem, details: &Details) -> Vec<String> {
@@ -313,20 +384,11 @@ fn in_our_units(told: &str) -> String {
 
 /// Why an installed package cannot be removed, or `None` for one that can.
 pub(super) fn stays(needed_by: &[String]) -> Option<String> {
-    let named: Vec<&str> = needed_by.iter().take(NAMED_AT_MOST).map(String::as_str).collect();
-    match (needed_by.len(), &named[..]) {
-        (0, _) => None,
-        (1, [CROWBAR]) => Some("Part of CrowbarOS".into()),
-        (1, [only]) => Some(format!("{only} needs it")),
-        (count, named) if count == named.len() => Some(format!("{} need it", listed(named))),
-        (count, named) => {
-            let others = count - named.len();
-            let rest = if others == 1 {
-                "1 other".into()
-            } else {
-                format!("{others} others")
-            };
-            Some(format!("{} and {rest} need it", named.join(", ")))
-        }
+    let named: Vec<&str> = needed_by.iter().map(String::as_str).collect();
+    match &named[..] {
+        [] => None,
+        [CROWBAR] => Some("Part of CrowbarOS".into()),
+        [only] => Some(format!("{only} needs it")),
+        named => Some(format!("{} need it", some_of(named))),
     }
 }

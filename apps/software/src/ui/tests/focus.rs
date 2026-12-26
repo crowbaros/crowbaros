@@ -229,7 +229,7 @@ fn what_a_key_opens_leaves_the_focus_on_something_with_a_name(cx: &mut TestAppCo
     page.keys("ctrl-4");
     page.tab_to("krita");
     page.keys("enter");
-    assert_eq!(page.focused(), "krita");
+    assert_eq!(page.focused(), "Krita");
     page.keys("shift-tab");
     assert_eq!(page.focused(), "Back to System packages");
     page.keys("enter");
@@ -343,14 +343,14 @@ fn only_the_removal_that_was_confirmed_takes_the_focus(cx: &mut TestAppContext) 
     confirm_the_removal(&mut page, "krita");
     page.job(Some(job(krita.clone(), "krita", Doing::Remove, Some(How::CalledOff))));
     page.job(Some(other.clone()));
-    assert_eq!(page.focused(), "krita");
+    assert_eq!(page.focused(), "Krita");
 
     let mut page = shown(Opening::At(Route::Item(krita)), cx);
     page.machine.refuse("Spotify is being installed.");
     confirm_the_removal(&mut page, "krita");
-    assert_eq!(page.focused(), "krita");
+    assert_eq!(page.focused(), "Krita");
     page.job(Some(other));
-    assert_eq!(page.focused(), "krita");
+    assert_eq!(page.focused(), "Krita");
 }
 
 #[gpui::test]
