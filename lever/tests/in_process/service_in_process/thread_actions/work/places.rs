@@ -387,6 +387,31 @@ fn the_other_answer_never_takes_a_change_away_from_the_work_that_comes_after_it(
 }
 
 #[test]
+fn a_change_stays_in_the_folder_for_a_check_that_can_only_read_it_there() {
+    let mut check = asks("codex", "commands");
+    check["after"] = json!([1]);
+    for (by_default, members) in [
+        (true, vec![plain(), check.clone()]),
+        (false, vec![writes(&json!({})), check.clone(), writes(&json!({}))]),
+    ] {
+        let mut pair = fleet(HarnessKind::OpenCode, FULL);
+        if by_default {
+            start_in_copies(&pair);
+        }
+        let given = pair.gives("work", &members);
+        let tasks = given["tasks"].as_array().unwrap();
+        let copied: Vec<_> = tasks.iter().map(|task| task.get("copy").is_some()).collect();
+        assert_eq!(copied, [false, false, true][..members.len()], "{given}");
+        assert_eq!(tasks[1]["access"], "commands", "{given}");
+
+        let mut pair = fleet(HarnessKind::OpenCode, "ask-first");
+        let call = tool(&pair, "main", "delegate", request("work", &[plain(), check.clone()]));
+        let card = asked(&mut pair, &call);
+        assert_eq!(third(&card), None);
+    }
+}
+
+#[test]
 fn a_delegate_of_a_thread_in_a_copy_that_no_thread_owns_gets_its_own_copy_and_the_project() {
     let mut pair = self::project(FULL);
     let caller = pair.caller.clone();

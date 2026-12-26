@@ -5072,9 +5072,9 @@ A late answer cannot launch a task.
 Beside **Allow once** and **Decline** the card can offer to change [where the work
 is done](#where-a-delegate-works), for every fresh delegate that can write.
 **Allow in separate copies** gives those that share the folder a copy of current
-work, if each of them can have one and no work that can write comes after
-one of them. **Allow in the project folder** is there when
-all of them have a copy of current work. It reads **Allow in the shared copy** if
+work, if each of them can have one and nothing comes after one of them.
+**Allow in the project folder** is there when all of them have a copy of current
+work. It reads **Allow in the shared copy** if
 this thread works in a copy itself. The receipt says where each one works. A
 place alone never brings up a card.
 

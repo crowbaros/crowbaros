@@ -32,7 +32,7 @@ impl<'a> Member<'a> {
         let nobody_chose = shares && choice.workspace.is_none() && choice.continue_child.is_none();
         Ok(Self {
             after: &choice.after,
-            gets_these_files: shares || place.is_some_and(copies_current_work),
+            gets_these_files: proposed.place() == Some(&Place::Folder) || place.is_some_and(copies_current_work),
             shares: files_named(cwd, choice).filter(|_| shares).collect(),
             may_copy: if nobody_chose { copied()? } else { None }.filter(|root| root == cwd),
         })
@@ -453,11 +453,12 @@ mod tests {
                 let beside = before[other].shares_the_folder();
                 let sibling = beside && order == Order::AtOnce && meets(mine, theirs);
                 let around_it = matches!(others, 1 | 4) && meets(mine, Some("src"));
+                let checks_the_folder = before[other].place() == Some(&Place::Folder);
                 let checked_in_a_copy =
                     asked[index(other)] == Asked::Copy && matches!(before[other].place(), Some(Place::Copy { .. }));
                 let stays = order != Order::AtOnce
                     && if at == 0 {
-                        beside || checked_in_a_copy
+                        order == Order::ThroughAReader || checks_the_folder || checked_in_a_copy
                     } else {
                         beside && asked[index(other)] == Asked::Nothing
                     };

@@ -123,7 +123,7 @@ impl Service {
         let places = elsewhere(&places, |index| {
             let at = movable[index];
             let mut later = shown.iter().enumerate();
-            if later.any(|(other, member)| member.writes_in().is_some() && follows(&after, other, at)) {
+            if later.any(|(other, member)| member.place().is_some() && follows(&after, other, at)) {
                 return None;
             }
             let choice = &request.assignments[at];
