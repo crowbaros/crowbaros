@@ -160,7 +160,7 @@ struct Protocol {
     stopping: bool,
     offline: failure::Offline,
     requests: HashMap<u64, Request>,
-    children: HashMap<String, String>,
+    children: HashMap<String, HelperSession>,
     answer_end: AnswerEnd,
     streamed: HashSet<(String, String)>,
     items: HashMap<(String, String), Value>,
@@ -183,10 +183,15 @@ enum AnswerEnd {
     Line,
     Text,
     Question,
+    QuestionLine,
+}
+
+struct HelperSession {
+    parent: String,
+    answer_end: AnswerEnd,
 }
 
 struct HelperTurn {
-    answer_end: AnswerEnd,
     id: String,
     parent_turn: Option<u64>,
     stopping: bool,
@@ -207,7 +212,6 @@ fn helper_end(outcome: crate::harness::TurnOutcome) -> HelperEnd {
 impl HelperTurn {
     fn new(id: &str, parent_turn: Option<u64>) -> Self {
         Self {
-            answer_end: AnswerEnd::default(),
             id: id.into(),
             parent_turn,
             stopping: false,
@@ -363,7 +367,7 @@ enum Work {
 
 impl Protocol {
     fn answer_end(&mut self, sid: &str) -> &mut AnswerEnd {
-        match self.child_turns.get_mut(sid) {
+        match self.children.get_mut(sid) {
             Some(helper) => &mut helper.answer_end,
             None => &mut self.answer_end,
         }
@@ -835,7 +839,7 @@ impl Harness for Codex {
             .collect()
     }
     fn launcher_of(&self, sid: &str) -> Option<&str> {
-        self.protocol.children.get(sid).map(String::as_str)
+        self.protocol.children.get(sid).map(|helper| helper.parent.as_str())
     }
     fn retired_turn_of(&self, _: &str) -> Option<u64> {
         None

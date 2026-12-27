@@ -200,7 +200,11 @@ fn questions_keep_their_answers_and_subagent_without_creating_an_act() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
-    for (text, helper_asked) in [("Review questions", false), ("Helper questions", true)] {
+    for (text, helper_asked) in [
+        ("Review questions", false),
+        ("Helper questions", true),
+        ("Reused helper questions", true),
+    ] {
         for skip in [false, true] {
             let (thread, turn) = send(&mut peer, None, text);
             let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");

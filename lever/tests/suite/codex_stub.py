@@ -996,14 +996,19 @@ for line in sys.stdin:
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
-        elif text in ("Review questions", "Helper questions"):
+        elif text in ("Review questions", "Helper questions", "Reused helper questions"):
             reviewer = sid
-            if text == "Helper questions":
+            reused = text == "Reused helper questions"
+            before = str(turn)
+            if text != "Review questions":
                 reviewer = f"worker-{sid}-{turn}"
                 emit("thread/started", thread={"id": reviewer, "parentThreadId": sid, "agentNickname": "Helper"})
+                before = "first" if reused else "work"
+                emit("turn/started", threadId=reviewer, turn={"id": before})
+            emit("item/agentMessage/delta", threadId=reviewer, turnId=before, itemId="before", delta="One detail.")
+            if reused:
+                emit("turn/completed", threadId=reviewer, turn={"id": before, "status": "completed"})
                 emit("turn/started", threadId=reviewer, turn={"id": "work"})
-            emit("item/agentMessage/delta", threadId=reviewer, turnId=str(turn) if reviewer == sid else "work",
-                 itemId="before", delta="One detail.")
             send(id="review", method="item/tool/requestUserInput", params={
                 "threadId": reviewer, "turnId": str(turn) if reviewer == sid else "work", "itemId": "ask",
                 "questions": [{"id": "draft", "question": "Which draft?",

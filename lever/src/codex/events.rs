@@ -823,18 +823,23 @@ impl Protocol {
         }
         use crowbar_protocol::lever::ANSWER_BREAK;
         let end = self.answer_end(sid);
-        let separate = matches!(end, AnswerEnd::Question) && !text.starts_with(ANSWER_BREAK);
+        let text = match end {
+            AnswerEnd::Question if text == "\n" => {
+                *end = AnswerEnd::QuestionLine;
+                return;
+            }
+            AnswerEnd::Question if text.starts_with(ANSWER_BREAK) => text.to_owned(),
+            AnswerEnd::Question | AnswerEnd::QuestionLine => {
+                format!("{ANSWER_BREAK}{}", text.strip_prefix('\n').unwrap_or(text))
+            }
+            _ => text.to_owned(),
+        };
         *end = if text.ends_with(ANSWER_BREAK) || (text == "\n" && !matches!(end, AnswerEnd::Text)) {
             AnswerEnd::Paragraph
         } else if text.ends_with('\n') {
             AnswerEnd::Line
         } else {
             AnswerEnd::Text
-        };
-        let text = if separate {
-            format!("{ANSWER_BREAK}{text}")
-        } else {
-            text.into()
         };
         let thread_id = self.thread.clone();
         self.events.push(if child {
@@ -880,7 +885,13 @@ impl Protocol {
         }
         let (mut state, mut error) = (state, error);
         if !self.children.contains_key(sid) {
-            self.children.insert(sid.into(), parent.to_string());
+            self.children.insert(
+                sid.into(),
+                HelperSession {
+                    parent: parent.to_owned(),
+                    answer_end: AnswerEnd::default(),
+                },
+            );
             if let Some(mut turn) = self.unclaimed_turns.remove(sid) {
                 if let Some((end, reason)) = turn.ended.take() {
                     (state, error) = (Some(end), reason);
