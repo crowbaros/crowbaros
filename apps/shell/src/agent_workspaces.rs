@@ -215,10 +215,9 @@ pub(crate) fn bring_here(window: String, snapshot: &Snapshot) -> Vec<Request> {
     let Some(client) = snapshot.clients.iter().find(|client| client.address == window) else {
         return Vec::new();
     };
-    if client.workspace.id == AGENT_WORKSPACE {
-        let Some(thread) = client.thread.as_deref() else {
-            return Vec::new();
-        };
+    if client.workspace.id == AGENT_WORKSPACE
+        && let Some(thread) = client.thread.as_deref()
+    {
         return vec![Request::arrange(
             crowbar_protocol::lever::WorkspaceAction::BringHere,
             thread,
