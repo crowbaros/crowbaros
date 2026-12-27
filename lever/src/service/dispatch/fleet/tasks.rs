@@ -296,6 +296,7 @@ impl Service {
         &mut self,
         peer: u64,
         result: Result<FleetReply, Failure>,
+        suggestions: Vec<String>,
         effects: &mut wire::Effects,
     ) {
         match (self.peers.task_contacts.remove(&peer), &result) {
@@ -356,6 +357,8 @@ impl Service {
             }
             _ => (),
         }
-        effects.replies.push(reply(peer, result));
+        effects
+            .replies
+            .push(self.finish_project_request(peer, result, suggestions));
     }
 }

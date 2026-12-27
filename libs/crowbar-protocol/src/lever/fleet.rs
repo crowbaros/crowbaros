@@ -1,7 +1,9 @@
+mod projects;
 mod tasks;
 pub use tasks::*;
 
 use super::harness::SecretValue;
+pub use projects::*;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
@@ -124,6 +126,7 @@ pub enum FleetAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
+    Project(Box<FleetProjectCall>),
     Task(Box<FleetTaskCall>),
     Verify {},
     Pending {},
@@ -133,6 +136,7 @@ pub enum FleetCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
+    Project(Box<FleetProjectReport>),
     Task(Box<FleetTaskReport>),
     Verified {},
     Question(Box<FleetDecision>),
@@ -153,6 +157,8 @@ impl FleetCall {
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
+            (Self::Project(call), FleetReport::Project(answer)) => call.accepts(pair, answer),
+            (Self::Project(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
             (Self::Task(call), FleetReport::Task(report)) => call.accepts(pair, report),
             (Self::Verify {}, FleetReport::Verified {})
             | (Self::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {} | FleetReport::VerificationOnly {}) => {
@@ -198,6 +204,11 @@ pub enum FleetRequest {
     Route {
         pair: FleetPair,
         thread: String,
+        listen: SocketAddr,
+    },
+    ShareProject {
+        pair: FleetPair,
+        project: String,
         listen: SocketAddr,
     },
     AcceptTasks {
@@ -276,6 +287,11 @@ pub enum FleetReply {
     Routing {
         pair: FleetPair,
         thread: String,
+        address: SocketAddr,
+    },
+    SharingProject {
+        pair: FleetPair,
+        project: String,
         address: SocketAddr,
     },
     AcceptingTasks {

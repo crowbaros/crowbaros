@@ -60,7 +60,7 @@ pub(super) fn catalog(head: Option<&Commit<'_>>) -> Result<BTreeMap<DefinitionPa
 pub(super) fn entry(commit: &Commit<'_>, path: &DefinitionPath) -> Result<Option<Oid>> {
     match commit.tree()?.get_path(Path::new(&path.to_string())) {
         Ok(item) if item.filemode_raw() == 0o100644 => Ok(Some(item.id())),
-        Ok(_) => Err(refused("A definition must be a regular Markdown file.")),
+        Ok(_) => Err(refused("A definition must be a regular file.")),
         Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -74,7 +74,7 @@ pub(super) fn read(repo: &Repository, commit: &Commit<'_>, path: &DefinitionPath
 pub(super) fn read_blob(repo: &Repository, path: &DefinitionPath, id: Oid) -> Result<String> {
     let (size, kind) = repo.odb()?.read_header(id)?;
     if size > MAX_DEFINITION_BYTES || kind != ObjectType::Blob {
-        return Err(refused("Choose a saved Markdown definition of up to 64 KiB."));
+        return Err(refused("Choose a saved definition of up to 64 KiB."));
     }
     let blob = repo.find_blob(id)?;
     let text = std::str::from_utf8(blob.content()).map_err(|_| refused("Use UTF-8 for the definition."))?;

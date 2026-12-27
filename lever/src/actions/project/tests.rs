@@ -91,6 +91,21 @@ fn failed_setup_reports_both_streams_and_keeps_the_copy_and_the_source_separate(
 }
 
 #[test]
+fn no_run_shares_its_session_with_another_or_with_lever() {
+    let fixture = Fixture::new();
+    let session = || {
+        let (run, _) = fixture
+            .script("exec cut -d ' ' -f 1,6 /proc/self/stat")
+            .run(&AtomicBool::new(false), |_, _| {});
+        assert_eq!(run.status, Status::Succeeded, "{run:?}");
+        let (process, session) = run.stdout.trim().split_once(' ').unwrap();
+        assert_eq!(process, session);
+        session.to_owned()
+    };
+    assert_ne!(session(), session());
+}
+
+#[test]
 fn missing_replaced_or_redirected_destinations_and_group_failures_never_fall_back() {
     let fixture = Fixture::new();
     let script = fixture.script("printf changed > page");

@@ -11,7 +11,7 @@ mod fds;
 mod process;
 #[expect(unsafe_code, reason = "async-signal-safe signal handlers write to wake pipes")]
 mod signals;
-#[expect(unsafe_code, reason = "pre_exec prctl/setpgid/cgroup placement uses libc")]
+#[expect(unsafe_code, reason = "pre_exec prctl/setsid/cgroup placement uses libc")]
 mod spawn;
 #[cfg(test)]
 mod tests;

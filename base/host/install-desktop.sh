@@ -151,6 +151,8 @@ install_assets() {
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.svg "$R/usr/share/crowbaros/recipes/"
   install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.LICENSE "$R/usr/share/crowbaros/recipes/"
   install -m 644 "$REPO_ROOT/libs/crowbar-actions/recipes/ICONS.md" "$R/usr/share/crowbaros/recipes/"
+  install -d "$R/usr/share/crowbaros/system-files"
+  install -m 644 "$REPO_ROOT"/libs/crowbar-actions/system-files/*.json "$R/usr/share/crowbaros/system-files/"
   python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["packages"]))' \
     "$REPO_ROOT/base/config.json" > "$R/usr/share/crowbaros/base-packages"
   chmod 644 "$R/usr/share/crowbaros/base-packages"

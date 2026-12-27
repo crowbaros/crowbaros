@@ -4,7 +4,7 @@ mod trust;
 mod worker;
 
 pub(crate) use hub::{Fleet, Update};
-pub(crate) use worker::Route;
+pub(crate) use worker::{ProjectContact, ProjectJob, Route};
 
 use crowbar_protocol::lever::ErrorCode;
 
@@ -21,6 +21,7 @@ pub(crate) enum Failure {
     Unpaired,
     Address,
     Unavailable,
+    ProjectFolder,
     UnknownAnswer,
     Verification,
     Expired,
@@ -69,6 +70,10 @@ impl Failure {
             Self::Unavailable => (
                 Refused,
                 "The machine is unavailable or the connection closed. Check the address and the other machine.",
+            ),
+            Self::ProjectFolder => (
+                Refused,
+                "The project folder is missing or changed. Check it on this machine.",
             ),
             Self::UnknownAnswer => (
                 Refused,

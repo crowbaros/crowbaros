@@ -1525,6 +1525,19 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.model.read(cx).agent.project().linked.view.is_some() {
+                    if this.linked_input().read(cx).has_context_menu() {
+                        this.linked_input()
+                            .update(cx, crate::composer::Composer::close_context_menu);
+                        return;
+                    }
+                    if this.linked_input().focus_handle(cx).is_focused(w) && this.linked_input().read(cx).is_composing()
+                    {
+                        return;
+                    }
+                    this.project_back(w, cx);
+                    return;
+                }
                 if this.goals_panel(cx).is_some() {
                     this.project_back(w, cx);
                     return;
@@ -1753,11 +1766,25 @@ impl Render for AgentSurface {
                     this.action(action, w, cx);
                     return;
                 }
+                if form_open && this.model.read(cx).agent.project().linked.view.is_some() {
+                    if this.linked_key(event, w, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if form_open {
                     let plain = should_take_composer_enter(event.is_held, &event.keystroke.modifiers, true);
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Sources, "m")
+                            if *modifiers == Modifiers::alt()
+                                && !event.is_held
+                                && this.control_anchor("project-machines").is_some()
+                                && this.model.read(cx).agent.can_open_project_panel() =>
+                        {
+                            this.dispatch_intent(AgentIntent::Linked(agent::controller::LinkedAction::Machines), w, cx);
+                        }
                         (ProjectStep::Goals, _) => taken = this.goals_key(event, w, cx),
                         (ProjectStep::Notes, _) => taken = this.notes_key(event, w, cx),
                         (ProjectStep::Sources, "up" | "down") => {

@@ -74,6 +74,12 @@ impl DraftWriter {
                     if healthy != saved || key.is_some() {
                         let _ = events.send(AgentEvent::DraftStorage { key, saved });
                     }
+                    for submission in drafts.linked.iter().filter_map(|draft| draft.submitted.as_ref()) {
+                        let _ = events.send(AgentEvent::DraftStorage {
+                            key: Some(submission.key.clone()),
+                            saved,
+                        });
+                    }
                     healthy = saved;
                 }
                 if let WriteRequest::Flush(done) = request {

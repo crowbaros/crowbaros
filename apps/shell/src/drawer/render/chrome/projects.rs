@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{CloneStep, GoalsPanel, ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, GoalsPanel, LinkedView, ProjectFormState, ProjectPanel};
 use crate::drawer::{ProjectCursor, review_gate::Reading, run_output::stay_at_end};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
@@ -10,6 +10,7 @@ mod actions;
 mod archive;
 mod clone;
 mod goals;
+mod linked;
 mod moves;
 mod new_folder;
 mod notes;
@@ -804,7 +805,8 @@ impl AgentSurface {
         let busy = state.is_busy() || proj.saving || proj.opening_folder;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
-        let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
+        let linked = proj.linked.view.as_deref();
+        let stop = (linked.is_none() && state.can_stop()).then(|| self.stop_control(state, true, p, cx));
         let card_width = (column - 2. * style::GUTTER).min(520.);
         let link_notice = matches!(proj.panel, ProjectPanel::ArchivedThread { .. })
             .then(|| self.link_notice(card_width, p, cx))
@@ -812,6 +814,7 @@ impl AgentSurface {
         let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
+            _ if let Some(view) = linked => linked::title(view),
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
@@ -856,7 +859,8 @@ impl AgentSurface {
             (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
-        let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
+        let back = linked.is_some()
+            || !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
             || proj.goals().is_some_and(GoalsPanel::back)
             || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
@@ -876,7 +880,7 @@ impl AgentSurface {
             ProjectPanel::Run(_) => actions::TIGHT_RUN_BELOW,
             _ => actions::TIGHT_BELOW,
         };
-        let tight = acting && style::shorter_than(window, short, p);
+        let tight = (acting || linked.is_some()) && style::shorter_than(window, short, p);
         if acting {
             let now = cx.background_executor().now();
             self.project_row.opened.get_or_insert(now);
@@ -884,7 +888,10 @@ impl AgentSurface {
         let mut bar = div()
             .w_full()
             .h(p.grow(44.))
-            .when(acting || step == ProjectStep::Goals, Styled::flex_none)
+            .when(
+                acting || step == ProjectStep::Goals || linked.is_some(),
+                Styled::flex_none,
+            )
             .pl(px(if back { 6. } else { 14. }))
             .pr(px(6.))
             .flex()
@@ -901,6 +908,24 @@ impl AgentSurface {
                     })),
             );
         }
+        let machines = (step == ProjectStep::Sources
+            && linked.is_none()
+            && matches!(&proj.panel, ProjectPanel::Inspect(id) if proj.get(id).is_some()))
+        .then(|| {
+            let button = style::icon_button("project-machines", "link", "Paired machines", available, p)
+                .aria_keyshortcuts("Alt+M")
+                .aria_disabled(!available)
+                .child(tracked(&self.frame, "project-machines".into(), false));
+            button.when(available, |button| {
+                activate_button(
+                    button,
+                    |this, w, cx| {
+                        this.dispatch_intent(AgentIntent::Linked(agent::controller::LinkedAction::Machines), w, cx);
+                    },
+                    cx,
+                )
+            })
+        });
         bar = bar
             .child(
                 div()
@@ -912,6 +937,7 @@ impl AgentSurface {
                     .text_ellipsis()
                     .child(title.clone()),
             )
+            .children(machines)
             .children(stop)
             .child(
                 style::icon_button(
@@ -961,6 +987,9 @@ impl AgentSurface {
 
         let mut source_keys: &[&str] = &["↑↓ move", "Enter pick", "Esc close"];
         match step {
+            _ if let Some(view) = linked => {
+                card = card.child(linked::body(self, proj, view, p, window, cx));
+            }
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
                 let room = window.viewport_size().height;
@@ -1541,6 +1570,7 @@ impl AgentSurface {
             }
         }
         if step != ProjectStep::Clone
+            && linked.is_none()
             && let Some(err) = controller.project_panel_error()
         {
             let err = err.to_owned();
@@ -1561,6 +1591,16 @@ impl AgentSurface {
             );
         }
         let shortcuts: &[&str] = match step {
+            _ if linked.and_then(LinkedView::composer).is_some_and(|peer| {
+                peer.start().is_some()
+                    && peer
+                        .draft(&proj.linked.drafts)
+                        .is_none_or(|draft| draft.submitted.is_none())
+            }) =>
+            {
+                &["Tab next", "Ctrl+Enter send", "Esc back"]
+            }
+            _ if linked.is_some() => &["Tab next", "Enter choose", "Esc back"],
             ProjectStep::Sources
                 if matches!(
                     proj.panel,

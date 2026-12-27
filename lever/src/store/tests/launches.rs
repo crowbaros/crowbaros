@@ -236,6 +236,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     };
     let source = Some("owner");
     let launch = LaunchRecord {
+        linked: None,
         configured_access: false,
         project_baseline: None,
         request: &request,
@@ -443,6 +444,7 @@ fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
     store
         .begin_launch(
             LaunchRecord {
+                linked: None,
                 configured_access: true,
                 project_baseline,
                 request: &request,

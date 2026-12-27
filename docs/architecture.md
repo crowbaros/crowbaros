@@ -993,7 +993,9 @@ that takes no other program's word for who is asking.
   update of everything. It writes every act and command itself too, and
   refuses a request that carries one. It alone picks the snapshots that go, by
   a label no other act gives, and shows them in the ask. No act deletes a
-  snapshot a caller names.
+  snapshot a caller names. Its ask is for packages alone. So an app whose update
+  has root change its system files, or run a command, is left to an update and an
+  ask of its own, and the result says so.
 
   The same yes covers a clean-up of old kernels, unused packages and
   downloads. The root helper alone decides what may go, from files root owns,
@@ -1113,6 +1115,11 @@ that takes no other program's word for who is asking.
 - **Each thread's processes are in a control group of the thread's own**,
   `threads/<thread ID>` under the subtree Base hands Lever
   ([`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
+- **Each harness and each run of a project action leads a session of its own**
+  (`setsid`, in [`lever/src/sys/spawn.rs`](../lever/src/sys/spawn.rs)). An app
+  can remember a yes by the session of the process that asked: 1Password does,
+  for its command line. In a session that threads share, a yes to one would
+  count for all of them.
 - **The root helper and Fulcrum read a caller's control group** to learn which
   thread it belongs to: the root helper to mark an ask as that thread's, and
   Fulcrum to hold a caller on the person's actions socket to that thread's
@@ -1300,8 +1307,10 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   Base has no polkit, no session tracker and no setuid file for this. The cost:
   an app that uses more of polkit than its two calls does not work.
 - **The unlock helper decides.** It speaks no D-Bus. It reads for itself which program
-  the asking process runs, which has to be the action's own, installed where only
-  root can write, and looks again once the password was right. A yes unlocks nothing
+  the asking process runs, which has to be the action's own, in place as the root
+  helper's record of the app's system files says, and looks at both again once the
+  password was right. The identity service asks it which apps are there, so that rule is in
+  one place. A yes unlocks nothing
   and does not reach the root helper. After a card that ended without the password
   it refuses every check for a while, so no program can hold the desktop with cards.
 - **A yes is no proof against another program of the person's.** It says which program
@@ -1311,6 +1320,13 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   became the real app, and a process can become another program after the last look.
   The card gives those words as the request's, not the app's, and an answer
   grants nothing on the machine ([what is not separated](#what-is-not-separated)).
+- **What the app does with a yes is the app's own rule.** 1Password remembers one for
+  a while and asks no more. For a thread that is right only as a root allowance is: for
+  that thread alone, and for a time. CrowbarOS cannot enforce it. So it is a condition for
+  listing an app, and is tried with an account before the app is listed. An app in which a
+  yes to one thread or terminal serves another thread is not listed. 1Password was
+  [tried so](development/1password-2026-12-27.md), and its yes to `op` goes by
+  [session](#which-thread-is-asking).
 
 ### An app only the person uses
 
@@ -2214,7 +2230,7 @@ the protocol code `fulcrum-codegen` writes from the XML in
 
 The [fleet contract](../lever/fleet.md) keeps each thread, its record and
 its policy on the machine that owns it. Only a person process on Lever's
-person socket can choose a pairing, listen address or thread. No listener
+person socket can pair machines or open a route for a peer. No listener
 starts with Lever. Cancellable workers in [`fleet`](../lever/src/fleet/)
 own the network connections, private state and deadlines. They wake
 Lever to inspect or settle a request on its service loop.
@@ -2231,12 +2247,23 @@ Lever to inspect or settle a request on its service loop.
   same identity. Removing a pairing closes its local routes and prevents
   further use. Pairing the same keys again gives a new binding.
 - The [wire types](../libs/crowbar-protocol/src/lever/fleet.rs) separate
-  the person socket from the network. A question route has one destination
-  and one owning thread. The peer may verify it, ask for a waiting question or
-  answer the exact question offered. The owner checks the live turn and
-  request again, then uses its usual answer path. Protected decisions
-  stay local. A peer cannot submit an ordinary Lever request, move a
-  thread, copy history or acquire a command or root allowance.
+  the person socket from the network. Each route has one destination and
+  an explicit purpose. A question route serves one owning thread. The
+  peer may verify it, ask for a waiting question or answer the exact
+  question offered. The owner checks the live turn and request again,
+  then uses its usual answer path. Protected decisions stay local.
+- A [project route](../lever/linked-projects.md) serves the chosen
+  project's primary folder. A person using the terminal or drawer can
+  inspect it, explicitly associate it with a local project and visit it
+  through the saved link. A repository suggestion grants no access.
+  Match the confirmed pairing, both project IDs and the owner's checked
+  folder identity. On a visit the owner projects shared text for reading
+  or search, checks a reply or independent launch under its own policy,
+  or stops the named working turn. It keeps history and commits the
+  submission key's receipt with the turn. The visitor keeps its own draft
+  until confirmation and never binds another conversation. A peer cannot
+  submit arbitrary Lever requests, move a thread, or acquire a command or
+  root allowance.
 - A separate [assignment route](../lever/fleet-tasks.md) lets one peer
   give read-only work in one selected local thread. The origin saves a
   fixed group before sending. The destination checks its own folder,
@@ -2625,8 +2652,8 @@ today from the deliveries that establish these guarantees.
   and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
   through [`PendingActions`](../lever/src/service/action_worker.rs).
   Lever resolves the action by ID. It runs the saved command with
-  `/bin/sh` in an open, verified directory, in its own process group
-  under the caller's control group. A standalone run gets a fresh group.
+  `/bin/sh` in an open, verified directory, in its own session and process
+  group under the caller's control group. A standalone run gets a fresh group.
   Refuse a start if placement fails. Use only the thread's own display
   and keep bridge credentials out. OS actions within a command still
   go through `crowbar` and the usual Asks. A project definition grants

@@ -38,8 +38,8 @@ use gpui::{
 };
 use std::time::Duration;
 use words::{
-    APPS_ALONE, SNAPSHOT_FIRST, SystemPart, app_words, capitalized, cleaned_up_words, day_and_time, from_to,
-    held_words, how_far, no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words,
+    APPS_ALONE, SNAPSHOT_FIRST, SystemPart, alone_words, app_words, capitalized, cleaned_up_words, day_and_time,
+    from_to, held_words, how_far, no_snapshot_words, not_looked_up, not_updated_words, restart_words, result_words,
     snapshot_words, step_words, system_parts, up_to_date_words,
 };
 
@@ -270,8 +270,7 @@ impl Updates {
             && result.failed.iter().all(|failed| failed.kind == FailedKind::Held);
         let old_versions_run =
             !job.restart_on_offer().is_empty() || !(result.reopen.is_empty() || job.is_of_an_earlier_boot());
-        let found_since = self.ready.count() > 0 && self.ready.checked_at > result.finished_at;
-        found_since && went_well && !old_versions_run
+        self.ready.wait_since(result.finished_at) && went_well && !old_versions_run
     }
 
     pub(crate) fn look_when_old(&mut self, cx: &mut Context<Self>) {
@@ -296,7 +295,7 @@ impl Updates {
         let id = match self.view() {
             View::BeforeTheYes(_) => MAIN,
             View::List if self.goes_back_to.is_some() => RESTART_BACK,
-            View::List if self.ready.count() > 0 => MAIN,
+            View::List if self.ready.count_of_everything() > 0 => MAIN,
             View::List => LOOK,
             _ => DETAILS,
         };
@@ -520,10 +519,16 @@ impl Updates {
         self.can_begin() && self.goes_back_to.is_none()
     }
 
+    fn can_update_app(&self, name: &str, shelf: &Shelf) -> bool {
+        self.can_begin() && !shelf.is_undone_by_the_restart(&ItemId::App(name.to_owned()))
+    }
+
     fn offers_an_update(&self) -> bool {
         match self.view() {
             View::BeforeTheYes(_) | View::Running(_) => false,
-            View::Result(result) => result.failed.iter().any(|failed| failed.kind != FailedKind::Held),
+            View::Result(result) => {
+                !result.alone.is_empty() || result.failed.iter().any(|failed| failed.kind != FailedKind::Held)
+            }
             View::NoSnapshot(_) | View::Failed(_) | View::Interrupted => self.goes_back_to.is_none(),
             View::List => self.ready.count() > 0 && self.goes_back_to.is_none(),
         }
@@ -748,7 +753,7 @@ impl Updates {
                 self.failed(&why, w, cx)
             }
             View::Interrupted => self.interrupted(w, cx),
-            View::List => self.list(w, cx),
+            View::List => self.list(shelf, w, cx),
         };
         let title = self.title();
         let is_compact = layout == Layout::Compact;
@@ -956,9 +961,7 @@ impl Updates {
         for failed in &result.failed {
             let (title, label, why) = not_updated_words(failed);
             let enabled = match failed.kind {
-                FailedKind::App => {
-                    self.can_begin() && !shelf.is_undone_by_the_restart(&ItemId::App(failed.name.clone()))
-                }
+                FailedKind::App => self.can_update_app(&failed.name, shelf),
                 FailedKind::Held => true,
                 _ => self.can_update_the_system(),
             };
@@ -984,6 +987,9 @@ impl Updates {
                 why,
                 Some(again.into_any_element()),
             ));
+        }
+        for app in &result.alone {
+            rows = rows.child(self.row_with_its_update(app, 28., shelf, w, cx));
         }
         for app in &result.reopen {
             let mark = self.app_mark(app, 28., w, cx);
@@ -1207,10 +1213,12 @@ impl Updates {
         }
     }
 
-    fn list(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Shown {
+    fn list(&mut self, shelf: &Shelf, w: &mut Window, cx: &mut Context<Self>) -> Shown {
         let p = self.palette;
         let ready = self.ready.clone();
         let count = ready.count();
+        let has_updates_for_everything = ready.count_of_everything() > 0;
+        let (alone, apps): (Vec<_>, Vec<_>) = ready.apps.iter().partition(|app| app.is_updated_alone());
         let checked = (ready.checked_at > 0).then(|| format!("Checked {}", day_and_time(ready.checked_at, cx)));
         let download = ready
             .packages
@@ -1237,7 +1245,7 @@ impl Updates {
         let is_up_to_date = ready.is_up_to_date() && !looking && missed.is_empty() && self.said.is_none();
         let look = "Check again";
         let state = numbers(muted("update-state", Role::Status, state, p)).max_w_full();
-        let (line, action) = if count > 0 {
+        let (line, action) = if has_updates_for_everything {
             let again = self
                 .text_button((LOOK, look), look.into(), can_look, w, cx, |page, _, cx| {
                     page.look_for_updates(cx);
@@ -1257,25 +1265,29 @@ impl Updates {
             });
             (state.into_any_element(), Some(again))
         };
-        let variant = if count > 0 {
+        let variant = if has_updates_for_everything {
             ButtonVariant::Secondary
         } else {
             ButtonVariant::Primary
         };
         let mut rest: Vec<AnyElement> = Vec::new();
         rest.extend(self.restart_card(variant, w, cx).map(IntoElement::into_any_element));
-        if !ready.held.is_empty() {
+        let has_lines_of_their_own = !(alone.is_empty() && ready.held.is_empty());
+        if has_lines_of_their_own {
             let mut rows = lines(p);
+            for app in alone {
+                rows = rows.child(self.row_with_its_update(app, 36., shelf, w, cx));
+            }
             for app in &ready.held {
                 rows = rows.child(self.held_row(app, w, cx));
             }
             rest.push(rows.into_any_element());
         }
         if is_up_to_date {
-            let title = if ready.held.is_empty() {
-                "Everything is up to date"
-            } else {
+            let title = if has_lines_of_their_own {
                 "Everything else is up to date"
+            } else {
+                "Everything is up to date"
             };
             let last = self.report.result().map(|result| result.finished_at);
             let words = up_to_date_words(last.filter(|_| self.has_updated()), cx);
@@ -1297,9 +1309,9 @@ impl Updates {
             let words = format!("Not checked: {}.", missed.join(", "));
             rest.push(muted("update-missed", Role::Alert, words, p).into_any_element());
         }
-        if !ready.apps.is_empty() {
+        if !apps.is_empty() {
             let mut rows = lines(p);
-            for app in &ready.apps {
+            for app in apps {
                 let mark = self.app_mark(&app.name, 36., w, cx);
                 let size = app.download.map(|bytes| self.size_words(bytes));
                 rows = rows.child(self.app_row(app, mark, size, w, cx));
@@ -1310,7 +1322,7 @@ impl Updates {
             let rows = self.system_rows(&ready, w, cx);
             rest.push(self.group("update-system", "System", rows));
         }
-        if count > 0 && self.goes_back_to.is_none() {
+        if has_updates_for_everything && self.goes_back_to.is_none() {
             let words = if ready.packages.is_empty() {
                 APPS_ALONE
             } else {
@@ -1341,6 +1353,31 @@ impl Updates {
             app.label.clone(),
             held_words(app),
             Some(look_over.into_any_element()),
+        )
+    }
+
+    fn row_with_its_update(
+        &mut self,
+        app: &VendorAppCheckItem,
+        edge: f32,
+        shelf: &Shelf,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mark = self.app_mark(&app.name, edge, w, cx);
+        let (enabled, name) = (self.can_update_app(&app.name, shelf), app.name.clone());
+        let id = format!("alone-{name}");
+        let update = self
+            .small_button(id.clone(), "Update", enabled, w, cx, move |page, w, cx| {
+                page.try_again(FailedKind::App, &name, w, cx);
+            })
+            .aria_label(format!("Update {}", app.label));
+        self.row(
+            Some(mark),
+            format!("app-{}", app.name),
+            app.label.clone(),
+            alone_words(app),
+            Some(update.into_any_element()),
         )
     }
 

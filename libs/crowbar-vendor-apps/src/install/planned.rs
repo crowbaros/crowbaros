@@ -15,16 +15,14 @@ use crate::{journal, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::job::OnProgress;
 use crowbar_actions::software::installed_versions;
-use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem};
+use crowbar_actions::vendor_apps::{PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus};
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
-
-const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
-const HAS_SYSTEM_FILES: &str = "Root puts its files in place. Update it by itself.";
 
 pub(crate) struct Planned {
     cx: Context,
     apps: Vec<PlannedApp>,
     ready: Vec<Ready>,
+    alone: Vec<VendorAppCheckItem>,
     missed: Vec<VendorAppCheckItem>,
     reached_a_vendor: bool,
     fetched: Mutex<BTreeMap<usize, Fetched>>,
@@ -47,6 +45,7 @@ pub(crate) fn plan_updates(cx: Context, root_helper_socket: &Path, on: OnProgres
         cx,
         apps: Vec::new(),
         ready: Vec::new(),
+        alone: Vec::new(),
         missed: Vec::new(),
         reached_a_vendor: false,
         fetched: Mutex::default(),
@@ -60,10 +59,11 @@ pub(crate) fn plan_updates(cx: Context, root_helper_socket: &Path, on: OnProgres
     for (name, reached, found) in looked_up {
         planned.reached_a_vendor |= reached;
         match found {
-            Ok(Some((app, ready))) => {
+            Ok(Some(Waits::ForEverything(app, ready))) => {
                 planned.apps.push(app);
-                planned.ready.push(ready);
+                planned.ready.push(*ready);
             }
+            Ok(Some(Waits::Alone(app))) => planned.alone.push(app),
             Ok(None) => {}
             Err(missed) => {
                 planned.missed.push(VendorAppCheckItem {
@@ -82,23 +82,30 @@ pub(crate) fn plan_updates(cx: Context, root_helper_socket: &Path, on: OnProgres
     Ok(planned)
 }
 
+enum Waits {
+    ForEverything(PlannedApp, Box<Ready>),
+    Alone(VendorAppCheckItem),
+}
+
 impl Planned {
-    fn get_ready(
-        &self,
-        name: &str,
-        record: Record,
-        found: Lookup,
-        out: &Output<'_>,
-    ) -> Result<Option<(PlannedApp, Ready)>, Missed> {
+    fn get_ready(&self, name: &str, record: Record, found: Lookup, out: &Output<'_>) -> Result<Option<Waits>, Missed> {
         let Lookup::Newer(newer) = found else {
             return Ok(None);
         };
         let recipe = newer.found.download().map_err(ActionError::invalid_input)?;
-        if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
-            return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
-        }
-        if recipe.system.is_some() {
-            return Err(ActionError::unavailable(HAS_SYSTEM_FILES).into());
+        let from = newer.reported.as_ref().ok();
+        let from = from.map(|line| version::number(line).unwrap_or(line).to_string());
+        if let Some(why) = newer.why_alone() {
+            return Ok(Some(Waits::Alone(VendorAppCheckItem {
+                name: name.to_string(),
+                label: label(&self.cx, name),
+                status: VendorAppCheckStatus::Available,
+                version: from,
+                message: Some(why.into()),
+                running: Vec::new(),
+                download: newer.release.size_told(),
+                release: Some(newer.release.tag),
+            })));
         }
         let checked = match preflight_install(
             &self.cx,
@@ -114,11 +121,7 @@ impl Planned {
         let app = PlannedApp {
             name: name.to_string(),
             label: label(&self.cx, name),
-            from: newer
-                .reported
-                .as_ref()
-                .ok()
-                .map(|line| version::number(line).unwrap_or(line).to_string()),
+            from,
             release: newer.release.tag.clone(),
             download: newer.release.size_told(),
             packages: unmet_packages(recipe, out),
@@ -128,7 +131,7 @@ impl Planned {
             record,
             checked,
         };
-        Ok(Some((app, ready)))
+        Ok(Some(Waits::ForEverything(app, Box::new(ready))))
     }
 
     fn fetched(&self) -> MutexGuard<'_, BTreeMap<usize, Fetched>> {
@@ -147,6 +150,10 @@ impl PlannedUpdates for Planned {
 
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.missed
+    }
+
+    fn alone(&self) -> &[VendorAppCheckItem] {
+        &self.alone
     }
 
     fn note_packages(&self, app: usize) -> Result<(), ActionError> {

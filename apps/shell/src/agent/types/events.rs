@@ -116,6 +116,10 @@ pub(crate) enum CopyResponse {
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    LinkedProject {
+        serial: u64,
+        outcome: Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String>,
+    },
     LaunchFinished {
         key: String,
         outcome: LaunchOutcome,
@@ -585,6 +589,10 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    LinkedProject {
+        serial: u64,
+        request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
+    },
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
     Integrate {
         key: String,

@@ -716,7 +716,7 @@ fn the_room_for_the_clock_follows_the_digits_of_its_hour(cx: &mut TestAppContext
     let mut choice = update(Some(picture(1, [12, 16, 24])), None);
     active(&mut choice).lock_screen.layout = LockScreenLayout::Left;
     show(&model, &choice, cx);
-    for before in ["1:00 AM", "11:00 AM"] {
+    for before in ["1:60 AM", "11:60 AM"] {
         model.update(cx, |m, _| m.lock_time = before.into());
         cx.update(|cx| super::prepare(&model, cx));
         cx.run_until_parked();

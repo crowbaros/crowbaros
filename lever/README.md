@@ -725,9 +725,9 @@ stopped has gone.
 
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
-`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`),
-with `CROWBAR_THREAD_ID=<thread_id>` in its environment (removed on thread-less
-probe harnesses), so
+`/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
+process group (`setsid`), with `CROWBAR_THREAD_ID=<thread_id>` in its
+environment (removed on thread-less probe harnesses), so
 every process that harness starts — and every process those start — stays in
 that thread's control group and carries its thread ID (unless it deliberately
 moves itself within the person's delegated subtree or clears the variable;
@@ -737,7 +737,7 @@ the person's session bus start is no child of the harness. It runs in the
 buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
 end it with the thread. Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
-harness process and POSIX process group of its own. Archiving a thread,
+harness process with a session and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
 harness exit ends every process in that thread's control group (via
 `cgroup.kill`, with a `cgroup.freeze` / `cgroup.procs` and POSIX process-group
@@ -960,7 +960,9 @@ Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
 to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
 repository on the first save. Each tracked file holds one definition.
 A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
-The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
+Instructions use `instructions/NAME.md` and skills use `skills/NAME/SKILL.md`.
+A project can also have [reviewed preferences](linked-projects.md#carry-reviewed-definitions)
+at `project/ID/project.json`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.
 Set this machine's label as `machine` in
 [`lever.json`](#harness-instances-and-settings-file). Until then no
@@ -969,7 +971,8 @@ IDs start with a letter or digit and can contain hyphens and underscores.
 Names use lowercase letters and digits with single hyphens between words.
 Both are ASCII, up to 64 characters.
 
-Each definition holds up to 64 KiB of nonempty UTF-8 Markdown. A skill
+Each definition holds up to 64 KiB of nonempty UTF-8. Instructions and
+skills use Markdown. A skill
 starts with four lines, then its instructions. For `global/skills/check/SKILL.md`
 the name must be `check` and the description fits on one line of up to
 1,024 bytes.
@@ -3026,8 +3029,10 @@ immediately on `accept` with `SO_PEERCRED`:
 
 The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
-thread. Peers use a separate authenticated protocol with a narrow set of
-operations. They never receive a connection to either local socket.
+thread or [share one project](linked-projects.md) with a selected peer.
+A person using the surface or person socket can inspect and visit a
+linked project. Peers use a separate authenticated protocol with a narrow
+set of operations. They never receive a connection to either local socket.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian
 length prefix followed by that many bytes of UTF-8 JSON. Lever takes messages
@@ -7005,6 +7010,8 @@ Lever starts `/bin/sh` in the chosen directory. The command can affect
 files outside that folder with the account's normal access. Protected
 actions still require their usual Asks. Lever requires a working control
 group and stops remaining processes when the command ends.
+Each run leads a session and process group of its own, also when the same
+thread runs the action again.
 
 Through the bridge, `run_project_script` uses only the calling thread.
 An optional `thread_id` must identify that thread. With no `copy_path`,

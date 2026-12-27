@@ -35,7 +35,8 @@ pub struct ReadyUpdates {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind_since: Option<u64>,
     pub packages: Vec<PendingPackage>,
-    /// The apps with a newer release.
+    /// The apps with a newer release, those that an update of everything
+    /// [leaves out](VendorAppCheckItem::is_updated_alone) among them.
     pub apps: Vec<VendorAppCheckItem>,
     /// The apps that no update takes until the person installs them again or
     /// gives them a recipe that can be used, each with the reason as its
@@ -74,14 +75,25 @@ impl ReadyUpdates {
         self.behind_since.is_some()
     }
 
-    /// Whether a look found that nothing waits, and nothing says otherwise
-    /// since.
+    /// Whether a look found nothing for an update of everything to bring, and
+    /// nothing says otherwise since. An app that is updated alone may wait.
     pub fn is_up_to_date(&self) -> bool {
-        self.count() == 0 && self.checked_at > 0 && !self.is_behind()
+        self.count_of_everything() == 0 && self.checked_at > 0 && !self.is_behind()
     }
 
     pub fn count(&self) -> usize {
         self.packages.len() + self.apps.len()
+    }
+
+    /// Whether updates wait that a look found after `at`.
+    pub fn wait_since(&self, at: u64) -> bool {
+        self.count() > 0 && self.checked_at > at
+    }
+
+    /// How many of them an update of everything brings.
+    pub fn count_of_everything(&self) -> usize {
+        let is_brought = |app: &&VendorAppCheckItem| !app.is_updated_alone();
+        self.packages.len() + self.apps.iter().filter(is_brought).count()
     }
 
     pub(super) fn found(jobs: &Jobs, found: &UpdatesFound) -> Result<(), ActionError> {
@@ -89,10 +101,8 @@ impl ReadyUpdates {
     }
 
     fn take_in(&mut self, found: &UpdatesFound, now: u64) {
-        let is_real = |at: &u64| *at <= now;
-        let settled = Some(self.settled_at).filter(is_real);
-        let checked = Some(self.checked_at).filter(is_real);
-        if settled.is_some_and(|at| found.checked_at <= at) || checked.is_some_and(|at| found.checked_at < at) {
+        let began_before = |at: u64| found.checked_at < at && at <= now;
+        if began_before(self.settled_at) || began_before(self.checked_at) {
             return;
         }
         self.checked_at = found.checked_at;
@@ -143,6 +153,13 @@ impl ReadyUpdates {
             ready.held.retain(is_as_it_was);
             ready.settled_at = ended_at;
         })
+    }
+
+    pub(super) fn waits_no_more(jobs: &Jobs, app: &str) -> Result<(), ActionError> {
+        if !Self::file(jobs).exists() {
+            return Ok(());
+        }
+        Self::settle(jobs, None, &[app.to_string()], now())
     }
 
     pub(super) fn leave_what_waits(

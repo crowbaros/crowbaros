@@ -1,3 +1,4 @@
+mod projects;
 mod tasks;
 
 use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode, listen, now, remaining};
@@ -6,6 +7,7 @@ use super::{Failure, Result};
 use crowbar_protocol::lever::{
     FleetCall, FleetDestination, FleetMachine, FleetPair, FleetReply, FleetReport, FleetRequest, SecretValue,
 };
+pub(crate) use projects::{ProjectContact, ProjectJob};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -29,7 +31,8 @@ pub(super) enum News {
         call: FleetCall,
         reply: mpsc::Sender<FleetReport>,
     },
-    Done(Result<FleetReply>),
+    Project(Box<ProjectContact>),
+    Done(Result<FleetReply>, Vec<String>),
 }
 
 pub(super) struct Worker {
@@ -63,6 +66,7 @@ impl Worker {
         news: mpsc::Sender<News>,
         commands: mpsc::Receiver<FleetRequest>,
         first: FleetRequest,
+        project: ProjectJob,
     ) {
         let worker = Worker {
             trust,
@@ -70,8 +74,9 @@ impl Worker {
             news,
             commands,
         };
-        let result = worker.start(first);
-        let _ = worker.notify(News::Done(result));
+        let result = worker.start(first, &project);
+        let suggestions = project.suggestions(&result);
+        let _ = worker.notify(News::Done(result, suggestions));
     }
 
     fn notify(&self, update: News) -> Result<()> {
@@ -95,7 +100,7 @@ impl Worker {
         Ok(next)
     }
 
-    fn start(&self, first: FleetRequest) -> Result<FleetReply> {
+    fn start(&self, first: FleetRequest, job: &ProjectJob) -> Result<FleetReply> {
         match first {
             FleetRequest::List {} => self.trust.list(),
             FleetRequest::Offer { name, listen } => self.offer(name, listen, CODE_LIFETIME),
@@ -124,6 +129,9 @@ impl Worker {
             | FleetRequest::AnswerTask { .. } => Err(Failure::Step),
             FleetRequest::Listen { pair, listen } => self.serve(pair, None, listen),
             FleetRequest::Route { pair, thread, listen } => self.serve(pair, Some(thread), listen),
+            FleetRequest::ShareProject { pair, project, listen } => {
+                projects::serve_project(self, pair, project, listen, job)
+            }
             FleetRequest::Contact { destination, operation } => self.contact(destination, operation),
             FleetRequest::Wait {} | FleetRequest::Confirm { .. } | FleetRequest::Cancel {} => Err(Failure::Step),
         }
@@ -253,6 +261,7 @@ impl Worker {
             };
             self.trust.key_for(&pair)?;
             let report = match (&route, call) {
+                (_, FleetCall::Project(_)) => FleetReport::VerificationOnly {},
                 (_, FleetCall::Task(_)) => FleetReport::Invalid {},
                 (_, FleetCall::Verify {}) => FleetReport::Verified {},
                 (None, FleetCall::Pending {}) => FleetReport::VerificationOnly {},
@@ -264,6 +273,7 @@ impl Worker {
                 FleetReport::Question(decision) => offered = Some(decision.ticket.clone()),
                 FleetReport::Answered { .. } | FleetReport::LocalOnly {} | FleetReport::Idle {} => offered = None,
                 FleetReport::Task(_)
+                | FleetReport::Project(_)
                 | FleetReport::Stale {}
                 | FleetReport::Invalid {}
                 | FleetReport::Verified {}
