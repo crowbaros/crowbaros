@@ -127,6 +127,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Review the access shown. The message stays unsent until you enter
   `/resend` or write a replacement. If access changes in the drawer, the
   terminal shows the change and holds your next message for review.
+  If Lever refuses the first message because starting choices changed,
+  the terminal checks the project and Lever Settings again. Review the
+  access and enter `/resend` to try the same message in the same folder
+  or copy.
   With a message on the command line, the terminal checks and prints
   the access before sending in one step. Use `--mode` to choose it.
   The first send accepts the folder, copy and harness

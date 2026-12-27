@@ -2222,7 +2222,9 @@ impl Service {
             )
         {
             self.keep_thread(thread);
-            if client.from_surface && let Some(key) = &request.draft_key {
+            if client.from_surface
+                && let Some(key) = &request.draft_key
+            {
                 outcome.reply = Some(
                     WireReply::DraftResolved {
                         retired: false,

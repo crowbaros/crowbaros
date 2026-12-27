@@ -108,6 +108,32 @@ struct Start {
     access: String,
 }
 
+fn read_start(lever: &mut Connection, options: &LaunchThread, project: ProjectStart) -> Result<Option<Box<Start>>> {
+    let reply = lever.request(&ClientRequest::Instances)?;
+    let Reply::Instances(snapshot) = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    let default = snapshot.default_instance();
+    let start = project.for_send(default);
+    let selected = options.instance.as_deref().or(start.instance.as_deref()).or(default);
+    let config = snapshot
+        .instances
+        .iter()
+        .find(|i| Some(i.config.id.as_str()) == selected);
+    let mode = options
+        .mode
+        .as_deref()
+        .or_else(|| start.mode_for(selected?, default))
+        .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
+        .to_owned();
+    Ok(Some(Box::new(Start {
+        project: start,
+        snapshot,
+        access: mode,
+    })))
+}
+
 fn check_choices(lever: &mut Connection, options: &LaunchThread, first: &Start) -> Result<Option<String>> {
     let start = &first.project;
     let snapshot = &first.snapshot;
@@ -216,6 +242,29 @@ impl Destination {
         true
     }
 
+    fn first_access(&mut self, lever: &mut Connection) -> Result<Option<String>> {
+        if self.start.is_none() {
+            let reply = lever.request(&ClientRequest::Projects { watch: false })?;
+            let Reply::Projects { projects, .. } = reply else {
+                refused(&reply);
+                return Ok(None);
+            };
+            let Some(project) = projects.into_iter().find(|p| p.id == self.id && p.archive.is_none()) else {
+                eprintln!("Restore or reopen this project in the drawer first.");
+                return Ok(None);
+            };
+            self.start = read_start(lever, &self.options, project.start)?;
+        }
+        let Some(start) = self.start.as_deref() else {
+            return Ok(None);
+        };
+        let mode = check_choices(lever, &self.options, start)?;
+        if mode.is_none() {
+            self.start = None;
+        }
+        Ok(mode)
+    }
+
     fn place(&mut self, lever: &mut Connection) -> Result<bool> {
         let options = &mut self.options;
         if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
@@ -303,8 +352,8 @@ impl Destination {
             });
             self.prepare = None;
         }
-        if let Some(start) = self.start.as_deref() {
-            let Some(mode) = check_choices(lever, options, start)? else {
+        if thread.is_none() {
+            let Some(mode) = self.first_access(lever)? else {
                 return Ok(self.refused());
             };
             if self.access.as_ref() != Some(&mode) {
@@ -312,12 +361,12 @@ impl Destination {
                 self.access = Some(mode);
                 self.review_access = self.interactive;
             }
-        } else if let Some(mode) = &options.mode
+        } else if let Some(mode) = &self.options.mode
             && self.access.as_ref() != Some(mode)
         {
             eprintln!("New messages use the access you chose with --mode.");
             show_access(mode);
-            self.access.clone_from(&options.mode);
+            self.access.clone_from(&self.options.mode);
         }
         if !self.access.as_deref().is_some_and(is_known_mode) {
             eprintln!("Check the conversation's access or choose it with --mode before sending.");
@@ -327,6 +376,7 @@ impl Destination {
             eprintln!("Message not sent. Check access and use /resend to send it.");
             return Ok(Ended::Refused);
         }
+        let options = &self.options;
         let command = format!("project {} --key {}", plain(&self.id), plain(&key));
         if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
             eprintln!(
@@ -375,7 +425,13 @@ impl Destination {
                 }
             );
             let outcome = after_delivery(lever, thread, reply, activity)?;
-            if changed
+            if self.interactive && matches!(outcome.selection, NextSelection::RefreshProject) {
+                self.start = None;
+                if let Some(mode) = self.first_access(lever)? {
+                    self.observe_access(&mode);
+                    self.review_access = false;
+                }
+            } else if changed
                 && self.interactive
                 && let Some(id) = thread.as_ref()
             {
@@ -452,35 +508,11 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
         if !destination.place(lever)? {
             return Ok(Ended::Failed);
         }
-        let reply = lever.request(&ClientRequest::Instances)?;
-        let Reply::Instances(snapshot) = reply else {
-            refused(&reply);
+        let Some(start) = read_start(lever, &destination.options, project.start.clone())? else {
             return Ok(Ended::Failed);
         };
-        let default = snapshot.default_instance();
-        let start = project.start.clone().for_send(default);
-        let selected = destination
-            .options
-            .instance
-            .as_deref()
-            .or(start.instance.as_deref())
-            .or(default);
-        let config = snapshot
-            .instances
-            .iter()
-            .find(|i| Some(i.config.id.as_str()) == selected);
-        let mode = destination
-            .options
-            .mode
-            .as_deref()
-            .or_else(|| start.mode_for(selected?, default))
-            .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
-            .to_owned();
-        destination.start = Some(Box::new(Start {
-            project: start,
-            snapshot,
-            access: mode.clone(),
-        }));
+        let mode = start.access.clone();
+        destination.start = Some(start);
         Some(mode)
     };
     if let Some(mode) = access.as_deref() {
