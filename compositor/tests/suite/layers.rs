@@ -395,7 +395,7 @@ fn a_preloaded_launcher_gets_a_new_configure_after_explicitly_detaching_before_i
 }
 
 /// Binds the newest output.
-fn bind_the_last_output(shell: &mut Client) -> u32 {
+pub(super) fn bind_the_last_output(shell: &mut Client) -> u32 {
     let output = shell
         .globals
         .iter()

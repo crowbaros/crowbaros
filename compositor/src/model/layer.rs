@@ -149,6 +149,10 @@ impl LayerSurface {
         self.current.keyboard != zwlr_layer_surface_v1::keyboard_interactivity::NONE
     }
 
+    pub(crate) fn asks_for_every_key(&self) -> bool {
+        self.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
+    }
+
     /// Which of the four layers it is in.
     pub(crate) fn layer(&self) -> u32 {
         self.current.layer

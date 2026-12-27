@@ -12,7 +12,9 @@ use super::{
     agent_workspaces::{id_of, open_threads_window_and_toplevel, reply, snapshot},
     xdg_foreign,
 };
-use crate::common::{Compositor, WAIT, agent_ops::LeverOpsHarness, control::Control, own_uid, windows::WindowsClient};
+use crate::common::{
+    Compositor, WAIT, agent_ops::LeverOpsHarness, control::Control, dice::Dice, own_uid, windows::WindowsClient,
+};
 use crowbar_compositor::{
     FRAME_AGENT, State,
     backend::{Backend, Drawn, headless::Headless},
@@ -498,17 +500,6 @@ fn a_dialog_left_by_the_agents_workspace_casts_its_shadow_on_every_display_it_re
     assert_ne!(room.compositor.screen(1), beside, "the shadow reaches the next display");
 }
 
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: i32) -> i32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 16) % sides as u64) as i32
-    }
-}
-
 fn walk(seed: u64, steps: usize) {
     const SIZE: (i32, i32) = (400, 260);
     const TITLES: [&str; 3] = ["One", "Two", "Three"];
@@ -530,7 +521,7 @@ fn walk(seed: u64, steps: usize) {
     let import = xdg_foreign::import(&mut app, &handle);
     let open = |app: &mut Client, title| app.open_toplevel(title, "org.example.Walk", (170, 90), PERSON).unwrap();
     let mut windows: Vec<Toplevel> = TITLES.iter().map(|title| open(&mut app, title)).collect();
-    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut dice = Dice::seeded(seed);
     let mut taken = String::new();
     room.settled(&format!("at the start of walk {seed}"));
     for _ in 0..steps {

@@ -5,15 +5,26 @@
 //! While it is locked, the lock screen hears the person's keys at once, so
 //! that they type their password with nothing first.
 //!
-//! While it is locked, the shell's lock screen, its layer surface whose
-//! namespace is [`LOCK_NAMESPACE`], is the only thing drawn, on the displays
-//! it is on; every other display is blank. Input goes to the lock screen
-//! alone: nothing else can be under the pointer or have the keyboard, and no
-//! chord of the compositor's acts. The person's recorder is told, and each of
-//! its sessions stops, before `lock` returns. The recorder lets go of the
-//! microphone and then ends those sessions, and the displays stay blank until
-//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps
-//! nobody from the lock screen. Else one that shows says that nothing listens.
+//! While it is locked, the shell's lock screen is the only thing drawn: its
+//! layer surfaces whose namespace is [`LOCK_NAMESPACE`]. It may have one on
+//! each display. A display without one is blank, as one just plugged in is. Input
+//! goes to the lock screen alone: nothing else can be under the pointer or
+//! have the keyboard, and no chord of the compositor's acts.
+//!
+//! The pointer reaches the lock surface under it. The keyboard goes to one
+//! that asks for exclusive keyboard interactivity, and to nobody while none
+//! does, so a click on one that does not ask only tells the shell. The shell
+//! moves the keyboard by asking on the new surface and no longer on the old
+//! one, in either order. Where several ask as the session locks, the last
+//! mapped has it, and from then on the one that asked or was clicked last.
+//! When that one goes or stops asking, the last mapped of the others that ask
+//! has it at once.
+//!
+//! The person's recorder is told, and each of its sessions stops, before `lock`
+//! returns. The recorder lets go of the microphone and then ends those
+//! sessions, and the displays stay blank until it has, or for
+//! [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps nobody from the
+//! lock screen. Else one that shows says that nothing listens.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock
@@ -163,6 +174,9 @@ impl State {
         self.arm_idle_timer();
         self.lock.shown_from_next_draw(&self.outputs);
         self.refresh_keyboard_focus();
+        if let Some(surface) = self.keyboard_focus_surface() {
+            self.lock_layer_shown(surface);
+        }
         self.forget_pointer_focus();
         self.set_client_cursor(None);
         self.refresh_pointer_focus();
@@ -200,8 +214,8 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// A layer surface was shown. A lock screen shown while the session is
-    /// locked, and given the keyboard, says so in the log.
+    /// A layer surface was shown, or asks for other keys. A lock screen shown
+    /// while the session is locked, and given the keyboard, says so in the log.
     pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
         if self.locked()
             && !self.lock_screen_held()

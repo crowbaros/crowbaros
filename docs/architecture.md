@@ -408,8 +408,8 @@ out. Its frames are drawn as they come, and one that comes late or broken holds
 up neither the picture nor the sound. One that gives nothing for three seconds
 is lost.
 
-When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
-displays blank until the recorder has ended them, or for 300 ms. The recorder
+When the desktop locks, Fulcrum stops the recorder's sessions and leaves every
+display blank until the recorder has ended them, or for 300 ms. The recorder
 lets go of the microphone and the camera first, so a lock screen that shows says
 that nothing listens or watches, unless the recorder was stuck for those 300 ms.
 A stuck recorder does not keep a person from the lock screen.
@@ -1260,7 +1260,10 @@ outside service where the machine is, with nobody asking it to.
 
 - **Fulcrum starts locked**, and while it is locked it shows the shell's lock
   screen and nothing else, and gives input to the lock screen alone
-  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)).
+  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The lock screen may
+  have a layer surface on each display. A display without one is blank. The
+  keyboard goes to one that asks for exclusive keyboard interactivity, or to
+  nobody.
 - **Only the unlock authority unlocks.** The unlock helper takes the
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The
