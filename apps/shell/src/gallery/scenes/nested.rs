@@ -8,7 +8,7 @@ use crowbar_protocol::lever::{
 
 const FOLDER: &str = "/home/crowbar/checkouts/tide";
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Given {
     thread: &'static str,
     title: &'static str,
@@ -75,7 +75,7 @@ impl Given {
             recovery: None,
             retry: None,
             waiting: matches!(self.thread, "limits" | "disk"),
-            delegates: self.delegates,
+            delegates: self.delegates.clone(),
             group_stopped: false,
             return_pending: false,
             report: Default::default(),
@@ -149,15 +149,12 @@ fn given() -> [Given; 7] {
     };
     let waits = |working| TaskDelegates {
         working,
-        starting: 0,
         awaited: true,
-        project_limit: None,
+        ..Default::default()
     };
     let works = TaskDelegates {
         working: 1,
-        starting: 0,
-        awaited: false,
-        project_limit: None,
+        ..Default::default()
     };
     let crash = "Recovery after a crash";
     [
@@ -207,7 +204,7 @@ fn in_order() -> Vec<Given> {
         working: 1,
         starting: 1,
         awaited: true,
-        project_limit: None,
+        ..Default::default()
     });
     given[3].stands = "ended";
     given[3].activity = None;
@@ -216,7 +213,7 @@ fn in_order() -> Vec<Given> {
         title: "Fix what both found",
         stands: "after",
         activity: None,
-        ..given[4]
+        ..given[4].clone()
     });
     given
 }

@@ -2297,11 +2297,30 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn rows_above(&mut self, broadcasts: &[Broadcast], log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        let mut checked = BTreeSet::new();
         for broadcast in broadcasts {
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {
                 self.turns.row_told(thread, task);
+                if task.ended.is_some()
+                    && matches!(
+                        task.fleet.as_deref(),
+                        Some(crowbar_protocol::lever::FleetTaskView::Outgoing { .. })
+                    )
+                    && checked.insert(&task.group)
+                {
+                    match self.store.ended_tasks_above(&task.group) {
+                        Ok(rows) => {
+                            for (parent, task) in rows {
+                                self.turns.row_told(&parent, &task);
+                                events.push(task_event(parent, task));
+                            }
+                        }
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
             }
         }
         if let Some(shares) = self.turns.changed_shares() {
@@ -2310,7 +2329,6 @@ impl<'a> Recorder<'a> {
                 Err(err) => store_failed(log, &err),
             }
         }
-        let mut events = Vec::new();
         while let Some(child) = self.turns.next_row_to_check() {
             let row = self.store.active_task_for_child(&child).and_then(|row| {
                 let changed = row.filter(|(_, task)| !self.turns.told_row(task));

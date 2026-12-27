@@ -301,12 +301,14 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
 }
 
 fn waits_for_delegates(task: &TaskSummary) -> bool {
-    task.state.is_active() && task.delegates.is_some_and(|delegates| delegates.awaited)
+    task.state.is_active() && task.delegates.as_ref().is_some_and(|delegates| delegates.awaited)
 }
 
 fn delegates_line(task: &TaskSummary, activity: Activity) -> Option<String> {
-    task.delegates_status()
-        .filter(|_| matches!(activity, Activity::Working | Activity::Independent))
+    task.delegates_status().filter(|_| {
+        matches!(activity, Activity::Working | Activity::Independent)
+            || task.delegates.as_ref().is_some_and(|d| d.has_paired_stop())
+    })
 }
 
 struct AskingDelegate<'a> {

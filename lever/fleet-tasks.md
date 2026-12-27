@@ -85,6 +85,13 @@ keeps the request until the destination confirms what happened. A result
 may have arrived first. A child made independent on its own machine
 keeps working. Control that thread there.
 
+If a local delegate has paired work of its own, the outer task shows when
+a confirmed question or decision needs you. Stop can end that delegate
+before its paired work ends. Check `crowbar-agent tasks` for the parent
+thread named in the Stop message, then run `fleet sync` for each pending
+assignment there. **Stopping group** means a Stop still needs confirmation.
+**Stop unconfirmed** means a local wait ended without it.
+
 If the pairing is gone, the destination thread was deleted or the machine
 is unreachable, check the task on that machine if you can. To give up
 waiting for an unconfirmed member, run `crowbar-agent fleet close PARENT TASK`

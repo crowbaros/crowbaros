@@ -107,6 +107,28 @@ impl Store {
         })
     }
 
+    pub(crate) fn ended_tasks_above(&self, group: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+        let tasks = self.conn
+            .prepare_cached(&format!(
+                "WITH RECURSIVE above(id) AS (
+                    SELECT within_task FROM task_groups WHERE id=?1
+                    UNION
+                    SELECT g.within_task FROM above a CROSS JOIN tasks t ON t.id=a.id
+                      CROSS JOIN task_groups g ON g.id=t.group_id
+                     WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 )
+                 SELECT g.parent_thread,{TASK_COLUMNS} FROM above a CROSS JOIN tasks t ON t.id=a.id
+                   CROSS JOIN task_groups g ON g.id=t.group_id
+                  WHERE t.ended_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)"
+            ))
+            .and_then(|mut q| {
+                q.query_map([group], |row| Ok((row.get(0)?,task_summary(row)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(failed)?;
+        self.with_changes(tasks)
+    }
+
     pub(crate) fn fleet_contact(&self, outgoing: &OutgoingTask, stop: bool) -> Result<(i64, TaskSummary), String> {
         self.all_or_none("save the contact with the task’s machine", || {
             let id = &outgoing.id;

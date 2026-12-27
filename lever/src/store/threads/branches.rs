@@ -115,6 +115,8 @@ pub(super) struct Below {
     awaited: u8,
     project_limit: Option<u8>,
     waiting: u8,
+    pending_stops: Vec<String>,
+    stop_unconfirmed: u8,
 }
 
 impl Below {
@@ -122,14 +124,17 @@ impl Below {
         self.waiting != 0
     }
 
-    pub(super) fn delegates(&self) -> Option<TaskDelegates> {
+    pub(super) fn delegates(self) -> Option<TaskDelegates> {
         let delegates = TaskDelegates {
             working: self.working,
             starting: self.starting,
             awaited: self.awaited != 0,
             project_limit: self.project_limit.filter(|_| self.awaited != 0),
+            pending_stops: self.pending_stops,
+            stop_unconfirmed: self.stop_unconfirmed != 0,
         };
-        (delegates.working + delegates.starting > 0 || delegates.awaited).then_some(delegates)
+        (delegates.working + delegates.starting > 0 || delegates.awaited || delegates.has_paired_stop())
+            .then_some(delegates)
     }
 }
 

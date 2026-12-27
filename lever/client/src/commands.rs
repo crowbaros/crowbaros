@@ -20,7 +20,7 @@ use crowbar_protocol::lever::{
     RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
     TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Result};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1120,6 +1120,12 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 }
                 if let Some(child) = task.child.as_ref().filter(|_| task.delegates.is_some()) {
                     println!("    crowbar-agent tasks {}", plain(&child.thread));
+                    for source in task
+                        .pending_stop_threads(thread)
+                        .filter(|source| *source != child.thread)
+                    {
+                        println!("    crowbar-agent tasks {}", plain(source));
+                    }
                 }
                 if let Some(answer) = task.excerpt.as_deref().filter(|_| {
                     task.recovery.is_some() && task.fleet.as_deref().and_then(FleetTaskView::status).is_none()
@@ -1753,19 +1759,20 @@ pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> R
     Ok(Ended::Done)
 }
 
-fn paired_stop_pending(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<bool> {
+fn paired_stop_threads(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<BTreeSet<String>> {
     let mut before = None;
+    let mut threads = BTreeSet::new();
     loop {
         let page = task_page(lever, thread, before).ok()??;
-        if page.tasks.iter().any(|task| {
-            group.is_none_or(|id| id == task.group)
-                && !task.independent
-                && task.fleet.as_deref().and_then(FleetTaskView::status) == Some(FleetTaskState::Stopping)
-        }) {
-            return Some(true);
-        }
+        threads.extend(
+            page.tasks
+                .iter()
+                .filter(|task| group.is_none_or(|id| id == task.group))
+                .flat_map(|task| task.pending_stop_threads(thread))
+                .map(str::to_owned),
+        );
         let Some(cursor) = page.before else {
-            return Some(false);
+            return Some(threads);
         };
         before = Some(cursor);
     }
@@ -1798,16 +1805,19 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) ->
         ),
         None => eprintln!("Asked the Agent to stop."),
     }
-    match paired_stop_pending(lever, thread, group) {
-        Some(true) => eprintln!(
-            "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
-            plain(thread)
-        ),
+    match paired_stop_threads(lever, thread, group) {
+        Some(threads) => {
+            for source in threads {
+                eprintln!(
+                    "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
+                    plain(&source)
+                );
+            }
+        }
         None => eprintln!(
             "Couldn’t check paired tasks. Run crowbar-agent tasks {} to see which still need fleet sync.",
             plain(thread)
         ),
-        Some(false) => {}
     }
     Ok(Ended::Done)
 }
