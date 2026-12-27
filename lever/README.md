@@ -7631,10 +7631,16 @@ Request:
   leave this association alone.
 - On a conversation send, `expected_mode` names the access the person saw.
   For a new thread using harness settings, read the concrete mode from
-  the folder's Models before sending. A changed choice returns
-  `invalid-mode` before the message can start or join a queue. This
-  expectation grants no access. An explicit `mode` still chooses access.
+  the folder's Models before sending. Lever also checks the access a
+  harness change would apply, including the access restored by cancelling
+  a pending move. A mismatch returns `invalid-mode` before the move,
+  turn or queue entry. This expectation grants no access. An explicit
+  `mode` still chooses access.
   An accepted key returns its receipt even if the mode has since changed.
+  While a thread needs a new access choice, repeat the original message
+  and options with its `thread`, `conversation` and `draft_key`. Set
+  `expected_mode` to `choose-access` to recover the receipt. This cannot
+  start or queue work.
 - Lever records the binding and receipt with the first turn. A competing
   first send can join the same thread when the place, access and starting
   choices agree. Check the destination again if Lever refuses a conflict.

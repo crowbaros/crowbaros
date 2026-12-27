@@ -1916,6 +1916,7 @@ pub(super) struct TargetTransition<'a> {
     pub(super) target_name: &'a str,
     pub(super) model: Option<&'a str>,
     pub(super) requested_mode: Option<&'a str>,
+    pub(super) expected_mode: Option<&'a str>,
     pub(super) requested_effort: Option<&'a str>,
     pub(super) known_modes: Option<&'a [String]>,
 }
@@ -1959,6 +1960,7 @@ impl Service {
             target_name,
             model,
             requested_mode,
+            expected_mode,
             requested_effort,
             known_modes,
         } = req;
@@ -1969,13 +1971,24 @@ impl Service {
                 "Stop the Claude Code jobs in this thread or wait for them to finish before changing harnesses.",
             ));
         }
+        let check_access = |mode: &str| {
+            if expected_mode.is_some_and(|shown| shown != mode) {
+                return Err(error_outcome(
+                    ErrorCode::InvalidMode,
+                    "Choose access for this harness before sending.",
+                ));
+            }
+            Ok(())
+        };
         let session_inst = meta.session_instance.as_deref();
-        let was_pending = meta.has_pending_move();
         let changed_access_family = current_target_id != instance_id
             && (self.configured_access(current_target_id) || self.configured_access(instance_id));
 
-        if was_pending && session_inst == Some(instance_id) {
-            let cand_effort = requested_effort.or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
+        if let Some(pending) = &meta.pending_move
+            && session_inst == Some(instance_id)
+        {
+            check_access(requested_mode.or(pending.mode.as_deref()).unwrap_or(&meta.mode))?;
+            let cand_effort = requested_effort.or(pending.effort.as_deref());
             let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, cand_effort, log);
             let restored_mode = match self.record().cancel_pending_move(
                 thread_id,
@@ -2039,6 +2052,7 @@ impl Service {
                 None if changed_access_family => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
             };
+            check_access(&new_mode)?;
             let base_effort = if let Some(eff) = requested_effort {
                 Some(eff)
             } else if current_target_id == instance_id {
@@ -2120,6 +2134,7 @@ impl Service {
                 None if changed_access_family => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
             };
+            check_access(&new_mode)?;
             let reconciled_effort = self.reconcile_effort_for_target(
                 thread_id,
                 instance_id,
@@ -2213,6 +2228,7 @@ impl Service {
                 target_name: &target_name,
                 model: Some(model),
                 requested_mode: None,
+                expected_mode: None,
                 requested_effort: None,
                 known_modes: Some(&catalog.modes),
             },

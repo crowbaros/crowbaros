@@ -7,11 +7,11 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig,
-    ImageAttachmentWire, LastPick, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
-    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument,
-    SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
+    CHOOSE_ACCESS, ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode,
+    HarnessInstanceConfig, ImageAttachmentWire, LastPick, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES,
+    MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD,
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate,
+    SendDocument, SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -1750,10 +1750,11 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         Some(_) => return refused("Choose where to work only on a first message in a project."),
     };
     let expected_mode = optional_filled(value, "expected_mode", "Expected an access mode or null.")?;
-    if let Some(mode) = &expected_mode
-        && (conversation.is_none() || !crate::harness::is_mode(mode))
-    {
-        return refused("Check the access shown for the project conversation.");
+    if let Some(mode) = &expected_mode {
+        let receipt_only = mode == CHOOSE_ACCESS && thread.is_some() && draft_key.is_some();
+        if conversation.is_none() || !receipt_only && !crate::harness::is_mode(mode) {
+            return refused("Check the access shown for the project conversation.");
+        }
     }
     let expected_start = match value.get("expected_start") {
         None => None,

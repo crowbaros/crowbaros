@@ -1,6 +1,6 @@
 use super::{ClientRequest, ErrorCode, RequestOutcome, Service, StartRequest, Wanted, WireReply, error_outcome};
 use crate::store::{ConversationSend, ConversationTarget, ThreadProject};
-use crowbar_protocol::lever::{CONFIGURED_ACCESS, LaunchWorkspace, QueuedState};
+use crowbar_protocol::lever::{CHOOSE_ACCESS, CONFIGURED_ACCESS, LaunchWorkspace, QueuedState};
 use sha2::{Digest, Sha256};
 
 pub(super) fn check_access(request: &super::SendRequest, mode: &str) -> Result<(), RequestOutcome> {
@@ -116,6 +116,7 @@ impl Service {
             cwd,
             workspace,
             expected_start,
+            expected_mode,
             text,
             instance,
             mode,
@@ -155,7 +156,14 @@ impl Service {
             key: draft_key.clone(),
             digest: hasher.finalize().into(),
         };
-        if let Some(bound) = self.conversation_destination(&send, thread.as_deref(), from_surface)?
+        let destination = self.conversation_destination(&send, thread.as_deref(), from_surface)?;
+        if expected_mode.as_deref() == Some(CHOOSE_ACCESS) {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Choose access before sending a new message.",
+            ));
+        }
+        if let Some(bound) = destination
             && thread.is_none()
         {
             let record = self.recorded();
