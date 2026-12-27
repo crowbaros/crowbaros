@@ -2,7 +2,6 @@
 //! The lock screen: when it shows and goes, and the parts it is made of.
 
 mod look;
-mod session;
 mod view;
 
 pub(crate) use crowbar_ui::lock_screen::person_label;
@@ -10,12 +9,17 @@ pub(crate) use look::{follow_window, prepare};
 
 use crate::{
     compositor,
-    model::{Model, close_active_popover},
+    model::{Model, close_active_popover, lock::Session},
     notification_cards, quick_settings,
     ui::{LOCK_LAYER, layer},
+    unlock::Answer,
 };
-use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use session::Session;
+use gpui::{
+    layer_shell::{Anchor, KeyboardInteractivity, Layer},
+    prelude::*,
+    *,
+};
+use std::collections::HashSet;
 use view::LockScreen;
 
 /// Whether a snapshot puts the lock screen up or takes it down.
@@ -23,14 +27,14 @@ pub(crate) fn lock_screen_changes(snapshot: &compositor::Snapshot, showing: bool
     snapshot.connected && snapshot.locked != showing
 }
 
-/// Shows the lock screen over every display, or takes it down.
+/// Shows the lock screen on every display, or takes it down.
 pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
     crate::screenshot::lock_pins(locked, cx);
     if !locked {
-        if let Some(w) = model.update(cx, |m, _| m.lock.take()) {
+        if model.update(cx, |m, _| m.lock.take()).is_some() {
             log::info!("SHELL lock open=false");
-            let _ = w.update(cx, |_, w, _| w.remove_window());
         }
+        follow_displays(model, cx);
         return;
     }
     if model.read(cx).lock.is_some() {
@@ -48,36 +52,152 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     quick_settings::close_osd(model, cx);
     notification_cards::close_all(model, cx);
     log::info!("SHELL lock open=true");
-    prepare(model, cx);
-    let screen = model.clone();
-    let result = cx.open_window(
-        layer(
-            LOCK_LAYER,
-            Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            0.,
-            0.,
-            Some(-1.),
-            KeyboardInteractivity::Exclusive,
-        ),
-        move |w, cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            let session = cx.new(|_| Session::new(screen.clone()));
-            cx.new(|cx| LockScreen::new(screen, session, focus, cx))
-        },
-    );
-    match result {
-        Ok(w) => model.update(cx, |m, _| m.lock = Some(w.into())),
-        Err(e) => log::error!("Opening the lock screen: {e}"),
+    let followed = model.clone();
+    let displays = cx.observe_displays(move |_, cx| follow_displays(&followed, cx));
+    let session = cx.new(|_| Session::new(model.clone(), displays));
+    model.update(cx, |m, _| m.lock = Some(session.clone()));
+    follow_displays(model, cx);
+    match screens(cx).first() {
+        Some((_, screen)) => {
+            let caps_lock = screen.update(cx, |_, window, _| window.capslock().on);
+            session.update(cx, |session, cx| session.caps_lock_is(caps_lock.unwrap_or(false), cx));
+        }
+        None if !cx.displays().is_empty() => model.update(cx, |m, _| m.lock = None),
+        None => {}
     }
 }
 
-pub(crate) fn answered(model: &Entity<Model>, result: Result<(), String>, cx: &mut App) {
-    if let Some(w) = model.read(cx).lock.and_then(|w| w.downcast::<LockScreen>()) {
-        let _ = w.update(cx, |screen, _, cx| screen.answered(result, cx));
+fn screens(cx: &App) -> Vec<(DisplayId, WindowHandle<LockScreen>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| {
+            let screen = window.downcast::<LockScreen>()?;
+            Some((screen.read(cx).ok()?.display(), screen))
+        })
+        .collect()
+}
+
+fn primary_display(model: &Entity<Model>, cx: &mut App) -> Option<DisplayId> {
+    let bar = model.read(cx).bar;
+    let under_bar = bar.and_then(|bar| bar.update(cx, |_, window, cx| window.display(cx)).ok().flatten());
+    under_bar
+        .or_else(|| cx.displays().into_iter().min_by_key(|display| u64::from(display.id())))
+        .map(|display| display.id())
+}
+
+fn sign_in_display(model: &Entity<Model>, cx: &mut App) -> Option<DisplayId> {
+    let session = model.read(cx).lock.as_ref();
+    session
+        .and_then(|session| session.read(cx).display())
+        .or_else(|| primary_display(model, cx))
+}
+
+fn follow_displays(model: &Entity<Model>, cx: &mut App) {
+    let session = model.read(cx).lock.clone();
+    let mut bare: HashSet<_> = cx.displays().into_iter().map(|display| display.id()).collect();
+    let sign_in = sign_in_display(model, cx)
+        .filter(|display| bare.contains(display))
+        .or_else(|| primary_display(model, cx));
+    for (display, screen) in screens(cx) {
+        if session.is_none() || !bare.remove(&display) {
+            let _ = screen.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+    let Some(session) = session else { return };
+    prepare(model, cx);
+    let mut bare: Vec<_> = bare.into_iter().collect();
+    bare.sort_by_key(|display| Some(*display) != sign_in);
+    for display in bare {
+        if let Err(error) = open_screen(model, &session, display, sign_in == Some(display), cx) {
+            log::error!("Opening the lock screen on {display:?}: {error}");
+        }
+    }
+    let shown: Vec<_> = screens(cx).into_iter().map(|(display, _)| display).collect();
+    let sign_in = sign_in.filter(|display| shown.contains(display));
+    show_sign_in(model, sign_in.or_else(|| shown.first().copied()), cx);
+}
+
+fn keyboard(signs_in: bool) -> KeyboardInteractivity {
+    if signs_in {
+        KeyboardInteractivity::Exclusive
+    } else {
+        KeyboardInteractivity::None
     }
 }
+
+fn open_screen(
+    model: &Entity<Model>,
+    session: &Entity<Session>,
+    display: DisplayId,
+    signs_in: bool,
+    cx: &mut App,
+) -> Result<()> {
+    let options = WindowOptions {
+        display_id: Some(display),
+        focus: signs_in,
+        ..layer(
+            LOCK_LAYER,
+            Layer::Overlay,
+            Anchor::all(),
+            0.,
+            0.,
+            Some(-1.),
+            keyboard(signs_in),
+        )
+    };
+    let (model, session) = (model.clone(), session.clone());
+    cx.open_window(options, move |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.new(|cx| LockScreen::new(model, session, display, focus, cx))
+    })?;
+    Ok(())
+}
+
+fn show_sign_in(model: &Entity<Model>, on: Option<DisplayId>, cx: &mut App) {
+    let Some(session) = model.read(cx).lock.clone() else {
+        return;
+    };
+    session.update(cx, |session, cx| session.show_on(on, cx));
+    let mut screens = screens(cx);
+    screens.sort_by_key(|(display, _)| Some(*display) != on);
+    for (display, screen) in screens {
+        let keyboard = keyboard(Some(display) == on);
+        let _ = screen.update(cx, |_, window, _| window.set_layer_keyboard_interactivity(keyboard));
+    }
+}
+
+fn clicked(model: &Entity<Model>, display: DisplayId, cx: &mut App) {
+    let elsewhere = sign_in_display(model, cx) != Some(display);
+    if elsewhere && screens(cx).iter().any(|(shown, _)| *shown == display) {
+        show_sign_in(model, Some(display), cx);
+    }
+}
+
+pub(crate) fn answered(model: &Entity<Model>, answer: Answer, cx: &mut App) {
+    let session = model.read(cx).lock.clone();
+    if let Some(session) = session.filter(|session| session.entity_id() == answer.asked_by) {
+        session.update(cx, |session, cx| session.answered(answer.result, cx));
+    }
+}
+
+/// Does `then` at once, or while the lock screen shows, when it goes.
+pub(crate) fn once_unlocked(model: &Entity<Model>, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    match model.read(cx).lock.clone() {
+        Some(session) => cx.observe_release(&session, |_, cx| then(cx)).detach(),
+        None => then(cx),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn sign_in_screen(model: &Entity<Model>, cx: &mut App) -> Option<WindowHandle<LockScreen>> {
+    let on = model.read(cx).lock.as_ref()?.read(cx).display()?;
+    let shown = screens(cx).into_iter().find(|(display, _)| *display == on);
+    shown.map(|(_, screen)| screen)
+}
+
+#[cfg(test)]
+mod displays_tests;
 
 #[cfg(test)]
 mod layout_tests;

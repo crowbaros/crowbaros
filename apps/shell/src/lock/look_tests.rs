@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::set_lock_screen;
+use super::{screens, set_lock_screen, sign_in_screen};
 use crate::{
     apply_appearance,
     launcher_client::LauncherClient,
@@ -138,9 +138,13 @@ fn shown(face: &Face) -> Option<gpui::ImageId> {
     face.wallpaper.image.as_ref().map(|(image, _)| image.id)
 }
 
+fn sign_in_window(model: &Entity<Model>, cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(|cx| sign_in_screen(model, cx)).unwrap().into()
+}
+
 fn lock(model: &Entity<Model>, cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(|cx| set_lock_screen(model, true, cx));
-    let window = model.read_with(cx, |m, _| m.lock.unwrap());
+    let window = sign_in_window(model, cx);
     cx.simulate_window_resize(window, size(px(DISPLAY.0), px(DISPLAY.1)));
     cx.run_until_parked();
     window
@@ -315,7 +319,7 @@ fn its_first_frame_has_the_wallpaper_at_every_scale(cx: &mut TestAppContext) {
         at_scale(background, logical, scale, cx);
         cx.run_until_parked();
         cx.update(|cx| set_lock_screen(&model, true, cx));
-        let window = model.read_with(cx, |m, _| m.lock.unwrap());
+        let window = sign_in_window(&model, cx);
         at_scale(window, logical, scale, cx);
         assert!(draws(window, &night.image, cx), "at {scale}");
         cx.update(|cx| set_lock_screen(&model, false, cx));
@@ -345,14 +349,20 @@ fn displays_of_one_size_and_different_scales_each_have_their_own_picture(cx: &mu
             model.read_with(cx, |m, _| m.lock_native.image(size)).unwrap()
         };
         let (large, small) = (native(224, 96), native(112, 48));
-        for (scale, image, other) in [(2., &large, &small), (1., &small, &large)] {
-            cx.update(|cx| set_lock_screen(&model, true, cx));
-            let window = model.read_with(cx, |m, _| m.lock.unwrap());
-            at_scale(window, logical, scale, cx);
-            assert!(draws(window, image, cx));
-            assert!(!draws(window, other, cx));
-            cx.update(|cx| set_lock_screen(&model, false, cx));
+        cx.update(|cx| set_lock_screen(&model, true, cx));
+        for (on, screen) in cx.update(|cx| screens(cx)) {
+            let (scale, image, other) = if on == DisplayId::new(sharp) {
+                (2., &large, &small)
+            } else {
+                (1., &small, &large)
+            };
+            for scale in [1., scale] {
+                at_scale(screen.into(), logical, scale, cx);
+                assert!(draws(screen.into(), image, cx), "{on:?} at {scale}");
+                assert!(!draws(screen.into(), other, cx), "{on:?} at {scale}");
+            }
         }
+        cx.update(|cx| set_lock_screen(&model, false, cx));
     }
 }
 
@@ -464,7 +474,7 @@ fn a_picture_that_was_replaced_never_shows_again(cx: &mut TestAppContext) {
             active(&mut replaced);
             apply(&model, &replaced, cx);
             cx.update(|cx| set_lock_screen(&model, true, cx));
-            let window = model.read_with(cx, |m, _| m.lock.unwrap());
+            let window = sign_in_window(&model, cx);
             cx.simulate_window_resize(window, size(px(DISPLAY.0), px(DISPLAY.1)));
             assert!(!draws(window, &private.image, cx), "locked before: {locked_before}");
             let canvas = replaced.saved.catalog.active.colors.canvas;
@@ -614,7 +624,7 @@ fn the_wallpaper_reaches_every_edge_at_fractional_scales(cx: &mut TestAppContext
                 (exact.0.round(), exact.1.round()),
             ] {
                 cx.update(|cx| set_lock_screen(&model, true, cx));
-                let window = model.read_with(cx, |m, _| m.lock.unwrap());
+                let window = sign_in_window(&model, cx);
                 at_scale(window, logical, scale, cx);
                 cx.run_until_parked();
                 let mut view = gpui::VisualTestContext::from_window(window, cx);

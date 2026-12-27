@@ -109,7 +109,9 @@ With no display, the shell waits for one before it makes its layers. When
 the display with the bar goes away, Fulcrum closes the bar, dock and any
 lock screen on it. The shell exits even if a wallpaper remains elsewhere.
 Its service starts it again on the remaining displays or waits for one.
-`compositor/tests/shell_outputs.rs` runs the real shell through that on a GPU
+While the desktop is locked, the shell stays, so that nothing the person
+typed is lost, and exits once they unlock.
+`compositor/tests/shell_outputs.rs` runs the real shell through both on a GPU
 (#271).
 The [desktop check](../../lab/void/README.md#the-desktop-check) builds Base's
 image and runs the shell as Base runs it, on a copy of that image. On Base the
@@ -2623,6 +2625,15 @@ exercise the choices and verify which prompts reach the harness.
   clears the field. While Caps Lock is on, the field has a sign for it and
   the line below says so. Progress and errors use that same line, and
   nothing moves.
+- While locked, [every display](src/lock.rs) shows the lock screen's
+  wallpaper, also one plugged in later. The clock and the sign-in controls
+  start on the primary display, the one with the bar. A click anywhere on
+  another display moves them and the keyboard there, with what was typed,
+  the progress or the error, and Caps Lock. When their display goes away,
+  they move at once to the one with the bar, or to another. With no display,
+  what was typed waits for the next one.
+
+  ![Two displays before and after a click on the second](docs/assets/lock-displays.webp)
 - The lock screen has [four layouts](../../DESIGN.md#lock-screen) and draws
   the desktop's wallpaper with its Fit, Dim and Tint, or
   [its own](../../docs/appearance/architecture.md#the-lock-screens-wallpaper).
@@ -2630,16 +2641,18 @@ exercise the choices and verify which prompts reach the harness.
   sizes. The [shared face](../../libs/crowbar-ui/README.md#lock-screen)
   chooses the ink of the clock and the date from the pixels behind them. The
   shell [makes it ready](src/lock/look.rs) for each display, at the size
-  and scale its wallpaper layer has, on a background thread. It does so when
-  the appearance, a display, its scale, the time format or the number of
-  digits in the hour changes, so the lock screen opens finished. Theme
-  previews never reach it. A picture that was replaced leaves the lock
-  screen as soon as the shell reads the new choice, before the next
+  and scale its wallpaper layer has, on a background thread, and first for
+  the display that signs in. It does so when the appearance, a display, its
+  scale, the time format or the number of digits in the hour changes, so the
+  lock screen opens finished and a click on another display finds it finished
+  there. Theme previews never reach it. A picture that was replaced leaves
+  every display as soon as the shell reads the new choice, before the next
   picture's pixels arrive. Until the next one is ready, and until the
-  launcher sends the first appearance, the controls stand on the plain
-  canvas color of the saved theme. A new color, dimming or layout for the
-  same picture keeps the last look until the new one is ready, also during
-  a preview. If its own picture cannot be read, it shows the desktop's.
+  launcher sends the first appearance, every display has the plain canvas
+  color of the saved theme, and one of them the controls. A new color,
+  dimming or layout for the same picture keeps the last look until the new
+  one is ready, also during a preview. If its own picture cannot be read, it
+  shows the desktop's.
 
   ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
 

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-use super::{prepare, set_lock_screen, view::LockScreen};
+use super::{answered, prepare, set_lock_screen, sign_in_screen};
 use crate::{
     launcher_client::LauncherClient,
-    model::Model,
+    model::{Model, lock::Session},
     tests::test_model,
     theme_catalog::{fallback, showing},
-    unlock::UnlockClient,
+    unlock::{Answer, UnlockClient},
 };
 use crowbar_theme::{builtin_themes, lock_screen::LockScreenLayout};
 use crowbar_ui::lock_screen::MOST_DOTS;
@@ -18,19 +18,22 @@ const LONG_ERROR: &str = "The unlock helper did not answer. Wait a moment and en
 
 struct Screen {
     model: Entity<Model>,
-    lock: Entity<LockScreen>,
+    session: Entity<Session>,
     view: VisualTestContext,
 }
 
 impl Screen {
     fn answer(&mut self, result: Result<(), &str>) {
-        let result = result.map_err(str::to_owned);
-        self.lock.update(&mut self.view, |v, cx| v.answered(result, cx));
+        let answer = Answer {
+            asked_by: self.session.entity_id(),
+            result: result.map_err(str::to_owned),
+        };
+        self.view.update(|_, cx| answered(&self.model, answer, cx));
         self.view.run_until_parked();
     }
 
     fn typed(&mut self) -> usize {
-        self.lock.read_with(&self.view, |v, cx| v.session().read(cx).typed())
+        self.session.read_with(&self.view, |session, _| session.typed())
     }
 
     fn caps_lock(&mut self, on: bool) {
@@ -147,11 +150,11 @@ fn screen(password: bool, cx: &mut TestAppContext) -> Screen {
         }
     });
     cx.update(|cx| set_lock_screen(&model, true, cx));
-    let handle = model.read_with(cx, |m, _| m.lock.unwrap());
-    let mut view = VisualTestContext::from_window(handle, cx);
+    let window = cx.update(|cx| sign_in_screen(&model, cx)).unwrap();
+    let view = VisualTestContext::from_window(window.into(), cx);
     view.run_until_parked();
-    let lock = view.update(|w, _| w.root::<LockScreen>().unwrap().unwrap());
-    Screen { model, lock, view }
+    let session = model.read_with(&view, |m, _| m.lock.clone()).unwrap();
+    Screen { model, session, view }
 }
 
 fn desktop() -> TestAppContext {

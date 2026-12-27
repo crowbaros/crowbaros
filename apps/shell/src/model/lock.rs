@@ -1,29 +1,62 @@
 // SPDX-License-Identifier: MIT
 
-use crate::model::Model;
-use gpui::{Context, Entity, KeyDownEvent};
+use super::Model;
+use gpui::{Context, DisplayId, Entity, KeyDownEvent, Subscription};
 
 const MAX_PASSWORD: usize = 1024;
 
 pub(crate) struct Session {
     model: Entity<Model>,
+    display: Option<DisplayId>,
     password: String,
+    caps_lock: bool,
     error: Option<String>,
     busy: bool,
+    _displays: Subscription,
 }
 
 impl Session {
-    pub(crate) fn new(model: Entity<Model>) -> Self {
+    pub(crate) fn new(model: Entity<Model>, displays: Subscription) -> Self {
         Self {
             model,
+            display: None,
             password: String::new(),
+            caps_lock: false,
             error: None,
             busy: false,
+            _displays: displays,
+        }
+    }
+
+    pub(crate) fn display(&self) -> Option<DisplayId> {
+        self.display
+    }
+
+    pub(crate) fn show_on(&mut self, display: Option<DisplayId>, cx: &mut Context<Self>) {
+        if self.display != display {
+            self.display = display;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn caps_lock(&self) -> bool {
+        self.caps_lock
+    }
+
+    pub(crate) fn caps_lock_is(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.caps_lock != on {
+            self.caps_lock = on;
+            cx.notify();
         }
     }
 
     pub(crate) fn typed(&self) -> usize {
         self.password.chars().count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn password(&self) -> &str {
+        &self.password
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -50,7 +83,7 @@ impl Session {
         let unlock = m.unlock_client.clone();
         self.busy = true;
         self.error = None;
-        unlock.unlock_with_password(std::mem::take(&mut self.password), tx);
+        unlock.unlock_with_password(std::mem::take(&mut self.password), cx.entity_id(), tx);
         cx.notify();
     }
 

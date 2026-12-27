@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    Answer, KeyboardInteractivity, LockScreen, answered, once_unlocked, screens, set_lock_screen, sign_in_screen,
+};
+use crate::{
+    apply_appearance, launcher_client::LauncherClient, model::Model, tests::test_model, theme_catalog::fallback,
+    unlock::UnlockClient, wallpaper::CustomWallpaper,
+};
+use crowbar_theme::{
+    lock_screen::LockWallpaper,
+    wallpaper::{Info, Origin},
+};
+use gpui::{
+    AppContext, Bounds, Capslock, DevicePixels, DisplayId, Entity, EntityId, Modifiers, ModifiersChangedEvent,
+    MouseButton, Size, TestAppContext, VisualTestContext, WindowHandle, WindowOptions, point, px, size,
+};
+use proptest::prelude::*;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+
+const FIRST: u64 = 1;
+const PLACE: gpui::Point<gpui::Pixels> = point(px(9.), px(9.));
+
+fn display(id: u64) -> DisplayId {
+    DisplayId::new(id)
+}
+
+fn number(display: DisplayId) -> u64 {
+    display.into()
+}
+
+struct Desk<'a> {
+    model: Entity<Model>,
+    cx: &'a mut TestAppContext,
+}
+
+impl<'a> Desk<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Self {
+        let model = test_model(LauncherClient::default(), cx);
+        model.update(cx, |m, _| {
+            m.unlock_client = UnlockClient::with_socket("unused.sock".into());
+        });
+        cx.update(crate::ui::bind_keys);
+        Self { model, cx }
+    }
+
+    fn plug(&self, id: u64) {
+        self.cx.simulate_display_added(display(id), None);
+        self.cx.run_until_parked();
+    }
+
+    fn unplug(&self, id: u64) {
+        self.cx.simulate_display_removed(display(id));
+        self.cx.run_until_parked();
+    }
+
+    fn lock(&mut self, locked: bool) {
+        self.cx.update(|cx| set_lock_screen(&self.model, locked, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn screens(&mut self) -> Vec<(u64, WindowHandle<LockScreen>)> {
+        let mut found: Vec<_> = self
+            .cx
+            .update(|cx| screens(cx))
+            .into_iter()
+            .map(|(display, screen)| (number(display), screen))
+            .collect();
+        found.sort_by_key(|(display, _)| *display);
+        found
+    }
+
+    fn view(&self, screen: WindowHandle<LockScreen>) -> VisualTestContext {
+        let mut view = VisualTestContext::from_window(screen.into(), self.cx);
+        let whole = size(px(1280.), px(800.));
+        if view.update(|window, _| window.viewport_size()) != whole {
+            view.simulate_resize(whole);
+        }
+        view.run_until_parked();
+        view
+    }
+
+    fn on(&mut self, id: u64) -> VisualTestContext {
+        let (_, screen) = self.screens().into_iter().find(|(display, _)| *display == id).unwrap();
+        self.view(screen)
+    }
+
+    fn with_keyboard(&mut self) -> Vec<u64> {
+        let screens = self.screens();
+        screens
+            .into_iter()
+            .filter(|(_, screen)| {
+                let asks = screen
+                    .update(self.cx, |_, window, _| window.layer_keyboard_interactivity())
+                    .unwrap();
+                asks == Some(KeyboardInteractivity::Exclusive)
+            })
+            .map(|(display, _)| display)
+            .collect()
+    }
+
+    fn with_controls(&mut self) -> Vec<u64> {
+        let screens = self.screens();
+        screens
+            .into_iter()
+            .filter(|(_, screen)| {
+                let mut view = self.view(*screen);
+                let parts = [
+                    "Lock time",
+                    "Sign-in card",
+                    "Password field",
+                    "Unlock",
+                    "Sign-in status",
+                ];
+                let shown = parts.map(|part| view.debug_bounds(part).is_some());
+                assert!(shown.iter().all(|part| *part == shown[0]), "{shown:?}");
+                shown[0]
+            })
+            .map(|(display, _)| display)
+            .collect()
+    }
+
+    fn click(&mut self, id: u64, button: MouseButton) {
+        let mut view = self.on(id);
+        view.simulate_mouse_down(PLACE, button, Modifiers::default());
+        view.simulate_mouse_up(PLACE, button, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        let with_keyboard = self.with_keyboard();
+        let [display] = with_keyboard[..] else {
+            panic!("{with_keyboard:?} have the keyboard");
+        };
+        self.on(display).simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    fn session(&self) -> EntityId {
+        self.model
+            .read_with(self.cx, |m, _| m.lock.as_ref().unwrap().entity_id())
+    }
+
+    fn answer(&mut self, asked_by: EntityId, result: Result<(), String>) {
+        self.cx
+            .update(|cx| answered(&self.model, Answer { asked_by, result }, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn state(&self) -> (String, bool, Option<String>) {
+        self.model.read_with(self.cx, |m, cx| {
+            let session = m.lock.as_ref().unwrap().read(cx);
+            (
+                session.password().to_owned(),
+                session.busy(),
+                session.error().map(str::to_owned),
+            )
+        })
+    }
+}
+
+fn wrong() -> Result<(), String> {
+    Err("Wrong password".into())
+}
+
+#[gpui::test]
+fn every_display_is_covered_and_only_the_primary_one_signs_in(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.plug(9);
+    desk.lock(true);
+    let covered: Vec<_> = desk.screens().iter().map(|(display, _)| *display).collect();
+    assert_eq!(covered, [1, 7, 9]);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![1], vec![1]));
+    desk.lock(false);
+    assert!(desk.screens().is_empty());
+}
+
+#[gpui::test]
+fn sign_in_starts_on_the_display_with_the_bar(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    let options = WindowOptions {
+        display_id: Some(display(7)),
+        ..WindowOptions::default()
+    };
+    let bar = desk
+        .cx
+        .update(|cx| cx.open_window(options, |_, cx| cx.new(|_| gpui::Empty)))
+        .unwrap();
+    desk.model.update(desk.cx, |m, _| m.bar = Some(bar.into()));
+    desk.lock(true);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![7], vec![7]));
+    desk.click(1, MouseButton::Left);
+    desk.unplug(1);
+    assert_eq!(desk.with_keyboard(), [7]);
+}
+
+#[gpui::test]
+fn a_click_moves_sign_in_with_all_that_was_typed_and_said(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.lock(true);
+    desk.keys("a b");
+    for (from, to, button) in [
+        (1, 7, MouseButton::Left),
+        (7, 1, MouseButton::Right),
+        (1, 7, MouseButton::Middle),
+    ] {
+        assert_eq!(desk.with_controls(), [from]);
+        desk.click(to, button);
+        assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![to], vec![to]));
+        desk.click(to, button);
+        assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![to], vec![to]));
+        assert_eq!(desk.state(), ("ab".into(), false, None));
+    }
+    desk.keys("c enter");
+    assert_eq!(desk.state(), (String::new(), true, None));
+    desk.click(1, MouseButton::Left);
+    let asked_by = desk.session();
+    desk.answer(asked_by, wrong());
+    desk.click(7, MouseButton::Left);
+    assert_eq!(desk.state(), (String::new(), false, Some("Wrong password".into())));
+    let tree = crowbar_ui::assert_window_tree(&mut desk.on(7));
+    assert!(tree.find(gpui::Role::Alert, "Wrong password").is_some());
+}
+
+#[gpui::test]
+fn caps_lock_goes_along_to_the_next_display(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.lock(true);
+    desk.on(1).simulate_event(ModifiersChangedEvent {
+        modifiers: Modifiers::default(),
+        capslock: Capslock { on: true },
+    });
+    desk.click(7, MouseButton::Left);
+    assert!(desk.on(7).debug_bounds("Caps Lock").is_some());
+}
+
+#[gpui::test]
+fn a_press_that_moves_sign_in_presses_nothing_that_comes_up_under_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.lock(true);
+    desk.keys("a");
+    let button = desk.on(1).debug_bounds("Unlock").unwrap().center();
+    let mut view = desk.on(7);
+    view.simulate_mouse_down(button, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    assert!(view.debug_bounds("Unlock").unwrap().contains(&button));
+    view.simulate_mouse_up(button, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(desk.state(), ("a".into(), false, None));
+    desk.on(7).simulate_click(button, Modifiers::default());
+    assert_eq!(desk.state(), (String::new(), true, None));
+}
+
+#[gpui::test]
+fn another_display_takes_over_when_the_one_that_signs_in_goes(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.lock(true);
+    let kept = desk.screens()[1].1;
+    desk.keys("a b enter");
+    desk.unplug(1);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![7], vec![7]));
+    assert_eq!(desk.screens(), [(7, kept)]);
+    assert_eq!(desk.state(), (String::new(), true, None));
+    let asked_by = desk.session();
+    desk.answer(asked_by, wrong());
+    desk.keys("c");
+    desk.unplug(7);
+    assert!(desk.screens().is_empty());
+    desk.plug(9);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![9], vec![9]));
+    assert_eq!(desk.state(), ("c".into(), false, None));
+    desk.plug(1);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![9], vec![9]));
+}
+
+#[gpui::test]
+fn a_late_answer_says_nothing_to_the_next_lock_screen(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.lock(true);
+    desk.keys("a enter");
+    let late = desk.session();
+    desk.lock(false);
+    desk.answer(late, wrong());
+    desk.lock(true);
+    desk.keys("b enter");
+    for result in [wrong(), Ok(())] {
+        desk.answer(late, result);
+        assert_eq!(desk.state(), (String::new(), true, None));
+    }
+}
+
+#[gpui::test]
+fn the_shell_stays_until_unlock_once_it_has_to_go(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let left = Rc::new(Cell::new(0));
+    let leave = |desk: &mut Desk| {
+        let left = left.clone();
+        let model = desk.model.clone();
+        desk.cx
+            .update(|cx| once_unlocked(&model, move |_| left.set(left.get() + 1), cx));
+    };
+    desk.lock(true);
+    leave(&mut desk);
+    desk.keys("a");
+    desk.unplug(1);
+    desk.plug(7);
+    assert_eq!((left.get(), desk.state().0), (0, "a".to_owned()));
+    desk.lock(false);
+    assert_eq!(left.get(), 1);
+    leave(&mut desk);
+    assert_eq!(left.get(), 2);
+}
+
+fn picture(mark: u8) -> crate::wallpaper::RenderedWallpaper {
+    CustomWallpaper {
+        info: Info {
+            revision: format!("{mark:02x}").repeat(16),
+            width: 32,
+            height: 18,
+            origin: Origin::Personal,
+            reduced_from: None,
+        },
+        original: None,
+        rgba: [mark, 40, 60, 255].repeat(32 * 18),
+    }
+    .into_render_image()
+    .unwrap()
+}
+
+#[gpui::test]
+fn every_display_draws_one_picture_at_its_own_size_and_is_ready_for_a_click(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    let pixels = |width, height| size(DevicePixels(width), DevicePixels(height));
+    let sizes: [(u64, Size<DevicePixels>); 2] = [(1, pixels(1280, 800)), (7, pixels(2560, 1600))];
+    let logical = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+    for (id, pixels) in sizes {
+        desk.cx
+            .simulate_display_geometry_change(display(id), logical, Some(pixels));
+    }
+    let show = |desk: &mut Desk, picture: &crate::wallpaper::RenderedWallpaper| {
+        let mut update = fallback(true, None);
+        update.saved.revision = desk.model.read_with(desk.cx, |m, _| m.appearance_revision) + 1;
+        update.saved.lock_wallpaper = Some(picture.info.clone());
+        update.saved.catalog.active.lock_screen.wallpaper = Some(LockWallpaper::default());
+        update.lock_image = Some(picture.clone());
+        let model = desk.model.clone();
+        desk.cx.update(|cx| apply_appearance(&model, update, cx));
+        desk.cx.run_until_parked();
+    };
+    let ready = |desk: &Desk| {
+        sizes.map(|(_, pixels)| {
+            let across = pixels.width.0 as f32;
+            desk.model.read_with(desk.cx, |m, _| {
+                let wallpaper = &m.lock_faces.face((1280., 800.), across).unwrap().wallpaper;
+                assert_eq!(wallpaper.display, Some(across));
+                wallpaper.image.as_ref().unwrap().0.id
+            })
+        })
+    };
+    let holds = |desk: &mut Desk, image: &gpui::RenderImage| {
+        [1, 7].map(|id| desk.on(id).update(|window, _| window.has_image_atlas_entry(image)))
+    };
+    let first = picture(1);
+    show(&mut desk, &first);
+    desk.lock(true);
+    assert_eq!(ready(&desk), [first.image.id; 2]);
+    assert_eq!(holds(&mut desk, &first.image), [true; 2]);
+    desk.click(7, MouseButton::Left);
+    let second = picture(2);
+    show(&mut desk, &second);
+    assert_eq!(ready(&desk), [second.image.id; 2]);
+    assert_eq!(holds(&mut desk, &second.image), [true; 2]);
+    assert_eq!(holds(&mut desk, &first.image), [false; 2]);
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Plug(u64),
+    Unplug(u64),
+    Click(usize),
+    Type(char),
+    Backspace,
+    Submit,
+    Answer(bool),
+    LateAnswer,
+    Lock(bool),
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let step = prop_oneof![
+        4 => (1_u64..5).prop_map(Step::Plug),
+        4 => (1_u64..5).prop_map(Step::Unplug),
+        5 => (0_usize..4).prop_map(Step::Click),
+        5 => prop::char::range('a', 'e').prop_map(Step::Type),
+        1 => Just(Step::Backspace),
+        2 => Just(Step::Submit),
+        2 => any::<bool>().prop_map(Step::Answer),
+        1 => Just(Step::LateAnswer),
+        3 => prop::bool::weighted(0.7).prop_map(Step::Lock),
+    ];
+    prop::collection::vec(step, 1..40)
+}
+
+#[derive(Default)]
+struct Expected {
+    displays: BTreeSet<u64>,
+    signs_in: Option<u64>,
+    password: String,
+    busy: bool,
+    error: Option<String>,
+}
+
+fn walk(steps: Vec<Step>) {
+    let mut cx = TestAppContext::single();
+    let mut desk = Desk::new(&mut cx);
+    let mut late = None;
+    let mut locked = false;
+    let mut expected = Expected {
+        displays: BTreeSet::from([FIRST]),
+        ..Expected::default()
+    };
+    for step in steps {
+        let has_keys = locked && expected.signs_in.is_some();
+        match step.clone() {
+            Step::Plug(id) => {
+                desk.plug(id);
+                expected.displays.insert(id);
+            }
+            Step::Unplug(id) => {
+                desk.unplug(id);
+                expected.displays.remove(&id);
+            }
+            Step::Click(nth) => {
+                let Some(id) = expected.displays.iter().nth(nth).copied().filter(|_| locked) else {
+                    continue;
+                };
+                desk.click(id, MouseButton::Left);
+                expected.signs_in = Some(id);
+            }
+            Step::Type(letter) if has_keys => {
+                desk.keys(&letter.to_string());
+                if !expected.busy {
+                    expected.password.push(letter);
+                    expected.error = None;
+                }
+            }
+            Step::Backspace if has_keys => {
+                desk.keys("backspace");
+                if !expected.busy {
+                    expected.password.pop();
+                    expected.error = None;
+                }
+            }
+            Step::Submit if has_keys => {
+                desk.keys("enter");
+                if !expected.busy && !expected.password.is_empty() {
+                    expected.password.clear();
+                    expected.error = None;
+                    expected.busy = true;
+                }
+            }
+            Step::Answer(right) if locked && expected.busy => {
+                let result = if right { Ok(()) } else { wrong() };
+                expected.error = result.clone().err();
+                expected.busy = false;
+                let asked_by = desk.session();
+                desk.answer(asked_by, result);
+            }
+            Step::LateAnswer => {
+                let Some(late) = late else { continue };
+                desk.answer(late, wrong());
+            }
+            Step::Lock(to) => {
+                if locked && !to {
+                    late = Some(desk.session());
+                }
+                desk.lock(to);
+                if locked != to {
+                    expected = Expected {
+                        displays: expected.displays,
+                        ..Expected::default()
+                    };
+                }
+                locked = to;
+            }
+            Step::Type(_) | Step::Backspace | Step::Submit | Step::Answer(_) => continue,
+        }
+        let covered: Vec<_> = desk.screens().iter().map(|(display, _)| *display).collect();
+        if !locked {
+            assert!(covered.is_empty(), "{step:?} left {covered:?}");
+            continue;
+        }
+        expected.signs_in = expected
+            .signs_in
+            .filter(|on| expected.displays.contains(on))
+            .or_else(|| expected.displays.first().copied());
+        let on: Vec<_> = expected.signs_in.into_iter().collect();
+        assert_eq!(covered, Vec::from_iter(expected.displays.clone()), "{step:?}");
+        assert_eq!(desk.with_keyboard(), on, "{step:?}");
+        assert_eq!(desk.with_controls(), on, "{step:?}");
+        let shown = desk.cx.update(|cx| sign_in_screen(&desk.model, cx)).is_some();
+        assert_eq!(shown, expected.signs_in.is_some(), "{step:?}");
+        let state = (expected.password.clone(), expected.busy, expected.error.clone());
+        assert_eq!(desk.state(), state, "{step:?}");
+    }
+    desk.cx.quit();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
+    #[test]
+    fn one_display_signs_in_whatever_comes_goes_or_is_pressed(steps in steps()) {
+        walk(steps);
+    }
+}

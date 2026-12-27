@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    look::{follow_window, plain},
-    session::Session,
+    clicked,
+    look::{self, follow_window, plain},
 };
-use crate::{model::Model, ui::Unlock};
+use crate::{
+    model::{Model, lock::Session},
+    ui::Unlock,
+};
 use crowbar_ui::lock_screen::{Entry, Face, Message, Words};
 use gpui::{prelude::*, *};
 
@@ -13,6 +16,7 @@ const CAPS_LOCK: &str = "Caps Lock is on";
 pub(crate) struct LockScreen {
     model: Entity<Model>,
     session: Entity<Session>,
+    display: DisplayId,
     focus: FocusHandle,
 }
 
@@ -20,20 +24,21 @@ impl LockScreen {
     pub(crate) fn new(
         model: Entity<Model>,
         session: Entity<Session>,
+        display: DisplayId,
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { model, session, focus }
+        Self {
+            model,
+            session,
+            display,
+            focus,
+        }
     }
 
-    pub(crate) fn answered(&self, result: Result<(), String>, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| session.answered(result, cx));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn session(&self) -> &Entity<Session> {
-        &self.session
+    pub(crate) fn display(&self) -> DisplayId {
+        self.display
     }
 
     fn submit(&self, cx: &mut Context<Self>) {
@@ -41,13 +46,14 @@ impl LockScreen {
     }
 
     fn face(&self, window: &mut Window, cx: &mut Context<Self>) -> Face {
-        let on = window.display(cx).map(|display| display.id());
-        follow_window(&self.model, on, window, cx);
+        follow_window(&self.model, self.display, window, cx);
         let scale = window.scale_factor();
-        let viewport = window.viewport_size().to_device_pixels(scale).to_pixels(scale);
+        let pixels = window.viewport_size().to_device_pixels(scale);
+        let viewport = pixels.to_pixels(scale);
         let display = (f32::from(viewport.width), f32::from(viewport.height));
+        let across = look::pixels(self.display, cx).unwrap_or(pixels).width;
         let model = self.model.read(cx);
-        let ready = model.lock_faces.face(display, display.0 * scale);
+        let ready = model.lock_faces.face(display, across.0 as f32);
         let mut face = ready.cloned().unwrap_or_else(|| plain(model, display, cx));
         face.geometry.display = display;
         face
@@ -100,11 +106,8 @@ impl LockScreen {
             .on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
             .into_any_element()
     }
-}
 
-impl Render for LockScreen {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let face = self.face(window, cx);
+    fn sign_in(&self, face: &Face, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
         let words = Words {
             time: model.lock_time.clone().into(),
@@ -116,7 +119,7 @@ impl Render for LockScreen {
         let entry = Entry {
             typed: session.typed(),
             busy: session.busy(),
-            caps_lock: asks && window.capslock().on,
+            caps_lock: asks && session.caps_lock(),
             failed: session.error().is_some(),
         };
         let message = match session.error() {
@@ -132,23 +135,43 @@ impl Render for LockScreen {
             .aria_label(message.text().clone())
             .into_any_element();
         let controls = if asks {
-            self.password(&face, entry, cx)
+            self.password(face, entry, cx)
         } else {
-            Self::unlock(&face, cx)
+            Self::unlock(face, cx)
+        };
+        face.around(words, [controls, status])
+    }
+}
+
+impl Render for LockScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let face = self.face(window, cx);
+        let (width, height) = face.geometry.display;
+        let screen = if self.session.read(cx).display() == Some(self.display) {
+            self.sign_in(&face, cx)
+        } else {
+            face.wallpaper.clone().layer((width, height), 0.)
         };
         div()
             .relative()
-            .w(px(face.geometry.display.0))
-            .h(px(face.geometry.display.1))
+            .w(px(width))
+            .h(px(height))
             .overflow_hidden()
+            .bg(rgb(face.palette.canvas))
             .track_focus(&self.focus)
             .key_context("Lock")
             .on_action(cx.listener(|this, _: &Unlock, _, cx| this.submit(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.session.update(cx, |session, cx| session.key(event, cx));
             }))
-            .on_modifiers_changed(cx.listener(|_, _: &ModifiersChangedEvent, _, cx| cx.notify()))
-            .bg(rgb(face.palette.canvas))
-            .child(face.around(words, [controls, status]))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                let on = event.capslock.on;
+                this.session.update(cx, |session, cx| session.caps_lock_is(on, cx));
+            }))
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                let (model, display) = (this.model.clone(), this.display);
+                cx.defer(move |cx| clicked(&model, display, cx));
+            }))
+            .child(screen)
     }
 }
