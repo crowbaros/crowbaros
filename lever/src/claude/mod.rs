@@ -852,7 +852,17 @@ impl Harness for ClaudeHarness {
 
     fn starting_own_turn(&self) -> bool {
         self.active_turn.is_none()
-            && (self.own_turn == OwnTurn::Starting || self.caller.pending_report() || self.schedule.delivering())
+            && (self.own_turn == OwnTurn::Starting
+                || self.caller.submitted_report()
+                || self.schedule.delivering()
+                || self.caller.report_announced().is_some())
+    }
+
+    fn own_turn_announced(&self) -> Option<std::time::Instant> {
+        if self.own_turn == OwnTurn::Starting || self.caller.submitted_report() || self.schedule.delivering() {
+            return None;
+        }
+        self.caller.report_announced()
     }
 
     fn abandon_own_turn(&mut self, session_id: &str) {

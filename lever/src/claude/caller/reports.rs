@@ -3,6 +3,7 @@ use crate::claude::format::from_claude_mode;
 use crate::harness::{BackgroundRequest, OwnTurnSource};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 const MAX_PENDING_TASKS: usize = 1024;
 
@@ -71,6 +72,7 @@ pub(super) struct Origins {
     launches: HashMap<String, Work>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
+    announced: Option<Instant>,
 }
 
 fn identifier(field: &Value) -> Option<&str> {
@@ -173,6 +175,7 @@ impl Origins {
                 run: task.run,
             },
         );
+        self.announced.get_or_insert_with(Instant::now);
         true
     }
 
@@ -310,6 +313,7 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn init(&mut self, value: &Value, prompt: Option<(u64, &str)>) {
+        self.origins.announced = None;
         if main_event(value) && self.session.as_deref() == value["session_id"].as_str() {
             match (&self.prompt, prompt) {
                 (Prompt::Active(_), Some((turn, command)))
@@ -357,8 +361,12 @@ impl ParentCalls {
         self.origins.current = Some(Origin::Scheduled);
     }
 
-    pub(in crate::claude) fn pending_report(&self) -> bool {
-        !self.origins.notifications.is_empty() || matches!(self.prompt, Prompt::Submitted(..))
+    pub(in crate::claude) fn submitted_report(&self) -> bool {
+        matches!(self.prompt, Prompt::Submitted(..))
+    }
+
+    pub(in crate::claude) fn report_announced(&self) -> Option<Instant> {
+        self.origins.announced
     }
 
     pub(in crate::claude) fn report_source(&self) -> Option<OwnTurnSource> {
@@ -445,6 +453,7 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn result(&mut self, value: &Value) {
+        self.origins.announced = None;
         if let Some(reports) = &mut self.reports
             && (self.session.as_deref() != value["session_id"].as_str()
                 || !reports.can_wait_for_more(value, &self.prompt))

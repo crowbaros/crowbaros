@@ -1070,8 +1070,14 @@ impl Service {
     }
 
     fn starting_own_turn(&self, thread_id: &str) -> bool {
-        self.thread_harness(thread_id)
-            .is_some_and(crate::harness::Harness::starting_own_turn)
+        self.own_turn_wait(thread_id) != Some(Duration::ZERO)
+    }
+
+    fn own_turn_wait(&self, thread: &str) -> Option<Duration> {
+        let Some(harness) = self.thread_harness(thread).filter(|h| h.starting_own_turn()) else {
+            return Some(Duration::ZERO);
+        };
+        Some(self.wake_quiet.saturating_sub(harness.own_turn_announced()?.elapsed()))
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a

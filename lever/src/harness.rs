@@ -1378,6 +1378,11 @@ pub trait Harness {
         false
     }
 
+    /// When a background completion first suggested a report that might never begin.
+    fn own_turn_announced(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Tells the harness to stop a turn it began itself that Lever no longer
     /// shows. Nothing more of that turn is reported.
     fn abandon_own_turn(&mut self, _session_id: &str) {}

@@ -574,14 +574,16 @@ impl Service {
                 if self.turns.is_drain_stuck(tid)
                     || self.checking_automatic_start(tid)
                     || self.turns.capturing_changes(tid)
-                    || self.thread_busy(tid)
+                    || self.turns.has_working_turn(tid)
+                    || self.session_change_pending(tid)
                     || self.turns.has_pending_steer(tid)
                     || self.turns.has_waiting_subagent_request(tid)
                 {
                     return None;
                 }
-                if !delay.is_zero() {
-                    return Some(*delay);
+                let wait = self.own_turn_wait(tid)?.max(*delay);
+                if !wait.is_zero() {
+                    return Some(wait);
                 }
                 if let Some(delivery) = self.turns.checking_delivery(tid) {
                     return delivery.check.wait(self);

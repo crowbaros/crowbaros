@@ -3246,14 +3246,17 @@ impl Service {
     pub(super) fn next_authorized_prompt(&self) -> Option<Duration> {
         self.turns
             .working_turns()
-            .filter_map(|(thread, active)| {
-                if matches!(active.dispatch, TurnDispatch::WaitingForAuthorization { .. })
-                    && !self.starting_own_turn(thread)
-                {
-                    active.delivery.as_ref()?.check.wait(self)
-                } else {
-                    None
+            .filter_map(|(thread, active)| match active.dispatch {
+                TurnDispatch::WaitingForReport => self.own_turn_wait(thread),
+                TurnDispatch::WaitingForAuthorization { .. } => {
+                    let wait = self.own_turn_wait(thread)?;
+                    if wait.is_zero() {
+                        active.delivery.as_ref()?.check.wait(self)
+                    } else {
+                        Some(wait)
+                    }
                 }
+                _ => None,
             })
             .min()
     }
