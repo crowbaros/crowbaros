@@ -665,7 +665,7 @@ fn an_embedded_picture_keeps_its_frame_and_opens_the_threads_copy(cx: &mut TestA
             super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap()
         };
         let reserved = bounds(&mut drawer);
-        assert!(drawer.thumbnails().is_empty());
+        assert_eq!(drawer.thumbnails(), ["View full size, one.png, 1 of 1"]);
         assert!(reserved.left() >= px(0.) && reserved.right() <= px(width) && reserved.size.height > px(100.));
         drawer.event(parse_agent_event(&event).unwrap());
         assert_eq!(bounds(&mut drawer), reserved);
@@ -703,20 +703,56 @@ fn only_the_kept_picture_moves_out_of_the_work_row_and_unreadable_and_web_pictur
 }
 
 #[gpui::test]
-fn a_pending_picture_only_reserves_one_tile_and_never_hides_a_different_picture_once_checked(cx: &mut TestAppContext) {
-    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":"![Sample](/a/one.png)",
-        "acts":[look(1, "viewed-a", Some("one.png")),look(2, "viewed-b", Some("one.png"))],
-        "videos":[{"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}}]});
-    let mut different = look(3, "viewed-c", Some("one.png"))["viewed_images"][0].clone();
-    different["state"] = json!("kept");
-    for result in [different, json!({"state":"unavailable"})] {
+fn the_answer_stays_put_across_file_aliases_name_collisions_and_reencoded_reads(cx: &mut TestAppContext) {
+    for (name, id, original, duplicate) in [
+        ("one.png", "other", "different", false),
+        ("alias.png", "viewed-a", "file", true),
+        ("one.png", "reencoded", "file", true),
+    ] {
+        let mut read = look(1, "viewed-a", Some(name));
+        read["viewed_images"][0]["original_id"] = json!("file");
+        let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":"![Sample](/a/one.png)",
+            "acts":[read], "videos":[{"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}}]});
         let mut drawer = open(cx, 360., &turn);
-        assert_eq!(drawer.thumbnails(), ["View full size, one.png, 1 of 1"]);
+        let bounds = |drawer: &mut Drawer<'_>| {
+            super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap()
+        };
+        let reserved = bounds(&mut drawer);
+        assert_eq!(drawer.thumbnails().len(), 1);
+        let mut result = look(2, id, Some("one.png"))["viewed_images"][0].clone();
+        result["state"] = json!("kept");
+        result["original_id"] = json!(original);
         let event = json!({"event":"video","thread":"thread","turn":1,
             "video":{"id":"media-1","at":0,"name":"one.png","picture":result}});
         drawer.event(parse_agent_event(&event).unwrap());
-        for tile in ["View full size, one.png, 1 of 2", "View full size, one.png, 2 of 2"] {
-            assert!(drawer.has(Role::Button, tile));
-        }
+        assert_eq!(bounds(&mut drawer), reserved);
+        assert_eq!(drawer.thumbnails().len(), if duplicate { 1 } else { 2 });
+        assert!(drawer.has(Role::Button, "View full size, Sample"));
     }
+}
+
+#[gpui::test]
+fn an_earlier_version_in_another_work_row_stays_in_place(cx: &mut TestAppContext) {
+    let early = look(1, "earlier", Some("one.png"));
+    let mut late = look(2, "later", Some("one.png"));
+    let words = "The labels overlap.\n\n";
+    late["at"] = json!(words.len());
+    let answer = format!("{words}![Sample](/a/one.png)");
+    let mut video = json!({"id":"media-1","at":words.len(),"name":"one.png","picture":{"state":"pending"}});
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":answer,
+        "acts":[early,late],"videos":[video]});
+    let mut drawer = open(cx, 360., &turn);
+    let bounds =
+        |drawer: &mut Drawer<'_>| super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap();
+    let reserved = bounds(&mut drawer);
+    assert_eq!(drawer.thumbnails().len(), 2);
+    video["picture"] = late["viewed_images"][0].clone();
+    video["picture"]["state"] = json!("kept");
+    let event = json!({"event":"video","thread":"thread","turn":1,"video":video});
+    drawer.event(parse_agent_event(&event).unwrap());
+    assert_eq!(bounds(&mut drawer), reserved);
+    assert_eq!(
+        drawer.thumbnails(),
+        ["View full size, one.png, 1 of 1", "View full size, Sample"]
+    );
 }

@@ -65,11 +65,35 @@ impl AgentSurface {
             pictures,
         } = run;
         let thread = thread.filter(|_| !pictures.is_empty())?;
-        let images: Rc<[std::sync::Arc<ViewedImageWire>]> =
-            pictures.iter().map(|picture| picture.image.clone()).collect();
+        let images: Rc<[std::sync::Arc<ViewedImageWire>]> = pictures
+            .iter()
+            .filter(|picture| !picture.in_reply)
+            .map(|picture| picture.image.clone())
+            .collect();
         let total = images.len();
         let mut row = div().pl(px(INDENT - RING)).flex().flex_wrap();
-        for (index, picture) in pictures.iter().enumerate() {
+        let mut next = 0;
+        for picture in pictures {
+            if picture.in_reply {
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .w(px(TILE.0 + 2. * RING))
+                        .h(px(TILE.1 + 2. * RING))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(p.muted))
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
+                        .child(icon("reply", p.muted, 16.))
+                        .child("In reply"),
+                );
+                continue;
+            }
+            let index = next;
+            next += 1;
             let image = picture.image;
             let whole = whole_size(image.width, image.height);
             let shape = whole.is_none().then_some(TILE.0 / TILE.1);

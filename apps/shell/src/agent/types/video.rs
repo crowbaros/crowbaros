@@ -103,21 +103,18 @@ impl Turn {
         acts: impl IntoIterator<Item = &'a Act>,
     ) -> Vec<RunPicture<'a>> {
         let mut pictures = pictures_of_run(acts);
-        let mut omit = |card: &VideoCard| match &card.video.picture {
-            Some(ReplyPicture::Kept(image)) => pictures.retain(|picture| picture.image.id != image.id),
-            Some(ReplyPicture::Pending) => {
-                if let Some(index) = pictures
-                    .iter()
-                    .rposition(|picture| picture.image.name.as_deref() == Some(card.video.name.as_str()))
-                {
-                    pictures.remove(index);
-                }
-            }
-            Some(ReplyPicture::Unavailable) | None => {}
-        };
-        match subagent {
-            Some(sub) => sub.videos.iter().for_each(|video| omit(&video.card)),
-            None => self.videos.iter().for_each(omit),
+        for picture in &mut pictures {
+            let matches = |card: &VideoCard| {
+                let Some(ReplyPicture::Kept(image)) = &card.video.picture else {
+                    return false;
+                };
+                picture.image.id == image.id
+                    || image.original_id.is_some() && image.original_id == picture.image.original_id
+            };
+            picture.in_reply = match subagent {
+                Some(sub) => sub.videos.iter().any(|video| matches(&video.card)),
+                None => self.videos.iter().any(matches),
+            };
         }
         pictures
     }

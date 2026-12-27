@@ -958,6 +958,7 @@ pub(crate) enum WorkEntry<'a> {
 pub(crate) struct RunPicture<'a> {
     pub(crate) act: &'a str,
     pub(crate) image: &'a std::sync::Arc<ViewedImageWire>,
+    pub(crate) in_reply: bool,
 }
 
 /// The pictures a run of acts looked at, in the order they were first seen.
@@ -965,7 +966,13 @@ pub(crate) struct RunPicture<'a> {
 pub(crate) fn pictures_of_run<'a>(acts: impl IntoIterator<Item = &'a Act>) -> Vec<RunPicture<'a>> {
     let mut seen = std::collections::HashSet::new();
     acts.into_iter()
-        .flat_map(|act| act.viewed_images.iter().map(|image| RunPicture { act: &act.id, image }))
+        .flat_map(|act| {
+            act.viewed_images.iter().map(|image| RunPicture {
+                act: &act.id,
+                image,
+                in_reply: false,
+            })
+        })
         .filter(|picture| seen.insert(picture.image.id.as_str()))
         .collect()
 }
