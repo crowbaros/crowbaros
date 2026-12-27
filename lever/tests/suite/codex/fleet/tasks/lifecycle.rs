@@ -141,9 +141,10 @@ fn paired_stop_without_sync_still_counts_when_another_group_reports() {
     let (_route, address) = owner.route(&pair);
     let (group, first) = origin.start_group("first", vec![member(&pair, &owner, "wait")]);
     let (_, second) = origin.start_group("second", vec![member(&pair, &owner, "part 1")]);
-    for task in [&first[0], &second[0]] {
-        assert_eq!(origin.status(task, address, false).state, State::Working);
-    }
+    let active = origin.status(&first[0], address, false);
+    assert_eq!(active.state, State::Working);
+    let child = active.child.unwrap().thread;
+    assert_eq!(origin.status(&second[0], address, false).state, State::Working);
     let stop = json!({"op":"stop-group","thread":origin.thread,"group":group});
     assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
     let mut watcher = handshake(&origin.lever.surface);
@@ -163,8 +164,18 @@ fn paired_stop_without_sync_still_counts_when_another_group_reports() {
     assert_eq!(note["turn"], sent["turn"]);
     let notices = std::fs::read_to_string(origin.directory.0.join("notices")).unwrap();
     let said: String = serde_json::from_str(notices.lines().last().unwrap()).unwrap();
-    assert_eq!(origin.tasks()[0]["fleet"]["state"], "stopping");
-    assert_eq!(owner.tasks()[0]["state"], "working");
+    assert!(
+        origin
+            .tasks()
+            .iter()
+            .any(|r| r["id"] == first[0] && r["fleet"]["state"] == "stopping")
+    );
+    assert!(
+        owner
+            .tasks()
+            .iter()
+            .any(|r| r["child"]["thread"] == child && r["state"] == "working")
+    );
     for text in [note["text"].as_str().unwrap(), &said] {
         assert!(text.contains("1 paired task has no final report."), "{text}");
         assert!(!text.contains("No other task is running."), "{text}");
