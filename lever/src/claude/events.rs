@@ -936,7 +936,7 @@ impl ClaudeHarness {
         let harness_subagent_id = req
             .tool_use_id
             .as_deref()
-            .and_then(|id| self.tool_owner_subagent.get(id).cloned())
+            .and_then(|id| self.tool_owner_subagent.get(id).map(|owner| owner.task.clone()))
             .or_else(|| {
                 req.agent_id
                     .as_deref()
@@ -1401,7 +1401,12 @@ impl ClaudeHarness {
                             .observe_request(value, &call_id, session, child_task.as_deref(), &input);
                     }
                     if let Some(ref task_id) = child_task {
-                        self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
+                        self.tool_owner_subagent
+                            .entry(call_id.clone())
+                            .or_insert_with(|| SubagentCall {
+                                task: task_id.clone(),
+                                stopped: self.stopped_subagent_tasks.contains(task_id),
+                            });
                         events.push(HarnessEvent::SubagentAct {
                             thread_id: thread_id.clone(),
                             harness_subagent_id: task_id.clone(),
@@ -1523,7 +1528,7 @@ impl ClaudeHarness {
 
             let subagent_id = parent_id
                 .and_then(|pid| self.launcher_to_task.get(pid).cloned())
-                .or_else(|| self.tool_owner_subagent.get(call_id).cloned());
+                .or_else(|| self.tool_owner_subagent.get(call_id).map(|owner| owner.task.clone()));
             let harness_subagent_id = subagent_id.clone();
             if let Some(task_id) = subagent_id {
                 let sub_title = self.task_titles.get(&task_id).cloned();
@@ -2056,7 +2061,7 @@ impl ClaudeHarness {
         events.push(if let Some(owner) = self.tool_owner_subagent.get(&call_id) {
             HarnessEvent::SubagentAct {
                 thread_id: thread_id.to_owned(),
-                harness_subagent_id: owner.clone(),
+                harness_subagent_id: owner.task.clone(),
                 subagent_title: None,
                 harness_call_id: call_id,
                 kind: None,

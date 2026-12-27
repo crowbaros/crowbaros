@@ -868,8 +868,11 @@ impl<'a> Recorded<'a> {
     /// Whether a Stop of a thread caught `turn`: it holds until the
     /// person's next message, or that turn works and was asked to stop.
     pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
-        self.turns.stop_held(thread_id)
-            || self.goal_closed(thread_id, turn)
+        self.turns.stop_held(thread_id) || self.turn_stopping(thread_id, turn)
+    }
+
+    pub(super) fn turn_stopping(&self, thread_id: &str, turn: u64) -> bool {
+        self.goal_closed(thread_id, turn)
             || self
                 .turns
                 .working_turn(thread_id)

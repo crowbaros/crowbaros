@@ -20,6 +20,60 @@ fn goal_shutdown_a_late_command_stays_with_its_stopped_turn_during_a_new_message
     }
 }
 
+#[test]
+fn goal_shutdown_a_resumed_helpers_new_command_survives_its_late_registration() {
+    let dir = TempDir::new();
+    let helper = |call: &str| {
+        json!({"step":"session_event","message":{
+            "type":"system","subtype":"task_started","task_id":"helper","tool_use_id":call,
+            "task_type":"local_agent","is_backgrounded":true,"description":"Review the ending"
+        }})
+    };
+    let launch = |parent: &str, call: &str| {
+        json!({"step":"session_event","message":{
+            "type":"assistant","parent_tool_use_id":parent,"message":{"role":"assistant","content":[{
+                "type":"tool_use","id":call,"name":"Bash","input":{"command":"cat draft.txt","run_in_background":true}
+            }]}
+        }})
+    };
+    let register = |call: &str| {
+        json!({"step":"session_event","message":{
+            "type":"system","subtype":"task_started","task_id":format!("task-{call}"),"tool_use_id":call,
+            "task_type":"local_bash","is_backgrounded":true,"owned_by_subagent":true,"parent_task_id":"helper"
+        }})
+    };
+    let next = json!([helper("first"),launch("first","old"),{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
+    let options = json!({"rules":[{"contains":"Check dates","steps":[
+        {"step":"session_event","message":{"type":"system","subtype":"task_notification",
+            "task_id":"helper","tool_use_id":"first","status":"stopped"}},
+        helper("second"),launch("second","fresh"),register("old"),register("fresh"),
+        {"step":"text","text":"Checking."}
+    ]}]});
+    let mut book = Conversation::prepared(&dir.0, next, command("draft", json!([])), &[], options);
+    book.send(1, "Compare endings");
+    read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 2);
+    let reply = call(&mut book.person, json!({"op":"stop","thread":book.thread}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(
+        turn_events(&mut book.peer, &book.thread, 2).last().unwrap()["event"],
+        "stopped"
+    );
+    logged(&dir.0, "stop_task");
+    assert_eq!(stop_requests(&dir.0), ["helper"]);
+    book.send(0, "Check dates");
+    assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 3)), "Checking.");
+    let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+    let sub = &history["turns"][1]["subagents"][0];
+    assert_eq!(sub["state"], "working", "{sub}");
+    assert_eq!(sub["acts"].as_array().unwrap().len(), 2, "{sub}");
+    common::wait_within(
+        std::time::Duration::from_secs(3),
+        "the stopped helper's command",
+        || stop_requests(&dir.0).len() > 1,
+    );
+    assert_eq!(stop_requests(&dir.0), ["helper", "task-old"]);
+}
+
 fn late_registration(run: StoppedRun, agent: bool) {
     let whole_thread = !matches!(run, StoppedRun::Goal);
     let dir = TempDir::new();
@@ -145,7 +199,7 @@ fn goal_registration_a_queued_prompt_returned_after_the_report_ends_is_withdrawn
     assert_eq!(history["turns"][3]["answer"], "Reviewed.");
 }
 
-fn logged(dir: &Path, name: &str) {
+pub(super) fn logged(dir: &Path, name: &str) {
     common::wait_within(std::time::Duration::from_secs(5), name, || {
         live_log_entries(&dir.join("log"))
             .iter()

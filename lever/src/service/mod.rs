@@ -2021,20 +2021,15 @@ impl Service {
         stopped_quiet
     }
 
-    fn stop_wait(&self, thread: &str, turn: u64, asked: Option<Instant>) -> Option<Duration> {
+    fn stop_wait(&self, thread: &str, asked: Option<Instant>) -> Option<Duration> {
         let remaining = self.stop_timeout.saturating_sub(asked?.elapsed());
-        if remaining.is_zero()
-            && !self.turns.stop_held(thread)
-            && (self.turns.has_unstopped_work(thread)
-                || self
-                    .harnesses
-                    .harness(&HarnessKey::Thread(thread.to_owned()))
-                    .is_some_and(Harness::scheduling))
-            && (self.recorded().goal_closed(thread, turn) || self.recorded().turn_stopped(thread, turn))
-        {
+        if !remaining.is_zero() || self.turns.stop_held(thread) {
+            return Some(remaining);
+        }
+        if self.turns.has_unstopped_work(thread) || self.thread_harness(thread).is_some_and(Harness::scheduling) {
             return None;
         }
-        Some(remaining)
+        self.own_turn_wait(thread)
     }
 
     /// The turns that were asked to stop and have not within the time a
@@ -2043,7 +2038,7 @@ impl Service {
         let mut overdue: Vec<(String, u64)> = self
             .turns
             .working_turns()
-            .filter(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked) == Some(Duration::ZERO))
+            .filter(|(thread, t)| self.stop_wait(thread, t.stop_asked) == Some(Duration::ZERO))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
@@ -2082,7 +2077,7 @@ impl Service {
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
             .working_subagents()
-            .filter(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked) == Some(Duration::ZERO))
+            .filter(|s| self.stop_wait(&s.thread_id, s.stop_asked) == Some(Duration::ZERO))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
@@ -2110,11 +2105,11 @@ impl Service {
         let stop = self
             .turns
             .working_turns()
-            .filter_map(|(thread, t)| self.stop_wait(thread, t.turn, t.stop_asked))
+            .filter_map(|(thread, t)| self.stop_wait(thread, t.stop_asked))
             .chain(
                 self.turns
                     .working_subagents()
-                    .filter_map(|s| self.stop_wait(&s.thread_id, s.turn, s.stop_asked)),
+                    .filter_map(|s| self.stop_wait(&s.thread_id, s.stop_asked)),
             )
             .chain(
                 self.turns

@@ -1327,7 +1327,9 @@ ACP today:
   commands of its turns. That includes a command as soon as Claude Code
   registers it in the background, before its tool result, and a command
   it finishes moving after the Stop. If a command outlasts a Stop of the
-  whole thread by `--stop-timeout-ms`, Lever stops the harness.
+  whole thread by `--stop-timeout-ms`, Lever stops the harness unless the
+  person has sent another message. Then Lever tries to end just the
+  command. If it cannot, the step says how to stop the thread.
   A [command Stop](#stop-command) or a Stop of an older turn leaves other
   turns running. When the harness or Lever ends first, the action is
   `failed` and says so.
@@ -2237,8 +2239,8 @@ ACP today:
   Lever asks the goal's turns, helpers and background commands to stop,
   including work the harness reports late. If a turn or helper takes too
   long to stop, Lever waits while another turn, helper, background
-  command or scheduled job still needs the harness. Stopping the thread
-  ends all its work.
+  command, incoming report or scheduled job still needs the harness.
+  Stopping the thread ends all its work.
 - **Lever enforces a thread Stop.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
@@ -2248,6 +2250,12 @@ ACP today:
   own harnesses undisturbed. A harness that ends by itself (whether or not a
   Stop was waiting on it) ends every process in that thread's group the same
   way. The next message on that thread starts a fresh harness again.
+
+  If the turn has ended but its helpers or commands are still stopping,
+  the person can send a new message. The old Stop follows only the work
+  it caught. If a helper takes too long to stop, Lever lets other work
+  finish before ending the harness. A new Stop of the thread covers
+  everything.
 - **A change the harness does not answer is given up.** Once Lever has asked a
   running session for another Model, mode, effort or switch, the thread is
   held until the harness answers. When no turn works, or once the turn that

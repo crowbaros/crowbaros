@@ -344,6 +344,11 @@ struct PendingPrompt {
     cancel_sent: bool,
 }
 
+struct SubagentCall {
+    task: String,
+    stopped: bool,
+}
+
 struct SubagentOwner {
     thread: String,
     retired_turn: Option<u64>,
@@ -440,7 +445,7 @@ pub(crate) struct ClaudeHarness {
     prompted_subagents: HashMap<String, String>,
     stopped_subagent_tasks: HashSet<String>,
     subagent_stream_saw_text: HashMap<String, bool>,
-    tool_owner_subagent: HashMap<String, String>,
+    tool_owner_subagent: HashMap<String, SubagentCall>,
     buffered_child_messages: HashMap<String, Vec<Value>>,
 }
 
@@ -1141,6 +1146,10 @@ impl Harness for ClaudeHarness {
         detail
     }
 
+    fn command_owner_stopped(&self, call: &str) -> bool {
+        self.tool_owner_subagent.get(call).is_some_and(|owner| owner.stopped)
+    }
+
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         self.stop_moved_tasks(Some(harness_call_id));
     }
@@ -1217,6 +1226,13 @@ impl Harness for ClaudeHarness {
         }
         if self.transport.is_some() {
             self.stopped_subagent_tasks.insert(session_id.to_string());
+            for call in self
+                .tool_owner_subagent
+                .values_mut()
+                .filter(|call| call.task == session_id)
+            {
+                call.stopped = true;
+            }
             self.caller.retire_subagent(session_id);
             self.stop_task(session_id);
         }

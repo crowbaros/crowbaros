@@ -1498,6 +1498,9 @@ pub trait Harness {
     /// where it runs on, so that the message just sent is read soon. It never
     /// ends work, and does nothing where the harness has no such request.
     fn hurry_message(&mut self) {}
+    fn command_owner_stopped(&self, _call: &str) -> bool {
+        false
+    }
     /// Asks the harness to end the command of a call that
     /// [`Self::hurry_message`] moved.
     fn stop_moved_command(&mut self, _harness_call_id: &str) {}

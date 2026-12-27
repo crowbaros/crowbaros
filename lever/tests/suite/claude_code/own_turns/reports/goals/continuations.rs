@@ -102,19 +102,39 @@ fn goal_continuation_an_idle_helpers_late_report_stays_stopped() {
 
 #[test]
 fn goal_continuation_stopping_an_idle_helper_spares_another_goals_announced_report() {
+    for gate in ["before_init", "before_submit"] {
+        stopped_helper_beside_report(gate);
+    }
+}
+
+fn stopped_helper_beside_report(gate: &str) {
     let dir = TempDir::new();
     let mut draft = command("draft", json!([targets("read"),{"step":"text","text":"Reviewed."}]));
-    draft["before_submit"] = json!(dir.0.join("submit"));
+    draft[gate] = json!(dir.0.join("submit"));
     let mut helper = command("helper", json!([]));
     helper["agent"] = json!(true);
     helper["until"] = json!(dir.0.join("finish"));
     let next = json!([helper,started("helper"),{"step":"text","text":"Comparing."}]);
-    let mut book = Conversation::with_launch(&dir.0, next, draft);
+    let mut book = Conversation::configured(
+        &dir.0,
+        next,
+        draft,
+        &[
+            "--stop-timeout-ms".into(),
+            "150".into(),
+            "--wake-quiet-ms".into(),
+            "5000".into(),
+        ],
+    );
     book.send(1, "Compare endings");
     assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 3)), "Comparing.");
     announced(&mut book, &dir.0, "ready");
+    if gate == "before_init" {
+        ordering::logged(&dir.0, "report_submitted");
+    }
     book.change(1, "stop", 1);
     common::wait_until("Stop to reach the helper", || !stop_requests(&dir.0).is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(350));
     release(&dir.0, "submit");
     assert_eq!(own_turn(&mut book.peer), 4);
     let events = turn_events(&mut book.peer, &book.thread, 4);
