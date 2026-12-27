@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crate::agent::{
     AgentController, AgentEffect,
@@ -47,8 +49,13 @@ fn page(query: &ProjectGoals, revision: u64) -> Value {
     } else {
         json!([first, second])
     };
-    json!({"reply":"project-goals","version":1,"request":query.request,"project":"one","thread":"t-1",
-        "latest":{"turn":2,"message":ORIGINAL,"shortened":false},"idle":true,"goal":query.goal,"goals":goals})
+    let mut reply = json!({"reply":"project-goals","version":1,"request":query.request,"project":"one","thread":"t-1",
+        "latest":{"turn":2,"message":ORIGINAL,"shortened":false},"idle":true,"goal":query.goal,"goals":goals});
+    if let Some(turn) = serde_json::to_value(query).unwrap()["source_turn"].as_u64() {
+        let message = if turn == 1 { "Read the map" } else { ORIGINAL };
+        reply["source"] = json!({"turn":turn,"message":message,"shortened":false});
+    }
+    reply
 }
 
 fn act(agent: &mut AgentController, action: GoalAction) -> Vec<AgentEffect> {

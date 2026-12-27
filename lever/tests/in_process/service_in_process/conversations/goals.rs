@@ -290,3 +290,137 @@ fn a_deleting_or_unbound_conversation_cannot_expose_goal_text_or_accept_late_cha
         book.assert_no_work();
     }
 }
+
+impl Book {
+    fn working_side(&mut self, parent: &str) -> String {
+        let source = self.call(json!({"op":"resume","thread":parent}));
+        let side = self.call(
+            json!({"op":"ask-side","draft_key":format!("{:032x}", 9),"text":"Check the title",
+            "source":{"thread":parent,"cwd":source["cwd"],"project":self.project,
+                "instance":source["instance"],"model":"","effort":""}}),
+        );
+        assert_eq!(side["reply"], "sent", "{side}");
+        let child = side["thread"].as_str().unwrap();
+        drive_init_and_session(&mut self.svc, &self.harness, &mut self.log, child, "aside", "ask-first");
+        wait_for_project_prompt(&mut self.svc, &self.harness, &mut self.log, child, 1);
+        self.harness.take_calls();
+        child.to_owned()
+    }
+}
+
+#[test]
+fn a_working_side_blocks_finishing_and_reopening_goals_until_it_is_independent() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let status = book.goals(&thread);
+    let add = |text| json!({"kind":"add","turn":1,"text":text});
+    let open = book.call(book.change(&thread, 1, add("Check references")))["goal"].clone();
+    let other = book.call(book.change(&thread, 2, add("Compare endings")))["goal"].clone();
+    let done = book.change(
+        &thread,
+        3,
+        json!({"kind":"finish","goal":other["goal"],"expected_revision":1}),
+    );
+    let finished = book.call(done.clone())["goal"].clone();
+    assert_eq!(finished["state"], "finished");
+    let finish = book.change(
+        &thread,
+        4,
+        json!({"kind":"finish","goal":open["goal"],"expected_revision":1}),
+    );
+    let reopen = book.change(
+        &thread,
+        5,
+        json!({"kind":"reopen","goal":other["goal"],"expected_revision":2}),
+    );
+    let child = book.working_side(&thread);
+    let mark = json!({"op":"finish-thread","thread":thread,"turns":1,"finished":true});
+    assert_eq!(book.call(mark)["code"], "working");
+    let busy = book.call(status.clone());
+    let first = book.call_as(TERMINAL, &finish);
+    let second = book.call(reopen.clone());
+    assert_eq!(
+        (&busy["idle"], &first["reply"], &second["reply"]),
+        (&json!(false), &json!("error"), &json!("error"))
+    );
+    assert_eq!(book.call(done)["replayed"], true);
+    assert_eq!(book.call(status.clone())["goals"], json!([open, finished]));
+    assert_eq!(
+        book.call(json!({"op":"promote-side","thread":child,"parent":thread}))["reply"],
+        "ok"
+    );
+    assert_eq!(book.call_as(TERMINAL, &status)["idle"], true);
+    assert_eq!(book.call(finish)["goal"]["state"], "finished");
+    assert_eq!(book.call_as(TERMINAL, &reopen)["goal"]["state"], "open");
+    assert!(
+        book.rows()
+            .iter()
+            .any(|row| row["thread"] == child && row["working"] == true)
+    );
+    book.assert_no_work();
+}
+
+#[test]
+fn an_attached_queue_keeps_a_conversation_busy_after_the_turn_ends() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let status = book.goals(&thread);
+    let child = book.working_side(&thread);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &child, 1);
+    assert_eq!(book.call(status.clone())["idle"], true);
+    book.db.execute(
+        "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at) VALUES ('next',?1,1,'Continue','queued',5)",
+        [&child],
+    ).unwrap();
+    let add = book.change(&thread, 1, json!({"kind":"add","turn":1,"text":"Check references"}));
+    let goal = book.call(add)["goal"].clone();
+    let finish = book.change(
+        &thread,
+        2,
+        json!({"kind":"finish","goal":goal["goal"],"expected_revision":1}),
+    );
+    let idle = book.call(status.clone())["idle"].clone();
+    let reply = book.call(finish.clone());
+    assert_eq!((idle, &reply["reply"]), (json!(false), &json!("error")));
+    book.db.execute("DELETE FROM queued WHERE id='next'", []).unwrap();
+    assert_eq!(book.call(status)["idle"], true);
+    assert_eq!(book.call(finish)["goal"]["state"], "finished");
+    book.assert_no_work();
+}
+
+#[test]
+fn an_older_goal_source_is_checked_separately_from_the_latest_person_turn_and_its_steers() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let sent = book.call(json!({"op":"send","thread":thread,"text":"Read the cover"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.take_calls();
+    book.db.execute(
+        "INSERT INTO steers(thread_id,seq,turn_number,text,at,created_at) VALUES (?1,1,2,'Check the date too',0,20)",
+        [&thread],
+    ).unwrap();
+    let mut read = book.goals(&thread);
+    assert_eq!(book.call(read.clone())["latest"]["message"], "Read the cover");
+    read["source_turn"] = json!(1);
+    let confirmed = book.call(read.clone());
+    assert_eq!(
+        confirmed["source"],
+        json!({"turn":1,"message":"Read the index","shortened":false}),
+        "{confirmed}"
+    );
+    assert_eq!(confirmed["latest"]["turn"], 2);
+    book.db.pragma_update(None, "foreign_keys", true).unwrap();
+    book.db
+        .execute("DELETE FROM turns WHERE thread_id=?1 AND turn_number=1", [&thread])
+        .unwrap();
+    let lost = book.call(read.clone());
+    assert_eq!(lost["latest"], confirmed["latest"]);
+    assert!(lost.get("source").is_none());
+    for invalid in [0, u64::MAX] {
+        read["source_turn"] = json!(invalid);
+        assert_eq!(book.call(read.clone())["code"], "invalid-request");
+    }
+    book.assert_no_work();
+}

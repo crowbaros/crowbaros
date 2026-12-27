@@ -965,6 +965,7 @@ fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
     let status = lab.run(&["project", "Notes", "--status"], "");
     assert_eq!(status.status, 0, "{status:?}");
     for expected in [
+        "Latest turn you started  Turn 1",
         message,
         "Check references",
         "Keep the second ending",
