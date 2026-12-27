@@ -181,6 +181,10 @@ fn checks_folder_on_send(controller: &AgentRenderSnapshot) -> bool {
         && !state.offer_known()
 }
 
+fn checks_access_before_send(controller: &AgentRenderSnapshot) -> bool {
+    controller.conversation_draft && controller.state.shown_mode().is_none()
+}
+
 fn send_tip(
     controller: &AgentRenderSnapshot,
     blocked: Option<&'static str>,
@@ -196,7 +200,11 @@ fn send_tip(
     } else if ordinary_message && state.queues_follow_up() {
         "Queue a follow-up"
     } else if ordinary_message && checks_folder_on_send(controller) {
-        "Check folder and send"
+        if checks_access_before_send(controller) {
+            "Check folder and access"
+        } else {
+            "Check folder and send"
+        }
     } else {
         "Send message"
     };
@@ -931,6 +939,8 @@ impl AgentSurface {
                                 "Side".into()
                             } else if state.thread().is_some() {
                                 rows::row_title_or_untitled(state.open_thread_summary().map_or("", |t| &t.title))
+                            } else if controller.conversation_draft {
+                                "Project conversation".into()
                             } else {
                                 "New thread".into()
                             }
@@ -2683,7 +2693,13 @@ impl AgentSurface {
             && ordinary_message
             && checks_folder_on_send(controller)
             && (state.draft_project().is_some() || state.error().is_some());
-        let check_label = check_folder.then_some("Check & send");
+        let check_label = check_folder.then(|| {
+            if checks_access_before_send(controller) {
+                "Check access"
+            } else {
+                "Check & send"
+            }
+        });
         let show_quote_pill = can_send && ordinary_message && !controller.staged_quotes.is_empty() && column >= 520.;
         let quote_label = if state.queues_follow_up() { "Queue" } else { "Send" };
         let send_label = check_label.or(show_quote_pill.then_some(quote_label));

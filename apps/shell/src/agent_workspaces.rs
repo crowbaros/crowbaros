@@ -716,6 +716,7 @@ mod tests {
 
     fn summary(thread: &str, title: &str) -> ThreadSummary {
         ThreadSummary {
+            conversation: false,
             result_on_hold: false,
             finished: false,
             copy: None,

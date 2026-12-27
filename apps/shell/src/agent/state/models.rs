@@ -214,10 +214,10 @@ impl AgentState {
         self.new_thread.settings.permits_project_mode(instance, baseline, mode)
     }
 
-    pub(crate) fn needs_access_choice(&self) -> bool {
+    pub(crate) fn needs_access_choice(&self, conversation_draft: bool) -> bool {
         match self.shown_mode().as_deref() {
             Some(mode) => mode == crowbar_protocol::lever::CHOOSE_ACCESS,
-            None => self.thread.is_none() && self.configured_access(self.active_instance()),
+            None => self.thread.is_none() && (conversation_draft || self.configured_access(self.active_instance())),
         }
     }
 

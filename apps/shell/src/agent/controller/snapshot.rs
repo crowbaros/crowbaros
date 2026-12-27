@@ -49,6 +49,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) draft_save_failed: bool,
     pub(crate) draft_threads: HashSet<String>,
     pub(crate) stopping: HashSet<String>,
+    pub(crate) conversation_draft: bool,
     pub(crate) unsent_threads: Vec<UnsentThreadDraft>,
     pub(crate) active_unsent: Option<String>,
     pub(crate) focused_project: Option<String>,
@@ -198,7 +199,7 @@ impl AgentRenderSnapshot {
             Some("Check the choices for this folder")
         } else if state.side_draft().is_none()
             && (!state.destination_chosen() || state.offer_known())
-            && state.needs_access_choice()
+            && state.needs_access_choice(self.conversation_draft)
         {
             Some("Choose access before sending")
         } else {
@@ -244,8 +245,11 @@ impl AgentController {
         let pending_ask = self.current_ask(pending_question.as_ref());
         let parent_state = self.in_hand.child.parent(&self.state);
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
-        let mut unsent_threads = self.composer.unsent_threads.clone();
-        unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));
+        let mut unsent_threads: Vec<_> = self
+            .visible_drafts()
+            .filter(|draft| !self.project.draft_in_archive(draft))
+            .cloned()
+            .collect();
         for draft in &mut unsent_threads {
             let in_view = self.composer.draft_folder(draft) == self.state.cwd();
             self.state.draft_labels(
@@ -300,11 +304,11 @@ impl AgentController {
             attachment_notice: self.composer.notices.visible().cloned(),
             draft_save_failed: self.composer.save_failed,
             draft_threads: self.composer.draft_thread_ids(),
+            conversation_draft: self.composer.in_conversation_draft(),
             unsent_threads,
             focused_project: self.in_hand.history.focused.clone(),
             selected_thread: match (self.state.list_view(), &self.in_hand.history.selected) {
-                (true, Some(Selection::Thread(id))) => Some(id.clone()),
-                (true, _) => None,
+                (true, selected) => selected.as_ref().and_then(Selection::thread).map(str::to_owned),
                 _ => self.state.thread().map(str::to_owned),
             },
             active_unsent: match (self.state.list_view(), &self.in_hand.history.selected) {

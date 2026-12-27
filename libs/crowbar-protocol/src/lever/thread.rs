@@ -1057,6 +1057,12 @@ pub enum WorkingFolderIdentity {
 }
 
 impl ProjectSummary {
+    pub fn conversation<'a>(&self, threads: &'a [ThreadSummary]) -> Option<&'a ThreadSummary> {
+        threads
+            .iter()
+            .find(|row| row.conversation && row.project.as_ref() == Some(&self.id))
+    }
+
     pub fn refresh_label(&mut self, saved: &[Self]) {
         if let Some(current) = saved.iter().find(|p| p.id == self.id) {
             self.name.clone_from(&current.name);
@@ -1098,6 +1104,8 @@ pub struct PendingRequest {
 /// One entry in a thread list or a list update.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub conversation: bool,
     #[serde(flatten)]
     pub copy: Option<Box<ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

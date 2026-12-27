@@ -54,6 +54,7 @@ pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub sent_by: Option<i64>,
     pub draft_key: Option<&'a str>,
+    pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
     pub delegate: Option<&'a str>,
@@ -87,6 +88,7 @@ pub(crate) enum QueuedFolder {
 }
 
 pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub(crate) thread_id: &'a str,
     pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
@@ -156,13 +158,19 @@ impl Store {
             .map_err(|e| format!("could not read the draft receipt: {e}"))
     }
 
-    pub(crate) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+    pub(crate) fn resolve_draft(&self, key: &str) -> Result<DraftReceipt, String> {
         self.conn
             .query_row(
                 "INSERT INTO draft_sends(key) VALUES(?1)
-                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id",
+                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id,conversation IS NOT NULL AND NOT withdrawn",
                 [key],
-                |r| r.get(0),
+                |row| {
+                    Ok(match row.get(0)? {
+                        Some(thread) => DraftReceipt::Sent(thread),
+                        None if row.get(1)? => DraftReceipt::Retired,
+                        None => DraftReceipt::Unsent,
+                    })
+                },
             )
             .map_err(|e| format!("could not settle the draft send: {e}"))
     }
@@ -228,8 +236,8 @@ impl Store {
         {
             return Err("The queued message is no longer waiting.".into());
         }
-        if let Some(thread) = new_thread {
-            self.create_thread(thread_id, &thread, now)?;
+        if let Some(ref thread) = new_thread {
+            self.create_thread(thread_id, thread, now)?;
         }
         if let Some(access) = attachments.access {
             self.save_access(thread_id, access)?;
@@ -252,7 +260,9 @@ impl Store {
             attachments.queued_id,
             attachments.retried_turn,
         )?;
-        if let Some(key) = attachments.draft_key {
+        if let Some(send) = attachments.conversation {
+            self.accept_conversation(send, thread_id, new_thread.is_some(), None)?;
+        } else if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
                     "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
@@ -611,7 +621,7 @@ impl Store {
                     params![queued_id, thread_id, seq as i64],
                 )
                 .map_err(|e| format!("could not save who sent the message: {e}"))?;
-            self.delete_queued(queued_id, None)?;
+            self.delete_queued(queued_id)?;
             Ok(seq)
         })
     }
@@ -1384,6 +1394,7 @@ impl Store {
     /// whether it took it: the thread shows it, and it does not go.
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
+            conversation,
             thread_id,
             catalog_folder,
             turn_number,
@@ -1407,6 +1418,9 @@ impl Store {
             .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
             .transpose()?;
         self.all_or_none("queue the message", || {
+            if let Some(send) = conversation {
+                self.accept_conversation(send, thread_id, false, Some(&id))?;
+            }
             self.conn
                 .execute(
                     "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode) \
@@ -1610,17 +1624,17 @@ impl Store {
     /// own turn or the person takes it back. Says whether one waited.
     pub fn remove_queued(&self, thread_id: &str, id: &str) -> Result<bool, String> {
         self.all_or_none("take the queued message back", || {
-            self.delete_queued(id, Some(thread_id))
+            if !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Dropped)? {
+                return Ok(false);
+            }
+            self.delete_queued(id)
         })
     }
 
-    fn delete_queued(&self, id: &str, waiting_in: Option<&str>) -> Result<bool, String> {
+    fn delete_queued(&self, id: &str) -> Result<bool, String> {
         let removed = self
             .conn
-            .execute(
-                "DELETE FROM queued WHERE id = ?1 AND (?2 IS NULL OR (thread_id = ?2 AND state = 'queued'))",
-                params![id, waiting_in],
-            )
+            .execute("DELETE FROM queued WHERE id = ?1", [id])
             .map_err(|e| format!("could not take the queued message out: {e}"))?;
         if removed > 0 {
             self.conn
@@ -1661,7 +1675,7 @@ impl Store {
 
     /// Takes a message that went as its own turn out of the record.
     pub fn forget_queued(&self, id: &str) -> Result<(), String> {
-        self.all_or_none("forget the queued message", || self.delete_queued(id, None).map(|_| ()))
+        self.all_or_none("forget the queued message", || self.delete_queued(id).map(|_| ()))
     }
 
     /// Drops what waits behind a thread's turn (or, with none, all it has

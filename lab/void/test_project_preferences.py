@@ -101,7 +101,7 @@ class ProjectPreferences(unittest.TestCase):
             draft(two, self.first, [check.STUB]), refused, refused, refused,
             draft(two, self.first, [check.STUB], pending_model=check.STUB), dict(controls=[]),
             draft(two, self.second, [check.STUB, check.SPARE]), answer('b', two, check.STUB, None),
-            dict(state=dict(list_view=True), controls=[dict(id='project-heading:p-second'), dict(id='new-thread-in:p-second')]),
+            dict(state=dict(list_view=True), controls=[dict(id='project-disclosure:p-second'), dict(id='new-thread-in:p-second')]),
             dict(controls=[dict(id='project-details:p-second')]),
             answer('a', one, check.SPARE, 'low' if changed else 'high'),
         ]
@@ -110,7 +110,7 @@ class ProjectPreferences(unittest.TestCase):
         self.stub.stub_requests.side_effect = [[start], [start, retry] if extra else [start], [start, retry], [start, retry]]
         check.exercise(self.stub, self.second, self.first)
         self.assertEqual([c.args[0] for c in self.stub.click_control.call_args_list[-2:]],
-                         ['project-heading:p-second', 'thread:a'])
+                         ['project-disclosure:p-second', 'thread:a'])
 
     def test_the_refusal_preserves_the_draft_and_the_original_thread_keeps_its_effort(self):
         self.exercise()

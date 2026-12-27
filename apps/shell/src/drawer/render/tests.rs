@@ -4328,6 +4328,7 @@ fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_availa
 
 fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {
     agent::StagedQuote {
+        conversation: None,
         id: 1,
         preview: preview.into(),
         markdown: preview.into(),

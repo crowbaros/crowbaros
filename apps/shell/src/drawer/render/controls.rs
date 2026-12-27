@@ -178,6 +178,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         }
         ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
         ThreadAction::CheckDelivery(_) => "check-delivery".into(),
+        ThreadAction::ProjectConversation(id) | ThreadAction::OpenConversation { project: id, .. } => {
+            format!("project-heading:{id}")
+        }
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),

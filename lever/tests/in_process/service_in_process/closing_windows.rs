@@ -1209,3 +1209,85 @@ fn an_answer_for_a_thread_never_archives_the_project_that_took_its_place() {
     assert_eq!(reply["request"], Value::Null);
     desk.is_kept();
 }
+
+#[test]
+fn a_stale_project_send_after_a_move_leaves_the_pending_archive_alone() {
+    use crowbar_protocol::lever::DirectoryIdentity;
+
+    let mut desk = Desk::with(NOW, &[]);
+    let mut open = |name: &str| {
+        let folder = desk.dir.0.join(name);
+        let saved = desk.asks(DRAWER, json!({"op":"open-project","path":folder,"create":true}));
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        json!({"project":saved["project"],"cwd":folder,"folder_identity":DirectoryIdentity::at(&folder).unwrap()})
+    };
+    let from = open("Book");
+    let to = open("Manual");
+    let first = json!({"op":"send","project":from["project"],"conversation":from["project"],
+        "cwd":from["cwd"],"draft_key":"index","text":"Read the index"});
+    let sent = desk
+        .svc
+        .handle_request(ELSEWHERE, true, false, &first, &mut desk.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, ELSEWHERE));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    desk.thread = sent["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(
+        &mut desk.svc,
+        &desk.handle,
+        &mut desk.log,
+        &desk.thread,
+        "book",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut desk.svc, &desk.handle, &mut desk.log, &desk.thread, 1);
+    desk.finish();
+    desk.handle.take_calls();
+    let moved = desk.asks(
+        DRAWER,
+        json!({"op":"move-to-project","thread":desk.thread,"turns":1,"from":from,"to":to}),
+    );
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+
+    desk.has(&[NOTES]);
+    desk.waits("archive");
+    let shown = desk.shows(&[NAMED], false);
+    let stale = json!({"op":"send","thread":desk.thread,"conversation":from["project"],"text":"Do not follow"});
+    let refused = desk.asks(ELSEWHERE, stale);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(desk.closing(), shown);
+    assert!(desk.wakes(DRAWER).is_empty());
+    desk.has(&[]);
+    assert_eq!(desk.ends_with("archived")["thread"], desk.thread);
+}
+
+#[test]
+fn joining_a_project_conversation_from_a_first_draft_cancels_the_pending_archive() {
+    for first_draft in [true, false] {
+        let mut desk = Desk::with(NOW, &[]);
+        let folder = desk.dir.0.join("project");
+        let project = desk.asks(DRAWER, json!({"op":"open-project","path":folder}))["project"].clone();
+        let message = |key: &str| {
+            json!({
+                "op":"send","project":project,"conversation":project,"cwd":folder,"draft_key":key,"text":key
+            })
+        };
+        let sent = desk.asks(ELSEWHERE, message("Read"));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        desk.thread = sent["thread"].as_str().unwrap().to_owned();
+        desk.has(&[NOTES]);
+        desk.waits("archive");
+        desk.shows(&[NAMED], false);
+        let next = if first_draft {
+            message("Continue")
+        } else {
+            json!({"op":"send","conversation":project,"thread":desk.thread,"text":"Continue"})
+        };
+        let accepted = desk.asks(ELSEWHERE, next);
+        assert_eq!(accepted["reply"], "queued", "{accepted}");
+        assert_eq!(accepted["thread"], desk.thread);
+        assert_eq!(desk.closing(), Value::Null);
+        desk.has(&[]);
+        desk.is_kept();
+    }
+}

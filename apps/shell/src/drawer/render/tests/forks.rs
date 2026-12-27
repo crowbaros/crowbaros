@@ -529,7 +529,7 @@ fn the_threads_list_can_fork_a_live_row_by_mouse(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
     win.simulate_keystrokes("ctrl-l");
     win.run_until_parked();
-    click_drawer_control(&view, win, "project-heading:site");
+    click_drawer_control(&view, win, "project-disclosure:site");
     let at = view.read_with(win, |v, _| {
         let frame = v.frame.borrow();
         frame
@@ -952,7 +952,7 @@ fn escape_from_ctrl_k_returns_to_the_row_or_the_composer_it_was_opened_from(cx: 
                 .iter()
                 .any(|c| c.id == "thread:source")
         }) {
-            click_drawer_control(&view, win, "project-heading:site");
+            click_drawer_control(&view, win, "project-disclosure:site");
         }
         arrow_to_row(win, "Choose a day");
         win.simulate_keystrokes("ctrl-k");
@@ -1213,7 +1213,7 @@ fn right_click_drawer_control(view: &Entity<AgentSurface>, win: &mut VisualTestC
 #[gpui::test]
 fn a_row_or_message_menu_replaces_the_share_menu(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 1100., "source", Some(2));
-    click_drawer_control(&view, win, "project-heading:site");
+    click_drawer_control(&view, win, "project-disclosure:site");
     type Open = fn(&Entity<AgentSurface>, &mut VisualTestContext);
     let openers: [(&str, Open); 5] = [
         ("thread right-click", |view, win| {
@@ -1561,7 +1561,7 @@ fn a_command_that_stays_in_the_list_returns_to_the_row_ctrl_k_came_from(cx: &mut
                 .iter()
                 .any(|c| c.id == "thread:source")
         }) {
-            click_drawer_control(&view, win, "project-heading:site");
+            click_drawer_control(&view, win, "project-disclosure:site");
         }
         arrow_to_row(win, "Choose a day");
         win.simulate_keystrokes("ctrl-k");

@@ -25,7 +25,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 32 `projects-*.png` frames, project conversations in both clients, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -270,7 +270,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Recover folder, Escape, Recover folder, restore the folder, confirm recovery, Enter | 13a → 13c | The review names the missing folder. Escape returns to the warning. Recovery keeps the draft unsent at the original destination. The unavailable Model warning can appear before Enter and stay in view. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
 | Ctrl+L, Down to **1 working**, Enter. Return to the list, Down to **+**, Enter, then repeat by pointer twice | 15 | The count opens the original thread. Three more threads finish while the first still works. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
-| Click the CrowbarOS heading and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
+| Click the arrow beside CrowbarOS and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
@@ -371,15 +371,17 @@ them with `results.json`.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Leave a Beacon draft unsent. Press Super, type Atlas and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
-| Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose a new Atlas thread with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
-| Search for Field Maps, click Atlas, open the additional folder and start a terminal in each folder. | 05–07 | Atlas names Field Maps in the result. Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
-| Quote a PDF in Viewer and selected words in Editor. Choose a new thread each time. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
+| Leave a Beacon draft unsent. Press Super, type Atlas, press Tab, type details and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
+| Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose **Project conversation in Atlas** with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
+| Search for Field Maps, choose **Project details**, open the additional folder and start a terminal in each folder. | 05–07 | Atlas names Field Maps in the result. Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
+| Quote a PDF in Viewer to the Atlas conversation, then to a fresh Atlas thread. Quote selected words in Editor to the Beacon conversation. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
 | Select a second line in Beacon's Editor and choose River crossing review. | 10a–10b | Check the existing Atlas thread and its earlier message. The source and destination belong to different projects. |
 | Ask the Agent to open Atlas and move Editor. Click **Show window** on the terminal request. Return with Super+L and choose **Not now**. | 11–13 | The Agent has its own Files window. Check the scope of the request, the Field Maps terminal and the same unanswered request on return. The answer reports a refusal. |
 | Type a note. Click the thread's workspace button twice. Press Ctrl+Shift+W twice and keep typing. | 14–14b | Check the Agent's Files window and the number on the return button. Both trips end on the original workspace with the same unsent draft. |
 | Visit the thread's workspace again, return to the source, expand Beacon and reopen the saved draft. | 15–16 | Check the same Editor on workspace two and the original Beacon draft with no added quotes. |
 | Close the drawer and search for `@field maps`. Press Tab, Down twice and Enter. | 17–18 | **Open Field Maps in Files** has focus. The primary folder has a separate action. Check the path in Files. |
+| Search for `@atlas` and press Enter. In the drawer press Ctrl+L, click Beacon, type a note, close and summon. | 19–20 | Atlas has the original Files and Viewer messages. Beacon keeps the separate unsent note. Opening either project sends nothing. |
+| Run `crowbar-agent project Atlas --key check-map "Continue the map review"` twice. Search for `@atlas` and click the result. | 21 | The terminal names the same folder, access and thread. Its first answer streams and its retry finds the same message. Only one new turn appears in Atlas. Reopen Beacon to check its note. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the

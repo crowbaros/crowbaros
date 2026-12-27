@@ -239,6 +239,7 @@ impl AgentState {
             | AgentEvent::Guidance(_)
             | AgentEvent::GuidanceRefused(_)
             | AgentEvent::DraftStorage { .. }
+            | AgentEvent::DraftRetired(_)
             | AgentEvent::DraftResolved { .. } => false,
             AgentEvent::MessageSlice(part) => {
                 self.thread() == Some(&part.thread)

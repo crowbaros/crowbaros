@@ -386,10 +386,20 @@ pub(crate) fn thread_row(
             _ => None,
         })
         .flatten();
-    let notes: Vec<String> = [held, finished, outcome, independent, subagents, waits, queued]
-        .into_iter()
-        .flatten()
-        .collect();
+    let conversation = thread.conversation.then(|| "Project conversation".into());
+    let notes: Vec<String> = [
+        held,
+        finished,
+        outcome,
+        conversation,
+        independent,
+        subagents,
+        waits,
+        queued,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     ThreadRow {
         project,
         has_project,
@@ -434,7 +444,11 @@ pub(crate) fn draft_row(
         title: draft.title(),
         stand: Stand::Draft,
         model,
-        notes: draft.side.is_some().then(|| "Side".to_owned()),
+        notes: if draft.conversation {
+            Some("Project conversation".into())
+        } else {
+            draft.side.is_some().then(|| "Side".to_owned())
+        },
         child_notes: Vec::new(),
         harness,
         unread: false,
@@ -972,6 +986,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            conversation: false,
             result_on_hold: false,
             finished: false,
             copy: None,
@@ -1054,8 +1069,9 @@ mod tests {
     #[test]
     fn a_held_result_belongs_to_its_thread_and_never_makes_it_busy() {
         let mut owner = thread("Review", "");
-        for flags in 0..32 {
+        for flags in 0..64 {
             owner.result_on_hold = true;
+            owner.conversation = flags & 32 != 0;
             owner.working = flags & 1 != 0;
             owner.waiting = flags & 2 != 0;
             owner.queued = flags & 4 != 0;
@@ -1065,6 +1081,7 @@ mod tests {
             assert_eq!(view.stand.active(), active);
             assert_eq!(view.stand == Stand::Held, !active);
             assert_eq!(view.stand == Stand::Waiting, owner.waiting);
+            assert_eq!(view.name().contains("Project conversation"), owner.conversation);
             assert!(view.name().to_lowercase().contains("result on hold"), "{view:?}");
             if !active {
                 assert_eq!(view.name().contains("Finished"), owner.finished);
@@ -1733,6 +1750,7 @@ mod tests {
         assert!(row.name().contains("Draft"));
 
         let unsent = UnsentThreadDraft {
+            conversation: false,
             side: None,
             project: None,
             mode: None,

@@ -507,9 +507,10 @@ exercise the choices and verify which prompts reach the harness.
   [Search at 300%](docs/assets/launcher-compact.webp) ·
   [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
 - Search by project name or by any of its folder paths. Click the project
-  or press Enter to inspect it in the Agent drawer. Opening this menu
-  keeps the selected thread and draft. Choose **New thread in** the
-  project, **Open in Files** or **Open terminal here**. The full paths
+  or press Enter to open its conversation in the Agent drawer. Press Tab
+  for **New thread in** the project or **Project details**. The details
+  keep the selected thread and draft and offer **Open in Files** and
+  **Open terminal here**. The full paths
   are at the top. When there are several folders, each group of actions
   names its folder. If a name is too long or appears twice, the path
   appears below each action. Up and Down move the highlight. Enter
@@ -1916,6 +1917,29 @@ exercise the choices and verify which prompts reach the harness.
   behind **Show more**.
   Filter by project, title or folder to see matches across all pages, including folded projects.
   Clearing the filter restores the folds and pages.
+- Click a project's name or focus it with `Ctrl+L` and the arrow keys
+  and press Enter. The **Project conversation** opens in its own folder
+  or copy. Check the location and access before sending. When there's
+  no conversation yet, you can write a draft. If the drawer offers
+  **Check access**, click it or press Enter to see the access available
+  in this folder. Review it, then send. Only sending the first message
+  starts the thread. The [terminal](../../lever/client/README.md)
+  opens that same conversation with `crowbar-agent project PROJECT`.
+  A newer thread, a matching title or a shared folder never replaces it.
+  Summoning the drawer restores the place and draft you left. A link,
+  waiting request or search result still opens its own target.
+  Returning from **Focus on project** with `Alt+Left` keeps the same
+  project and conversation. Reading it starts no harness.
+- The conversation keeps its identity through a rename, folder recovery,
+  archive and restore. Restore starts no work. Deleting its thread or
+  moving it into a different project leaves the name ready for a new
+  conversation. An independent thread stays independent even if you
+  move it back. If another client sends first, Lever checks the folder,
+  copy and choices before accepting your message there. A refusal keeps
+  your draft. Reopen the project to check the destination.
+  If a move or deletion happened after Lever accepted your first message
+  but before the drawer received its reply, the drawer keeps later edits
+  and leaves the old thread closed.
 - Open **…** beside a project name, right-click the name or press Menu or
   `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
   projects. **Move up** and **Move down** set a manual order within those
@@ -2323,8 +2347,9 @@ exercise the choices and verify which prompts reach the harness.
   to open that project's menu. Escape returns to the thread. If you
   opened the project from the project list, Escape returns to that list.
   You can also search the launcher by project name or folder. Choosing a
-  project there opens a closed drawer on the launcher's display and
-  leaves the current draft in its own folder. When a search finds an
+  project there opens its conversation on the launcher's display and
+  keeps the draft you left in its own folder. Press Tab and choose
+  **Project details** to inspect its folders without leaving the draft. When a search finds an
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
@@ -2413,8 +2438,9 @@ exercise the choices and verify which prompts reach the harness.
   and choose **Open folder** to open it elsewhere.
 - **New thread in** followed by the project name is the **+** beside
   that name. Press it even on a folded heading to type straight into a
-  draft in the project's primary folder. Pressing the name folds or
-  unfolds the path, drafts and threads. Open the path to inspect the project.
+  fresh draft in the project's primary folder. Click the arrow beside
+  the name or focus it with Tab and press Enter to show or hide the path,
+  drafts and threads. Open the path to inspect the project.
   `Ctrl+L` focuses the first row or the filter when no rows match.
   With **Threads** beside the conversation, `Alt+Left` returns the keyboard
   to the message box or passage you left. A request's **Back** takes
@@ -2714,8 +2740,13 @@ that can receive images. Escape closes Quote without staging anything.
 
 Check **To** before staging. Click it or press Ctrl+P to search by
 project, folder or thread title. Click a row or use Up, Down and Enter.
-Choose **New thread in** a project for a fresh draft in its primary
-folder. You can also choose **New thread** with **No project**, an
+Choose **Project conversation in** a project to stage material in the
+same conversation as the drawer and terminal. When two projects with
+the same name work in the same folder, compare their primary folders
+or search by primary path or project ID. If it has no thread yet,
+the selection waits in its draft. Staging starts no thread and sends
+nothing. Choose **New thread in** a project for a fresh draft in its
+primary folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
 

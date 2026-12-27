@@ -174,7 +174,7 @@ def open_long_thread(stub, project):
     session.wait('a fresh draft before choosing the long thread', lambda: composer(session.agent_view()))
     session.key('ctrl', 'l')
     if project:
-        stub.click_control('project-heading:' + project, click=session.click)
+        stub.click_control('project-disclosure:' + project, click=session.click)
     stub.click_control('thread:timing-0000', click=session.click)
     loaded = session.wait('the drawer opens the long thread',
                           lambda: len(session.agent_view()['state']['turns']))
