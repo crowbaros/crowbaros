@@ -37,6 +37,9 @@ crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--inc
                                        # put them back as that preview showed
 crowbar-agent copies PROJECT [--folder DIR]
                                        # show copies, threads, disk use and unique work
+crowbar-agent integrate PROJECT COPY [COPY]... [--keep CHANGE]... [--apply PREVIEW]
+crowbar-agent integrations PROJECT [--before POINT]
+crowbar-agent integration PROJECT POINT [--recover PREVIEW | --check SCRIPT --revision REV]
 crowbar-agent remove-copy PROJECT COPY
 crowbar-agent remove-copy --group GROUP
 crowbar-agent launch PROJECT|--no-project [--folder DIR]
@@ -274,6 +277,65 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [run in a new copy](../README.md#setup-during-launch) has them reviewed
   before the message goes. Use `--copy none` or a copy from `copies` to
   start without them.
+- <a id="keeping-changes-from-copies"></a>**Keeping changes from copies.**
+  Find the copy IDs with `crowbar-agent copies Book`. Compare one to three
+  copies made from the same folder. The commands below use example IDs.
+  Substitute the change IDs, digests, point and revision Lever prints.
+
+  ```sh
+  crowbar-agent integrate Book c-one c-two
+  crowbar-agent integrate Book c-one c-two --keep FIRST --keep SECOND
+  crowbar-agent integrate Book c-one c-two --keep FIRST --keep SECOND --apply PREVIEW
+  crowbar-agent integrations Book
+  crowbar-agent integration Book POINT
+  crowbar-agent integration Book POINT --check tests --revision REV
+  crowbar-agent integration Book POINT --recover RECOVERY
+  ```
+
+  Inspect the combined edit and destination before applying. Leave off
+  `--apply` to stop at the preview. A conflict or a changed file needs a
+  fresh comparison. Use `integrations` after a lost connection and open
+  the saved point before trying again. A check is a separate command in
+  the original folder. Review its command first. Reopen the point for its
+  outcome and a fresh recovery preview. Review it before using
+  `--recover`. Recovery can keep a separate later edit to a document,
+  even after Editor replaces the file on save. If the file changes again
+  after the preview, reopen the point. Overlapping edits block recovery.
+
+  An edit also needs its original folder. Switching Git branches can
+  remove and recreate it. If it moved, set any replacement aside safely,
+  put the original back and reopen the point. If the original is gone,
+  save your work and use the selected edits, the copy or Git history to
+  reverse just those edits by hand.
+
+  If the selection added a file, recovery leaves a replacement alone
+  even when its contents match. An addition you already removed needs
+  no deletion. For a selected deletion, Lever can recreate missing
+  folders with their saved permissions or use a compatible empty parent
+  you recreated, keeping its permissions. Unrelated entries that appear
+  before a write stop recovery. An older point without folder modes can
+  recreate missing folders privately under the project root or a
+  compatible empty subfolder you own.
+
+  Two points that deleted files from the same folder can share a folder
+  Lever recreated and verified for recovery. A check still needs the
+  original. Reopening a point after an interruption clears only verified
+  empty folders Lever made for canceled writes. If a replacement blocks
+  recovery of a completed deletion, or a stop left an unverified private
+  folder, set that folder aside with all its contents. Reopen the point
+  with the folder absent to restore the file and saved permissions.
+  Compare before bringing your work back, keeping both versions if they
+  differ.
+
+  **Left for review** lists paths Lever can’t verify. Use the preview
+  for the other files. If a folder moved during a swap, return it and
+  reopen the same point. Reviewing a completed application while a
+  folder is away keeps its outcome and any running check’s final result.
+  A check cannot confirm the project if the selected files are still
+  unavailable when it finishes or file coverage is incomplete.
+  **No files changed** needs no recovery. The
+  [same operation](../README.md#integrate-copies) is available in the
+  drawer. The terminal needs no display.
 - **Removing finished copies.** `crowbar-agent copies Book` shows each
   copy’s ID, thread, group, disk use and any unique files or commits. Use
   `--folder DIR` to see copies of just that project folder. To remove one,
@@ -340,7 +402,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   archived or deleted, no place is shown for others that work there.
   Under it `tasks` names the [files that changed](../README.md#files-that-changed)
   while the child worked. If it names all of them and they are in its own copy,
-  it says `Its changes are in its own copy, not in the project.` once the task has ended.
+  it says `This task changed its copy. See Saved results for the project.` once the task has ended.
   While you follow the parent, the terminal shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. The changed files come with the
   line that says the task ended. These lines name an own copy and leave the other

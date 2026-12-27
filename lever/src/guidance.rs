@@ -1,11 +1,12 @@
 use crate::agent_home;
-use crate::harness::GuidanceFiles;
+use crate::harness::{GuidanceFiles, HarnessKindSpec};
 use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
     DefinitionContext, Guidance, GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, RepositoryGuidance,
     SessionInstructions, StartedInstructions, ThreadCapabilities,
 };
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const FILES: &[&str] = &[
@@ -16,6 +17,21 @@ const FILES: &[&str] = &[
     "CLAUDE.local.md",
     "GEMINI.md",
 ];
+
+pub(crate) fn project_inputs(kinds: &[&HarnessKindSpec]) -> BTreeSet<&'static str> {
+    let mut paths = BTreeSet::from_iter(FILES.iter().copied());
+    for kind in kinds {
+        for names in kind.guidance_files.names {
+            paths.extend(names.iter().copied());
+        }
+        let settings = kind.settings_files;
+        for names in [settings.names, settings.loads, settings.code, kind.also_reads_skills] {
+            paths.extend(names.iter().copied());
+        }
+        paths.extend(settings.adds.iter().map(|(path, _)| *path));
+    }
+    paths
+}
 
 pub(crate) fn no_channel(name: &str) -> String {
     format!("{name} has no way to take instructions from Lever.")

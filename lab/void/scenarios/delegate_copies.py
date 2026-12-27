@@ -1,7 +1,7 @@
 import json
 import time
 
-from scenarios import drafts, drawer, side
+from scenarios import copy_integration, drafts, drawer, side
 from desktop_session import frames_differ
 
 ANSWERS = ['Allow once', 'Allow in separate copies', 'Decline']
@@ -23,7 +23,7 @@ root.mkdir()
 (root / 'check').write_text("grep -q 'at nine' chapter.txt && echo 'The check passes.' || echo 'The check fails.'\\n")
 for args in (['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-q', '-m', 'Start the guide']):
     subprocess.run(['git', '-c', 'user.name=Sample', '-c', 'user.email=sample@example.org', *args], cwd=root, check=True)
-(root / 'chapter.txt').write_text('The ferry leaves at noon.\\nBring a coat.\\n')
+(root / 'chapter.txt').write_text({chapter!r})
 (root / 'ideas.txt').write_text('A map of the harbor\\n')
 """
 DIGESTS = """
@@ -127,13 +127,13 @@ def reveal_copy(stub):
 def run(session):
     with side.scripted_codex(session) as stub:
         guide = stub.tmp + '/Guide'
-        session.python(GUIDE.format(root=guide), stub.person)
+        session.python(GUIDE.format(root=guide, chapter=copy_integration.START), stub.person)
         asks = side.person(stub, op='set-delegation', expected={}, delegation={'when': 'only-when-i-ask'})
         session.check('Lever asks before the Agent gives work', asks['reply'] == 'ok')
         project = side.person(stub, op='open-project', path=guide)
         session.check('Lever saves the project', project['reply'] == 'project-saved')
         drafts.open_drawer(session)
-        exercise(stub, open_parent(stub, guide, project['project']), guide)
+        exercise(stub, open_parent(stub, guide, project['project']), guide, project['project'])
 
 
 def open_parent(stub, guide, project):
@@ -205,7 +205,7 @@ def remove_group(stub, parent, repair, plan, copies):
                       refused['reply'] == 'error' and 'new thread in the project' in refused.get('message', ''))
 
 
-def exercise(stub, parent, guide):
+def exercise(stub, parent, guide, project):
     session = stub.session
     copies = f'{stub.home}/.local/state/crowbaros/lever/copies'
 
@@ -265,7 +265,14 @@ def exercise(stub, parent, guide):
                  lambda: in_own_copies(session.agent_view(), parent, ['done', 'done']) and returned(turn + 1, PASSED))
 
     latest()
+    original, point = copy_integration.run(stub, project, guide, repair, plan, files)
     remove_group(stub, parent, repair, plan, copies)
+    kept_result = side.person(stub, op='integrate-copies', project=project, action=dict(type='review', point=point))
+    session.check('the same recovered selection and its check survive removal of both copies',
+                  kept_result['receipt']['state'] == 'recovered' and kept_result['receipt']['restored'] == ['chapter.txt']
+                  and kept_result['receipt']['check']['status'] == 'succeeded'
+                  and {source['copy'] for source in kept_result['receipt']['sources']}
+                  == {task['copy']['copy_id'] for task in (repair, plan)})
     session.check('the project is unchanged after removing the copies', files(stub, guide) == original)
     briefs = side.read(stub, 'briefs')
     kept = names_in(stub, copies)

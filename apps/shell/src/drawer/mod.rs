@@ -1971,6 +1971,12 @@ impl AgentSurface {
                     | agent::controller::FolderAction::Review(_)
                     | agent::controller::FolderAction::ConfirmRemoval { .. }
             )
+        ) || matches!(&action,
+            ThreadAction::WorkFolder(
+                agent::controller::FolderAction::Integrate(choice)
+            ) if !matches!(choice,
+                agent::controller::IntegrationChoice::Keep(_) | agent::controller::IntegrationChoice::Copy(_)
+            )
         ) {
             self.project_folder_input.review_scroll.set_offset(Point::default());
         }

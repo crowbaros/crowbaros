@@ -33,6 +33,14 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               keep, correct or forget a note
        crowbar-agent copies PROJECT [--folder DIR]
                                               show folders, copies, disk use and unique work
+       crowbar-agent integrate PROJECT COPY [COPY]... [--keep CHANGE]... [--apply PREVIEW]
+                                              compare copies, preview or apply the selection
+       crowbar-agent integrations PROJECT [--before POINT]
+                                              list saved results and recovery points
+       crowbar-agent integration PROJECT POINT [--recover PREVIEW]
+                                              review the result or put those files back
+       crowbar-agent integration PROJECT POINT --check SCRIPT --revision REV
+                                              run a saved check in the destination
        crowbar-agent remove-copy PROJECT COPY
        crowbar-agent remove-copy --group GROUP
                                               review and confirm removal of finished copies
@@ -211,6 +219,7 @@ pub(crate) enum Command {
     Goals(crate::talk::project::goals::GoalCommand),
     Copies(CheckWorkFolder),
     RemoveCopy(ReviewCopies),
+    Integrate(crowbar_protocol::lever::IntegrateCopies),
     FilesBefore(PreviewRecoveryPoint),
     RestoreFiles(RestoreRecoveryPoint),
     Lifecycle {
@@ -978,6 +987,11 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "files-before" {
             return parse_files_before(&args[1..]);
+        }
+        if matches!(first, "integrate" | "integrations" | "integration") {
+            return crate::integration::parse(first, &args[1..])
+                .map(Command::Integrate)
+                .ok_or_else(|| "Choose copies or a saved recovery point. Check the integration arguments.".into());
         }
         if first == "remove-copy" {
             return parse_remove_copy(&args[1..]);

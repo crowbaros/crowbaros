@@ -244,18 +244,22 @@ fn the_thread_title_stays_readable_beside_workspace_and_access_controls(cx: &mut
             });
         });
         for width in [
-            360., 392., 399., 400., 427., 488., 519., 520., 760., 808., 812., 888., 920., 1024.,
+            360., 392., 399., 400., 427., 488., 519., 520., 760., 808., 812., 888., 920., 951., 952., 1024.,
         ] {
             win.simulate_resize(size(px(width), px(760.)));
             win.run_until_parked();
             let title = win.debug_bounds("current-thread-title").unwrap();
             assert!(title.size.width >= px(80.), "{width} root {root}: {title:?}");
+            let more = control_bounds(&view, win, "thread-more").is_some();
+            let copies = control_bounds(&view, win, "manage-copies").is_some();
+            assert_ne!(more, copies, "{width} root {root}");
             let mut last = title.right();
             for key in [
                 "side",
                 "new-thread",
                 "agent-workspace",
                 "root-allowance",
+                "manage-copies",
                 "thread-more",
                 "pop-out",
                 "close",
@@ -264,7 +268,7 @@ fn the_thread_title_stays_readable_beside_workspace_and_access_controls(cx: &mut
                     continue;
                 }
                 let Some(control) = control_bounds(&view, win, key) else {
-                    assert!(key == "thread-more" || (key == "root-allowance" && !root));
+                    assert!(matches!(key, "thread-more" | "manage-copies") || (key == "root-allowance" && !root));
                     continue;
                 };
                 assert!(

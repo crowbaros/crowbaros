@@ -115,6 +115,14 @@ fn a_parent_is_told_what_to_do_with_work_in_a_copy_and_nothing_of_it_otherwise()
         let report = working.prompt_in(&parent, 2).unwrap();
         let (told, results) = report.split_once("\n[").unwrap();
         assert!(told.contains(BRING_OVER), "{report}");
+        for phrase in [
+            "Leave alternatives to the person",
+            "integrate_task",
+            "recovery point",
+            "Check the combined result separately",
+        ] {
+            assert!(told.contains(phrase), "{report}");
+        }
         assert!(told.contains(SHOWS), "{report}");
         assert!(!told.contains("It holds all of"), "{report}");
         assert!(results.contains(&working.copy_of(&child).1), "{report}");

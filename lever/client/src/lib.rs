@@ -11,6 +11,7 @@ mod ended;
 mod files_before;
 mod fleet;
 mod home;
+mod integration;
 mod links;
 mod notes;
 mod onboarding;
@@ -141,6 +142,7 @@ pub fn run() -> ExitCode {
         Command::Projects => commands::projects(&mut lever),
         Command::Notes(request) => notes::execute(&mut lever, request),
         Command::Copies(request) => places::copies(&mut lever, request),
+        Command::Integrate(request) => integration::run(&mut lever, request),
         Command::RemoveCopy(target) => commands::remove_copy(&mut lever, target),
         Command::FilesBefore(request) => files_before::preview(&mut lever, request),
         Command::RestoreFiles(request) => files_before::restore(&mut lever, request),

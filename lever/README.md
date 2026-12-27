@@ -3476,8 +3476,8 @@ While Lever makes and checks the copy, `copy` includes `"preparing":true`
 and both clients say **Preparing its copy**. The task keeps its
 `project_limit` if it had to wait for a place. At launch both clients say
 whether the child works in the project folder, its parent's copy or its
-own copy. When a task ends and every
-change Lever knows of is in its own copy, they add **Its changes are in its own copy, not in the
+own copy. When a task ends and every change Lever knows of is in its own
+copy, they add **This task changed its copy. See Saved results for the
 project.**
 
 For a [collaborating group](#task-messages), the first task carries
@@ -4094,9 +4094,10 @@ These belong to the whole request:
 A label is one line of up to 96 characters with no surrounding spaces or
 control characters. Any other field is refused.
 
-`files` restricts nothing. The child is told what they are, and Lever can
+`files` leaves the child’s access unchanged. The child is told what they are, and Lever can
 [warn about an overlap](#overlapping-edits) before either thread has edited
-anything.
+anything. Only reported edits within these paths can qualify for
+[automatic integration](#integrate-copies).
 
 The reply lists `tasks` in the order they were given. Each has its ID and
 the child with the `access` and `mode` it got, what it waits for or the `refusal`.
@@ -4349,9 +4350,9 @@ everything past 256 MiB of edited and untracked files, stay out of
 `lever-start`. `left_out` names them as too large to compare. A copy of a plain
 folder has none of this. Compare the two folders.
 
-**Bringing work back.** Lever brings nothing over and calls no work integrated.
-The parent or the person does it and runs the checks again in the project, since
-a check in the copy proves only the copy. Archiving, deleting or making a
+**Bringing work back.** [Compare and keep selected changes](#integrate-copies)
+from one or more copies. A check in a copy proves only the copy. Run the
+relevant check again in the original folder. Archiving, deleting or making a
 child independent leaves its copy in place. The person can [remove a finished
 copy or a group’s copies](#review-copies-remove-copies). Lever automatically
 clears a delegate’s copy only if no task took it.
@@ -4942,9 +4943,10 @@ delivery removes the answer, partial text and link. A delivered excerpt belongs
 to the parent's record.
 
 A task with [its own copy](#where-a-delegate-works) has `copy`. If its brief may
-have been sent, the message says that the changes are only there and how to see
-them. It asks the parent to bring over only what the request covers, to run the
-checks again and to tell the person what is still only in a copy. `note` says the
+have been sent, the message says where to inspect the changes. It asks the
+parent to leave alternatives to the person, [bring back](#integrate-copies)
+only what the request covers, check the combined result and tell the person
+what is still only in a copy. `note` says the
 same on the first page of [`task_result`](#the-agents-task-tools) once the task has ended.
 
 If a task failed or was refused, the message asks the parent to tell the
@@ -5289,7 +5291,7 @@ left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
 given. An ordinary parent also keeps `task_workspace` for that work. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
-`remove_task_copies`. The authenticated
+`remove_task_copies`. A parent with Full access can [bring back eligible edits](#integrate-copies) with `integrate_task`. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -7427,6 +7429,167 @@ operation falls back to working in the original. A copy can't start from an
 earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
 
+#### `integrate-copies`
+
+**Choose the work.** Open **Project copies** in the thread header or under
+**More**. In **Choose where to work**, use **Manage copies**. Select up to three copies
+of the same project folder. From a task or group, **Review copies** offers
+**Compare changes** directly. Use Tab and Shift+Tab to reach each change.
+Enter toggles **Keep**. **Preview** shows the combined edit against the
+project as it is now. Return to **Change selection** to revise it. Escape
+before **Apply selection** leaves everything in place, including the draft.
+
+The [terminal](client/README.md#keeping-changes-from-copies), drawer and
+verified parent use the same comparison and recovery store. The person
+and surface sockets take a `project` and an `action` object. The reply is
+`copy-integration` with a `type` and the fields below. A check uses the
+ordinary `project-script` reply.
+
+| Action type and fields | Result |
+| --- | --- |
+| `compare` with `copies` | `compared` names the original `destination`, each source copy, folder, thread and task where known, starting and current versions and selectable changes. An `incomplete` list leaves some files out. |
+| `preview` with the same `copies` and up to 64 `selected` change IDs | `preview` names the selected sources and shows each combined file, including conflicts and files already in place. Only a conflict-free change has a `digest`. |
+| `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied`, `interrupted` or `unchanged`. |
+| `history` with optional `before` | `history` lists eight receipts at a time, newest first. Send its `before` value to continue. |
+| `review` with `point` | `review` includes the full receipt, whether the selected result is still `current`, whether the latest check still covers it (`check_current`), a fresh `recovery` preview and eligible saved checks with the project definition’s `revision`. |
+| `check` with `point`, `script` and `revision` | Runs that saved command in the actual destination under normal project action rules. Reopen the receipt for the run ID, status, exit code and whether the result changed. |
+| `recover` with `point` and the recovery digest as `preview` | A receipt marked `recovered` or `interrupted` lists the files `restored`. This restores only the files this application wrote, merging separate later edits where possible. |
+
+**What can change.** Lever saves a private starting snapshot before it
+publishes a copy, including the working files of a dirty Git project.
+For an older copy, `basis` identifies a saved first turn or a recorded
+Git starting revision. Changes before that first turn stay outside the
+comparison. Only the person can choose edits with either fallback.
+A copy without a trustworthy start stays available for inspection. The
+[comparison limits](#files-that-changed) apply. Lever shows up to 256
+edits and 256 KiB of details, with up to 8 KiB per edit. Text changes
+can be chosen separately. Binary and large files are whole-file choices
+with byte counts and digests. The full file determines identity even
+when the display is shortened. Edits that touch, competing replacements,
+incompatible starting files, links, extended attributes, changed
+permissions and unverified paths need review. A file with unsupported
+attributes stays out of the selection. Other edits remain available.
+When Git rewrites a private copy file with ordinary read permissions,
+Lever compares its contents and keeps the destination's own mode.
+Changing whether a file can run or giving others write access blocks it.
+Lever checks the destination group before replacing a file and keeps
+that group for recovery, including when a deletion is undone. If the
+folder would give the file a different group, Lever leaves it alone.
+An older receipt without a group cannot restore a deleted file with
+group permissions. The combined `.gitignore` edits must leave every
+selected path visible throughout application and recovery.
+Lever also refuses additions that would put a regular `HEAD` file beside
+both `objects` and `refs` directories. Lever treats that folder as Git
+metadata and could no longer reach the files to recover them.
+Resolve conflicts in a copy and compare again.
+The copies, Git index and commits stay in place.
+
+**Who chooses.** Alternatives are the person’s choice. Only a verified
+parent with Full access and authority to act without a prompt can use
+`integrate_task` on one finished ordinary assignment it gave in this
+folder, while handling that request or its returned result. Give `task`
+to compare, add `selected` to preview, then add the
+digest as `preview` to apply. Lever checks the expected paths, reports of
+who edited them and the actual files before and after the turn. It holds
+back competing, continued, nested, promoted or uncertain work, deletions,
+executable files, project instructions and harness settings, including
+those in subfolders. A separate
+`run_project_script` can name its own receipt’s `point` as `integration`
+with the action’s `expected_revision`. A passing check gives no permission
+to publish, commit, delete a copy or take another action.
+
+**Recovering a completed change.** Review the recovery preview before
+confirming it. For an edited file, Lever compares the version it wrote,
+the version it saved just before applying and the file you have now.
+It can put back one paragraph and keep a separate later edit, even when
+Editor saved by replacing the file or you applied another selection to
+it. Overlapping edits need review. A replacement after the preview,
+even one with identical contents, needs a fresh preview. Lever also
+rechecks the contents, permissions, group and folders before writing.
+
+An edit needs the original folder that held the file. Switching Git
+branches can remove and recreate that folder even if the file looks
+identical. If the original moved, set any replacement aside safely,
+return the original and reopen the result. If the original folder is
+gone, save your current work. Compare the selected edits with the copy
+or Git history and reverse just those edits by hand.
+
+Recovery can remove a file the selection **added** only if Lever can
+verify the same file and its access. A replacement with identical bytes
+stays in place. Older results without the added file’s identity leave it
+for you to review. If you already removed the addition and its folder,
+there is nothing to remove.
+
+For a file the selection **deleted**, Lever can recreate missing folders
+with their saved permissions when it can keep the original access.
+Folders start private. Lever restores their permissions only after
+verifying the files it put back. An older result without folder modes
+can recreate missing folders privately under the project root or an
+empty subfolder you own with a compatible group. If you recreated the
+empty parent yourself, Lever keeps its permissions. It checks before
+each write for unrelated entries, including ones that arrived during
+staging. Recovery never replaces a file that appeared at the deleted
+path.
+
+When two results deleted files from the same folder, Lever can recognize
+the folder it recreated for the first recovery. A check still needs the
+original folder. A replacement can block recovery of a completed
+deletion. An interruption can also leave a private folder before Lever
+records that it made it. In either case, set that folder aside with all
+its contents. Reopen the result with the folder absent to recover the
+deletion and the saved permissions. Compare the files before bringing
+the other work back, keeping both versions wherever they differ.
+
+**After interruption.** Before the first swap Lever records the state
+about to change in `recovery.db`. It stages every file, then rechecks the
+selection and authority as it writes. Stop, disconnection or a late edit
+can leave some changes in place. Open **Saved results** before retrying.
+Review the files and the recovery preview. **No files changed** means
+there is nothing to put back. A conflict in the preview blocks that
+recovery. Stopping before the first file goes back keeps the earlier
+result and check. When you reopen the result, Lever removes an empty
+folder only if its records confirm it made that folder for a canceled
+write. Resuming skips files Lever already put back.
+
+If Lever can’t verify a file or folder, **Left for review** names the
+affected paths when you open the result. Lever keeps the recovery point
+and offers the other confirmed files in the preview. A file can appear
+under both **Written** and **Left for review** when the write finished
+but Lever can’t verify the file or its folder now. An unconfirmed write
+stays out of **Written**, and an unconfirmed recovery stays out of
+**Restored**.
+If the folder moved during a swap, return the original folder to its
+place and reopen the saved result for a fresh preview.
+
+If a file beside the result may contain another edit, **Left for review**
+gives its exact path, including the hidden `.crowbar-restore-` name.
+For a moved folder, look for that name in the original folder. Lever
+can finish cleanup when the folder returns. Check any file left there
+before deleting it. The receipt keeps the names of files left beside the
+result after recovery too.
+The saved result survives a restart and removal of the source copies.
+Running a check is separate from applying. The receipt keeps the latest
+check and up to 16 `earlier_checks`, without command output. Opening a
+completed result while a folder is away leaves the application outcome
+intact. Lever records the running check’s final status and exit code.
+If the selected files are still unavailable when the check finishes,
+Lever marks the result changed and a passing command cannot confirm it.
+A current check needs a finished run, the same saved action and a
+matching snapshot of the destination’s files and Git state. A changed
+dependency, an unfinished check or missing coverage leaves
+`check_current` false.
+Skipped hard links, ignored files and excluded names such as `BUILD`,
+`node_modules` and `.env` count as missing coverage. Lever does not
+read those inputs to verify a check. A scan that runs out of time or
+reaches a size or entry limit also leaves coverage incomplete. Lever
+compares what it could verify at both ends of the check, including
+contents, permissions, groups and which files and folders were present.
+An observed change invalidates a pass. A shorter scan alone leaves a
+successful command marked **check passed with incomplete file coverage**.
+After Lever has decided the outcome, Stop can no longer change it. Read
+`check.status` for success or failure. Restoring files cannot recall
+messages or undo effects of commands outside these files.
+
 #### `review-copies`, `remove-copies`
 
 In the drawer choose **Review copies** on a task group. Review the whole
@@ -8562,7 +8725,7 @@ A preview changes nothing:
 | `interrupted` | Lever stopped before the turn ended, so it can't tell the turn's edits from later ones. | Yes |
 | `changed-since` | Someone changed the same or a neighboring line since, or a file without lines. | No |
 | `not-kept` | Its earlier contents were not kept. | No |
-| `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
+| `unavailable` | The file is ignored now, is a link, belongs to another project, can’t be read or would get a different group in this folder. Other files can still go back. | No |
 
 `threads` names other threads that reported an edit to the file during the
 turn or since. An edit counts for the file that the reported path led to at the
@@ -8597,26 +8760,45 @@ and `left` also names the hidden file beside it that has the other. Permissions
 that someone changed since the turn stay. After an unfinished turn Lever can't
 tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
 `restore` in both requests. A preview lists earlier ones as `restores`. If a
-restore stopped partway, the next preview of that turn removes its temporary
-files, keeps what was already put back and marks it `interrupted`. The preview
-then shows the rest. A folder that is missing or was replaced is refused.
+restore stopped partway, the next preview of that turn removes only verified
+temporary files, keeps what was already put back and marks it `interrupted`.
+The preview then shows the rest. A folder that is missing or was replaced is refused.
+
+Where the filesystem permits it, Lever writes an unnamed file and
+records its identity before giving it a name. After a restart Lever
+verifies the project folder and filesystem again. It matches files by
+inode, creation time where available and group, so a new device number
+after a remount does not hide a completed swap. Lever keeps a file it
+cannot identify, even an empty one, and reports its path in
+`not_covered`. A late edit to a displaced file is kept there too.
 
 Restoring is refused with `working` while the thread works. Only the person
 can use these requests, for a thread in its original project and outside the
 archive.
 
 Lever keeps the files in `recovery.db` in its state folder, readable by this
-account alone. It keeps the 32 newest points of each project and up to 1 GiB
-of contents, and drops the oldest first. It keeps no point when that would
-leave less than 512 MiB free, and says so in its log without naming files.
-Deleting a thread deletes its points. The
-paths it reported editing stay, without its name, so that a file it and another
+account alone. It keeps up to 32 turn points per project and drops the
+oldest turns first when their contents exceed 1 GiB. It keeps the newest
+point and any turn with an unfinished restore. Lever declines a starting
+snapshot that would leave less than 512 MiB free. Deleting a thread
+deletes its turn points. The paths it reported editing stay, without its
+name, so that a file it and another
 turn both changed is still `shared`. They go when no turn with a recovery point
 is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
 made again gets the permissions it had, or is private when Lever doesn't know
 them or stopped before the restore was done. A folder that the turn made stays,
 empty.
+
+The database also holds the starting snapshots of managed copies and
+the [results of bringing changes back](#integrate-copies). These are
+separate from the turn limits. Lever keeps a starting snapshot while
+its copy is present. It keeps the backups for each application that can
+still be recovered, even after deleting the thread or removing the copy.
+Those backups have no automatic expiry and can take more than 1 GiB.
+After recovery Lever releases the backups, keeping contents that other
+points still need. Each project keeps its 32 newest receipts for recovered
+applications and attempts that changed no files.
 
 #### `read-text`
 

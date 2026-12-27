@@ -112,6 +112,7 @@ pub(super) struct McpTools {
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
+    integrations: project_actions::Integrations,
     removals: removal::Removals,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -141,6 +142,7 @@ impl McpTools {
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
             confirmations: HashMap::new(),
+            integrations: project_actions::Integrations::default(),
             removals: removal::Removals::default(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -149,6 +151,7 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
+        self.integrations.disconnect(peer);
         self.removals.disconnect(peer);
         self.discussions.remove(&peer);
         self.waiting_lists.remove(&peer);
@@ -415,8 +418,9 @@ impl Service {
     fn kept_from(&self, tool: &str, thread: &str) -> Option<Cow<'static, str>> {
         let ordinary = matches!(self.recorded().read_only_thread(thread), Ok(None));
         if mcp::reaches_past_the_child(tool) {
-            let refused =
-                self.began_as_delegate(thread) || tool == mcp::TOOL_LAUNCH_THREAD && !self.may_have_delegates(thread);
+            let refused = self.began_as_delegate(thread)
+                || matches!(tool, mcp::TOOL_LAUNCH_THREAD | mcp::TOOL_INTEGRATE_TASK)
+                    && !self.may_have_delegates(thread);
             return (ordinary && refused).then(|| self.cannot_reach(thread).into());
         }
         let refused = match tool {
@@ -442,6 +446,7 @@ impl Service {
             mcp::limited_tool_definitions(&[
                 mcp::TOOL_TASK_RESULT,
                 mcp::TOOL_CANCEL_TASK,
+                mcp::TOOL_INTEGRATE_TASK,
                 mcp::TOOL_TASK_WORKSPACE,
                 mcp::TOOL_REMOVE_TASK_COPIES,
             ])
@@ -454,11 +459,16 @@ impl Service {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
-            tools.extend(self.task_tools(thread));
+            let child = self.began_as_delegate(thread);
+            tools.extend(
+                self.task_tools(thread)
+                    .into_iter()
+                    .filter(|tool| !child || tool["name"] != mcp::TOOL_INTEGRATE_TASK),
+            );
             if self.may_discuss(thread) {
                 tools.extend(mcp::discussion_tool_definitions());
             }
-            if !self.began_as_delegate(thread) {
+            if !child {
                 if self.may_have_delegates(thread) {
                     tools.push(mcp::launch_tool_definition());
                 }
@@ -514,6 +524,7 @@ impl Service {
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
         if matches!(self.mcp.confirmations.get(&peer_id), Some(Confirmation::Removal(_)))
+            || self.mcp.integrations.active(peer_id)
             || self.mcp.removals.active(peer_id)
         {
             return RequestOutcome {
@@ -630,6 +641,9 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_INTEGRATE_TASK {
+            return self.agent_integrate_task(peer_id, owner_tid, &call);
+        }
         if tool == mcp::TOOL_REMOVE_TASK_COPIES {
             return self.agent_remove_copies(peer_id, &owner_tid, &call);
         }

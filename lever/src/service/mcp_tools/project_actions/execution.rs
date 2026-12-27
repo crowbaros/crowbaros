@@ -28,6 +28,7 @@ pub(super) struct RunPlan {
     thread: Option<String>,
     instance: Option<String>,
     setup: bool,
+    integration: Option<String>,
 }
 
 pub(in crate::service::mcp_tools) fn supported(mode: &str) -> bool {
@@ -148,7 +149,37 @@ pub(super) fn prepare_run(
         thread,
         instance,
         setup: request.setup,
+        integration: None,
     })))
+}
+
+pub(super) fn prepare_check(
+    service: &Service,
+    caller: &Caller,
+    request: &RunProjectScript,
+    point: &str,
+) -> Result<Plan, RequestOutcome> {
+    let Plan::Run(mut run) = prepare_run(service, caller, request)? else {
+        return Err(refused(UNAVAILABLE));
+    };
+    if !label(point, 128)
+        || run.copy.is_some()
+        || run.script.run_on_copy_create
+        || request.expected_revision.is_none()
+        || request.setup
+    {
+        return Err(refused(
+            "Review the saved action in the original project folder before checking this result.",
+        ));
+    }
+    if service.pending_actions.running_in_copy(&run.destination.path) || service.mcp.integrations.writing(&run.project)
+    {
+        return Err(refused(
+            "Wait for the project action or file changes to finish before checking this result.",
+        ));
+    }
+    run.integration = Some(point.into());
+    Ok(Plan::Run(run))
 }
 
 pub(in crate::service::mcp_tools) struct ActiveRun {
@@ -206,6 +237,17 @@ impl RunPlan {
             Caller::Main(main) => Some(main.caller.turn),
             _ => None,
         };
+        let check = self
+            .integration
+            .map(|point| {
+                super::integration::check(
+                    service,
+                    point,
+                    self.revision,
+                    caller.thread().map(|(thread, _)| thread.to_owned()),
+                )
+            })
+            .transpose()?;
         let script = service.project_command(
             self.project,
             self.script,
@@ -217,7 +259,7 @@ impl RunPlan {
         let event = progress(&script.run);
         service
             .pending_actions
-            .start_script(peer, script, turn)
+            .start_checked_script(peer, script, turn, check)
             .map_err(refused)?;
         service.mcp.project_runs.insert(peer, ActiveRun { caller, settings });
         Ok(RequestOutcome {
@@ -284,11 +326,13 @@ impl Service {
     }
 
     pub(in crate::service) fn checking_project_action(&self, project: &str) -> bool {
-        self.mcp.project_actions.values().any(|action| match &action.plan {
-            Plan::Run(run) => run.project == project,
-            Plan::Edit { current, .. } => current.id == project,
-            Plan::Page { .. } => false,
-        })
+        self.mcp.integrations.in_project(project)
+            || self.mcp.project_actions.values().any(|action| match &action.plan {
+                Plan::Integrate(plan) => plan.project.id == project,
+                Plan::Run(run) => run.project == project,
+                Plan::Edit { current, .. } => current.id == project,
+                Plan::Page { .. } => false,
+            })
     }
 
     pub(in crate::service) fn project_action_before_start(&self, thread: &str) -> bool {
@@ -311,6 +355,7 @@ impl Service {
     }
 
     pub(in crate::service) fn stop_project_actions(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        self.mcp.integrations.cancel(thread, turn);
         if thread.is_none() {
             self.pending_actions.cancel_scripts();
         }

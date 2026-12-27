@@ -290,6 +290,55 @@ fn a_removed_copy_stays_readable_without_a_lookup_or_another_send() {
 }
 
 #[test]
+fn choosing_and_unselecting_a_copy_or_change_repaints_without_a_focus_change() {
+    use crate::agent::controller::IntegrationChoice as Choice;
+    use crate::agent::types::CopyResponse;
+    let (mut ctrl, _) = open_child(true, None, &json!({}), &json!([]));
+    open(&mut ctrl, "parent", None);
+    let effects = act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Manage));
+    let (key, target) = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::ManageCopies { key, target, .. }) => Some((key, target)),
+            _ => None,
+        })
+        .unwrap();
+    let copy = listed("c-one")["copy"].clone();
+    let page = json!({"target":target,"copies":[{"copy":copy,"bytes":100,"work":"clean"}],"discard":false});
+    ctrl.handle_event(AgentEvent::CopiesChecked {
+        key,
+        result: Ok(CopyResponse::Review(serde_json::from_value(page).unwrap())),
+    });
+    let choose = |choice| ThreadAction::WorkFolder(FolderAction::Integrate(choice));
+    let toggle = |ctrl: &mut AgentController, choice: Choice| {
+        for _ in 0..3 {
+            let effects = act(ctrl, choose(choice.clone()));
+            assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::NotifyDrawer)));
+            assert!(!effects.iter().any(|effect| matches!(effect, AgentEffect::Focus(_))));
+        }
+    };
+    toggle(&mut ctrl, Choice::Copy("c-one".into()));
+    let key = act(&mut ctrl, choose(Choice::Compare))
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Integrate { key, .. }) => Some(key),
+            _ => None,
+        })
+        .unwrap();
+    let comparison = json!({"type":"compared","destination":copy["source"],"other_acts":0,"incomplete":false,
+        "sources":[{"copy":"c-one","thread":"child","folder":copy["working"],"start":"earlier","revision":"latest"}],
+        "changes":[{"id":"edit","path":"chapter.txt","kind":"modified","line":1,"copy":"c-one","detail":"-noon\n+nine\n"}]});
+    ctrl.handle_event(AgentEvent::CopiesChecked {
+        key,
+        result: Ok(CopyResponse::Integration {
+            view: Box::new(serde_json::from_value(comparison).unwrap()),
+            check: None,
+        }),
+    });
+    toggle(&mut ctrl, Choice::Keep("edit".into()));
+}
+
+#[test]
 fn closing_a_review_or_receiving_a_stale_answer_never_confirms_a_new_removal() {
     use crate::agent::types::CopyResponse;
     use crowbar_protocol::lever::ReviewCopies;

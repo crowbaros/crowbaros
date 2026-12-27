@@ -707,6 +707,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         "delegate",
         "task_result",
         "cancel_task",
+        "integrate_task",
         "remove_task_copies",
         "task_message",
         "task_messages",

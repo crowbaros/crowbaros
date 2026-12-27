@@ -73,12 +73,7 @@ impl ActionRun {
             (Some(RunFailure::Refused(_) | RunFailure::Changed(_)), _) => "Did not start",
             (Some(RunFailure::Lost(_)), _) => "Result unknown",
             (None, ProjectScriptStatus::Starting | ProjectScriptStatus::Running) if self.stopping => "Stopping",
-            (None, ProjectScriptStatus::Starting) => "Starting",
-            (None, ProjectScriptStatus::Running) => "Running",
-            (None, ProjectScriptStatus::Succeeded) => "Succeeded",
-            (None, ProjectScriptStatus::Failed) => "Failed",
-            (None, ProjectScriptStatus::Stopped) => "Stopped",
-            (None, ProjectScriptStatus::TimedOut) => "Timed out",
+            (None, status) => status.label(),
         }
     }
 
