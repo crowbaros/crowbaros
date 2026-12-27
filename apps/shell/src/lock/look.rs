@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::{screens, sign_in_display};
 use crate::{
     model::Model,
     theme::Wallpaper,
@@ -136,7 +137,13 @@ fn physical(display: &dyn PlatformDisplay) -> Size<DevicePixels> {
         .unwrap_or_else(|| logical.map(|edge| DevicePixels((edge / px(1.)) as i32)))
 }
 
-fn screens(m: &Model, cx: &App) -> Vec<Screen> {
+pub(crate) fn pixels(display: DisplayId, cx: &App) -> Option<Size<DevicePixels>> {
+    cx.find_display(display).map(|display| physical(&*display))
+}
+
+fn sizes(model: &Entity<Model>, cx: &mut App) -> Vec<Screen> {
+    let first = sign_in_display(model, cx);
+    let m = model.read(cx);
     let screen = |display: Rc<dyn PlatformDisplay>| {
         let physical = physical(&*display);
         let measured = m.lock_faces.screen(display.id());
@@ -144,7 +151,9 @@ fn screens(m: &Model, cx: &App) -> Vec<Screen> {
             .filter(|screen| screen.physical == physical)
             .or_else(|| Screen::new(display.bounds().size, physical))
     };
-    cx.displays().into_iter().filter_map(screen).collect()
+    let mut displays = cx.displays();
+    displays.sort_by_key(|display| Some(display.id()) != first);
+    displays.into_iter().filter_map(screen).collect()
 }
 
 fn geometry(active: &ActiveTheme, m: &Model, display: (f32, f32)) -> Geometry {
@@ -180,7 +189,7 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
         if let Some(saved) = saved {
             let pictures = pictures(&saved.active, saved.wallpaper.as_ref(), saved.lock_wallpaper.as_ref());
             if let Some(gone) = model.update(cx, |m, _| m.lock_faces.keep(&pictures)) {
-                redraw(model, gone, cx);
+                redraw(&gone, cx);
             }
         }
         return;
@@ -189,7 +198,7 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
         return;
     }
     let (mut wanted, mut waiting) = (Vec::new(), None);
-    for screen in screens(model.read(cx), cx) {
+    for screen in sizes(model, cx) {
         let Choice {
             pictures,
             mut wallpaper,
@@ -218,15 +227,15 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
         Some(artwork) => m.lock_faces.wait_for(artwork),
         None => m.lock_faces.want(wanted),
     });
-    redraw(model, gone, cx);
+    redraw(&gone, cx);
     make_next(model, cx);
 }
 
-fn redraw(model: &Entity<Model>, gone: Vec<Arc<RenderImage>>, cx: &mut App) {
-    if let Some(window) = model.read(cx).lock {
-        let _ = window.update(cx, |_, window, _| {
+fn redraw(gone: &[Arc<RenderImage>], cx: &mut App) {
+    for (_, screen) in screens(cx) {
+        let _ = screen.update(cx, |_, window, _| {
             for image in gone {
-                let _ = window.drop_image(image);
+                let _ = window.drop_image(image.clone());
             }
             window.refresh();
         });
@@ -243,19 +252,17 @@ fn make_next(model: &Entity<Model>, cx: &mut App) {
         let face = made.await;
         cx.update(|cx| {
             let gone = model.update(cx, |m, _| m.lock_faces.finish(face));
-            redraw(&model, gone, cx);
+            redraw(&gone, cx);
             make_next(&model, cx);
         });
     })
     .detach();
 }
 
-pub(crate) fn follow_window(model: &Entity<Model>, display: Option<DisplayId>, window: &mut Window, cx: &mut App) {
-    let display = display.and_then(|id| cx.find_display(id));
-    let measured = display.is_some_and(|display| {
-        Screen::new(window.viewport_size(), physical(&*display))
-            .is_some_and(|screen| model.update(cx, |m, _| m.lock_faces.measure(display.id(), screen)))
-    });
+pub(crate) fn follow_window(model: &Entity<Model>, display: DisplayId, window: &mut Window, cx: &mut App) {
+    let measured = pixels(display, cx)
+        .and_then(|pixels| Screen::new(window.viewport_size(), pixels))
+        .is_some_and(|screen| model.update(cx, |m, _| m.lock_faces.measure(display, screen)));
     let loaded = model.read(cx).lock_faces.waiting().is_some_and(|artwork| {
         window
             .use_asset::<ImgResourceLoader>(&asset(artwork.asset_name()).into(), cx)

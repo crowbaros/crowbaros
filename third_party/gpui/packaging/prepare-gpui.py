@@ -53,6 +53,7 @@ PATCHES = [
     "gpui-pre-0.3.15-protocol-error.patch",
     "gpui-pre-0.3.15-fonts-again.patch",
     "gpui-pre-0.3.15-portal-keyring.patch",
+    "gpui-pre-0.3.15-layer-keyboard.patch",
     "gpui-component-0.12.0-named-inputs.patch",
     "zbus-5.19.0-header-extensions.patch",
 ]

@@ -1262,10 +1262,10 @@ outside service where the machine is, with nobody asking it to.
 
 - **Fulcrum starts locked**, and while it is locked it shows the shell's lock
   screen and nothing else, and gives input to the lock screen alone
-  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The lock screen may
-  have a layer surface on each display. A display without one is blank. The
+  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The shell gives
+  each display a layer surface of its own. A display without one is blank. The
   keyboard goes to one that asks for exclusive keyboard interactivity, or to
-  nobody.
+  nobody, and only the surface with the sign-in controls asks.
 - **Only the unlock authority unlocks.** The unlock helper takes the
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The

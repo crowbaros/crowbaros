@@ -349,6 +349,16 @@ and `inout` 0.1 out of the dependency tree. GPUI passes
 `InhibitFlags::SUSPEND` directly to prevent sleep. The power profile
 proxies report invalid names and paths through `build()`.
 
+### layer-keyboard
+
+A layer's keyboard interactivity was fixed when its window opened, so the lock
+screen could not take the keyboard to another display.
+`Window::set_layer_keyboard_interactivity` changes it on an open layer and
+commits, and an unmapped layer has it once it maps again.
+`Window::layer_keyboard_interactivity` gives the one set last. `TestWindow`
+keeps it, so the shell's tests can assert which lock surface asks for the
+keyboard.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node
