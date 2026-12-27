@@ -371,8 +371,9 @@ impl Store {
                 "WITH RECURSIVE results(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND turn_number=?2 AND origin='task-result'
                     UNION
-                    SELECT g.parent_turn FROM results r JOIN tasks t ON t.return_turn=r.turn
-                    JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1 AND g.parent_turn<r.turn),
+                    SELECT g.parent_turn FROM results r
+                    JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn<r.turn
+                    JOIN tasks t ON t.group_id=g.id AND (t.return_turn=r.turn OR t.read_turn=r.turn)),
                  request(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
                     ORDER BY turn_number DESC LIMIT 1)
@@ -395,9 +396,11 @@ impl Store {
         }
         if let Some(source) = source
             && let Some(target) = self.turn_delegate(thread, source)?
-            && target.access.limited()
         {
-            limits.push(target);
+            limits.retain(|other| !target.matches_assignment(&other.instance, &other.model, &other.effort));
+            if target.access.limited() {
+                limits.push(target);
+            }
         }
         Ok(limits)
     }

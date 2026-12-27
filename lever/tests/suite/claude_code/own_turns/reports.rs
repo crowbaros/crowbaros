@@ -120,53 +120,67 @@ fn lever_can_return_the_group_and_start_another_with_the_same_choice_without_a_p
 }
 
 #[test]
-fn approving_more_access_once_does_not_raise_the_default_for_the_next_round() {
-    let dir = TempDir::new();
-    let mut first = delegation("first");
-    first["arguments"]["assignments"][0]["access"] = json!("parent");
-    let mut second = delegation("second");
-    second["arguments"]["assignments"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("access");
-    let rules = json!([
-        {"contains":"Start the reviews","steps":[command("draft",json!([first]))]},
-        {"contains":"Results for turn 3.","steps":[second]},
-        {"contains":"Results for turn 4.","steps":[{"step":"text","text":"Reviews received."}]},
-        {"contains":"Check the fixture","steps":[{"step":"text","text":"Checked."}]}
-    ]);
-    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
-    let mut person = handshake(&lever.person);
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","thread":parent,"text":"Start the reviews",
-        "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":"files-only"}}),
-    );
-    assert_eq!(sent["turn"], 2, "{sent}");
-    turn_events(&mut peer, &parent, 2);
-    assert_eq!(own_turn(&mut peer), 3);
-    let card = approval(&mut peer, 3);
-    assert!(
-        card["detail"].as_str().unwrap().contains("more than you chose"),
-        "{card}"
-    );
-    let answer = call(
-        &mut person,
-        json!({"op":"answer","thread":parent,"request":card["request"],"answer":"once"}),
-    );
-    assert_eq!(answer["reply"], "ok", "{answer}");
-    for turn in 3..=5 {
-        let events = turn_events(&mut peer, &parent, turn);
-        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-    }
-    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
-    let tasks = tasks["tasks"].as_array().unwrap();
-    assert_eq!(tasks.len(), 2, "{tasks:?}");
-    for (turn, access) in [(3, "parent"), (4, "files-only")] {
-        assert!(
-            tasks.iter().any(|t| t["turn"] == turn && t["access"] == access),
-            "{tasks:?}"
+fn one_assignment_with_more_or_less_access_keeps_the_persons_choice_for_the_next_round() {
+    for (chosen, given, next) in [
+        ("files-only", "parent", None),
+        ("parent", "files-only", None),
+        ("parent", "files-only", Some("parent")),
+    ] {
+        let dir = TempDir::new();
+        let mut first = delegation("first");
+        first["arguments"]["assignments"][0]["access"] = json!(given);
+        let mut second = delegation("second");
+        let assignment = &mut second["arguments"]["assignments"][0];
+        if let Some(access) = next {
+            assignment["access"] = json!(access);
+        } else {
+            assignment.as_object_mut().unwrap().remove("access");
+        }
+        let rules = json!([
+            {"contains":"Start the reviews","steps":[command("draft",json!([first]))]},
+            {"contains":"Results for turn 3.","steps":[second]},
+            {"contains":"Results for turn 4.","steps":[{"step":"text","text":"Reviews received."}]},
+            {"contains":"Check the fixture","steps":[{"step":"text","text":"Checked."}]}
+        ]);
+        let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+        let mut person = handshake(&lever.person);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Start the reviews",
+                "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":chosen}}),
         );
+        assert_eq!(sent["turn"], 2, "{sent}");
+        turn_events(&mut peer, &parent, 2);
+        assert_eq!(own_turn(&mut peer), 3);
+        if given == "parent" {
+            let card = approval(&mut peer, 3);
+            assert!(
+                card["detail"].as_str().unwrap().contains("more than you chose"),
+                "{card}"
+            );
+            let answer = call(
+                &mut person,
+                json!({"op":"answer","thread":parent,"request":card["request"],"answer":"once"}),
+            );
+            assert_eq!(answer["reply"], "ok", "{answer}");
+        }
+        for turn in 3..=5 {
+            let end = read_until(&mut peer, |event| {
+                event["turn"] == turn
+                    && (matches!(event["event"].as_str(), Some("done" | "failed" | "stopped"))
+                        || event["event"] == "request" && event["state"] == "waiting")
+            });
+            assert_eq!(end["event"], "done", "{chosen} {given} {next:?} {end}");
+        }
+        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+        let tasks = tasks["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 2, "{tasks:?}");
+        for (turn, access) in [(3, given), (4, chosen)] {
+            assert!(
+                tasks.iter().any(|t| t["turn"] == turn && t["access"] == access),
+                "{tasks:?}"
+            );
+        }
     }
 }
 
