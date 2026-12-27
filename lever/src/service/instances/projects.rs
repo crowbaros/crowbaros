@@ -246,6 +246,7 @@ pub(in super::super) struct AssignmentCheck {
 }
 
 pub(in super::super) struct StartCheck {
+    pub(in super::super) policy_only: bool,
     pub(in super::super) task: String,
     pub(in super::super) parent: String,
     pub(in super::super) folders: FolderRules,

@@ -91,25 +91,26 @@ impl Service {
                 }
                 Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
-            let ready = (|| {
+            let next: Result<Option<StartCheck>, String> = (|| {
                 if !checking && copy.is_none() && self.start_waits(waiting)? {
-                    return Ok(false);
+                    return Ok(None);
                 }
-                self.take_project_place(waiting, &mut remaining)
-                    .map(|place| place && !checking)
+                let place = self.take_project_place(waiting, &mut remaining)?;
+                if checking || !place && (copy.is_some() || !self.queue_needs_check(waiting)?) {
+                    return Ok(None);
+                }
+                Ok(Some(StartCheck {
+                    policy_only: !place,
+                    task: task.to_owned(),
+                    parent: waiting.parent.clone(),
+                    folders: self.folder_rules(waiting.folder.cwd.clone()),
+                    targets: None,
+                    copy,
+                }))
             })();
-            match ready {
-                Ok(false) => {}
-                Ok(true) => {
-                    let check = StartCheck {
-                        task: task.to_owned(),
-                        parent: waiting.parent.clone(),
-                        folders: self.folder_rules(waiting.folder.cwd.clone()),
-                        targets: None,
-                        copy,
-                    };
-                    broadcasts.extend(self.check_task_start(check, log));
-                }
+            match next {
+                Ok(None) => {}
+                Ok(Some(check)) => broadcasts.extend(self.check_task_start(check, log)),
                 Err(err) => {
                     store_failed(log, &err);
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
@@ -175,6 +176,9 @@ impl Service {
             || self.instance_settles(&waiting.assignment.instance, &waiting.folder.cwd)
         {
             return Ok(true);
+        }
+        if waiting.task.after.is_empty() {
+            return Ok(false);
         }
         let compared = record.group_tasks(parent, group)?.into_iter().any(|task| {
             waiting.task.after.iter().any(|before| before.task == task.id)
@@ -338,15 +342,21 @@ impl Service {
             {
                 return Err(refused("The parent’s project changed. Give the work again.").into());
             }
-            let limit = self.assignment_limit(Some(project));
-            let budget = record.project_capacity(project, limit).map_err(NoStart::Unsaved)?;
-            if budget.active >= usize::from(limit) {
-                return Err(NoStart::Waits);
+            if !check.policy_only {
+                let limit = self.assignment_limit(Some(project));
+                let budget = record.project_capacity(project, limit).map_err(NoStart::Unsaved)?;
+                if budget.active >= usize::from(limit) {
+                    return Err(NoStart::Waits);
+                }
+                self.require_place_for(&waiting.task.id, &waiting.parent)?;
             }
-            self.require_place_for(&waiting.task.id, &waiting.parent)?;
         }
         if result.unanswered {
-            return Err(NoStart::Unchecked(FOLDER_UNCHECKED));
+            return Err(if check.policy_only {
+                NoStart::Waits
+            } else {
+                NoStart::Unchecked(FOLDER_UNCHECKED)
+            });
         }
         let choice = &waiting.assignment;
         let cannot_take = |status| NoStart::Refused(self.cannot_take(&choice.instance, status));
@@ -397,6 +407,9 @@ impl Service {
         };
         if waiting.project.is_none() {
             self.checked_project_budget(&waiting.parent, planning.directory)?;
+        }
+        if check.policy_only {
+            return Err(NoStart::Waits);
         }
         let unread = self.unread_offer(&choice.instance, planning.directory, &choice.model);
         let mut plan = self.plan_delegate(&planning, choice, &given).map_err(|refusal| {

@@ -50,6 +50,18 @@ impl Service {
                 .is_some_and(|project| project.active >= usize::from(project.limit)))
     }
 
+    pub(super) fn queue_needs_check(&mut self, waiting: &WaitingTask) -> Result<bool, String> {
+        if !self.has_project_check_room() {
+            return Ok(false);
+        }
+        let Some(parent) = self.recorded().meta(&waiting.parent)? else {
+            return Ok(false);
+        };
+        let mode = self.access_now(&waiting.parent, &parent.mode);
+        let revision = self.project_revision();
+        Ok(self.turns.queue_policy_changed(&waiting.task.id, revision, mode))
+    }
+
     pub(super) fn take_project_place<'a>(
         &mut self,
         waiting: &'a WaitingTask,

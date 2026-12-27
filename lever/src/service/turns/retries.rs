@@ -59,6 +59,7 @@ pub(in crate::service) enum NextRead {
 
 #[derive(Default)]
 struct PutOff {
+    queue_policy: Option<(u64, String)>,
     tries: HashMap<Missing, u32>,
     rested_for: Option<Missing>,
     lost_copies: u32,
@@ -72,6 +73,16 @@ impl TurnTracker {
 
     pub(in crate::service) fn keep_task_starts(&mut self, due: &HashSet<&str>) {
         self.task_starts.put_off.retain(|task, _| due.contains(task.as_str()));
+    }
+
+    pub(in crate::service) fn queue_policy_changed(&mut self, task: &str, revision: u64, mode: String) -> bool {
+        let state = self.task_starts.put_off.entry(task.to_owned()).or_default();
+        let policy = (revision, mode);
+        if state.queue_policy.as_ref() == Some(&policy) {
+            return false;
+        }
+        state.queue_policy = Some(policy);
+        true
     }
 
     pub(in crate::service) fn put_off_task_start(&mut self, task: &str, until: Instant) {

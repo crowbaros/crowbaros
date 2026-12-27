@@ -4304,6 +4304,11 @@ impl Service {
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
         for (member, plan) in plans.iter().enumerate() {
+            if matches!(plan, DelegatePlan::Waits { .. }) && request.assignments[member].after.is_empty() {
+                let mode = self.access_now(&request.thread, &parent.mode);
+                self.turns
+                    .queue_policy_changed(&receipt.tasks[member].task, check.folders.revision, mode);
+            }
             if plan.copy().is_some()
                 && let Some(super::instances::Slot::Updated(review)) = self.slot(request, member)
             {

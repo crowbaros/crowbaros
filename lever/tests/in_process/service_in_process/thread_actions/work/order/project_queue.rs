@@ -132,13 +132,16 @@ fn a_changed_project_rule_ends_the_ineligible_start_and_the_next_task_runs() {
     let rules = json!({"op":"set-project-delegation","expected":[],
         "projects":[{"folder":pair.project,"allowed":["fake"]}]});
     assert_eq!(by_person(pair, &rules)["reply"], "ok");
-    plan.ends(0, "Checked.", TurnOutcome::Done);
     let row = waiting::ends_from(&mut plan, 1, "failed");
     assert!(
         row["error"].as_str().unwrap().contains("does not allow delegation"),
         "{row}"
     );
     assert_eq!(row["project_limit"], 1);
+    assert_eq!(plan.row(0)["state"], "working");
+    let restore = json!({"op":"set-project-delegation","expected":rules["projects"],"projects":[]});
+    assert_eq!(by_person(&mut plan.working.pair, &restore)["reply"], "ok");
+    plan.ends(0, "Checked.", TurnOutcome::Done);
     plan.finish(2, "Next.");
     assert!(plan.child(1).is_none());
     assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 2);
@@ -406,4 +409,46 @@ fn an_unresolved_project_cannot_turn_a_full_queue_into_unlimited_starts() {
     let admitted = give_to(&mut plan.working, &first, "check");
     assert_eq!(admitted["project_limit"], 1);
     assert_eq!(plan.working.pair.count("tasks"), 2);
+}
+
+#[test]
+fn lowering_the_limit_changes_the_waiting_reason_and_leaves_running_tasks_alone() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    settings(&mut working, json!({"per_project":2}));
+    let steps = three([&[], &[], &[]]);
+    let mut plan = Plan::on(working, "group", &steps);
+    plan.open(0);
+    plan.open(1);
+    assert_eq!(plan.row(2)["project_limit"], 2);
+    settings(&mut plan.working, json!({"per_project":1}));
+    plan.until("the new limit is shown", |plan| plan.row(2)["project_limit"] == 1);
+    let receipt = plan.give(&request("group", &steps));
+    assert_eq!(receipt["tasks"][2]["project_limit"], 1);
+    assert_eq!(receipt["tasks"][2]["task"], plan.ids[2]);
+    assert_eq!(plan.working.pair.count("tasks WHERE state='working'"), 2);
+    plan.ends(0, "Checked.", TurnOutcome::Done);
+    plan.waits(2);
+    plan.ends(1, "Also checked.", TurnOutcome::Done);
+    plan.open(2);
+    assert_eq!(plan.working.pair.count("tasks"), 3);
+}
+
+#[test]
+fn a_group_that_exchanges_messages_needs_places_for_every_member_before_admission() {
+    let mut plan = limited(&[assign("fake")]);
+    let second = plan.working.pair.target.clone();
+    let give = json!({"op":"delegate","thread":second,"turn":1,"key":"together","messages":true,
+        "assignments":[assign("fake"),assign("fake")]});
+    settings(&mut plan.working, json!({"per_project":2}));
+    let denied = by_person(&mut plan.working.pair, &give);
+    assert_eq!(denied["code"], "refused", "{denied}");
+    assert_eq!(plan.working.pair.count("tasks"), 1);
+    assert_eq!(plan.working.pair.count("task_discussions"), 0);
+    settings(&mut plan.working, json!({"per_project":3}));
+    let given = by_person(&mut plan.working.pair, &give);
+    let tasks = given["tasks"].as_array().unwrap_or_else(|| panic!("{given}"));
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|task| task["child"].is_string()));
+    assert_eq!(plan.working.pair.count("task_discussions"), 1);
+    assert_eq!(plan.working.pair.count("tasks"), 3);
 }
