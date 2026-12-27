@@ -6,9 +6,14 @@ if [ -z "${CROWBAR_THREAD_ID:-}" ]; then
 fi
 
 for arg do
-  option=${arg#"${arg%%[![:space:]-]*}"}
-  [ "$option" != "$arg" ] || continue
+  prefix=${arg%%[![:space:]-]*}
+  [ -n "$prefix" ] || continue
+  option=${arg#"$prefix"}
   option=$(printf %s "${option%%[=[:space:]]*}" | LC_ALL=C tr '[:upper:]' '[:lower:]') || exit 1
+  case "$prefix:$option" in
+    *-*:*|*:user-data-dir) ;;
+    *) continue ;;
+  esac
   case "$option" in
     p|profile|profilemanager|createprofile|reset-profile|migration|user-data-dir|remote|no-remote|new-instance|dbus-service)
       echo "Zen: a thread uses its own profile. Leave out $arg" >&2

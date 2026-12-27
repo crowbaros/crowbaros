@@ -76,6 +76,7 @@ class ZenStart(unittest.TestCase):
         (first / 'marker').write_text(THREAD)
         other = launch('t-other', '--private-window', 'https://example.org/a b')
         self.assertFalse((other / 'marker').exists())
+        launch(THREAD, '-search', ' remote work')
         again = launch(THREAD, 'https://example.org/second')
         self.assertEqual((again / 'marker').read_text(), THREAD)
         self.assertEqual(list(self.home.iterdir()), [self.home / '.local'])
