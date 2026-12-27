@@ -397,6 +397,39 @@ fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_r
 }
 
 #[test]
+fn a_failed_retry_after_an_interruption_needs_another_pass_even_when_the_copy_is_idle() {
+    let (mut work, group) = start(false);
+    let child = group["tasks"][2]["child"].as_str().unwrap();
+    for n in [0, 1] {
+        work.done(group["tasks"][n]["child"].as_str().unwrap(), 1);
+    }
+    let mut work = work.restart();
+    let parent = work.parent.clone();
+    let resume = json!({"op":"send","thread":parent,"text":"Try the last ending again."});
+    assert_eq!(person(&mut work.pair, &resume)["reply"], "sent");
+    super::groups::open_on(&mut work, &parent, "main", FULL, MODEL);
+    assert!(work.prompt_in(&parent, 2).is_some());
+    let again = request("retry", &[with("fake", &json!({"continue_child":child}))]);
+    let given = receipt(&work.calls_tool(&parent, "delegate", again));
+    assert_eq!(given["tasks"][0]["child"], child);
+    work.opens(child, 2, MODEL);
+    let live = inspect(&mut work, &group);
+    assert!(live["versions"][2]["blocked"].as_str().unwrap().contains("in use"));
+    work.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.into(),
+        turn: 2,
+        outcome: TurnOutcome::Failed(crowbar_lever::harness::Failure::new("Offline", None)),
+    });
+    work.rows_until(|w| w.task_of(child) == "failed");
+    let failed = inspect(&mut work, &group);
+    let row = &failed["versions"][2];
+    assert_eq!(row["assigned"], "interrupted", "{row}");
+    assert_eq!(row["latest"]["outcome"], "failed", "{row}");
+    assert_eq!(by_person(&mut work.pair, &decision(&failed, &[2]))["reply"], "error");
+    assert!(row["blocked"].as_str().unwrap().contains("another pass"), "{row}");
+}
+
+#[test]
 fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_blocked() {
     for continued in [false, true] {
         revise_after_interruption(continued);
