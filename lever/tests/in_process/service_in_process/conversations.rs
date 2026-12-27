@@ -1,3 +1,5 @@
+mod workspace;
+
 use super::*;
 use crowbar_protocol::lever::DirectoryIdentity;
 use serde_json::Value;
