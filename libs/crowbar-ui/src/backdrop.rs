@@ -124,7 +124,7 @@ pub fn placed_picture(
 }
 
 /// The wallpaper of a sample desktop.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SampleWallpaper {
     /// The picture as it is drawn, with its real size in pixels. None until it is ready.
     pub image: Option<(Arc<RenderImage>, (u32, u32))>,
@@ -150,9 +150,13 @@ impl SampleWallpaper {
         }
     }
 
+    pub(crate) fn across(&self) -> f32 {
+        self.display.unwrap_or(1920.)
+    }
+
     /// The layer that covers an area of a sample, with the corners rounded by `corner`.
     pub fn layer(self, area: (f32, f32), corner: f32) -> Div {
-        let across = self.display.unwrap_or(1920.);
+        let across = self.across();
         let display = (across, across * area.1 / area.0);
         let mut layer = div().absolute().inset_0().overflow_hidden().rounded(px(corner));
         if let Some(ground) = self.ground {
@@ -160,7 +164,7 @@ impl SampleWallpaper {
         } else if let Some((image, picture)) = self.image {
             let opacity = self.arriving.unwrap_or(1.);
             layer = match self.fit {
-                Fit::Fill => layer.child(
+                Fit::Fill if corner > 0. => layer.child(
                     img(image)
                         .debug_selector(|| "Sample picture".into())
                         .absolute()
@@ -180,12 +184,12 @@ impl SampleWallpaper {
     /// middle of a 16:9 display that covers the area, as much of it as fits.
     pub fn piece(self, area: (f32, f32), corner: f32) -> Div {
         let whole = Fit::Fill.place((16., 9.), area);
+        let across = self.across();
         let mut layer = div().absolute().inset_0().overflow_hidden().rounded(px(corner));
         if let Some(ground) = self.ground {
             let from = -whole.y / whole.height;
             layer = layer.bg(part_of_ground(ground, from, from + area.1 / whole.height));
         } else if let Some((image, picture)) = self.image {
-            let across = self.display.unwrap_or(1920.);
             let at = place_on_piece(picture, self.fit, across, whole);
             layer = layer.child(part_of_picture(image, at, area, corner).opacity(self.arriving.unwrap_or(1.)));
         }
@@ -341,7 +345,7 @@ mod tests {
         assert!(render_wallpaper(0, 1, Vec::new()).is_none());
     }
 
-    struct Sample(SampleWallpaper);
+    struct Sample(SampleWallpaper, f32);
 
     impl Render for Sample {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -349,7 +353,7 @@ mod tests {
                 .relative()
                 .w(px(320.))
                 .h(px(180.))
-                .child(self.0.clone().layer((320., 180.), 0.))
+                .child(self.0.clone().layer((320., 180.), self.1))
         }
     }
 
@@ -361,7 +365,7 @@ mod tests {
                 image: Some((image, (width, height))),
                 ..Default::default()
             };
-            let (_, cx) = cx.add_window_view(|_, _| Sample(wallpaper));
+            let (_, cx) = cx.add_window_view(|_, _| Sample(wallpaper, 6.));
             cx.run_until_parked();
             let shown = cx.debug_bounds("Sample picture").unwrap();
             assert_eq!(shown.size, gpui::size(px(320.), px(180.)), "{width}x{height}");
@@ -378,7 +382,7 @@ mod tests {
         });
         active.wallpaper.adjustments.dim = crowbar_theme::wallpaper::Dim::new(40).unwrap();
         let ground = active.ground().unwrap();
-        let (_, cx) = cx.add_window_view(|_, _| Sample(SampleWallpaper::of(&active, None)));
+        let (_, cx) = cx.add_window_view(|_, _| Sample(SampleWallpaper::of(&active, None), 0.));
         cx.run_until_parked();
         cx.update(|window, _| {
             let scale = window.scale_factor();
