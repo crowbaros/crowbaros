@@ -94,20 +94,40 @@ fn run_xbps_ok(xbps_query: &Path, args: &[&str]) -> Result<String, ActionError> 
     decode_xbps_stdout(xbps_query, out.stdout)
 }
 
+fn missing(out: &Output) -> bool {
+    out.status.code() == Some(2) && String::from_utf8_lossy(&out.stderr).trim().is_empty()
+}
+
 pub(super) fn run_xbps_optional(xbps_query: &Path, args: &[&str]) -> Result<Option<String>, ActionError> {
     let out = run_xbps_raw(xbps_query, args)?;
-    let err = String::from_utf8_lossy(&out.stderr);
-    // Check mirror/fetch diagnostics before treating exit code 2 (ENOENT) as missing.
-    if has_xbps_stderr_error(&err) {
-        return Err(xbps_unavailable_error(xbps_query, &out, &err));
-    }
-    if out.status.code() == Some(2) && err.trim().is_empty() {
+    if missing(&out) {
         return Ok(None);
     }
-    if !out.status.success() {
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || has_xbps_stderr_error(&err) {
         return Err(xbps_unavailable_error(xbps_query, &out, &err));
     }
     decode_xbps_stdout(xbps_query, out.stdout).map(Some)
+}
+
+fn unopened(line: &str) -> bool {
+    line.starts_with("ERROR: failed to open repository:")
+}
+
+fn repository_answer(xbps_query: &Path, out: Output) -> Result<(String, bool), ActionError> {
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(xbps_unavailable_error(xbps_query, &out, &err));
+    }
+    let mut incomplete = false;
+    for line in err.lines() {
+        if unopened(line) {
+            incomplete = true;
+        } else if has_xbps_stderr_error(line) {
+            return Err(xbps_unavailable_error(xbps_query, &out, &err));
+        }
+    }
+    Ok((decode_xbps_stdout(xbps_query, out.stdout)?, incomplete))
 }
 
 /// Parses `xbps-query -L` output to decide whether any configured repository
@@ -136,8 +156,16 @@ pub fn needs_index() -> Result<bool, ActionError> {
 
 /// Same as [`needs_index`] targeting an explicit `xbps-query` binary path.
 pub fn needs_index_with(xbps_query: &Path) -> Result<bool, ActionError> {
+    repository_indexes(xbps_query).map(|(fetch, _)| fetch)
+}
+
+fn repository_indexes(xbps_query: &Path) -> Result<(bool, bool), ActionError> {
     let text = run_xbps_ok(xbps_query, &["-L"])?;
-    parse_repos_need_index(&text)
+    let missing_local = text.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("-1") && fields.next().is_some_and(|path| path.starts_with('/'))
+    });
+    Ok((parse_repos_need_index(&text)?, missing_local))
 }
 
 /// Parses `xbps-query -l` output into a map from package name to installed
@@ -324,6 +352,7 @@ fn parse_show_record(text: &str) -> Result<(SoftwarePackage, Option<String>), Ac
             homepage,
             repository,
             architecture,
+            incomplete: false,
             app: None,
             other_apps: Vec::new(),
         },
@@ -379,9 +408,15 @@ pub(super) fn search_among(
         validate_search_limit(max)?;
     }
 
-    let mode = if needs_index_with(xbps_query)? { "-MRs" } else { "-Rs" };
+    let (fetch, mut incomplete) = repository_indexes(xbps_query)?;
+    let mode = if fetch { "-MRs" } else { "-Rs" };
     let installed = parse_installed(&run_xbps_ok(xbps_query, &["-l"])?)?;
-    let ask = |query: &str| parse_search(&run_xbps_ok(xbps_query, &[mode, "--", query])?, &installed);
+    let mut ask = |query: &str| {
+        let out = run_xbps_raw(xbps_query, &[mode, "--", query])?;
+        let (text, partial) = repository_answer(xbps_query, out)?;
+        incomplete |= partial;
+        parse_search(&text, &installed)
+    };
     let mut hits = ask(query)?;
     let named = void_apps.named(query);
     let mut unseen = named.clone();
@@ -415,6 +450,7 @@ pub(super) fn search_among(
         packages: hits,
         total,
         truncated,
+        incomplete,
     })
 }
 
@@ -440,9 +476,17 @@ fn look_up(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionEr
             "Invalid XBPS package name '{package}'."
         )));
     }
-    let mode = if needs_index_with(xbps_query)? { "-MR" } else { "-R" };
-    if let Some(repo_text) = run_xbps_optional(xbps_query, &[mode, "--", package])? {
+    let (fetch, missing_local) = repository_indexes(xbps_query)?;
+    let mode = if fetch { "-MR" } else { "-R" };
+    let out = run_xbps_raw(xbps_query, &[mode, "--", package])?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    let partial_miss = matches!(out.status.code(), Some(2 | 95))
+        && err.lines().any(unopened)
+        && !err.lines().any(|line| !unopened(line) && has_xbps_stderr_error(line));
+    if !missing(&out) && !partial_miss {
+        let (repo_text, incomplete) = repository_answer(xbps_query, out)?;
         let mut pkg = parse_show(&repo_text)?;
+        pkg.incomplete = incomplete || missing_local;
         // Query local pkgdb by canonical pkg.name so "<name>-<repo_ver>" still finds older installed versions.
         if let Some(local_text) = run_xbps_optional(xbps_query, &["--", &pkg.name])? {
             let (local_pkg, state) = parse_show_record(&local_text)?;
@@ -458,8 +502,15 @@ fn look_up(xbps_query: &Path, package: &str) -> Result<SoftwarePackage, ActionEr
         if state.as_deref() == Some("installed") {
             pkg.installed = true;
             pkg.installed_version = Some(pkg.version.clone());
+            pkg.incomplete = partial_miss || missing_local;
             return Ok(pkg);
         }
+    }
+    if partial_miss {
+        return Err(xbps_unavailable_error(xbps_query, &out, &err));
+    }
+    if missing_local {
+        return Err(ActionError::unavailable(super::INCOMPLETE_RESULTS));
     }
     Err(ActionError::invalid_input(format!(
         "Package '{package}' was not found."

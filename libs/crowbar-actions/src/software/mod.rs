@@ -59,6 +59,9 @@ pub const MAX_SEARCH_LIMIT: usize = 500;
 /// Maximum character length of a `software search` query string.
 pub const MAX_QUERY_CHARS: usize = 256;
 
+/// What a partial search or package lookup leaves out.
+pub const INCOMPLETE_RESULTS: &str = "A package repository didn't answer. Some packages or versions may be missing.";
+
 /// Returns true if `selector` is a well-formed Void XBPS package name or
 /// `<name>-<version>` selector (may include `~` in versions) that cannot be
 /// parsed as an option.
@@ -119,6 +122,9 @@ pub struct SoftwareSearchResult {
     pub packages: Vec<SoftwareSearchHit>,
     pub total: usize,
     pub truncated: bool,
+    /// Whether a repository did not answer, independent of the result limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 impl SoftwareSearchResult {
@@ -151,6 +157,9 @@ pub struct SoftwarePackage {
     pub homepage: Option<String>,
     pub repository: Option<String>,
     pub architecture: Option<String>,
+    /// Whether a repository did not answer during the lookup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     /// The app a person knows the package by, as in [`SoftwareSearchHit`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<Box<PackagedApp>>,
