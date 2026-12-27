@@ -47,6 +47,9 @@ pub(crate) struct ChildUpdateEnvelope<'a> {
 pub(crate) trait QuestionForms {
     fn is_question_tool(&self, update: &Value, known: bool) -> bool;
     fn questions(&self, schema: &ElicitationSchema) -> Option<Vec<RequestQuestion>>;
+    /// Whether `message` is what the harness says of every form, which tells
+    /// the person nothing about this one.
+    fn generic_message(&self, message: &str) -> bool;
     fn answer(&self, questions: &[RequestQuestion], responses: &BTreeMap<String, String>) -> ElicitationAction;
 }
 

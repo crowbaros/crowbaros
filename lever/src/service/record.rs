@@ -3913,18 +3913,35 @@ impl<'a> Recorder<'a> {
         answer: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.questions_answered(request_id, state, answer, &BTreeMap::new(), log)
+    }
+
+    /// Ends a request as [`Self::request_ended`] does, and keeps what the
+    /// person answered each of its questions, by question ID.
+    pub(super) fn questions_answered(
+        &mut self,
+        request_id: &str,
+        state: RequestState,
+        answer: Option<&str>,
+        question_answers: &BTreeMap<String, String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let Some(waiting) = self.turns.take_waiting_request(request_id) else {
             return Vec::new();
         };
         self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, mut record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
+        let ended = self
+            .store
+            .end_request(request_id, &state, answer, question_answers, unix_now());
+        let (thread_id, turn, mut record) = match ended {
             Ok(Some(ended)) => ended,
             Ok(None) => return Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
                 self.journal
-                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
+                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer, question_answers);
                 let mut record = waiting.record;
+                crate::store::answer_questions(&mut record.questions, question_answers);
                 record.secret = None;
                 record.choice.take_if(|choice| choice.chosen.is_none());
                 record.note = None;

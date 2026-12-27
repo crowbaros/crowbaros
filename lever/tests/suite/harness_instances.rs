@@ -2394,34 +2394,62 @@ fn question_frames(dir: &TempDir) -> Vec<Value> {
 
 #[test]
 fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
-    for (responses, content, summary) in [
+    let typed = format!("{} end", "A fruit nobody listed. ".repeat(40));
+    let cut: String = format!("Pick a fruit: {typed}; Choose colors: Red, Blue")
+        .chars()
+        .take(400)
+        .chain(['…'])
+        .collect();
+    for (message, title, responses, content, summary, each) in [
         (
+            "The agent has 2 questions.",
+            "Question",
             json!({"q1":"Pear","q2":"Red, Blue"}),
             json!({"q1":"2","q2":["1","3"]}),
             "Pick a fruit: Pear; Choose colors: Red, Blue",
+            ["Pear", "Red, Blue"],
         ),
         (
+            "The agent has a question.",
+            "Question",
             json!({"q1":"Peach","q2":"Teal, Gold"}),
             json!({"q1_other":"Peach","q2_other":"Teal, Gold"}),
             "Pick a fruit: Peach; Choose colors: Teal, Gold",
+            ["Peach", "Teal, Gold"],
         ),
         (
+            "The agent has 2 questions.",
+            "Question",
             json!({"q1":"2","q2":"1, 3"}),
             json!({"q1_other":"2","q2_other":"1, 3"}),
             "Pick a fruit: 2; Choose colors: 1, 3",
+            ["2", "1, 3"],
         ),
         (
+            "Choose before the build starts",
+            "Choose before the build starts",
             json!({"q1":"Pear","q2":"Red, "}),
             json!({"q1":"2","q2":["1"]}),
             "Pick a fruit: Pear; Choose colors: Red",
+            ["Pear", "Red"],
+        ),
+        (
+            "The agent has 2 questions.",
+            "Question",
+            json!({"q1":typed,"q2":"Red, Blue"}),
+            json!({"q1_other":typed,"q2":["1","3"]}),
+            cut.as_str(),
+            [typed.as_str(), "Red, Blue"],
         ),
     ] {
         let dir = TempDir::new();
+        let mut form = question_form();
+        form["params"]["message"] = json!(message);
         let script = write_script(
             &dir.0,
             &json!({
                 "modes":true,"mode_values":["default"],
-                "turns":[{"steps":[question_thread_title(),question_call(),question_form(),question_form()]}]
+                "turns":[{"steps":[question_thread_title(),question_call(),form.clone(),form]}]
             }),
         );
         let mut lever = start_antigravity_stub(&dir, &script);
@@ -2436,9 +2464,11 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
             matches!(f["event"].as_str(), Some("request" | "done" | "failed"))
         });
         assert_eq!(ask["kind"], "question", "{ask}");
+        assert_eq!(ask["title"], title, "{ask}");
         assert_eq!(ask["answers"], json!([{"answer":"no","name":"Skip"}]));
         let questions = ask["questions"].as_array().unwrap();
         assert_eq!(questions.len(), 2);
+        assert!(questions.iter().all(|q| q.get("answer").is_none()), "{ask}");
         assert_eq!(questions[0]["prompt"], "Pick a fruit");
         assert_eq!(questions[0]["options"][1]["label"], "Pear");
         assert_eq!(questions[0]["options"][1]["id"], "Pear");
@@ -2466,7 +2496,11 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
         let saved = ask_lever(&mut peer, json!({"op":"resume","thread":thread}));
         let requests = saved["turns"][0]["requests"].as_array().unwrap();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0]["questions"], ask["questions"]);
+        let mut answered = ask["questions"].clone();
+        for (question, answer) in answered.as_array_mut().unwrap().iter_mut().zip(each) {
+            question["answer"] = json!(answer);
+        }
+        assert_eq!(requests[0]["questions"], answered);
         assert_eq!(requests[0]["answer"], summary);
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
