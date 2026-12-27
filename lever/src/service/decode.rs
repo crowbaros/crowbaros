@@ -2044,6 +2044,30 @@ mod tests {
                 turn: 2,
                 file: Some(0),
             },
+            ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+                thread: thread(),
+                turn: 2,
+                restore: None,
+            }),
+            ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+                thread: thread(),
+                turn: 2,
+                restore: some("restore-1"),
+            }),
+            ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+                thread: thread(),
+                turn: 2,
+                restore: None,
+                digest: "preview".into(),
+                include: Vec::new(),
+            }),
+            ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+                thread: thread(),
+                turn: 2,
+                restore: some("restore-1"),
+                digest: "preview".into(),
+                include: vec!["chapter".into()],
+            }),
             ClientRequest::ReadText {
                 thread: thread(),
                 turn: 3,

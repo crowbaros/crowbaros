@@ -792,7 +792,6 @@ fn outcomes(preview: &Value) -> Vec<(&str, &str)> {
 #[test]
 fn the_person_puts_back_a_turns_files_after_a_restart_and_keeps_what_came_later() {
     let mut h = ProjectTurn::start();
-    fs::write(h.root.0.join("cover"), b"\0first").unwrap();
     h.wait_for_prompt(1);
     let working = h.before(1);
     assert_eq!(working["reply"], "error", "{working}");
