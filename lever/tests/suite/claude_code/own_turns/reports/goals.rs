@@ -1,3 +1,5 @@
+mod continuations;
+
 use super::*;
 use std::path::PathBuf;
 
@@ -13,7 +15,10 @@ struct Conversation {
 
 impl Conversation {
     fn start(dir: &Path, next: Value, report: Value) -> Self {
-        let mut launch = command("draft", report);
+        Self::with_launch(dir, next, command("draft", report))
+    }
+
+    fn with_launch(dir: &Path, next: Value, mut launch: Value) -> Self {
         launch["until"] = json!(dir.join("ready"));
         let script = json!({"version":"2.1.358","rules":[
             {"contains":"Read the index","steps":[launch,
@@ -60,11 +65,15 @@ impl Conversation {
     }
 
     fn send(&mut self, index: usize, text: &str) {
+        let saved = self.submit(index, text);
+        assert_eq!(saved["reply"], "sent", "{saved}");
+    }
+
+    fn submit(&mut self, index: usize, text: &str) -> Value {
         let req = json!({"op":"send","thread":self.thread,"conversation":self.project,
             "draft_key":format!("chapter-{index}"),"workspace":{"type":"root","folder":self.folder},
             "expected_mode":"ask-first","text":text,"goal":{"goal":self.goals[index],"expected_revision":1}});
-        let saved = call(&mut self.peer, req);
-        assert_eq!(saved["reply"], "sent", "{saved}");
+        call(&mut self.peer, req)
     }
 
     fn page(&mut self) -> Value {

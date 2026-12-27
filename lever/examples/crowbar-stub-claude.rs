@@ -138,6 +138,8 @@ enum Step {
     Background {
         task_id: String,
         #[serde(default)]
+        agent: bool,
+        #[serde(default)]
         tool_use_id: Option<String>,
         after_ms: u64,
         steps: Vec<Step>,
@@ -150,6 +152,8 @@ enum Step {
         /// How long after the report the turn starts.
         #[serde(default = "default_begins_ms")]
         begins_ms: u64,
+        #[serde(default)]
+        before_submit: Option<PathBuf>,
     },
     #[serde(rename = "command")]
     Command {
@@ -515,12 +519,14 @@ struct SteerMsg {
 
 struct BackgroundWork {
     task_id: String,
+    agent: bool,
     tool_use_id: Option<String>,
     after_ms: u64,
     steps: Vec<Step>,
     meanwhile: Option<Value>,
     until: Option<PathBuf>,
     begins_ms: u64,
+    before_submit: Option<PathBuf>,
 }
 
 struct Foreground {
@@ -544,6 +550,7 @@ struct SharedState {
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
     background: VecDeque<BackgroundWork>,
+    reporting_background: bool,
     hooks: Value,
     last_task: Option<String>,
     mcp_servers: Value,
@@ -567,9 +574,9 @@ impl SharedState {
         let tasks: Vec<_> = self
             .background
             .iter()
-            .map(|work| &work.task_id)
-            .chain(&self.moved)
-            .map(|task_id| json!({"task_id":task_id,"task_type":"local_bash"}))
+            .map(|work| (&work.task_id, work.agent))
+            .chain(self.moved.iter().map(|id| (id, false)))
+            .map(|(task_id, agent)| json!({"task_id":task_id,"task_type":if agent {"local_agent"} else {"local_bash"}}))
             .collect();
         json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks})
     }
@@ -1300,38 +1307,52 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             },
             Step::Background {
                 task_id,
+                agent,
                 tool_use_id,
                 after_ms,
                 steps,
                 meanwhile,
                 until,
                 begins_ms,
+                before_submit,
             } => {
                 if let Some(id) = tool_use_id {
                     let session = lock.lock().unwrap().session_id.clone();
+                    let (name, input) = if *agent {
+                        (
+                            "Agent",
+                            json!({"prompt":"Read the draft","subagent_type":"general-purpose","run_in_background":true}),
+                        )
+                    } else {
+                        ("Bash", json!({"command":"cat draft.txt","run_in_background":true}))
+                    };
                     message(
                         &json!({"type":"assistant","session_id":session,"parent_tool_use_id":parent_tool_use_id,
-                        "message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Bash",
-                            "input":{"command":"cat draft.txt","run_in_background":true}}]}}),
+                        "message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":name,"input":input}]}}),
                     );
                 }
                 let mut guard = lock.lock().unwrap();
                 guard.background.push_back(BackgroundWork {
                     task_id: task_id.clone(),
+                    agent: *agent,
                     tool_use_id: tool_use_id.clone(),
                     after_ms: *after_ms,
                     steps: steps.clone(),
                     meanwhile: meanwhile.clone(),
                     until: until.clone(),
                     begins_ms: *begins_ms,
+                    before_submit: before_submit.clone(),
                 });
                 emit(out, &guard.background_tasks());
-                emit(
-                    out,
-                    &json!({"type":"system","subtype":"task_started","session_id":guard.session_id,
-                        "task_id":task_id,"tool_use_id":tool_use_id,"run_id":format!("run-{task_id}"),
-                        "task_type":"local_bash","is_backgrounded":true}),
-                );
+                let mut started = json!({"type":"system","subtype":"task_started","session_id":guard.session_id,
+                    "task_id":task_id,"tool_use_id":tool_use_id,"run_id":format!("run-{task_id}"),
+                    "task_type":"local_bash","is_backgrounded":true});
+                if *agent {
+                    started["task_type"] = json!("local_agent");
+                    started["subagent_type"] = json!("general-purpose");
+                    started["spawn_depth"] = json!(1);
+                }
+                emit(out, &started);
             }
             Step::Command {
                 id,
@@ -1605,11 +1626,14 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
 
 fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
     let (lock, cv) = &**ctx.shared;
-    loop {
-        let (after_ms, meanwhile, until) = match lock.lock().unwrap().background.front_mut() {
-            Some(work) => (work.after_ms, work.meanwhile.take(), work.until.take()),
-            None => return,
-        };
+    let mut guard = lock.lock().unwrap();
+    if guard.reporting_background {
+        return;
+    }
+    guard.reporting_background = true;
+    while let Some(work) = guard.background.front_mut() {
+        let (after_ms, meanwhile, until) = (work.after_ms, work.meanwhile.take(), work.until.take());
+        drop(guard);
         if let Some(message) = meanwhile {
             emit(ctx.out, &message);
         }
@@ -1617,15 +1641,13 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         while until.as_ref().is_some_and(|file| !file.exists()) {
             thread::sleep(Duration::from_millis(10));
         }
-        let mut guard = lock.lock().unwrap();
+        guard = lock.lock().unwrap();
         while guard.turn_running {
             guard = cv.wait(guard).unwrap();
         }
         guard.turn_running = true;
         guard.interrupted = false;
-        let Some(work) = guard.background.pop_front() else {
-            return;
-        };
+        let work = guard.background.pop_front().unwrap();
         let id = &work.task_id;
         let run = format!("run-{id}");
         let file = format!("/tmp/{id}.output");
@@ -1638,6 +1660,9 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         guard.prompts += 1;
         drop(guard);
         thread::sleep(Duration::from_millis(work.begins_ms));
+        while work.before_submit.as_ref().is_some_and(|file| !file.exists()) {
+            thread::sleep(Duration::from_millis(10));
+        }
         if let Some(call) = &work.tool_use_id {
             let prompt = format!(
                 "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>{file}</output-file>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>"
@@ -1650,7 +1675,7 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
             &work.steps,
             &json!({"kind":"task-notification","producer":"session-task","runId":run}),
         );
-        let mut guard = lock.lock().unwrap();
+        guard = lock.lock().unwrap();
         while let Some(message) = guard.steers.pop_front() {
             let steps = select_steps(&guard.script, &message.text, guard.prompts);
             guard.prompts += 1;
@@ -1666,6 +1691,7 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         guard.turn_running = false;
         cv.notify_all();
     }
+    guard.reporting_background = false;
 }
 
 fn run_unprompted(ctx: &StubCtx<'_>, init: &Value, steps: &[Step], origin: &Value) {
@@ -1926,6 +1952,7 @@ fn main() -> ExitCode {
             moved: Vec::new(),
             steers: VecDeque::new(),
             background: VecDeque::new(),
+            reporting_background: false,
             hooks: Value::Null,
             last_task: None,
             mcp_servers,
@@ -2481,7 +2508,7 @@ fn main() -> ExitCode {
                         .background
                         .iter()
                         .filter(|work| work.tool_use_id.is_some())
-                        .map(|work| json!({"id":work.task_id,"type":"shell","status":"running"}))
+                        .map(|work| json!({"id":work.task_id,"type":if work.agent {"subagent"} else {"shell"},"status":"running"}))
                         .collect::<Vec<_>>();
                     if !running.is_empty() {
                         callback(&ctx, "Stop", json!({"background_tasks":running}));
