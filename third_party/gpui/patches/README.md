@@ -374,6 +374,10 @@ code zero and keeps the existing conversions for known fields. As in
 the primary header keeps the raw flag byte. The zbus 5 getter exposes
 only the bits its `BitFlags` type can represent.
 
+[Cargo-deny matches advisories by source](https://github.com/EmbarkStudios/cargo-deny/blob/0.22.3/src/advisories/helpers/db.rs#L203-L211).
+It skips local path crates, so review [zbus advisories](https://rustsec.org/packages/zbus.html)
+against the pinned 5.19.0 source and the patch while we carry it.
+
 The [notification service tests](../../../base/notify/tests/zbus_headers.rs)
 adapt upstream's header and flag tests to the workspace dependency. Run
 `cargo test --locked -p crowbar-notify --test zbus_headers`. When a fixed

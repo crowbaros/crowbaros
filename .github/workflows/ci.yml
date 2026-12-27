@@ -250,7 +250,7 @@ jobs:
         id: rustc
         env:
           LOCK: ${{ hashFiles('Cargo.lock') }}
-          MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
+          MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml', 'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/zbus-*.patch') }}
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
@@ -293,7 +293,9 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
+          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
+          fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 

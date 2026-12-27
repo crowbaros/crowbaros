@@ -939,6 +939,19 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['rust_packages'], '')
                 self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
 
+    def test_zbus_inputs_also_test_the_services_and_their_callers(self):
+        for path in ('third_party/gpui/patches/zbus-5.19.0-header-extensions.patch',
+                     'third_party/gpui/packaging/prepare-gpui.py'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                needs = self.needs(base=before, head=self.commit({path: 'changed\n'}))
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+                rust = needs['rust_packages'].split()
+                self.assertTrue({'crowbar-notify', 'crowbar-lever', 'crowbar-actions', 'crowbar-cli'} <= set(rust))
+                self.assertNotIn('crowbar-calc', rust)
+
     def test_base_scripts_run_lab_scripts_and_boot_only(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
         needs = self.needs(base=self.first, head=head)
@@ -1240,7 +1253,8 @@ class Changes(unittest.TestCase):
         self.assertEqual(job.count('AFFECTED: ${{ steps.selection.outputs.packages }}'), 2)
         lock = "${{ hashFiles('Cargo.lock') }}"
         self.assertIn(f'LOCK: {lock}', job)
-        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
+        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml', "
+                      "'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/zbus-*.patch') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
                    "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
@@ -2084,6 +2098,17 @@ class CachedBuildTimes(unittest.TestCase):
         self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('third_party/gpui/patches/still.patch'), OLD)
         self.assertEqual(self.mtime('compositor/src/main.rs'), OLD)
+
+    def test_rust_keeps_prepared_sources_fresh_when_a_zbus_patch_changes(self):
+        self.commit({'third_party/gpui/patches/zbus-5.19.0-header-extensions.patch': 'a patch\n'})
+        self.checkout()
+        subprocess.run([sys.executable, 'third_party/gpui/packaging/prepare-gpui.py'], cwd=self.repo, check=True)
+        (self.repo / 'target').mkdir()
+        (self.repo / 'target/.ci-built-sha').write_text(self.built)
+        subprocess.run(['bash', '-e', '-c', step_script('Align file times with cached build')],
+                       cwd=self.repo, env=self.env, check=True, capture_output=True)
+        self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
+        self.assertEqual(self.mtime('Cargo.lock'), OLD)
 
     def test_no_cache_or_an_unusable_revision_leaves_every_file_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
