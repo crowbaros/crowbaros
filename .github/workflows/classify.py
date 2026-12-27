@@ -251,6 +251,7 @@ def load_workspace_graph(repo_root):
 
     rev_deps = {pkg: set() for pkg in pkg_to_dir}
     rev_deps["fulcrum-wire"] = set()
+    rev_deps["zbus"] = set()
     direct_gpui = set()
 
     for pkg, data in raw_manifests.items():
@@ -493,6 +494,8 @@ def classify(repo_root, env):
 
         if f == b"base/host/fontconfig.sh" or f.startswith(GPUI_PATCH_PREFIXES):
             seed_pkgs |= gpui_pkgs
+            if f == b"third_party/gpui/packaging/prepare-gpui.py" or f.startswith(b"third_party/gpui/patches/zbus-"):
+                seed_pkgs.update(rev_deps["zbus"])
             boot = True
             matched = True
 

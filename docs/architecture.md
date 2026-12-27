@@ -3646,6 +3646,10 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   at that point).
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
+  Cargo-deny skips local paths when matching advisories. While the desktop
+  needs the [zbus 5 backport](../third_party/gpui/patches/README.md#zbus-5),
+  Guardrails also checks the zbus entries in the RustSec database that
+  cargo-deny fetched. A new or changed entry requires review.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
 - **One pin for each outside crate**: a crate from outside that two members
   of a workspace use is named once, in that workspace's
