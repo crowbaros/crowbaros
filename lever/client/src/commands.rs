@@ -1753,6 +1753,24 @@ pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> R
     Ok(Ended::Done)
 }
 
+fn paired_stop_pending(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<bool> {
+    let mut before = None;
+    loop {
+        let page = task_page(lever, thread, before).ok()??;
+        if page.tasks.iter().any(|task| {
+            group.is_none_or(|id| id == task.group)
+                && !task.independent
+                && task.fleet.as_deref().and_then(FleetTaskView::status) == Some(FleetTaskState::Stopping)
+        }) {
+            return Some(true);
+        }
+        let Some(cursor) = page.before else {
+            return Some(false);
+        };
+        before = Some(cursor);
+    }
+}
+
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
 pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
     let request = match group {
@@ -1779,6 +1797,17 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) ->
             plain(group)
         ),
         None => eprintln!("Asked the Agent to stop."),
+    }
+    match paired_stop_pending(lever, thread, group) {
+        Some(true) => eprintln!(
+            "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
+            plain(thread)
+        ),
+        None => eprintln!(
+            "Couldn’t check paired tasks. Run crowbar-agent tasks {} to see which still need fleet sync.",
+            plain(thread)
+        ),
+        Some(false) => {}
     }
     Ok(Ended::Done)
 }
