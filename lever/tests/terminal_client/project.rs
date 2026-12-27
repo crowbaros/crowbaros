@@ -664,6 +664,45 @@ fn the_terminal_refreshes_the_first_project_message_after_project_choices_change
 }
 
 #[test]
+fn a_retry_of_an_unanswered_turn_checks_the_copy_shown_when_the_terminal_opened() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,
+        "cwd":"/copy","mode":"ask-first","copy_id":"c-one","copy_path":"/copy","copy_source":"/book"}]),
+    );
+    let resume = |connection: &mut UnixStream| {
+        assert_eq!(read_framed(connection)["op"], "resume");
+        write_framed(
+            connection,
+            &json!({"reply":"resumed","thread":"t-1","mode":"ask-first",
+            "turns":[{"turn":1,"message":"Find it","state":"failed","error":"Unreachable","retry":{}}]}),
+        );
+    };
+    resume(&mut connection);
+    client.wait_for_err("Send it again with");
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "/retry").unwrap();
+    resume(&mut connection);
+    let retry = read_framed(&mut connection);
+    assert_eq!(retry["op"], "send");
+    assert_eq!(retry["retry"]["turn"], 1);
+    assert_eq!(
+        retry["workspace"],
+        json!({"type":"existing_copy","id":"c-one","path":"/copy"})
+    );
+    assert!(retry["cwd"].is_null());
+    write_framed(
+        &mut connection,
+        &json!({"reply":"error","code":"project-error","message":"Check the folder."}),
+    );
+    drop(input);
+    assert_eq!(client.ended(), 1);
+    assert!(client.err.lock().unwrap().contains("Check the folder."));
+}
+
+#[test]
 fn a_project_retry_reviews_the_saved_access_and_keeps_the_requested_mode_for_new_work() {
     let lab = Lab::with_script(json!({
         "modes":true,"models":[{"id":"writer","name":"Writer"}],"default_model":"writer",

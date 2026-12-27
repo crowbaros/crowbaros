@@ -787,6 +787,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Retry {
                     conversation,
                     expected_mode,
+                    workspace,
                     thread,
                     retry,
                     request,
@@ -801,7 +802,7 @@ pub(super) fn start_with_stream_clone(
                     project: None,
                     text: String::new(),
                     cwd: None,
-                    workspace: None,
+                    workspace: workspace.map(|place| place.workspace),
                     instance: None,
                     mode: None,
                     model: None,
@@ -838,6 +839,7 @@ pub(super) fn start_with_stream_clone(
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
                     cwd: workspace
                         .as_ref()
+                        .filter(|_| thread.is_none())
                         .map(|place| place.folder.clone())
                         .or_else(|| project.as_ref().map(|p| p.primary.clone())),
                     workspace: workspace.map(|place| place.workspace),

@@ -213,6 +213,21 @@ impl Destination {
         &self.id
     }
 
+    pub(super) fn expected_workspace(&self) -> Option<LaunchWorkspace> {
+        let Some(cwd) = &self.options.cwd else {
+            return self.options.workspace.clone();
+        };
+        Some(match &self.options.workspace {
+            Some(LaunchWorkspace::ExistingCopy { id, .. }) => LaunchWorkspace::ExistingCopy {
+                id: id.clone(),
+                path: Some(cwd.clone()),
+            },
+            _ => LaunchWorkspace::Root {
+                folder: Some(cwd.clone()),
+            },
+        })
+    }
+
     fn review(&mut self, mode: &str) {
         show_access(mode);
         self.access = Some(mode.to_owned());
@@ -383,8 +398,13 @@ impl Destination {
         let options = &self.options;
         let command = format!("project {} --key {}", plain(&self.id), plain(&key));
         if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
+            let other = if self.retry_options {
+                "Keep the other options."
+            } else {
+                "Use no other options."
+            };
             eprintln!(
-                "To retry this message, use {command} --use-copy {} with the same message. Omit --folder, --copy, --branch and --exclude. Keep the other options.",
+                "To retry this message, use {command} --use-copy {} with the same message. Omit --folder, --copy, --branch and --exclude. {other}",
                 plain(id)
             );
         } else if self.retry_options {
@@ -403,11 +423,7 @@ impl Destination {
             retry: None,
             text: line,
             cwd: options.cwd.clone(),
-            workspace: if thread.is_none() {
-                options.workspace.clone()
-            } else {
-                None
-            },
+            workspace: options.workspace.clone(),
             instance: options.instance.clone(),
             mode: options.mode.clone(),
             model: options.model.clone(),
@@ -433,8 +449,8 @@ impl Destination {
                 }
             );
             let outcome = after_delivery(lever, thread, reply, activity)?;
-            if changed && self.options.instance.is_some() && self.options.mode.is_none() {
-                eprintln!("Choose access for the selected harness with --mode before sending.");
+            if changed && !self.interactive && self.options.instance.is_some() && self.options.mode.is_none() {
+                eprintln!("If the selected harness needs different access, choose it with --mode.");
             }
             if self.interactive && matches!(outcome.selection, NextSelection::RefreshProject) {
                 self.start = None;
@@ -453,6 +469,15 @@ impl Destination {
                 if let Reply::Resumed(record) = reply
                     && let Some(mode) = record.mode.as_deref()
                 {
+                    if self.options.mode.is_none()
+                        && (!is_known_mode(mode)
+                            || (self.options.instance.is_some() && self.access.as_deref() == Some(mode)))
+                    {
+                        eprintln!(
+                            "Reopen the project with the same message, key and options. Choose access with --mode."
+                        );
+                        return Ok(outcome.ended);
+                    }
                     self.observe_access(mode);
                     self.review_access = false;
                 }
@@ -465,7 +490,10 @@ impl Destination {
         };
         self.unsent = None;
         self.start = None;
-        self.options = LaunchThread::default();
+        self.options = LaunchThread {
+            workspace: self.expected_workspace(),
+            ..LaunchThread::default()
+        };
         self.retry_options = false;
         Ok(ended)
     }
@@ -513,12 +541,15 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
             return Ok(Ended::Failed);
         }
         destination.options.cwd = None;
-        if destination.options.workspace.is_some() {
-            destination.options.workspace = row.copy.as_ref().map(|copy| LaunchWorkspace::ExistingCopy {
+        destination.options.workspace = Some(match &row.copy {
+            Some(copy) => LaunchWorkspace::ExistingCopy {
                 id: Some(copy.copy_id.clone()),
-                path: None,
-            });
-        }
+                path: Some(row.cwd.clone()),
+            },
+            None => LaunchWorkspace::Root {
+                folder: Some(row.cwd.clone()),
+            },
+        });
         destination.options.mode.clone().or_else(|| row.mode.clone())
     } else {
         if !destination.place(lever)? {

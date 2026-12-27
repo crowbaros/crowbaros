@@ -2127,9 +2127,18 @@ impl AgentController {
         };
         self.unfolded.asking_retry = None;
         let conversation = self.in_hand.conversation_for(&thread);
+        let workspace = if conversation.is_some() {
+            let Some(place) = self.conversation_workspace(effects) else {
+                return false;
+            };
+            Some(place)
+        } else {
+            None
+        };
         let command = AgentCommand::Retry {
             expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
             conversation,
+            workspace,
             request: Some(self.state.begin_sending(&message, None)),
             thread,
             retry: SendRetry { turn, repeat },

@@ -759,6 +759,7 @@ pub(crate) enum AgentCommand {
     Retry {
         conversation: Option<String>,
         expected_mode: Option<String>,
+        workspace: Option<Box<SendWorkspace>>,
         thread: String,
         request: Option<String>,
         retry: SendRetry,

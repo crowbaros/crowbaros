@@ -1367,12 +1367,14 @@ fn retry_in(
             retry,
             conversation,
             expected_mode,
+            workspace,
             ..
         } = &mut request
         {
             if let Some(destination) = project.as_ref() {
                 *conversation = Some(destination.id().to_owned());
                 expected_mode.clone_from(&record.mode);
+                *workspace = destination.expected_workspace();
             }
             *retry = Some(SendRetry { turn, repeat });
         }

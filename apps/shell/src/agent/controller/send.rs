@@ -1,11 +1,36 @@
 // SPDX-License-Identifier: MIT
 use super::super::state::{ModePick, SettingPick};
-use super::super::types::AgentCommand;
+use super::super::types::{AgentCommand, SendWorkspace};
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
-use crowbar_protocol::lever::CopyStart;
+use crowbar_protocol::lever::{CopyStart, LaunchWorkspace};
 
 impl AgentController {
+    pub(super) fn conversation_workspace(&mut self, effects: &mut Vec<AgentEffect>) -> Option<Box<SendWorkspace>> {
+        let folder = self.state.cwd().filter(|cwd| !cwd.is_empty());
+        let row = self.state.open_thread_summary();
+        let Some(folder) = folder.filter(|cwd| row.is_none_or(|row| row.cwd == *cwd)) else {
+            self.refuse(
+                "Open the project again to check the working folder before sending.".into(),
+                effects,
+            );
+            return None;
+        };
+        let workspace = match row.and_then(|row| row.copy.as_deref()) {
+            Some(copy) => LaunchWorkspace::ExistingCopy {
+                id: Some(copy.copy_id.clone()),
+                path: Some(folder.to_owned()),
+            },
+            None => LaunchWorkspace::Root {
+                folder: Some(folder.to_owned()),
+            },
+        };
+        Some(Box::new(SendWorkspace {
+            folder: folder.to_owned(),
+            workspace,
+        }))
+    }
+
     pub(super) fn acknowledge_message(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
         if let Some(submission) = self.composer.submission_from(from)
             && let Some(source) = self
@@ -661,6 +686,17 @@ impl AgentController {
             );
         }
         let expected_mode = conversation.as_ref().and_then(|_| self.state.shown_mode());
+        let workspace = if conversation.is_some() && thread.is_some() {
+            let Some(place) = self.conversation_workspace(effects) else {
+                return;
+            };
+            Some(place)
+        } else {
+            self.composer
+                .workspace(&self.state)
+                .and_then(DraftWorkspace::for_send)
+                .map(Box::new)
+        };
         let request = Some(self.state.begin_sending(&text, draft_key.clone()));
         let (mode, model, effort) = if self.state.draft_project().is_some() {
             let picks = self.state.draft_picks();
@@ -725,11 +761,7 @@ impl AgentController {
                     project.start = project.start.for_send(self.state.inherited_instance(None));
                     Box::new(project)
                 }),
-                workspace: self
-                    .composer
-                    .workspace(&self.state)
-                    .and_then(DraftWorkspace::for_send)
-                    .map(Box::new),
+                workspace,
                 thread,
                 instance,
                 text,

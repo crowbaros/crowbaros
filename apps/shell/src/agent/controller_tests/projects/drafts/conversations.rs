@@ -199,6 +199,27 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
 }
 
 #[test]
+fn retrying_a_project_turn_checks_the_folder_shown_in_the_drawer() {
+    let mut ctrl = restored();
+    ctrl.handle_event(rows(true));
+    no_replay(&act(&mut ctrl, conversation()));
+    let failed = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books","mode":"ask-first",
+        "turns":[{"turn":1,"message":"Check the index","state":"failed","error":"Unreachable",
+            "failure":{"cause":"unreachable","harness":"Codex"},"retry":{}}]
+    }))
+    .unwrap();
+    no_replay(&ctrl.handle_event(failed));
+    let retry = act(&mut ctrl, ThreadAction::RetryTurn { turn: 1, repeat: false });
+    assert!(has_command(&retry, |cmd| matches!(cmd,
+        AgentCommand::Retry { conversation: Some(id), workspace: Some(place), .. }
+        if id == "one" && matches!(&place.workspace,
+            crowbar_protocol::lever::LaunchWorkspace::Root { folder: Some(folder) }
+            if folder == "/work/Books")
+    )));
+}
+
+#[test]
 fn a_project_message_names_the_copy_visible_in_the_drawer() {
     let mut ctrl = restored();
     let mut main = listed_thread("main", "Index", "/copy");

@@ -138,8 +138,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Settings for the rest. Preparing a copy for a conversation runs no
   setup actions. Later messages keep the thread's location and choices
   unless you choose another harness, Model, effort, switch or mode.
-  If switching harnesses would change the access shown, choose the
-  access for that harness with `--mode` before sending.
+  If switching harnesses would change the access shown, reopen the
+  project with the printed key and choose access with `--mode`. When
+  the terminal shows a new access level and offers `/resend`, review
+  the new level before using it.
   To work elsewhere, use `launch` for an independent thread.
 
   Each send prints a retry key. If the reply is lost, use the printed
@@ -147,8 +149,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   options only for the first message of the session. When the terminal
   prints `--use-copy ID`, use it in place of `--folder`, `--copy`, `--branch`
   and `--exclude`. This returns to the prepared copy even if you replaced
-  the message while reviewing access. For a later line, use
-  `crowbar-agent project ID --key KEY "the later line"`. The ID keeps
+  the message while reviewing access. For a later line in the project
+  folder, use `crowbar-agent project ID --key KEY "the later line"`.
+  In a copy, include the printed `--use-copy ID` as well. The project ID keeps
   the destination clear even if the name changes. Lever returns the saved
   thread when it already accepted that message. If a different harness
   needs an access choice, the same key and message still recover the
@@ -165,7 +168,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   folder or access, reopen the project to check the destination. Restore
   archived work in the drawer first. If the conversation is archived or
   its working folder changes, the open terminal leaves the conversation.
-  Open the project again to check its destination. Deleting the thread
+  Lever checks the folder or copy you saw on each send and retry, even
+  when the conversation moves within the project. Open the project
+  again to check its destination. Deleting the thread
   or moving it to another project leaves the next conversation empty.
   A fresh key starts it on the next send.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
