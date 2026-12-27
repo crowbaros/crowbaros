@@ -512,6 +512,13 @@ def goals_match(page, project, thread, turn, source, expected):
                for row, want in zip(rows, expected))
 
 
+def start_goal_check(stub, draft):
+    session = stub.session
+    send = session.wait('the conversation message box is ready', lambda: stub.control(session.agent_view(), 'send'))
+    session.click(send['x'] - 224, send['y'] - 52)
+    session.type(draft)
+
+
 def project_goals(stub, projects, thread, turn, source):
     session = stub.session
     project = projects[ATLAS]
@@ -541,7 +548,7 @@ def project_goals(stub, projects, thread, turn, source):
             return text.endswith('GOALS-OK\n') and text
         return session.wait('the terminal confirms ' + step, complete)
 
-    session.type(draft)
+    start_goal_check(stub, draft)
     session.wait('the project conversation has an unsent draft', lambda: session.agent_view()['draft'] == draft)
     shown('project-goals')
     session.key('ctrl', 'shift', 'g')
@@ -562,6 +569,22 @@ def project_goals(stub, projects, thread, turn, source):
                 session.key('tab')
                 session.type(goal[field])
             capture(session, '23-new-goal')
+            click(stub, 'project-close')
+            shown('project-goals')
+            session.key('ctrl', 'shift', 'g')
+            shown('goal-text')
+            session.key('esc')
+            shown('goal-resume')
+            read([])
+            capture(session, '23a-held-draft')
+            session.key('d')
+            shown('goal-text')
+            capture(session, '23b-restored-goal')
+            session.key('ctrl', 'a')
+            session.key('shift', 'f10')
+            capture(session, '23c-edit-menu')
+            session.key('esc')
+            shown('goal-text')
         session.key('ctrl', 'ret')
         saved = read([first] if goal is first else [first, second])
         goal['goal'] = saved[-1]['goal']
@@ -581,6 +604,12 @@ def project_goals(stub, projects, thread, turn, source):
     read([first, edit])
     session.key('esc')
     selected(edit)
+    shown('goal-resume')
+    session.key('d')
+    shown('goal-conflict')
+    session.key('alt', 'c')
+    selected(edit)
+    session.check('cancel removes only the unsaved correction', not stub.control(session.agent_view(), 'goal-resume'))
     session.key('h')
     selected(second)
     read([second, edit], goal=second['goal'])

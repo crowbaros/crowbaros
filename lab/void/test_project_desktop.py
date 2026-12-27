@@ -277,6 +277,12 @@ class ProjectDesktop(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.assertFalse(projects.bound_conversations(rows, bindings))
 
+    def test_starting_the_goal_check_focuses_the_empty_message_box_before_typing(self):
+        self.stub.control.side_effect = projects.StubModelSession.control
+        self.session.agent_view.return_value = dict(controls=[dict(id='send', x=1224, y=910, w=28, h=28)])
+        projects.start_goal_check(self.stub, 'Keep this map draft')
+        self.session.assert_has_calls([call.click(1000, 858), call.type('Keep this map draft')])
+
     def test_goal_check_rejects_another_owner_turn_revision_order_or_draft(self):
         first = dict(goal='first', text='Check labels', done_when='All checked', stop_when='Before printing',
                      state='open', revision=3, change='reopen', actor='drawer')
