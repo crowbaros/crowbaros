@@ -15,6 +15,28 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration::from_secs(600));
 
 #[test]
+fn the_first_recovery_opener_handles_a_concurrent_writer_before_wal_is_enabled() {
+    let kit = Kit::new();
+    let writer = rusqlite::Connection::open(Keeper::file(&kit.outer.join("state"))).unwrap();
+    writer
+        .execute_batch("PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE initial (id INTEGER); BEGIN IMMEDIATE;")
+        .unwrap();
+    std::thread::scope(|scope| {
+        let (started, wait) = std::sync::mpsc::sync_channel(0);
+        let keeper = &kit.keeper;
+        let opening = scope.spawn(move || {
+            started.send(()).unwrap();
+            keeper.open()
+        });
+        wait.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        writer.execute_batch("COMMIT").unwrap();
+        let book = opening.join().unwrap().unwrap();
+        assert!(book.point("missing").unwrap().is_none());
+    });
+}
+
+#[test]
 fn concurrent_copies_can_all_open_the_first_recovery_database() {
     let kit = Kit::new();
     kit.write("page", "original");
