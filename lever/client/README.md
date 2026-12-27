@@ -718,8 +718,9 @@ every child of its process that has ended. `crowbar-lever` takes this
 crate as a dev-dependency and builds the client for those tests as its example
 [`terminal-client`](../examples/terminal-client.rs), so
 `cargo test -p crowbar-lever` builds every program they start. A run that
-names the one test target (`--test terminal_client`) builds no example: build
-it first with `cargo build -p crowbar-lever --example terminal-client`.
+names the one test target (`--test terminal_client`) needs both examples
+built first. Use `cargo build --locked --profile test -p crowbar-lever --examples`
+or put a filter [after `--`](../README.md#build-and-test) on the full run.
 
 | Path | Contents |
 | --- | --- |

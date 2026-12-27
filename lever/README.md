@@ -35,7 +35,24 @@ This workspace also holds:
 
 ## Build and test
 
-From this directory (builds and tests `crowbar-lever`, and the terminal client as a program against it; the client's own unit tests are `cargo test -p crowbar-agent`):
+From the repository root, run a single suite test by its full name with
+`--exact`. This works in a fresh checkout.
+
+```sh
+python3 lever/suite.py --exact claude_code::claude_ask_user_question_supports_single_select_multi_question_and_decline
+```
+
+[The runner](suite.py) prepares GPUI, builds the suite and its example
+programs together under Cargo's test profile, then runs the suite with
+the arguments you gave it. All three steps share one
+[reservation](../docs/architecture.md#sharing-a-machine). It keeps Cargo's
+output and intermediate files in this checkout's `target/`, even when
+several checkouts are configured to share a directory. Use a shorter name
+without `--exact` to run every matching suite test.
+
+For the full checks, work from `lever/` with GPUI prepared. These check
+`crowbar-lever` and the terminal client as a program against it. Run the
+client’s own unit tests with `cargo test -p crowbar-agent`.
 
 ```sh
 cargo fmt --check
@@ -71,7 +88,7 @@ Model. When you change how Lever starts Codex, checks its tools or offers it
 the bridge, run
 
 ```sh
-CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
+CROWBAR_CODEX=~/.local/bin/codex python3 suite.py --ignored real_codex
 ```
 
 The real Claude Code has checks of the same kind for its
@@ -84,8 +101,8 @@ Pull requests do not run them, so run them by hand when you change
 how Lever starts, checks or sets either harness:
 
 ```sh
-CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
-CROWBAR_OPENCODE=/usr/local/bin/opencode cargo test --locked --test suite -- --ignored real_opencode
+CROWBAR_CLAUDE=~/.local/bin/claude python3 suite.py --ignored real_claude
+CROWBAR_OPENCODE=/usr/local/bin/opencode python3 suite.py --ignored real_opencode
 ```
 
 The first command also checks that a read-only delegate can run
@@ -104,7 +121,7 @@ three programs at once, so no workflow runs it:
 
 ```sh
 CROWBAR_CODEX=~/.local/bin/codex CROWBAR_CLAUDE=~/.local/bin/claude CROWBAR_OPENCODE=/usr/local/bin/opencode \
-  cargo test --locked --test suite -- --ignored three_real_harnesses
+  python3 suite.py --ignored three_real_harnesses
 ```
 
 The [result return checks](tests/in_process/service_in_process/review_returns/README.md)
@@ -116,16 +133,21 @@ What only the tests use of Lever's library is behind its `test-support`
 feature. The tests turn it on through the package's dev-dependency on itself,
 and Base builds Lever without it.
 
-The two stubs and `terminal-client` are Cargo examples of this package, so no
-build of Lever's programs makes them. `cargo test` builds them into
-`target/<profile>/examples/`, where the tests start them. A run of one test
-target alone (`cargo test --test suite`) does not rebuild them, and a test
-that finds one older than its source stops and names this command, which
-rebuilds all three:
+The three stubs and `terminal-client` are Cargo examples. Building Lever's
+programs alone leaves them out. With Cargo 1.101, where you put the filter
+matters. These commands run from `lever/` after GPUI is prepared.
 
-```sh
-cargo build --locked -p crowbar-lever --examples
-```
+| Command | What Cargo builds |
+| --- | --- |
+| `cargo test` or `cargo test --no-run` | The test programs and all four runnable examples |
+| `cargo test -- question` | The same programs and examples. Each test program gets the filter. |
+| `cargo test question` | The test programs without the examples |
+| `cargo test --test suite` | The suite and Lever's binaries without the examples |
+| `cargo test --test suite --examples` | The suite and test harnesses for the examples. Those harnesses cannot stand in for the programs. |
+
+For a direct run of the suite, build the examples first with
+`cargo build --locked --profile test --examples`. A test that finds a missing
+example or one older than its source stops before starting it.
 
 ## Invocation
 
@@ -619,7 +641,7 @@ command runs on. The check reads its exit code and waits for the idle
 harness to stop.
 
 ```sh
-cargo test --locked -p crowbar-lever --test suite -- --ignored --test-threads=1 command_without_a_socket
+python3 lever/suite.py --ignored --test-threads=1 command_without_a_socket
 ```
 
 A command can also leave a server behind. A worker checks the thread's
@@ -658,7 +680,7 @@ stopping it first.
 The [OpenCode listener checks](tests/suite/codex/running_commands.rs)
 run a shell that starts a server and exits. Set `CROWBAR_OPENCODE` to
 the installed binary and run
-`cargo test --locked -p crowbar-lever --test suite -- --ignored opencode_keeps_a_listener`
+`python3 lever/suite.py --ignored opencode_keeps_a_listener`
 where a control group is delegated. The release sandbox has no delegated
 group and runs the fallback check with the `real_opencode` filter.
 A control group identifies the server even if it starts a new
