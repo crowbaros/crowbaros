@@ -163,6 +163,11 @@ impl StandingChoice {
     }
 }
 
+pub(crate) enum FleetContact {
+    Unsent,
+    Contacted,
+}
+
 pub(crate) fn fleet_digest(value: &impl serde::Serialize) -> Result<String, String> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))

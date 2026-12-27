@@ -2245,16 +2245,19 @@ Lever to inspect or settle a request on its service loop.
   that child. A prior Stop or refusal also survives a retry. The owner
   remembers when it withheld an answer. Deleting a finished child leaves
   its thread ID, turn, attachment and outcome so the owner can return a
-  deletion notice. Deleting the destination leaves only the binding
-  needed to prevent another start.
+  deletion notice. Deleting the destination retains the binding that
+  prevents another start. An independent child keeps its origin machine
+  and assignment IDs. The parent cannot be deleted while an attached
+  assignment has no outcome and its local wait remains open.
 - Stop ends unsent members locally. Once contacted, a member's Stop stays
   unconfirmed until the destination responds. The person can close an
   unconfirmed member locally with an unknown outcome. This releases its
   place and ends further contacts without claiming the work has stopped.
   Each assignment question belongs to its child and requires the current
   destination limits and a live ticket. Only the origin collects the
-  group's attributed results for the usual single parent report. A
-  remote child ID never opens a local thread.
+  group's attributed results for the usual single parent report. The
+  parent's task reader pages through the saved answer or its current
+  notice. A remote child ID never opens a local thread.
 
 ### Projects in Lever
 

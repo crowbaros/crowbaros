@@ -25,13 +25,13 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
     CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn,
-    NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate, PlacesTaken,
-    PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks,
-    Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta,
-    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
-    WaitRecord, WaitingTask,
+    DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice,
+    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
+    PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
+    RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
@@ -1233,8 +1233,8 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn has_attached_fleet_work(&self, parent: &str) -> Result<bool, String> {
-        self.store.has_attached_fleet_work(parent)
+    pub(super) fn attached_fleet_work(&self, parent: &str) -> Result<Option<FleetContact>, String> {
+        self.store.attached_fleet_work(parent)
     }
 
     pub(super) fn outgoing_task(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {

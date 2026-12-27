@@ -45,7 +45,9 @@ If the answer cannot be shared, you’ll see “The answer is available only
 on the assigned machine.” Later contacts keep that choice. If the owner
 deletes the finished child, the next contact returns its identity and
 final state with a deletion notice. This replaces the result excerpt.
-Reports already delivered to the parent stay in its conversation.
+The Agent in the parent can read the saved answer in pages with
+`task_result`. After a deletion notice, the same request returns the
+notice. Reports already delivered to the parent stay in its conversation.
 
 The machine is part of your choice. If the work fails and the Agent
 proposes a local replacement, Lever asks even when the instance, Model
@@ -88,10 +90,11 @@ Work may still be running on the assigned machine. The parent records
 “Outcome unknown” and frees the place. Closing is final. Lever cannot
 start, sync, answer or stop that member again from the parent.
 
-An attached assignment keeps the parent from being deleted until its
-outcome is known or you close the wait. If you detach a child on its own
-machine, it keeps the name of the sending machine and the assignment
-it came from even if you later delete the destination thread.
+Before deleting the parent, stop any unsent assignment you want to cancel.
+The first `fleet sync` would send it. For work already sent, wait for an
+outcome or close the local wait. A child made independent on its own
+machine keeps the name of the sending machine and the assignment it came
+from even if you later delete the destination thread.
 
 ## A group across machines
 

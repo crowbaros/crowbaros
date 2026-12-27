@@ -1,4 +1,6 @@
-use super::{CheckedFolder, FinishedTask, Store, TASK_COLUMNS, fleet_digest, fleet_slot, from_json, task_summary};
+use super::{
+    CheckedFolder, FinishedTask, FleetContact, Store, TASK_COLUMNS, fleet_digest, fleet_slot, from_json, task_summary,
+};
 use crowbar_protocol::lever::{
     FleetChild, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetTaskView, FleetWork, TaskSummary,
 };
@@ -33,15 +35,20 @@ fn failed(error: rusqlite::Error) -> String {
 }
 
 impl Store {
-    pub(crate) fn has_attached_fleet_work(&self, parent: &str) -> Result<bool, String> {
+    pub(crate) fn attached_fleet_work(&self, parent: &str) -> Result<Option<FleetContact>, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                "SELECT min(f.contact) FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  JOIN fleet_outbox f ON f.task=t.id WHERE g.parent_thread=?1 AND t.ended_at IS NULL
-                 AND NOT (f.summary->>'$.independent'))",
+                 AND NOT (f.summary->>'$.independent')",
                 [parent],
-                |row| row.get(0),
+                |row| row.get::<_, Option<i64>>(0),
             )
+            .map(|contact| match contact {
+                None => None,
+                Some(0) => Some(FleetContact::Unsent),
+                Some(_) => Some(FleetContact::Contacted),
+            })
             .map_err(failed)
     }
 

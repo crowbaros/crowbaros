@@ -5,7 +5,7 @@ use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, FleetTaskView, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -286,7 +286,11 @@ impl Service {
         };
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
-            None => result.task.state == TaskState::Refused || result.task.unstarted(),
+            None => {
+                result.task.state == TaskState::Refused
+                    || result.task.unstarted()
+                    || matches!(result.task.fleet.as_deref(), Some(FleetTaskView::Outgoing { .. }))
+            }
         };
         if !available {
             return task_reply(bad_request("This task’s child is unavailable."));
