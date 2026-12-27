@@ -1496,9 +1496,13 @@ impl AgentSurface {
                     Ok(WorkspaceOutcome::Changed) => CHANGED,
                     Ok(WorkspaceOutcome::Unavailable) | Err(_) => "The desktop is unavailable. Try again.",
                     Ok(WorkspaceOutcome::Failed) => match action {
-                        WorkspaceAction::Visit => "Couldn’t visit that workspace. Check the window and try again.",
-                        WorkspaceAction::Return => "Couldn’t return to your workspace. Try again.",
-                        WorkspaceAction::BringHere => "Couldn’t bring that window here. Check the task and try again.",
+                        WorkspaceAction::Visit => "Couldn’t confirm the visit. Check the window before trying again.",
+                        WorkspaceAction::Return => {
+                            "Couldn’t confirm the return. Check your workspace before trying again."
+                        }
+                        WorkspaceAction::BringHere => {
+                            "Couldn’t confirm the move. Check the window before trying again."
+                        }
                     },
                 },
             };

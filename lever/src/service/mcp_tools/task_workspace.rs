@@ -151,7 +151,9 @@ impl Service {
             .desktop_for_thread_action(thread, reviewed, log)
             .ok_or_else(|| refused(NO_DESKTOP))?;
         if caller.action_mode(self, thread).as_ref() != Some(&mode) {
-            return Err(refused(caller::STALE));
+            return Err(refused(
+                "The live main session or its access changed. Check the workspace again from a new turn.",
+            ));
         }
         let (target, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
         if !self.assigned_child(thread, &selection.task, &target.thread) {
