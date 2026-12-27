@@ -48,7 +48,7 @@ pub(crate) fn stub_claude_bin() -> &'static str {
     BUILT.get_or_init(|| built_example("crowbar-stub-claude"))
 }
 
-const BUILD_EXAMPLES: &str = "cargo build --locked -p crowbar-lever --examples";
+const RUN_SUITE: &str = "Run `python3 lever/suite.py <filter>` from the repository root";
 
 pub(crate) fn built_example(name: &str) -> String {
     let built = Path::new(BIN)
@@ -58,7 +58,7 @@ pub(crate) fn built_example(name: &str) -> String {
         .join(name);
     let built_at = std::fs::metadata(&built)
         .and_then(|file| file.modified())
-        .unwrap_or_else(|err| panic!("{} is missing ({err}): run `{BUILD_EXAMPLES}`", built.display()));
+        .unwrap_or_else(|err| panic!("{} is missing ({err}). {RUN_SUITE}", built.display()));
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let changed_at = [examples.join(name), examples.join(format!("{name}.rs"))]
         .iter()
@@ -67,7 +67,7 @@ pub(crate) fn built_example(name: &str) -> String {
         .unwrap_or_else(|| panic!("{} holds no source for the example {name}", examples.display()));
     assert!(
         changed_at <= built_at,
-        "{} is older than its source under {}: run `{BUILD_EXAMPLES}`",
+        "{} is older than its source under {}. {RUN_SUITE}",
         built.display(),
         examples.display()
     );
