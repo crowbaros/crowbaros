@@ -740,7 +740,11 @@ pub(crate) fn show_request(
                 }
             } else if request.kind == "question" {
                 let heading = plain(&request.title);
-                eprintln!("{tag} Question: {heading}");
+                if heading == "Question" {
+                    eprintln!("{tag} Question");
+                } else {
+                    eprintln!("{tag} Question: {heading}");
+                }
                 if request.questions.is_empty() {
                     for line in detail.lines() {
                         eprintln!("  {line}");
@@ -831,13 +835,19 @@ pub(crate) fn show_request(
 }
 
 fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
-    let answers: Option<Vec<&str>> = request.questions.iter().map(|q| q.answer.as_deref()).collect();
-    let Some(answers) = answers.filter(|answers| answers.len() > 1) else {
-        let chosen = request.answer.as_deref().map_or_default(plain);
+    let chosen = request.answer.as_deref().map_or_default(plain);
+    if request.kind != "question" || request.questions.is_empty() {
         return vec![format!("{tag} answered: {chosen}")];
-    };
-    let mut lines = vec![format!("{tag} answered:")];
-    for (question, answer) in request.questions.iter().zip(answers) {
+    }
+    let skipped = matches!(request.answer.as_deref(), Some("no" | "never"))
+        && request.answers.iter().any(|choice| choice.answer == chosen)
+        && request.questions.iter().all(|q| q.answer.is_none());
+    let mut lines = vec![if skipped {
+        format!("{tag} skipped:")
+    } else {
+        format!("{tag} answered:")
+    }];
+    for question in &request.questions {
         let prompt = plain(&question.prompt);
         let mut asked = prompt.lines();
         let first = asked.next().unwrap_or_default();
@@ -846,7 +856,14 @@ fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
             None => lines.push(format!("  {first}")),
         }
         lines.extend(asked.map(|line| format!("  {line}")));
-        lines.extend(plain(answer).lines().map(|line| format!("    {line}")));
+        if let Some(answer) = &question.answer {
+            lines.extend(plain(answer).lines().map(|line| format!("    {line}")));
+        }
+    }
+    if !skipped && request.questions.iter().any(|q| q.answer.is_none()) {
+        let mut kept = chosen.lines();
+        lines.push(format!("  Answer: {}", kept.next().unwrap_or_default()));
+        lines.extend(kept.map(|line| format!("    {line}")));
     }
     lines
 }
@@ -1152,7 +1169,10 @@ mod tests {
             title: "Question".into(),
             detail: None,
             path: None,
-            answers: Vec::new(),
+            answers: vec![crowbar_protocol::lever::RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
             questions: questions
                 .iter()
                 .enumerate()
@@ -1201,21 +1221,54 @@ mod tests {
     }
 
     #[test]
-    fn one_question_or_a_record_without_each_answer_prints_the_answer_it_kept() {
-        for questions in [
-            vec![],
-            vec![(None, "Which one?", Some("Pear"))],
-            vec![(None, "Which one?", None)],
-            vec![(None, "Which one?", None), (None, "Which color?", None)],
-            vec![(None, "Which one?", Some("Pear")), (None, "Which color?", None)],
-        ] {
-            let request = answered(&questions, "Pear\u{7}");
-            assert_eq!(
-                answered_lines("[request (Reviewer)]", &request),
-                ["[request (Reviewer)] answered: Pear\u{2407}"],
-                "{questions:?}"
-            );
-        }
+    fn one_question_keeps_its_whole_answer_and_an_older_record_keeps_its_summary() {
+        let tag = "[request (Reviewer)]";
+        let request = answered(&[(Some("Store"), "Which one?", Some("Pear\u{7}"))], "Pear…");
+        assert_eq!(
+            answered_lines(tag, &request),
+            [
+                "[request (Reviewer)] answered:",
+                "  [Store] Which one?",
+                "    Pear\u{2407}"
+            ]
+        );
+        let old = answered(
+            &[(None, "Which one?", None), (None, "Which color?", None)],
+            "Pear,\ngreen\u{7}",
+        );
+        assert_eq!(
+            answered_lines(tag, &old),
+            [
+                "[request (Reviewer)] answered:",
+                "  Which one?",
+                "  Which color?",
+                "  Answer: Pear,",
+                "    green\u{2407}"
+            ]
+        );
+        assert_eq!(
+            answered_lines(tag, &answered(&[], "once")),
+            ["[request (Reviewer)] answered: once"]
+        );
+    }
+
+    #[test]
+    fn skipping_questions_is_distinct_from_answering_no() {
+        let skipped = answered(&[(None, "Which one?", None), (None, "Why?", None)], "no");
+        assert_eq!(
+            answered_lines("[request]", &skipped),
+            ["[request] skipped:", "  Which one?", "  Why?"]
+        );
+        let old = answered(&[(None, "When?", None)], "never");
+        assert_eq!(
+            answered_lines("[request]", &old),
+            ["[request] answered:", "  When?", "  Answer: never"]
+        );
+        let negative = answered(&[(None, "Keep it?", Some("no"))], "no");
+        assert_eq!(
+            answered_lines("[request]", &negative),
+            ["[request] answered:", "  Keep it?", "    no"]
+        );
     }
 
     #[test]

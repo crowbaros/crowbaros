@@ -202,7 +202,7 @@ impl Codex {
                 prompts = questions(params).unwrap_or_default();
                 supported = !prompts.is_empty();
                 options.remove(0);
-                (Kind::Questions, "question", "Codex has a question")
+                (Kind::Questions, "question", "Question")
             }
             "mcpServer/elicitation/request" => {
                 supported = params["mode"] == "form"
@@ -255,6 +255,12 @@ impl Codex {
             queue_non_archive(&mut self.process, p, &json!({"id":req.id,"result":result}));
             return;
         }
+        if matches!(req.kind, Kind::Questions) {
+            let end = p.answer_end(sid);
+            if matches!(end, AnswerEnd::Text | AnswerEnd::Line) {
+                *end = AnswerEnd::Question;
+            }
+        }
         let handle = p.next();
         p.events.push(Event::PermissionRequested {
             thread_id: p.thread.clone(),
@@ -263,6 +269,8 @@ impl Codex {
             handle,
             harness_call_id: if method == "item/commandExecution/requestApproval" {
                 p.command_id(sid, item)
+            } else if matches!(req.kind, Kind::Questions) {
+                String::new()
             } else {
                 item.into()
             },

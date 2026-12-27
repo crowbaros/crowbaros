@@ -1,0 +1,24 @@
+{
+  "request": "r-review",
+  "kind": "question",
+  "title": "Question",
+  "answers": [{"answer": "no", "name": "Decline"}],
+  "questions": [
+    {
+      "id": "draft",
+      "prompt": "Which draft?",
+      "multi_select": false,
+      "options": [{"id": "choice-1", "label": "First"}, {"id": "choice-2", "label": "Latest"}],
+      "answer": "Latest"
+    },
+    {
+      "id": "part",
+      "prompt": "Which section?",
+      "multi_select": false,
+      "options": [],
+      "answer": "Recovery"
+    }
+  ],
+  "state": "answered",
+  "answer": "Which draft?: Latest; Which section?: Recovery"
+}

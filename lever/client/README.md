@@ -515,7 +515,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **Questions.** On a terminal, enter the number of a choice, a list of
   numbers such as `1,3` when several are allowed, or a custom answer.
   Enter `no` to skip all the questions in a request that offers Skip.
-  Lever saves the answers in the thread. For Antigravity, an unanswered
+  The thread shows each question with its answer or marks the group as
+  skipped. If an older thread kept only a summary, it follows the questions.
+  For Antigravity, an unanswered
   form closes with its tool or turn. With piped input, use the drawer or
   resume the thread in a terminal to answer the questions interactively.
 - **Modes.** Run `crowbar-agent modes --harness ID` in the working folder to
