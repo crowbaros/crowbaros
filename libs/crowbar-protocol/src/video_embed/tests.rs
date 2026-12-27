@@ -2,7 +2,7 @@ use super::*;
 use proptest::{collection::vec, prelude::*, sample::select};
 
 fn paths(reply: &str) -> Vec<String> {
-    video_embeds(reply).into_iter().map(|embed| embed.path).collect()
+    media_embeds(reply).into_iter().map(|embed| embed.path).collect()
 }
 
 fn encoded(path: &str) -> String {
@@ -144,6 +144,7 @@ fn soup() -> impl Strategy<Value = String> {
     vec(
         select(vec![
             "![a](/v.mp4)",
+            "![é](/a.png)\n",
             "![a](/v.mp4)\n",
             "![",
             "](",
@@ -187,7 +188,7 @@ fn soup() -> impl Strategy<Value = String> {
 /// A part of a reply that stands alone, and the file it embeds, if any.
 fn part() -> impl Strategy<Value = (String, Option<String>)> {
     let name = "[a-zé ]{0,8}";
-    let file = "[a-zé]{1,8}\\.(mp4|webm|mkv|mov|m4v|MP4)";
+    let file = "[a-zé]{1,8}\\.(mp4|webm|mkv|mov|m4v|MP4|png|JPG|jpeg|WEBP)";
     prop_oneof![
         (name, file).prop_map(|(name, file)| (format!("![{name}](/a/{file})"), Some(format!("/a/{file}")))),
         (name, file).prop_map(|(name, file)| (format!("Look:\n![{name}](<{file}>)\nThere."), Some(file))),
@@ -207,7 +208,7 @@ proptest! {
     #[test]
     fn every_range_is_one_whole_embed_alone_on_its_line(reply in soup()) {
         let mut past = 0;
-        for embed in video_embeds(&reply) {
+        for embed in media_embeds(&reply) {
             prop_assert!(past <= embed.range.start && embed.range.start < embed.range.end);
             past = embed.range.end;
             let source = reply.get(embed.range.clone());
@@ -215,12 +216,12 @@ proptest! {
             let before = reply[..embed.range.start].rsplit('\n').next().unwrap();
             let after = reply[embed.range.end..].split('\n').next().unwrap();
             prop_assert!(before.trim().is_empty() && after.trim().is_empty());
-            prop_assert!(is_video(Path::new(&embed.path)));
+            prop_assert!(is_video(Path::new(&embed.path)) ^ embed.is_picture());
         }
     }
 
     #[test]
-    fn only_local_videos_outside_code_are_found(parts in vec(part(), 0..8)) {
+    fn only_local_media_outside_code_are_found(parts in vec(part(), 0..8)) {
         let reply = parts.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n\n");
         let files: Vec<_> = parts.into_iter().filter_map(|(_, file)| file).collect();
         prop_assert_eq!(paths(&reply), files);
@@ -228,20 +229,21 @@ proptest! {
 
     #[test]
     fn text_after_a_finished_paragraph_changes_nothing_before_it(reply in soup(), later in soup()) {
-        let mut found = video_embeds(&format!("{reply}\n\n{later}"));
+        let mut found = media_embeds(&format!("{reply}\n\n{later}"));
         found.retain(|embed| embed.range.start < reply.len());
-        prop_assert_eq!(found, video_embeds(&reply));
+        prop_assert_eq!(found, media_embeds(&reply));
     }
 
     #[test]
-    fn an_address_with_a_scheme_or_a_host_is_never_a_local_video(
+    fn an_address_with_a_scheme_or_a_host_is_never_local_media(
+        ext in "mp4|png|jpg|webp",
         scheme in "[A-Za-z][A-Za-z0-9+.-]{0,8}",
         rest in "/{0,3}[a-z@:/%.]{0,12}",
     ) {
         prop_assume!(!scheme.eq_ignore_ascii_case("file"));
-        for destination in [format!("{scheme}:{rest}v.mp4"), format!("//{rest}v.mp4"), format!("file://{scheme}{rest}/v.mp4")] {
-            prop_assert_eq!(video_embeds(&format!("![a]({destination})")), []);
-            prop_assert_eq!(video_embeds(&format!("![a](<{destination}>)")), []);
+        for destination in [format!("{scheme}:{rest}v.{ext}"), format!("//{rest}v.{ext}"), format!("file://{scheme}{rest}/v.{ext}")] {
+            prop_assert_eq!(media_embeds(&format!("![a]({destination})")), []);
+            prop_assert_eq!(media_embeds(&format!("![a](<{destination}>)")), []);
         }
     }
 
@@ -256,4 +258,19 @@ proptest! {
             prop_assert_eq!(paths(&embed), [path.clone()]);
         }
     }
+}
+
+#[test]
+fn pictures_keep_their_own_labels_and_places_among_videos() {
+    let text = "Before.\n![First \\] chart](file:///a/plot%201.PNG)\n![Clip](clip.mp4)\n![](<a b.jpeg>)\nAfter.";
+    let found = media_embeds(text);
+    let [first, clip, last] = &found[..] else {
+        panic!("expected three embeds")
+    };
+    assert!(first.is_picture() && !clip.is_picture() && last.is_picture());
+    assert_eq!(first.alt, "First ] chart");
+    assert_eq!(first.path, "/a/plot 1.PNG");
+    assert_eq!(last.alt, "");
+    assert_eq!(&text[last.range.clone()], "![](<a b.jpeg>)");
+    assert_eq!(video_embeds(text), [clip.clone()]);
 }

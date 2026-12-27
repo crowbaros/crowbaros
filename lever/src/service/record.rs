@@ -4024,6 +4024,28 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn reply_picture(
+        &mut self,
+        thread: &str,
+        id: &str,
+        picture: Option<(ViewedPicture, [u8; 32])>,
+    ) -> Option<Broadcast> {
+        if self.turns.deleting(thread) {
+            return None;
+        }
+        let picture = picture.and_then(|(picture, digest)| {
+            let file = picture.original.as_ref()?;
+            (!self.turns.shares().pictures().is_shared(&digest)
+                && self.turns.secrets().redact(thread, &file.path) == file.path)
+                .then_some(picture)
+        });
+        let placed = self.store.record_reply_picture(thread, id, picture).ok().flatten()?;
+        Some(Broadcast {
+            thread_id: thread.to_owned(),
+            message: video_event(thread, placed),
+        })
+    }
+
     /// Keeps a video's still and tells who watches the thread, unless the
     /// thread is gone or going. When the store does not take it the drawer
     /// keeps the video's name.

@@ -1055,3 +1055,73 @@ fn a_turn_whose_end_was_not_saved_shows_its_video_once_it_is() {
     showing.db.execute_batch("DROP TRIGGER deny_end").unwrap();
     assert_eq!(showing.told_next()["video"]["name"], "demo.mp4");
 }
+
+#[test]
+fn a_picture_stays_with_the_answer_after_the_file_is_replaced_and_removed() {
+    let mut showing = Showing::new();
+    let path = showing.dir.0.join("project/plot 1.png");
+    RgbImage::from_pixel(480, 300, Rgb([5u8, 15, 25])).save(&path).unwrap();
+    let before = "Résumé.\n";
+    let answer = format!("{before}![First plot](<plot 1.png>)\n![Remote](https://example.org/web.png)");
+    showing.reply(&answer);
+    let pending = showing.told_next();
+    assert_eq!(pending["video"]["at"], before.len());
+    assert_eq!(pending["video"]["picture"]["state"], "pending");
+    let shown = showing.told_next();
+    let video = &shown["video"];
+    let picture = &video["picture"];
+    assert_eq!(video["id"], pending["video"]["id"]);
+    assert_eq!(picture["state"], "kept");
+    assert_eq!(picture["name"], "plot 1.png");
+    assert!(!picture["thumbnail_base64"].as_str().unwrap().is_empty());
+    assert_eq!(showing.videos_of_turn(1), [video.clone()]);
+    assert_eq!(showing.open(&video["id"]), "missing");
+    assert!(showing.asked_viewer().is_empty());
+    let read = json!({"op":"read-viewed-image","thread":showing.thread,"id":picture["id"]});
+    fs::write(&path, "different").unwrap();
+    let kept = showing.ask(&read);
+    assert_eq!(kept["original"], false);
+    let bytes = STANDARD.decode(kept["copy"]["data_base64"].as_str().unwrap()).unwrap();
+    let image = image::load_from_memory_with_format(&bytes, ImageFormat::Png)
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(image.dimensions(), (480, 300));
+    assert_eq!(image.get_pixel(0, 0).0, [5, 15, 25]);
+    fs::remove_file(path).unwrap();
+    let mut showing = showing.reopen();
+    assert_eq!(showing.recorded()["turns"][0]["answer"], answer);
+    assert_eq!(showing.videos_of_turn(1), [video.clone()]);
+    assert_eq!(showing.ask(&read), kept);
+}
+
+#[test]
+fn damaged_oversized_and_private_pictures_offer_no_pixels_or_video_launch() {
+    let mut showing = Showing::new();
+    let private = showing.dir.0.join("attachments").join(&showing.thread);
+    fs::create_dir_all(&private).unwrap();
+    let kept = private.join("private.png");
+    RgbImage::from_pixel(48, 30, Rgb([1u8, 2, 3])).save(&kept).unwrap();
+    symlink(kept, showing.dir.0.join("project/link.png")).unwrap();
+    showing.video("broken.png");
+    let large = showing.video("large.jpg");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)
+        .unwrap()
+        .set_len(crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES as u64 + 1)
+        .unwrap();
+    showing.reply("![Bad](broken.png)\n![Large](large.jpg)\n![Private](link.png)");
+    let mut failed = Vec::new();
+    for _ in 0..6 {
+        let event = showing.told_next();
+        let video = &event["video"];
+        if video["picture"]["state"] == "unavailable" {
+            assert_eq!(showing.open(&video["id"]), "missing");
+            failed.push(video.clone());
+        }
+    }
+    failed.sort_by_key(|video| video["at"].as_u64());
+    assert_eq!(failed.len(), 3);
+    assert!(showing.asked_viewer().is_empty());
+    assert_eq!(showing.reopen().videos_of_turn(1), failed);
+}

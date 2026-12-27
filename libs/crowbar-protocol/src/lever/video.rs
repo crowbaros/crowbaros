@@ -1,7 +1,7 @@
-use super::GeneratedImageLaunchStatus;
+use super::{GeneratedImageLaunchStatus, ViewedImageWire};
 use serde::{Deserialize, Serialize};
 
-/// The most videos Lever keeps a row for in one turn, its subagents' messages
+/// The most embeds Lever keeps a row for in one turn, its subagents' messages
 /// included. Any others stay as the reply wrote them.
 pub const MAX_TURN_VIDEOS: usize = 8;
 /// The longest edge of a kept still.
@@ -19,7 +19,16 @@ pub struct VideoStill {
     pub png_base64: String,
 }
 
-/// One local video that a reply embeds, on the turn or the subagent message
+/// A local picture at a reply embed. The larger copy is read by viewed image ID.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ReplyPicture {
+    Pending,
+    Unavailable,
+    Kept(ViewedImageWire),
+}
+
+/// One local video or picture that a reply embeds, on the turn or the subagent message
 /// that embeds it. It never carries a path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +42,9 @@ pub struct VideoWire {
     /// Absent until the still is made, and for good when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still: Option<VideoStill>,
+    /// Present only for pictures, including those that could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<ReplyPicture>,
 }
 
 /// Names one embedded video of a thread. It never carries a path.
