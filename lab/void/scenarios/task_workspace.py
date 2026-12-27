@@ -132,6 +132,10 @@ def run(session):
             return found if found and found.keys() == names else None
 
         session.type(NOTE)
+        session.wait('The drawer has the finished assignments and the unsent draft',
+                     lambda: controls(session.agent_view(), parent, pair, NOTE) is not None)
+        if 'newest' in side.controls(session.agent_view()):
+            stub.click_control('newest', click=session.click)
         start = session.wait('Both assignments have separate conversation and workspace controls', ready)
         session.scroll(1080, 420, direction='up')
         before = session.wait('The drawer is partway up the record',
