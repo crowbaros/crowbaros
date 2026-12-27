@@ -1125,3 +1125,34 @@ fn damaged_oversized_and_private_pictures_offer_no_pixels_or_video_launch() {
     assert!(showing.asked_viewer().is_empty());
     assert_eq!(showing.reopen().videos_of_turn(1), failed);
 }
+
+#[test]
+fn an_embedded_copy_of_a_shared_picture_is_refused_even_in_another_thread() {
+    use sha2::{Digest, Sha256};
+
+    let showing = Showing::new();
+    let bytes = STANDARD
+        .decode(still([1, 2, 3], 32, 32)["png_base64"].as_str().unwrap())
+        .unwrap();
+    showing
+        .db
+        .execute(
+            "INSERT INTO shared_pictures (sha256) VALUES (?1)",
+            [Sha256::digest(&bytes).to_vec()],
+        )
+        .unwrap();
+    fs::write(showing.dir.0.join("project/copy.png"), bytes).unwrap();
+    let Showing { svc, log, dir, .. } = showing;
+    drop((svc, log));
+    let mut showing = Showing::over(dir, "another");
+    showing.reply("![Chart](copy.png)");
+    assert_eq!(showing.told_next()["video"]["picture"]["state"], "pending");
+    assert_eq!(showing.told_next()["video"]["picture"]["state"], "unavailable");
+    assert_eq!(
+        showing
+            .db
+            .query_row("SELECT count(*) FROM viewed_images", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
