@@ -106,6 +106,21 @@ class DelegateCopies(unittest.TestCase):
             self.assertIsNone(matches(*tasks))
         self.assertIsNone(matches(first, second, parent='other'))
 
+    def test_removal_keeps_both_finished_tasks_and_marks_each_copy(self):
+        one, two = task('one', 'done'), task('two', 'done')
+
+        def matches(*tasks):
+            return delegate_copies.removed_group(view([dict(tasks=list(tasks))]), 'parent', ['one', 'two'])
+
+        self.assertFalse(matches(one, two))
+        one['copy']['copy_removed'] = True
+        self.assertFalse(matches(one, two))
+        two['copy']['copy_removed'] = True
+        self.assertTrue(matches(one, two))
+        self.assertFalse(matches(one))
+        self.assertFalse(matches(one, dict(two, id='three')))
+        self.assertFalse(matches(one, dict(two, state='working')))
+
     def test_a_changed_file_is_the_tasks_own_and_a_copy_is_being_made_only_when_the_view_says_so(self):
         changes = dict(unattributed=['chapter.txt'], unattributed_count=1)
         self.assertTrue(delegate_copies.told_as_its_own(dict(changes=dict(changes, alone=True))))

@@ -2305,17 +2305,27 @@ today from the deliveries that establish these guarantees.
   both folder identities before the worker publishes by a rename that
   cannot replace another entry. Until it is complete, a copy's folder has a
   name that no record knows, so a start removes a half-made copy by that
-  name alone and never decides from a missing record. A complete copy stays,
-  published or not, with two exceptions. If publication fails, Lever removes
+  name alone and never decides from a missing record. A complete copy stays
+  until the person removes it, with two exceptions. If publication fails, Lever removes
   the copy and its record. A copy made for a delegate is
   recorded as held for its task, and no launch, direct start, fork or project
   action can use it until the task takes it. If none does, Lever removes it
   at once or at its next start, after checking that no thread or launch uses
   it and that the folder is the one it made. If a check fails, the copy stays
   and the hold ends. Before Lever deletes anything in a copy's folder, it
-  gives the folder a name that no one takes for a complete copy, and then
-  forgets the record. If it can't rename the folder, it deletes nothing and
-  keeps the record, so the copy can still be found. A copy ID grants no authority.
+  gives the folder a name that no one takes for a complete copy. If it can't
+  rename the folder, it deletes nothing and keeps the record.
+  [Removal on request](../lever/README.md#review-copies-remove-copies)
+  binds the person’s decision to the copies, their users and their work.
+  A bounded worker measures disk use and compares files and Git objects
+  without running project code. A turn, command or waiting task keeps its
+  copy. Unique edits or commits need a second decision. Lever commits the
+  intent to `project_copies` before moving a folder, excludes new work and
+  rechecks the group before deleting anything. It works from open directory
+  handles, checks the recorded identity and crosses no links or mounts.
+  A restart finishes an approved removal. The record marks the copy gone
+  so its threads can still be read and cannot start work there.
+  A copy ID grants no authority.
   An independent launch can prepare a copy or claim an available one
   from the selected project. When approval is required, ask before
   preparation and again with the actual folder and harness choices.
@@ -2805,7 +2815,7 @@ from what [Lever supports today](../lever/README.md#delegate).
   with the session. Never write it to the person's settings.
 - **What was done in a copy stays there.** Say so wherever a task shows what
   changed. Lever brings nothing over and never calls work integrated, because it
-  can't know. It keeps every copy a task was given. Compare the files a child
+  can't know. Only the person can discard a finished copy. Compare the files a child
   changed within its copy, and overlaps by full path, so two copies never
   collide. Evidence compares the folder the work was given in, seen right before
   the copy was read, since that is what moves on.

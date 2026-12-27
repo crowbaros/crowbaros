@@ -1239,7 +1239,7 @@ class Desktop(BuildFixture):
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))
-        for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task'):
+        for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task', 'remove_task_copies'):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)

@@ -119,5 +119,8 @@ thread and assigned turn for each finding. Flag a different revision or a
 truncated excerpt. Name every file a reviewer changed, and say so when Lever
 can't tell who changed one. Identify every stopped, failed, refused or missing
 reviewer. Never infer agreement or a score from a missing answer.
-The copies stay on disk with what was built in them. Say where they are, in case
-the person wants to remove them.
+
+The copies stay on disk with what was built in them. Only when the person asks
+to remove them, call `remove_task_copies` with the `group` from this thread’s
+receipt or the `task` of one reviewer. Lever checks each copy and asks the
+person separately about unique work. Never delete the folders yourself.

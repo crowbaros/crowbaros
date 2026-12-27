@@ -239,7 +239,12 @@ Without Git compare the two folders. Bring over only what the request
 covers. Read each file here first and keep what changed since. Never delete
 a file here only because a copy lacks it. Then run the checks again here.
 Tell the person what you brought over and what is still only in a copy.
-Copies stay on disk, at `copy_path`, until the person removes them.
+Copies stay on disk at `copy_path`. Only when the person asks to remove one,
+call `remove_task_copies` with its `task` from this thread’s receipt. For all
+the copies in one group, give its `group` instead. Lever asks the person to
+confirm and asks separately about unique work. Never delete the folders
+yourself. A thread with `copy_removed` stays readable. Start a new thread in
+the project to continue.
 
 When this thread answers a task of its own, its answer waits until you have read
 each interrupted result with `task_result`. Tasks that wait for that work then end
