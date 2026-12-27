@@ -411,9 +411,27 @@ impl Service {
                 turn,
                 outcome,
             } => self.on_prompt_finished(&thread_id, turn, outcome, log),
-            HarnessEvent::OwnTurnBegan { thread_id, message } => {
+            HarnessEvent::OwnTurnBegan {
+                thread_id,
+                message,
+                report,
+            } => {
                 let mut broadcasts = Vec::new();
                 self.turn_for_session_message(&thread_id, true, &message, &mut broadcasts, log);
+                if let Some((source, reference)) = report
+                    && let Some(turn) = self.turns.harness_turn(&thread_id)
+                    && key.thread_id() == Some(&thread_id)
+                    && source < turn
+                {
+                    if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
+                        store_failed(log, &err);
+                        self.request_kill_for_thread(&thread_id, "could not save the turn reference");
+                    } else if let Some(active) = self.turns.working_turn_mut(&thread_id)
+                        && let TurnDispatch::HarnessStarted { report_from, .. } = &mut active.dispatch
+                    {
+                        *report_from = Some(source);
+                    }
+                }
                 Effects {
                     broadcasts,
                     replies: Vec::new(),

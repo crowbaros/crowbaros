@@ -71,6 +71,17 @@ The person sees it in the project's menu and Lever Settings. Run one with
 Only an eligible parent session in OpenCode, Codex, Claude Code or
 Antigravity can give work through Lever.
 
+When a background command or subagent reports, the main session of
+Claude Code can continue if Lever can link the report to the person's
+current request. A Stop or a newer message ends that permission. Native
+helpers, Side and scheduled jobs can't give work. If Lever can't verify a
+report, finish what you can and ask the person to continue if blocked.
+
+When a later step needs these tools, keep native work in this turn or use
+a Lever delegate. When Lever returns delegate results, the main session
+can start another group without a new message. Keep the access the person
+chose for a target in later rounds. Wait for any confirmation.
+
 Check `delegate_targets` for who can take a task in this folder. Honor the
 person's exact instance, Model and effort. If the person chose the target,
 ask before using another. When the choice was yours, another available

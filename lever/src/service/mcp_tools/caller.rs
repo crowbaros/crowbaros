@@ -157,13 +157,39 @@ impl MainCaller {
         let Some(active) = service.turns.working_turn(thread) else {
             return false;
         };
-        let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
-            return false;
-        };
         let slot = service.slot_instance_id(&HarnessKey::Thread(thread.to_string()));
         let record = service.recorded();
         let Ok(Some(parent)) = record.meta(thread) else {
             return false;
+        };
+        let session_id = match &active.dispatch {
+            TurnDispatch::PromptInFlight { session_id } => session_id,
+            TurnDispatch::HarnessStarted {
+                session_id,
+                report_from: Some(source),
+                ..
+            } => {
+                let Some(request) = harness.reporting_request() else {
+                    return false;
+                };
+                if request.turn != *source
+                    || request.cwd != active.cwd
+                    || request.mode != active.mode
+                    || parent.mode != request.mode
+                    || harness.session_current_mode(session_id) != Some(&request.mode)
+                    || service.session_change_pending(thread)
+                    || !service.project_settings_current(request.revision)
+                    || !matches!(record.side_parent(thread), Ok(None))
+                    || !matches!(
+                        record.turn_state(thread, *source),
+                        Ok(Some(crowbar_protocol::lever::TurnState::Done))
+                    )
+                {
+                    return false;
+                }
+                session_id
+            }
+            _ => return false,
         };
         self.turn == active.turn
             && !active.unsaved
@@ -194,6 +220,20 @@ impl MainCaller {
 impl Service {
     /// The refusal for a call [`Self::claim_main_call`] did not accept.
     pub(super) fn not_main(&self, thread: &str, otherwise: &str) -> RequestOutcome {
+        if self.turns.harness_turn(thread).is_some() {
+            let Some(request) = self
+                .thread_harness(thread)
+                .and_then(crate::harness::Harness::reporting_request)
+            else {
+                return error_outcome(ErrorCode::Unauthorized, crate::mcp::UNVERIFIED_REPORT);
+            };
+            if !self.project_settings_current(request.revision) {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Lever can’t confirm the settings that applied when this background work started. Check Lever Settings and ask the person to continue if blocked.",
+                );
+            }
+        }
         let unknown = self
             .thread_harness(thread)
             .and_then(crate::harness::Harness::callers_unknown);

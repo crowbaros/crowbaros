@@ -15,6 +15,15 @@ alone does not call for three reviewers.
 Use the members the person chose for this review or named in their
 standing instructions. A personal council skill takes precedence.
 
+The main session of Claude Code can start the council when a background
+command or subagent reports if Lever can link it to the person's current
+request. A Stop or a newer message ends that permission. Native helpers,
+Side and scheduled jobs can't start the council. If Lever can't verify a
+report, finish what you can and ask the person to continue if blocked.
+Keep preparation in this turn or use a Lever delegate when the review
+depends on it. When Lever returns delegate results, the main session can
+start another group without a new message.
+
 Call the Crowbar tool `delegate_targets` in the parent thread.
 If a reviewer's target has the status `catalog-unknown`, or the returned
 `message` says that Models haven't been read, call `list_harnesses` with that

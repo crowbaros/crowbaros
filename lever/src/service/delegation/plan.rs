@@ -138,8 +138,9 @@ impl Service {
                 let place = shown.and_then(|shown| shown.get(index)?.place());
                 let chosen = chosen
                     .iter()
-                    .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                    .map(|target| target.access);
+                    .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
+                    .map(|target| target.access)
+                    .reduce(|one, other| if one.exceeds(other) { other } else { one });
                 match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
@@ -169,9 +170,11 @@ impl Service {
         if let Some(target) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
             return Ok(vec![target]);
         }
-        Ok(record
-            .standing_choices(&request.thread, request.turn)
-            .map_or_default(|choices| choices.into_iter().map(|(_, target)| target).collect()))
+        let mut limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
+        if let Ok(choices) = record.standing_choices(&request.thread, request.turn) {
+            limits.extend(choices.into_iter().map(|(_, target)| target));
+        }
+        Ok(limits)
     }
 
     fn propose_one(

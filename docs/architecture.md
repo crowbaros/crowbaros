@@ -2725,6 +2725,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **A report can carry on the person's request.** Keep a turn the harness
+  begins separate in the record. To accept a main-session call on it,
+  require a live link from the person's turn to the work the main session
+  left running and from its completion to the new prompt. Claude Code
+  supplies this evidence for background commands and subagents. A session
+  ID, report text or a scheduled job cannot establish the link. Consume
+  each completion once. Keep the original folder, access, target choices,
+  limits and confirmations. Recheck the live link before acting. Stop, a
+  newer message or the loss of the session ends it. Side and native
+  helpers gain no authority. A turn Lever starts to deliver delegate
+  results can itself give work.
 - **Check effects separately for a delegate given less access.** The parent
   can narrow its standing authority for each assignment. Check file
   visibility, changes to the original or a copy, temporary writes, command

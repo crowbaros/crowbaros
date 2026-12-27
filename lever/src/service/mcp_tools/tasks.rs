@@ -43,7 +43,7 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
-pub(super) const STALE_CALLER: &str = "This tool needs the live main session and its current turn.";
+pub(super) const STALE_CALLER: &str = "Lever couldn’t verify this call from the live main session on its current turn. Native helpers should return their findings to the main session. If background work reported and you’re blocked, ask the person to continue.";
 
 pub(in super::super) fn stale_caller() -> RequestOutcome {
     error_outcome(ErrorCode::Unauthorized, STALE_CALLER)

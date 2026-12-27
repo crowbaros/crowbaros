@@ -717,6 +717,14 @@ impl From<CompactionStatus> for crowbar_protocol::lever::CompactionState {
     }
 }
 
+#[derive(Debug)]
+pub struct BackgroundRequest {
+    pub turn: u64,
+    pub mode: String,
+    pub cwd: String,
+    pub revision: u64,
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
@@ -989,6 +997,7 @@ pub enum HarnessEvent {
     OwnTurnBegan {
         thread_id: String,
         message: String,
+        report: Option<(u64, String)>,
     },
     /// A turn the harness began ended.
     OwnTurnFinished {
@@ -1256,6 +1265,14 @@ pub trait Harness {
 
     fn task_call_current(&self, session: &str, evidence: &str) -> bool {
         session == evidence
+    }
+
+    fn begin_background_request(&mut self, _request: BackgroundRequest) {}
+
+    fn revoke_background_request(&mut self, _turn: Option<u64>) {}
+
+    fn reporting_request(&self) -> Option<&BackgroundRequest> {
+        None
     }
 
     fn session_continuation_key(&self) -> Option<&str> {

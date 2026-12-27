@@ -284,6 +284,7 @@ impl Service {
         }
         let steer_context = (!prompt_parts.is_empty()).then(|| prompt_parts.join("\n\n"));
         if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.revoke_background_request(None);
             harness.steer(
                 thread_id,
                 steer,
@@ -749,6 +750,9 @@ impl Service {
             && (attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty())
         {
             self.turns.shares_mut().keep_queued_share(queued.id.clone(), attached);
+        }
+        if from_person && let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.revoke_background_request(None);
         }
         self.want_queued(thread_id, from_person);
         Self::announce_queued(peer_id, thread_id, turn, &queued)

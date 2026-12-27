@@ -53,6 +53,16 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
+fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
+    Ok(TurnDelegate {
+        access: limited_to(row)?,
+        instance: row.get("instance")?,
+        name: String::new(),
+        model: row.get("model")?,
+        effort: row.get("effort")?,
+    })
+}
+
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
@@ -313,11 +323,12 @@ impl Store {
         Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
     }
 
-    pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
+    pub(crate) fn turn_has_other_group(&self, thread: &str, first: u64, turn: u64, key: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key!=?3)",
-                params![thread, turn as i64, key],
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn BETWEEN ?2 AND ?3
+                 AND (parent_turn!=?3 OR caller_key!=?4))",
+                params![thread, first as i64, turn as i64, key],
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
@@ -335,16 +346,7 @@ impl Store {
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
             ))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| {
-                let target = TurnDelegate {
-                    access: limited_to(row)?,
-                    instance: row.get(1)?,
-                    name: String::new(),
-                    model: row.get(2)?,
-                    effort: row.get(3)?,
-                };
-                Ok((row.get(0)?, target))
-            })
+            .query_map(params![thread, turn as i64], |row| Ok((row.get(0)?, task_target(row)?)))
             .map_err(failed)?
             .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
             .map_err(failed)?;
@@ -359,6 +361,48 @@ impl Store {
             }
         }
         Ok(chosen)
+    }
+
+    pub(crate) fn report_limits(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
+        let failed = |e| format!("could not read the access chosen for the report: {e}");
+        let mut query = self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE results(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND turn_number=?2 AND origin='task-result'
+                    UNION
+                    SELECT g.parent_turn FROM results r
+                    JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn<r.turn
+                    JOIN tasks t ON t.group_id=g.id AND (t.return_turn=r.turn OR t.read_turn=r.turn)),
+                 request(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
+                    ORDER BY turn_number DESC LIMIT 1)
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to
+                 FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
+                 JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
+                 JOIN tasks t ON t.group_id=g.id
+                 WHERE h.origin='harness' AND h.continuation_ref<>'' AND g.parent_turn IN results AND t.person_chose",
+            )
+            .map_err(failed)?;
+        let mut rows = query.query(params![thread, turn as i64]).map_err(failed)?;
+        let mut limits = Vec::new();
+        let mut source = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            source = Some(row.get::<_, i64>(0).map_err(failed)? as u64);
+            let target = task_target(row).map_err(failed)?;
+            if target.access.limited() {
+                limits.push(target);
+            }
+        }
+        if let Some(source) = source
+            && let Some(target) = self.turn_delegate(thread, source)?
+        {
+            limits.retain(|other| !target.matches_assignment(&other.instance, &other.model, &other.effort));
+            if target.access.limited() {
+                limits.push(target);
+            }
+        }
+        Ok(limits)
     }
 
     /// Whether the person chose the target of what the parent gives on this
