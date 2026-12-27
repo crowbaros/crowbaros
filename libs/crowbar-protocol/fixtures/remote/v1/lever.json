@@ -1,0 +1,75 @@
+{
+  "requests": {
+    "lever:read": [
+      {"type":"projects"},
+      {"type":"threads","archived":false},
+      {"type":"threads","archived":true},
+      {"type":"turns","thread":"t1","before":"3"},
+      {"type":"choices","project":"p1","thread":null},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"message"},"offset":0},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"answer"},"offset":16},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"work","id":"w1"},"offset":0},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"thought","id":"r1"},"offset":0},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"subagent_message","subagent":"s1","index":0},"offset":0},
+      {"type":"read_text","thread":"t1","turn":"1","source":{"type":"subagent_work","subagent":"s1","id":"w2"},"offset":0},
+      {"type":"turn_changes","thread":"t1","turn":"1"},
+      {"type":"read_image","thread":"t1","image":"i1"}
+    ],
+    "lever:operate": [
+      {"type":"send","target":{"type":"new","project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask"},"text":"Run tests"},
+      {"type":"send","target":{"type":"new","project":null,"instance":"h1","model":"m1","effort":null,"mode":"ask"},"text":"Hello"},
+      {"type":"send","target":{"type":"thread","thread":"t1"},"text":"Start with the library"},
+      {"type":"stop","thread":"t1","turn":"1"},
+      {"type":"answer","thread":"t1","prompt":"a1","answer":"once","responses":{}},
+      {"type":"answer","thread":"t1","prompt":"a2","answer":"reply","responses":{"q1":"yes","q2":"Blue"}},
+      {"type":"seen","thread":"t1"},
+      {"type":"mark_unread","thread":"t1"},
+      {"type":"set_model","thread":"t1","instance":"h1","model":"m1"},
+      {"type":"set_effort","thread":"t1","effort":"high"},
+      {"type":"set_mode","thread":"t1","mode":"ask"},
+      {"type":"rename","thread":"t1","title":"Library"},
+      {"type":"archive","thread":"t1","archived":true}
+    ],
+    "lever:secrets": [
+      {"type":"answer_secret","thread":"t1","prompt":"a3","answer":{"type":"provide","values":{"code":"fixture-only"}}},
+      {"type":"answer_secret","thread":"t1","prompt":"a3","answer":{"type":"decline"}}
+    ]
+  },
+  "replies": [
+    {"type":"ok"},
+    {"type":"error","message":"The turn has ended."},
+    {"type":"sent","thread":"t1"},
+    {"type":"projects","projects":[{"id":"p1","name":"Demo"}]},
+    {"type":"threads","threads":[
+      {"id":"t1","title":"Library","project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask",
+       "archived":false,"unread":true,"working":true,"pending":[
+         {"type":"permission","id":"a1","title":"Run tests","detail":"cargo test","answers":[{"id":"once","label":"Allow once"}]},
+         {"type":"questions","id":"a2","questions":[
+           {"id":"q1","prompt":"Include a drawing?","multi_select":false,"options":[{"id":"yes","label":"Yes"}]},
+           {"id":"q2","prompt":"Which color?","multi_select":false,"options":[]}
+         ]},
+         {"type":"secret","id":"a3","reason":"Connect to example.org","fields":[{"name":"code","label":"Code","optional":false}]}
+       ],"desktop_waiting":["root_ask","window_share"]}
+    ]},
+    {"type":"turns","turns":[
+      {"thread":"t1","turn":"1","state":"done","message":"Run tests","answer":"Done","rows":[
+        {"type":"steer","at":0,"text":"Start with the library"},
+        {"type":"thought","at":0,"id":"r1","preview":"Checking the library"},
+        {"type":"work","at":0,"work":{"id":"w1","title":"Tests","state":"done","preview":"Passed"}},
+        {"type":"subagent","at":0,"id":"s1","title":"Review","state":"done",
+         "messages":[{"role":"answer","text":"Looks good"}],"work":[{"id":"w2","title":"Lint","state":"done","preview":"Clean"}]}
+      ],"images":["i1"],"changes":{"files":1,"incomplete":false,"with_others":0}}
+    ],"more":false},
+    {"type":"choices","instances":[{"id":"h1","name":"Example","models":[{"id":"m1","name":"Example Model","efforts":["high"]}],"modes":["ask"]}]},
+    {"type":"text","text":"Passed","next_offset":null},
+    {"type":"turn_changes","summary":{"files":1,"incomplete":false,"with_others":0},"files":[{"path":"lib.rs","kind":"modified"}]},
+    {"type":"image","mime_type":"image/png","data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="}
+  ],
+  "events": [
+    {"type":"projects","projects":[{"id":"p1","name":"Demo"}]},
+    {"type":"threads","threads":[{"id":"t1","title":"Library","project":"p1","instance":"h1","model":"m1","effort":"high","mode":"ask","archived":false,"unread":false,"working":true,"pending":[],"desktop_waiting":[]}],"removed":["t2"]},
+    {"type":"turn","turn":{"thread":"t1","turn":"2","state":"running","message":"Continue","answer":"","rows":[],"images":[],"changes":null}},
+    {"type":"answer_delta","thread":"t1","turn":"2","text":"Starting"},
+    {"type":"turn_changes","thread":"t1","turn":"2","summary":{"files":1,"incomplete":true,"with_others":1}}
+  ]
+}

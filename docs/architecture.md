@@ -3469,6 +3469,13 @@ work from what CrowbarOS ships today.
   `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
   collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
   fallback and no cloud relay sits between the phone and the machine.
+- **Wire types in Foundation.** [`crowbar_protocol::remote`](../libs/crowbar-protocol/src/remote.rs)
+  defines the v1 routes, identity, scope rules, authentication payloads and
+  stream envelopes. Its Lever allowlist is separate from the local socket
+  messages. The bridge translates between the two and owns authentication,
+  durable machine identity and replay state. The shared crate has no listener
+  or session store. The mobile client can check its codecs against the same
+  [JSON fixtures](../libs/crowbar-protocol/fixtures/remote/v1/README.md).
 - **Versioned remote contract and replay.** `crowbar-remote` serves a narrow,
   versioned HTTP and WebSocket surface (`/api/v1/auth/*`, `/api/v1/lever/*`,
   `/ws/v1`, reserving `/api/v1/system/*` for v2 OS controls) with explicit

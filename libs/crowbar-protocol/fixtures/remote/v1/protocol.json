@@ -1,0 +1,21 @@
+{
+  "negotiate": {"versions":["v2","v1"],"scopes":["lever:read","lever:operate","os:read"]},
+  "capabilities": {
+    "version":"v1",
+    "machine":{"id":"0123456789abcdef0123456789abcdef","name":"Desktop"},
+    "scopes":["lever:read","lever:operate"]
+  },
+  "unsupported": {"version":"unsupported"},
+  "subscribe": {"after":null},
+  "resume": {"after":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"9007199254740992"}},
+  "event": {
+    "type":"event",
+    "cursor":{"epoch":"1123456789abcdef0123456789abcdef","sequence":"9007199254740993"},
+    "event":{"type":"answer_delta","thread":"t1","turn":"2","text":"Starting"}
+  },
+  "resync": {
+    "type":"resync",
+    "cursor":{"epoch":"2123456789abcdef0123456789abcdef","sequence":"0"},
+    "snapshot":{"projects":[{"id":"p1","name":"Demo"}],"threads":[],"turns":[]}
+  }
+}

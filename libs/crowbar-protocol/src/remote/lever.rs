@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Scope, Secret};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TurnId(#[serde(with = "super::decimal")] pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Projects {},
+    Threads {
+        archived: bool,
+    },
+    Turns {
+        thread: String,
+        before: Option<TurnId>,
+    },
+    Choices {
+        project: Option<String>,
+        thread: Option<String>,
+    },
+    ReadText {
+        thread: String,
+        turn: TurnId,
+        source: TextSource,
+        offset: u32,
+    },
+    TurnChanges {
+        thread: String,
+        turn: TurnId,
+    },
+    ReadImage {
+        thread: String,
+        image: String,
+    },
+    Send {
+        target: Target,
+        text: String,
+    },
+    Stop {
+        thread: String,
+        turn: TurnId,
+    },
+    Answer {
+        thread: String,
+        prompt: String,
+        answer: String,
+        responses: BTreeMap<String, String>,
+    },
+    AnswerSecret {
+        thread: String,
+        prompt: String,
+        answer: SecretAnswer,
+    },
+    Seen {
+        thread: String,
+    },
+    MarkUnread {
+        thread: String,
+    },
+    SetModel {
+        thread: String,
+        instance: String,
+        model: String,
+    },
+    SetEffort {
+        thread: String,
+        effort: Option<String>,
+    },
+    SetMode {
+        thread: String,
+        mode: String,
+    },
+    Rename {
+        thread: String,
+        title: String,
+    },
+    Archive {
+        thread: String,
+        archived: bool,
+    },
+}
+
+impl Request {
+    pub fn required_scope(&self) -> Scope {
+        match self {
+            Self::Projects {}
+            | Self::Threads { .. }
+            | Self::Turns { .. }
+            | Self::Choices { .. }
+            | Self::ReadText { .. }
+            | Self::TurnChanges { .. }
+            | Self::ReadImage { .. } => Scope::LeverRead,
+            Self::Send { .. }
+            | Self::Stop { .. }
+            | Self::Answer { .. }
+            | Self::Seen { .. }
+            | Self::MarkUnread { .. }
+            | Self::SetModel { .. }
+            | Self::SetEffort { .. }
+            | Self::SetMode { .. }
+            | Self::Rename { .. }
+            | Self::Archive { .. } => Scope::LeverOperate,
+            Self::AnswerSecret { .. } => Scope::LeverSecrets,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SecretAnswer {
+    Provide { values: BTreeMap<String, Secret> },
+    Decline {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    Thread {
+        thread: String,
+    },
+    New {
+        project: Option<String>,
+        instance: String,
+        model: String,
+        effort: Option<String>,
+        mode: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TextSource {
+    Message {},
+    Answer {},
+    Work { id: String },
+    Thought { id: String },
+    SubagentMessage { subagent: String, index: u32 },
+    SubagentWork { subagent: String, id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reply {
+    Ok {},
+    Error { message: String },
+    Sent { thread: String },
+    Projects { projects: Vec<Project> },
+    Threads { threads: Vec<Thread> },
+    Turns { turns: Vec<Turn>, more: bool },
+    Choices { instances: Vec<Instance> },
+    Text { text: String, next_offset: Option<u32> },
+    TurnChanges { summary: Changes, files: Vec<ChangedFile> },
+    Image { mime_type: String, data_base64: String },
+}
+
+/// Each update replaces its named record except for answer deltas, which append.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Event {
+    Projects {
+        projects: Vec<Project>,
+    },
+    Threads {
+        threads: Vec<Thread>,
+        removed: Vec<String>,
+    },
+    Turn {
+        turn: Turn,
+    },
+    AnswerDelta {
+        thread: String,
+        turn: TurnId,
+        text: String,
+    },
+    TurnChanges {
+        thread: String,
+        turn: TurnId,
+        summary: Changes,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub projects: Vec<Project>,
+    pub threads: Vec<Thread>,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instance {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<Model>,
+    pub modes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thread {
+    pub id: String,
+    pub title: String,
+    pub project: Option<String>,
+    pub instance: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub archived: bool,
+    pub unread: bool,
+    pub working: bool,
+    pub pending: Vec<Prompt>,
+    pub desktop_waiting: Vec<DesktopWait>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopWait {
+    RootAsk,
+    WindowShare,
+}
+
+/// Only pending harness prompts have an ID that can be answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Prompt {
+    Permission {
+        id: String,
+        title: String,
+        detail: Option<String>,
+        answers: Vec<Choice>,
+    },
+    Questions {
+        id: String,
+        questions: Vec<Question>,
+    },
+    Secret {
+        id: String,
+        reason: String,
+        fields: Vec<SecretField>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub id: String,
+    pub prompt: String,
+    pub multi_select: bool,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub thread: String,
+    pub turn: TurnId,
+    pub state: State,
+    pub message: String,
+    pub answer: String,
+    pub rows: Vec<Row>,
+    pub images: Vec<String>,
+    pub changes: Option<Changes>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Running,
+    Done,
+    Stopped,
+    Failed,
+    Interrupted,
+}
+
+/// Rows are ordered. The byte position in the UTF-8 answer locates each fold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Row {
+    Steer {
+        at: u32,
+        text: String,
+    },
+    Thought {
+        at: u32,
+        id: String,
+        preview: String,
+    },
+    Work {
+        at: u32,
+        work: Work,
+    },
+    Subagent {
+        at: u32,
+        id: String,
+        title: String,
+        state: State,
+        messages: Vec<Message>,
+        work: Vec<Work>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Work {
+    pub id: String,
+    pub title: String,
+    pub state: State,
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Message {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changes {
+    pub files: u32,
+    pub incomplete: bool,
+    pub with_others: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedFile {
+    pub path: String,
+    pub kind: ChangeKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[cfg(test)]
+mod tests;

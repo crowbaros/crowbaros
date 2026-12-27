@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+
+pub mod auth;
+pub mod lever;
+mod scopes;
+mod stream;
+
+pub use crate::lever::SecretValue as Secret;
+pub use scopes::{Scope, Scopes};
+pub use stream::{Cursor, Frame, Resume};
+
+use serde::{Deserialize, Serialize};
+
+pub mod routes {
+    pub const EXCHANGE: &str = "/api/v1/auth/exchange";
+    pub const RENEW: &str = "/api/v1/auth/renew";
+    pub const NEGOTIATE: &str = "/api/v1/auth/negotiate";
+    pub const TICKET: &str = "/api/v1/auth/ticket";
+    pub const DEVICES: &str = "/api/v1/auth/devices";
+    pub const REVOKE: &str = "/api/v1/auth/revoke";
+    pub const LEVER: &str = "/api/v1/lever/request";
+    pub const STREAM: &str = "/ws/v1";
+    pub const RESERVED_SYSTEM_PREFIX: &str = "/api/v1/system/";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+struct Identifier(String);
+
+impl Identifier {
+    fn generate() -> Result<Self, getrandom::Error> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)?;
+        Ok(Self(format!("{:032x}", u128::from_be_bytes(bytes))))
+    }
+}
+
+impl TryFrom<String> for Identifier {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() == 32 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(Self(value))
+        } else {
+            Err("expected 32 lowercase hexadecimal digits")
+        }
+    }
+}
+
+/// Generate once and persist across renames, reconnects and server restarts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MachineId(Identifier);
+
+impl MachineId {
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        Identifier::generate().map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub id: MachineId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Negotiate {
+    pub versions: Vec<String>,
+    pub scopes: Scopes,
+}
+
+impl Negotiate {
+    pub fn select(&self, machine: Machine, granted: Scopes) -> Capabilities {
+        if self.versions.iter().any(|v| v == "v1") {
+            Capabilities::V1 {
+                machine,
+                scopes: granted.narrow(self.scopes),
+            }
+        } else {
+            Capabilities::Unsupported {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "version", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Capabilities {
+    V1 {
+        machine: Machine,
+        #[serde(with = "scopes::v1")]
+        scopes: Scopes,
+    },
+    Unsupported {},
+}
+
+mod decimal {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub(super) fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let value = text.parse::<u64>().map_err(de::Error::custom)?;
+        if value.to_string() != text {
+            return Err(de::Error::custom("expected canonical unsigned decimal"));
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests;
