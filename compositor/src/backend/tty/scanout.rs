@@ -6,6 +6,11 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use super::drm::{Scanout, dumb_pair, modeset};
 use crate::{image::Image, log};
 
+pub(super) struct Snapshot {
+    pub(super) image: Image,
+    pub(super) source: (i32, i32),
+}
+
 pub(super) struct Mirrors {
     device: Device,
     sinks: Vec<Sink>,
@@ -149,7 +154,7 @@ impl Mirrors {
         Ok(())
     }
 
-    pub(super) fn present(&mut self, image: &Image, serial: u64) {
+    pub(super) fn present(&mut self, image: &Snapshot, serial: u64) {
         self.sinks.retain_mut(|sink| {
             let Some(back) = sink.flip.back(serial) else {
                 return true;
@@ -184,7 +189,7 @@ impl Sink {
         }
     }
 
-    fn commit(&mut self, device: &Device, image: &Image, back: usize) -> io::Result<()> {
+    fn commit(&mut self, device: &Device, image: &Snapshot, back: usize) -> io::Result<()> {
         let scanout = &self.scanout;
         if let Some(buffers) = &mut self.buffers {
             let buffer = &mut buffers[back];
@@ -215,8 +220,9 @@ impl Sink {
     }
 }
 
-fn scale(image: &Image, size: (i32, i32)) -> Image {
-    let area = crate::model::scene::fit((image.width, image.height), size);
+fn scale(snapshot: &Snapshot, size: (i32, i32)) -> Image {
+    let area = crate::model::scene::fit(snapshot.source, size);
+    let image = &snapshot.image;
     let mut frame = Image::new(size.0, size.1);
     let columns: Vec<_> = (0..area.width)
         .map(|x| (i64::from(x) * i64::from(image.width) / i64::from(area.width)) as usize)
@@ -232,7 +238,7 @@ fn scale(image: &Image, size: (i32, i32)) -> Image {
     frame
 }
 
-fn write(scanout: &Scanout, buffer: &mut DumbBuffer, image: &Image) -> fulcrum_sys::drm::Change {
+fn write(scanout: &Scanout, buffer: &mut DumbBuffer, image: &Snapshot) -> fulcrum_sys::drm::Change {
     let frame = scale(image, (buffer.width as i32, buffer.height as i32));
     buffer.write(&frame.pixels, buffer.width);
     (scanout.plane, scanout.props.plane_fb, u64::from(buffer.framebuffer))
@@ -242,7 +248,7 @@ fn light(
     device: &Device,
     scanout: &Scanout,
     mode: ModeInfo,
-    image: &Image,
+    image: &Snapshot,
     back: usize,
 ) -> io::Result<[DumbBuffer; 2]> {
     let size = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
@@ -265,7 +271,7 @@ fn light(
 
 #[cfg(test)]
 mod tests {
-    use super::{Flip, Image, scale};
+    use super::{Flip, Image, Snapshot, scale};
 
     #[test]
     fn the_mirror_fills_the_fit_and_leaves_the_bars_black() {
@@ -274,17 +280,42 @@ mod tests {
             height: 1,
             pixels: vec![1, 2],
         };
-        let wide = scale(&image, (4, 4));
+        let wide = scale(
+            &Snapshot {
+                image: image.clone(),
+                source: (2, 1),
+            },
+            (4, 4),
+        );
         assert_eq!(wide.pixels, [0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 0, 0, 0, 0]);
         let tall = scale(
-            &Image {
-                width: 1,
-                height: 2,
-                pixels: image.pixels,
+            &Snapshot {
+                image: Image {
+                    width: 1,
+                    height: 2,
+                    pixels: image.pixels,
+                },
+                source: (1, 2),
             },
             (4, 2),
         );
         assert_eq!(tall.pixels, [0, 1, 0, 0, 0, 2, 0, 0]);
+    }
+
+    #[test]
+    fn rounding_the_intermediate_image_does_not_move_the_bars() {
+        let sample = Snapshot {
+            image: Image {
+                width: 3,
+                height: 2,
+                pixels: vec![1; 6],
+            },
+            source: (5, 3),
+        };
+        let frame = scale(&sample, (10, 10));
+        assert_eq!(frame.pixels.iter().filter(|pixel| **pixel != 0).count(), 60);
+        assert_eq!(frame.pixel(0, 1), Some(0));
+        assert_eq!(frame.pixel(0, 2), Some(1));
     }
 
     #[test]

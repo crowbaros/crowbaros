@@ -10,12 +10,15 @@ use std::{
 use fulcrum_sys::drm::Device;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
 
-use super::{SOURCE_MIRROR, Tty, scanout::Mirrors};
+use super::{
+    SOURCE_MIRROR, Tty,
+    scanout::{Mirrors, Snapshot},
+};
 use crate::{State, image::Image, log};
 
 enum Request {
     Scan(bool),
-    Frame(Arc<Image>, bool),
+    Frame(Arc<Snapshot>, bool),
     Pause(mpsc::Sender<()>),
     Stop,
 }
@@ -62,7 +65,10 @@ struct Demand {
 }
 
 impl Demand {
-    fn submit(&mut self) -> u64 {
+    fn submit(&mut self, unlocked_frame: bool) -> u64 {
+        if unlocked_frame {
+            self.locked = false;
+        }
         self.serial += 1;
         self.ready = false;
         self.dirty = false;
@@ -109,7 +115,8 @@ impl Mirror {
     }
 
     fn send(&mut self, request: Request) {
-        self.requests.send((self.demand.submit(), request));
+        self.requests
+            .send((self.demand.submit(matches!(request, Request::Frame(_, false))), request));
     }
 
     pub(super) fn changed(&mut self) {
@@ -145,10 +152,12 @@ fn run(
     let mut current = None;
     let mut serial = 0;
     let mut locked_since = None;
+    let mut paused = false;
     loop {
         let fd = displays.fd();
         let mut fds = [PollFd::new(&commands, PollFlags::IN), PollFd::new(&fd, PollFlags::IN)];
-        if let Err(error) = poll(&mut fds, None) {
+        let count = if paused { 1 } else { 2 };
+        if let Err(error) = poll(&mut fds[..count], None) {
             if error == rustix::io::Errno::INTR {
                 continue;
             }
@@ -161,6 +170,7 @@ fn run(
                 serial = number;
                 match request {
                     Request::Scan(active) => {
+                        paused = false;
                         current = None;
                         if active {
                             displays.scan();
@@ -173,6 +183,7 @@ fn run(
                         locked_since = locked.then_some(locked_since.unwrap_or(serial));
                     }
                     Request::Pause(ack) => {
+                        paused = true;
                         current = None;
                         displays.pause();
                         let _ = ack.send(());
@@ -181,7 +192,7 @@ fn run(
                 }
             }
         }
-        if flips {
+        if !paused && flips {
             displays.flips()?;
         }
         if let Some(image) = &current {
@@ -221,6 +232,7 @@ impl Tty {
         else {
             return;
         };
+        let source = scene.size;
         let scene = scene.fitted((1920, 1080));
         let frame = match &mut self.gpu {
             Some(gpu) => gpu.renderer.draw_to_image(state, &scene).unwrap_or_else(|error| {
@@ -229,9 +241,8 @@ impl Tty {
             }),
             None => state.draw_scene(&scene),
         };
-        let image = Arc::new(frame);
+        let image = Arc::new(Snapshot { image: frame, source });
         for card in self.mirrors.iter_mut().filter(|card| card.demand.due()) {
-            card.demand.locked &= state.locked();
             card.send(Request::Frame(image.clone(), state.locked()));
         }
     }
@@ -248,7 +259,7 @@ mod tests {
     #[test]
     fn a_busy_mirror_takes_only_the_latest_change_and_preserves_the_last_one() {
         let mut demand = Demand::default();
-        let first = demand.submit();
+        let first = demand.submit(false);
         for _ in 0..120 {
             demand.dirty = true;
             assert!(!demand.due());
@@ -259,7 +270,7 @@ mod tests {
             locked: false,
         });
         assert!(demand.due());
-        let next = demand.submit();
+        let next = demand.submit(false);
         demand.update(Status {
             serial: first,
             ready: true,
@@ -273,5 +284,13 @@ mod tests {
         });
         assert!(demand.locked);
         assert!(!demand.due());
+        demand.submit(true);
+        assert!(!demand.locked);
+        demand.update(Status {
+            serial: next,
+            ready: true,
+            locked: true,
+        });
+        assert!(!demand.locked);
     }
 }
