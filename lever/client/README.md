@@ -82,6 +82,10 @@ crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--stop-when TEXT] BRIEF # give a task to another thread
                                        # ACCESS is parent, files-only, commands or
                                        # commands-with-scratch
+crowbar-agent alternatives THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--copy FROM] [--exclude PATH]... BRIEF BRIEF [BRIEF]
+crowbar-agent versions THREAD GROUP
+crowbar-agent versions THREAD GROUP --review DIGEST (--choose TASK ... | --clear)
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent switches [--harness ID] M
                                        # list the switches of Model M and what they cost
@@ -502,6 +506,44 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The work stays in the copy until you or the parent [brings it
   over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`
   shows its path.
+
+  <a id="comparing-versions"></a>
+
+- **Compare versions.** Give two or three briefs, one per version. The
+  [alternatives](../README.md#trying-alternatives) need room to start
+  together. Each gets its own writable copy and workspace. In a repository
+  or an ordinary folder, Lever checks that they have the same starting
+  files. Use `--copy current --exclude PATH` to omit a path from all of them.
+
+  ```sh
+  crowbar-agent alternatives t-book 2 --harness work --model work/one --effort high \
+    --key endings 'End at the harbor.' 'Give the last ferry time.' 'Invite the reader back.'
+  ```
+
+  Use the IDs in the receipt or `crowbar-agent tasks t-book`. Compare the
+  answers, files and outcomes. Open one thread to read the full evidence
+  or ask for another pass. Compare again after it finishes.
+
+  ```sh
+  crowbar-agent versions t-book g-endings
+  crowbar-agent --resume t-practical 'Keep the last sentence about the tide.'
+  crowbar-agent versions t-book g-endings
+  ```
+
+  Copy the command after **Review**, replacing `TASK` with the task ID
+  for each version to keep in your choice. For example, with the returned
+  digest in `REVIEW`, choose two together.
+
+  ```sh
+  crowbar-agent versions t-book g-endings --review "$REVIEW" --choose task-quiet --choose task-practical
+  ```
+
+  This saves the choice for later. The project and every copy stay as
+  they are. With a fresh review, use `--clear` in place of all the
+  `--choose` options to clear the choice. If any version or the saved
+  choice changes, run `versions` again before deciding. To discard a
+  finished alternative, run `crowbar-agent remove-copy PROJECT COPY`
+  and review the files. Unique work needs a separate confirmation.
 - **[Move a parent](../README.md#moving-a-parent).** While a child works,
   wait for the parent to finish its turn. Use
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the

@@ -131,6 +131,11 @@ can pass one check without passing the other. The person can also
   councils](lever-council-in-copies-2026-12-26.md). A [second scripted
   review](lever-review-copies-2026-12-27.md) kept each child's build output
   and showed both the fix and the whole change.
+- **[Compare versions][L34].** Try two or three alternatives in separate
+  copies with [the same starting files](../../lever/README.md#trying-alternatives).
+  Visit their workspaces, ask one child for another revision and
+  [save a choice](../../lever/README.md#versions) in the drawer or terminal.
+  Every copy stays available until the person decides what to discard.
 - **[Discuss an assignment][L17].** A parent can turn on
   [task messages](../../lever/README.md#task-messages) for a group. The
   drawer and terminal show direct messages, group replies and ordinary
@@ -248,7 +253,7 @@ goal is complete.
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Parents share [project places][L25]. Direct navigation, Activity, resource reporting and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows and get a [completion rule for visible work][L50]. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). A delegate has its own workspace. Visit it from its row or ask the Agent. Live previews remain. | Q14–15, Q19, Q40–41 |
-| [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Delegates can read and edit the parent’s folder with [warnings about overlaps][L31], or work in [their own copies][L32]. Comparing versions, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
+| [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Delegates can read and edit the parent’s folder with [warnings about overlaps][L31], work in [their own copies][L32] and [try alternatives][L34]. Integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | Delegation is local. A single assignment across paired machines comes before a distributed group. | Q20, Q32 |
 
 ## Merged work
@@ -398,7 +403,7 @@ Keep these numbers stable when updating status.
 | **Q53** | Support copies of Git projects and ordinary folders. Use worktrees or filesystem copies, including copy-on-write where available. Hide the mechanics. | **In use** · The [person's copy operations](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy) prepare and list both kinds, and a new thread, a fork or a terminal launch can [work in one](../../lever/README.md#launch-thread). An assignment can [have one of its own](../../lever/README.md#where-a-delegate-works), from a Git project or an ordinary folder. [L32] |
 | **Q54** | Start a copy from current work, including intended uncommitted edits. Allow a clean revision, branch or earlier point. Respect exclusions for sensitive and generated content. | **Partial** · Lever [preserves staged and unstaged changes and reports exclusions](lever-project-copies-recheck-2026-12-16.md). The person sees them before the first message. A delegate’s copy starts the same ways. Its receipt names what was left out, and the child is told. A copy can't start from an earlier [recovery point](../../lever/README.md#preview-recovery-point-and-restore-recovery-point) yet. [L32] |
 | **Q55** | Share the folder for reading and unrelated edits. Separate likely overlaps and competing implementations. Try system changes in a system copy. | **Partial** · The drawer and terminal show the choice for a thread the person starts and for each assignment. The parent chooses, the person can change it, and [Lever chooses a copy](../../lever/README.md#where-a-delegate-works) for a likely overlap. A copy that cannot be made sends nothing and never falls back to the original. System copies remain. [L31] [L32] [L33] [L39] |
-| **Q56** | Try alternatives in separate workspaces. Keep one, combine selected changes, ask for another iteration or discard all. | **Planned** · Leave the original intact and the alternatives available until the person decides. [L34] [L35] |
+| **Q56** | Try alternatives in separate workspaces. Keep one, combine selected changes, ask for another iteration or discard all. | **Partial** · The person can compare, revise, choose one or several versions and discard copies explicitly. The choice names the reviewed turns and working files. Combining changes is separate. [L34] [L35] |
 | **Q57** | Let the parent resolve routine conflicts within its authority. Integrate only reversible, verified work with a recovery point and no unresolved conflicts. | **Planned** · Check the combined result. Escalate conflicts and protected acts. Always wait for the person’s selection when they requested alternatives. [L35] |
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **Planned** · Recheck a preview against later edits. Let the person recover the undo itself where practical. [L36] [L37] |

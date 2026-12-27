@@ -1582,6 +1582,24 @@ exercise the choices and verify which prompts reach the harness.
   focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
   it. The assignment itself still opens the conversation, even when there
   is no window or Fulcrum is unavailable. No preview or share is needed.
+
+  For [alternatives](../../lever/README.md#trying-alternatives), choose
+  **Compare versions** on the parent’s group. The comparison shows the
+  common starting files, each answer, file evidence and any later revision.
+  Choose **Open thread** to inspect the work or ask for another pass. Escape
+  takes you back to the parent. **Visit** and **Back** on the assignment
+  let you try its windows while keeping your place in the parent.
+
+  Use Tab and Shift+Tab to reach each version. Press Space or Enter on
+  **Select** or **Deselect**, then choose **Save choice**. To clear a
+  choice, deselect every version and choose **Clear choice**. Escape
+  closes the comparison without saving a pending selection. A later edit
+  can make a saved choice stale. **Check again** reads the current files.
+  A failed version can be opened for revision. Neither saving nor clearing
+  applies files or removes copies. **Review removal** checks a single
+  copy. **Keep** leaves it alone. Discarding unique work takes a separate
+  decision.
+
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
   tasks left that wait for others, it says **Waiting for 1 task to start**. The badge

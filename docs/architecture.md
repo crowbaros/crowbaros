@@ -2912,6 +2912,23 @@ from what [Lever supports today](../lever/README.md#delegate).
   copies over for removal. The child's folder comes from the copy it was
   given. If that copy can't be made or verified, refuse
   the assignment. Never fall back to the shared folder.
+- **Alternatives start together and a choice belongs to the person.**
+  [Two or three versions](../lever/README.md#trying-alternatives) use the
+  same delegation checks, one new writable copy and one attached thread
+  each. Count waiting project work first. If the whole group cannot start,
+  refuse it before ordering copies. Recheck room at admission. Compare the
+  prepared working trees and Git state in the folder worker before saving
+  any assignment. Require the same observed starting files, project, source
+  and exclusions. Keep the source observation and the identities of each
+  copy and its starting point with its task, including after a revision.
+  Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
+  keeps assigned outcomes separate from later work. It stops at a promoted
+  child. Verify ownership, outcomes and working files again before saving a
+  choice. Save the entire selection together, naming the exact turn and
+  revision of each version. An older event cannot reverse the decision.
+  Selecting grants no authority to integrate or discard. Use the existing
+  review and confirmation for removal, including a separate decision for
+  unique work.
 - **Only an explicit revision updates a returning child's copy.** Use the
   same copy worker and folder checks as for new work. Verify the saved branch
   and commit, the index and the working files. Keep ignored output, the

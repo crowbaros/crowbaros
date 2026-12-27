@@ -4068,6 +4068,7 @@ These belong to the whole request:
 | `purpose` | A label for the group | The group's ID |
 | `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
 | `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
+| `alternatives` | `true` gives two or three [versions](#versions) separate writable copies with the same starting files | Each assignment can start on its own |
 | `report` | `"group"` wakes the parent once, when all have ended | `"each"`: [each result](#when-results-return) wakes it |
 
 A label is one line of up to 96 characters with no surrounding spaces or
@@ -4216,6 +4217,45 @@ The new task has its own ID, assigned turn, answer and return.
 
 **Selected context.** Lever quotes `context` as untrusted JSON after the brief.
 Open the child to read the whole message and the answer.
+
+##### Trying alternatives
+
+Ask for two or three endings to try, each in its own copy. The Agent passes
+`alternatives: true` to `delegate`. The person can use
+[`crowbar-agent alternatives`](client/README.md#comparing-versions).
+Both use the same assignments, approvals, project limits and retry key.
+
+```json
+{"op":"delegate","thread":"t-book","turn":2,"key":"endings","purpose":"Try two endings","alternatives":true,"report":"group","assignments":[
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Quiet","brief":"Close with a picture of the harbor.","files":["chapter.txt"]},
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Practical","brief":"Close with the last ferry time.","files":["chapter.txt"]}
+]}
+```
+
+Each assignment gets a fresh writable thread. Leave out `workspace` for a
+copy of current work. For another starting point use the same `copy` start
+and exclusions throughout. Leave out `after` and `continue_child`. Sharing
+the project folder and accepting less access would change the work. If
+the project lacks room for all the versions together, Lever refuses the
+group before ordering copies. Try again when places open. An ordinary
+assignment can still [wait for its place](#waiting-for-a-project-place).
+
+Lever checks all the prepared copies before giving out a single brief.
+It compares the paths, file modes and bytes, including untracked files
+that were copied. For Git it also checks the source revision, branch tip,
+starting reference and staged files. The copies have distinct identities
+and can have different branch names. If any version cannot start or the
+checks disagree, no assignment starts and Lever releases the unused copies.
+Ordinary copy exclusions and access rules still hold. A copy keeps edits
+apart. A child with Full access can still reach the original.
+
+The receipt and task rows keep `copy.alternative` with the project,
+source and working folder identities, the common `basis`, observation time
+and, for Git when available, `source_revision` and `start_revision`. Lever
+keeps the observation of the source with each assignment. To revise one
+version, send a message in that child or continue it in a new assignment
+without `workspace`. Its starting point stays fixed. A different starting
+commit needs a fresh copy.
 
 ##### Where a delegate works
 
@@ -4437,8 +4477,9 @@ starting the answer. Both clients show the limit while the delegate waits.
 Lever checks the request and gets any required approval before it records
 work. A fresh assignment that fits its parent and branch can wait for a
 project place. It has a task ID and no child yet. It never enters the queue
-of messages to a thread. A group that exchanges messages needs places for
-all its members together. A request to continue a child needs a place for
+of messages to a thread. A group that exchanges messages or
+[tries alternatives](#trying-alternatives) needs places for all its
+members together. A request to continue a child needs a place for
 that child right away.
 
 As places open, Lever considers ready tasks in the order it saved the groups,
@@ -7323,6 +7364,49 @@ If Lever itself ends while it copies, its next start removes that folder. No
 operation falls back to working in the original. A copy can't start from an
 earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
+
+#### `versions`
+
+Compare an [alternatives group](#trying-alternatives) in the parent that
+gave the work. The drawer and terminal use the person’s connection.
+
+```json
+{"op":"versions","thread":"t-book","group":"g-endings"}
+```
+
+The `versions` reply repeats `thread` and `group` and returns a `review`
+and the `versions` in assignment order. Each names the task, copy, starting
+point and assigned outcome. `child.turn` identifies the assigned turn.
+`latest` gives the most recent attached turn, its outcome, answer excerpt,
+what its harness reported, what else changed, the scope of the comparison
+and the number of paths left out. Open the thread for the full evidence.
+The file lists describe the turn. The `revision` identifies the working
+files at comparison time, including later edits.
+
+Only a finished, successful turn in a verified, idle copy can be chosen.
+A `blocked` row explains what needs attention. A failure or interruption
+leaves the work available to inspect or revise. A thread made independent
+keeps its later work private to that thread. A removed copy keeps its
+assignment’s record.
+
+Send the returned `review` and the complete list of task IDs to save the
+choice. Use `"selected":[]` to clear it.
+
+```json
+{"op":"versions","thread":"t-book","group":"g-endings","review":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","selected":["task-quiet","task-practical"]}
+```
+
+Lever checks the group and its files again. A changed review requires a
+fresh comparison. A saved choice records the reviewed turn, outcome, file
+revision and time in `alternative.chosen`. The group’s `decision` advances
+together on all rows. If work continues, the earlier choice still names
+the version the person saw. Check again before relying on it.
+
+Choosing changes no files and grants no permission to apply changes or
+discard anything. Every other copy stays available. Use
+[`review-copies`](#review-copies-remove-copies) to remove one or more.
+A removal review identifies a chosen copy. Changing that choice can
+invalidate the review. Unique work still needs its own confirmation.
 
 #### `review-copies`, `remove-copies`
 
