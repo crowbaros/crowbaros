@@ -128,6 +128,35 @@ fn a_late_identical_atomic_save_expires_recovery_even_after_staging() {
     }
 }
 
+#[test]
+fn a_substitute_parent_never_receives_a_temporary_copy_of_the_original() {
+    use crate::project::recovery::tests::staging;
+    use std::os::fd::AsRawFd;
+    let kit = Kit::new(&[("a", b"before"), ("docs/page", b"original")], 1);
+    kit.edit(0, "a", "first");
+    kit.edit(0, "docs/page", "proposal");
+    let point = applied(&kit, kit.all()).point;
+    let action = recovery(&kit, &point);
+    staging::next_write(Some(|file, _| {
+        let temp = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let root = temp.parent().unwrap();
+        fs::rename(root.join("docs"), root.join("aside"))?;
+        fs::create_dir(root.join("docs"))?;
+        fs::copy(root.join("aside/page"), root.join("docs/page"))?;
+        staging::next_write(Some(|_, _| panic!("staging in a substituted folder")));
+        Ok(())
+    }));
+    let result = kit.job(action).run(|| true);
+    staging::next_write(None);
+    assert!(result.is_err());
+    assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"first");
+    for folder in ["docs", "aside"] {
+        let path = kit.root.join(folder);
+        assert_eq!(fs::read(path.join("page")).unwrap(), b"proposal");
+        assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+    }
+}
+
 fn check_with_review(returned: bool) {
     let mut kit = Kit::new(&[("docs/page", b"before")], 1);
     kit.edit(0, "docs/page", "proposal");

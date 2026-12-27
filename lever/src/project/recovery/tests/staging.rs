@@ -51,6 +51,10 @@ pub(in crate::project::recovery) fn needs_name() -> bool {
     NEXT_WRITE.get().is_some()
 }
 
+pub(in crate::project::recovery) fn next_write(fault: Option<Fault>) {
+    NEXT_WRITE.set(fault);
+}
+
 pub(in crate::project::recovery) fn short_write() {
     NEXT_WRITE.set(Some(|output, bytes| {
         output.write_all(&bytes[..bytes.len() / 2])?;
