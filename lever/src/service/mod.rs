@@ -1064,7 +1064,14 @@ impl Service {
     /// its subagents came from. A turn the harness began itself is taken over
     /// by the next message.
     fn thread_busy(&self, thread_id: &str) -> bool {
-        self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
+        self.turns.has_working_turn(thread_id)
+            || self.starting_own_turn(thread_id)
+            || self.session_change_pending(thread_id)
+    }
+
+    fn starting_own_turn(&self, thread_id: &str) -> bool {
+        self.thread_harness(thread_id)
+            .is_some_and(crate::harness::Harness::starting_own_turn)
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a

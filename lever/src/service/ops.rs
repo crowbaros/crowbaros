@@ -574,10 +574,9 @@ impl Service {
                 if self.turns.is_drain_stuck(tid)
                     || self.checking_automatic_start(tid)
                     || self.turns.capturing_changes(tid)
-                    || self.turns.has_working_turn(tid)
+                    || self.thread_busy(tid)
                     || self.turns.has_pending_steer(tid)
                     || self.turns.has_waiting_subagent_request(tid)
-                    || self.session_change_pending(tid)
                 {
                     return None;
                 }
@@ -845,6 +844,7 @@ impl Service {
         }
         if self.turns.capturing_changes(thread_id)
             || self.ending_process_group(thread_id)
+            || self.starting_own_turn(thread_id)
             || self.session_change_pending(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_subagent_request(thread_id)
@@ -2945,8 +2945,10 @@ impl Service {
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
         let running = self.turns.harness_turn_to_take_over(tid);
+        let arriving = self.starting_own_turn(tid);
         let woken = running.filter(|&turn| {
-            matches!(origin, SendOrigin::Client(_))
+            !arriving
+                && matches!(origin, SendOrigin::Client(_))
                 && request.conversation.as_ref().is_none_or(|send| send.goal.is_none())
                 && matches!(
                     self.recorded().goal_turn(tid, turn),
@@ -3321,7 +3323,7 @@ impl Service {
             }
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
-                && (self.queueable_turn(tid) || running.is_some() && !self.session_change_pending(tid))
+                && (self.queueable_turn(tid) || (running.is_some() || arriving) && !self.session_change_pending(tid))
             {
                 return Err(self.queue_message(
                     client,

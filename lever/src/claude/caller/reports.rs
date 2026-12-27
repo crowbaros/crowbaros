@@ -357,6 +357,10 @@ impl ParentCalls {
         self.origins.current = Some(Origin::Scheduled);
     }
 
+    pub(in crate::claude) fn pending_report(&self) -> bool {
+        !self.origins.notifications.is_empty() || matches!(self.prompt, Prompt::Submitted(..))
+    }
+
     pub(in crate::claude) fn report_source(&self) -> Option<OwnTurnSource> {
         let Prompt::Reporting(_, origin) = self.prompt else {
             return None;

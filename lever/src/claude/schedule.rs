@@ -543,6 +543,10 @@ impl Schedule {
         self.show(thread, last);
     }
 
+    pub(super) fn delivering(&self) -> bool {
+        self.delivery.is_some()
+    }
+
     pub(super) fn heading(&mut self) -> Option<String> {
         self.delivery
             .take()

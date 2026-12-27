@@ -1373,6 +1373,11 @@ pub trait Harness {
         false
     }
 
+    /// Whether a session report or scheduled run is arriving before the harness begins its turn.
+    fn starting_own_turn(&self) -> bool {
+        false
+    }
+
     /// Tells the harness to stop a turn it began itself that Lever no longer
     /// shows. Nothing more of that turn is reported.
     fn abandon_own_turn(&mut self, _session_id: &str) {}

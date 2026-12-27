@@ -850,6 +850,11 @@ impl Harness for ClaudeHarness {
         self.active_turn.is_none() && self.own_turn == OwnTurn::Working
     }
 
+    fn starting_own_turn(&self) -> bool {
+        self.active_turn.is_none()
+            && (self.own_turn == OwnTurn::Starting || self.caller.pending_report() || self.schedule.delivering())
+    }
+
     fn abandon_own_turn(&mut self, session_id: &str) {
         self.cancel_prompt(session_id);
         self.drop_own_turn();
