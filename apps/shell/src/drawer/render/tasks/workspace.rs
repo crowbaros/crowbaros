@@ -32,6 +32,7 @@ impl AgentSurface {
         };
         let title = task_title(task);
         let p = rows.palette;
+        let hint = self.workspace_return_hint(home);
         let button = Button {
             id: format!("task-workspace:{}", task.id),
             choice: choice(if here {
@@ -41,6 +42,8 @@ impl AgentSurface {
             }),
             name: if here {
                 format!("Return to workspace {home} from {title}")
+            } else if let Some(hint) = &hint {
+                format!("Visit workspace for {title}. {hint}")
             } else {
                 format!("Visit workspace for {title}")
             },
@@ -100,7 +103,18 @@ impl AgentSurface {
                 .child(self.workspace_action(bring, p, window, cx));
             actions = actions.child(line);
         }
-        Some(actions.children(visit))
+        Some(actions.children(visit).when_some(hint, |actions, hint| {
+            actions.child(
+                div()
+                    .id(("task-return-hint", gpui::hash(&task.id)))
+                    .role(Role::Label)
+                    .aria_label(hint.clone())
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(hint),
+            )
+        }))
     }
 
     fn workspace_action(

@@ -1404,6 +1404,10 @@ impl AgentSurface {
         compositor.focus_window(address.into());
     }
 
+    fn workspace_return_hint(&self, home: i32) -> Option<String> {
+        (self.popped && (1..=9).contains(&home)).then(|| format!("Press Super+{home} to return."))
+    }
+
     fn workspace_target(&self, thread: &str, window: &Window, cx: &App) -> Option<WorkspaceTarget> {
         let m = self.model.read(cx);
         let snapshot = &m.snapshot;

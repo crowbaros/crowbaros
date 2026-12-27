@@ -789,7 +789,16 @@ impl AgentSurface {
             WorkspaceTarget::Agent => "Go to the Agent's workspace".to_owned(),
             WorkspaceTarget::Personal(id) => format!("Return to workspace {id}"),
         };
-        let tip = style::Tip::new(format!("{label} · Ctrl+Shift+W"), p).live("workspace-tip", window, cx);
+        let mut tip = format!("{label} · Ctrl+Shift+W");
+        let label = if target == WorkspaceTarget::Agent
+            && let Some(hint) = self.workspace_return_hint(self.desktop(cx).workspace)
+        {
+            let _ = write!(tip, " · {hint}");
+            format!("{label}. {hint}")
+        } else {
+            label
+        };
+        let tip = style::Tip::new(tip, p).live("workspace-tip", window, cx);
         let button = style::icon_control(
             ("agent-workspace", gpui::hash(&(&thread, target, &visiting))),
             label.into(),

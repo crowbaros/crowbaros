@@ -2724,6 +2724,10 @@ Ctrl+Shift+W again to return with the thread and draft still open.
 You can also visit an assigned child’s workspace from its row. The same
 shortcut and the header button return you to your workspace even if
 the child’s last window closes or you have a sibling open beside the parent.
+If you popped the Agent out into a window, a visit can hide it. Each row
+shows the shortcut back before you leave. From workspace 4, for example,
+press **Super+4** or choose **4** in the bar to return. **Super+L** brings
+a hidden Agent window back with the keyboard.
 **Bring here** moves just that window to your workspace and returns you
 there. The child still owns it. The parent needs its own share to see or use
 what’s inside.
