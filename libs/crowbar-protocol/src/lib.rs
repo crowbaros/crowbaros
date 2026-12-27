@@ -38,6 +38,7 @@ pub mod notifications;
 pub mod picker;
 pub mod quote;
 pub mod recorder;
+pub mod remote;
 pub mod service_report;
 pub mod settings;
 pub mod settings_bridge;

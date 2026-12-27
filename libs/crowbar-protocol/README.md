@@ -15,6 +15,10 @@ contract is `crowbar_ipc::root_helper`, so the process that acts as root
 links none of what is here (`xtask` checks it,
 [the layers](../../docs/architecture.md)). This crate has no `unsafe` code.
 
+- **[`remote`](src/remote.rs)** defines the v1 HTTP and WebSocket messages for
+  remote access to Lever. The [route table and JSON fixtures](fixtures/remote/v1/README.md)
+  are shared with mobile client developers. Only the bridge translates between
+  these messages and Lever's local protocol.
 - **`describe`**: The action catalog `crowbar describe` prints:
   `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
   `crowbar-actions` builds and prints these types and Lever reads the same

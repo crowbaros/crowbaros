@@ -1737,6 +1737,7 @@ name = "crowbar-protocol"
 version = "0.1.0"
 dependencies = [
  "crowbar-ipc",
+ "getrandom 0.4.4",
  "proptest",
  "rustix",
  "serde",
