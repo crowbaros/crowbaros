@@ -1,3 +1,5 @@
+mod folders;
+
 use super::*;
 use crate::project::recovery::tests::staging::{self, Stop};
 use std::io::Write;

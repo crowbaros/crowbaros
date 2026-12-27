@@ -58,6 +58,10 @@ pub(in crate::project::recovery) fn short_write() {
     }));
 }
 
+pub(in crate::project::recovery) fn interrupt_write() {
+    NEXT_WRITE.set(Some(|_, _| panic!("interrupted during staging")));
+}
+
 pub(in crate::project::recovery) fn attribute_next() {
     NEXT_WRITE.set(Some(|output, _| {
         rustix::fs::fsetxattr(output, "user.note", b"test", rustix::fs::XattrFlags::empty())?;

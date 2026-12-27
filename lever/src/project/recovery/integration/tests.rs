@@ -1,6 +1,7 @@
 mod checks;
 mod interruption;
 mod layout;
+mod partial;
 mod protection;
 mod remount;
 mod safeguards;

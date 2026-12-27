@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static NEXT_LIMITS: std::cell::Cell<Option<TimeLimits>> = const { std::cell::Cell::new(None) };
+}
+
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 48;
 const MAX_PATH_BYTES: usize = 2 * 1024 * 1024;
@@ -215,6 +220,8 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    #[cfg(test)]
+    let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
     let ancestors = std::env::home_dir()
         .and_then(|home| Folder::for_match(&scope.cwd, &home))
