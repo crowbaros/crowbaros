@@ -1,3 +1,5 @@
+mod ownership;
+
 use super::*;
 use crate::codex::{limited_task, promotion};
 use crowbar_protocol::lever::TaskSummary;
@@ -269,8 +271,12 @@ fn a_working_child_confirmed_independent_releases_the_pending_stop_in_the_open_p
 }
 
 fn follow_up(hold: bool) -> Nested {
-    let mut origin = Machine::new();
+    let origin = Machine::new();
     std::fs::remove_file(origin.directory.0.join("limited-tools")).unwrap();
+    follow_up_in(origin, hold)
+}
+
+fn follow_up_in(mut origin: Machine, hold: bool) -> Nested {
     let owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
     let (route, address) = owner.route(&pair);
@@ -399,6 +405,11 @@ fn a_thread_stop_includes_paired_work_after_a_completed_assignment() {
     assert_eq!(confirmed.state, before.state);
     assert!(confirmed.pending_stop_threads(&work.parent).next().is_none());
     assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+    let (ok, page) = promotion::terminal(&work.origin.directory.0, &work.origin.lever)(&["tasks", &work.parent], "");
+    assert!(
+        ok && !page.contains(&format!("crowbar-agent tasks {}", work.origin.thread)),
+        "{page}"
+    );
 }
 
 #[test]
