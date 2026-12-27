@@ -694,7 +694,7 @@ fn a_wide_project_thread_reopens_saved_results_when_no_copy_remains(cx: &mut Tes
         })
         .unwrap();
     assert!(matches!(&target, ReviewCopies::Project { project, .. } if project == "one"));
-    let review = serde_json::from_value(json!({"target":target, "copies":[]})).unwrap();
+    let review = serde_json::from_value(json!({"target":target,"copies":[],"discard":false})).unwrap();
     hear(
         &view,
         win,
@@ -769,7 +769,7 @@ fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_
                 _ => None,
             })
             .unwrap();
-        let review = serde_json::from_value(json!({"target":target,"copies":[row]})).unwrap();
+        let review = serde_json::from_value(json!({"target":target,"copies":[row],"discard":false})).unwrap();
         hear(
             &view,
             win,
