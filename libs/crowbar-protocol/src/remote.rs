@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 pub mod auth;
+mod cursor;
 pub mod lever;
 mod scopes;
-mod stream;
 
 pub use crate::lever::SecretValue as Secret;
+pub use cursor::{Cursor, Resume};
 pub use scopes::{Scope, Scopes};
-pub use stream::{Cursor, Frame, Resume};
 
 use serde::{Deserialize, Serialize};
 
@@ -124,6 +124,13 @@ pub enum Capabilities {
         scopes: Scopes,
     },
     Unsupported {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Frame {
+    Event { cursor: Cursor, event: lever::Event },
+    Resync { cursor: Cursor, snapshot: lever::Snapshot },
 }
 
 mod decimal {

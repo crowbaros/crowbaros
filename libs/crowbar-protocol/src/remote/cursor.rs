@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Identifier, decimal, lever};
+use super::{Identifier, decimal};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,11 +41,4 @@ impl Cursor {
 #[serde(deny_unknown_fields)]
 pub struct Resume {
     pub after: Option<Cursor>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Frame {
-    Event { cursor: Cursor, event: lever::Event },
-    Resync { cursor: Cursor, snapshot: lever::Snapshot },
 }
