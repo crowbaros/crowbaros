@@ -1430,6 +1430,9 @@ impl Service {
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
         let effects = self.finish_captures(|service, id, mut send, effects| {
+            if let Err(outcome) = service.check_conversation(&send.request, send.client.from_surface) {
+                send.refused = Some(outcome);
+            }
             if send.refused.is_none() {
                 match service.check_capture_folder(id, &send.request) {
                     Ok(true) => {
@@ -1502,6 +1505,11 @@ impl Service {
         let Some(mut send) = self.take_captured_send(id, effects) else {
             return;
         };
+        if let Err(outcome) = self.check_conversation(&send.request, send.client.from_surface) {
+            send.refused = Some(outcome);
+            self.send_captured(send, effects, log);
+            return;
+        }
         let request = &mut send.request;
         let limits = self.check_first_copy(&result);
         let checked_copy = result.checked_copy.as_ref();
@@ -1584,6 +1592,9 @@ impl Service {
         mut request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
+            return outcome;
+        }
         if let ClientRequest::Send {
             retry: Some(retry),
             thread,
@@ -1611,9 +1622,6 @@ impl Service {
             let key = recovery.group.clone();
             let mut outcome = self.check_recovery(client, recovery, false);
             outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
-            return outcome;
-        }
-        if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
             return outcome;
         }
         if let Err(outcome) = self.place_first_message(&mut request) {
@@ -1730,7 +1738,9 @@ impl Service {
         let mut request = request;
         let limits = match &mut request {
             DirectoryRequest::Client(request) => self.copy_for_message(client, request, &result),
-            DirectoryRequest::Send(_) => self.check_first_copy(&result),
+            DirectoryRequest::Send(request) => self
+                .check_conversation(request, client.from_surface)
+                .and_then(|()| self.check_first_copy(&result)),
         };
         let limits = match limits {
             Ok(limits) => limits,
@@ -1807,20 +1817,10 @@ impl Service {
         request: &mut ClientRequest,
         result: &ProjectResult,
     ) -> Result<Option<CopyLimits>, RequestOutcome> {
-        if result.checked_copy.is_some()
-            && matches!(
-                request,
-                ClientRequest::Send {
-                    thread: None,
-                    conversation: Some(_),
-                    ..
-                }
-            )
+        if self.route_conversation(request, client.from_surface)?.is_some()
+            && matches!(request, ClientRequest::Send { thread: Some(_), .. })
         {
-            self.route_conversation(request, client.from_surface)?;
-            if matches!(request, ClientRequest::Send { thread: Some(_), .. }) {
-                return Ok(None);
-            }
+            return Ok(None);
         }
         self.check_first_copy(result)
     }
@@ -1848,15 +1848,15 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let checked_folders = match &result.destination {
-            Some(Ok(found)) => Some(found.as_slice()),
-            Some(Err(error)) => return error_outcome(error.code(), error.message()),
-            None => None,
-        };
         let mut request = request;
         let limits = match self.copy_for_message(client, &mut request, result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
+        };
+        let checked_folders = match &result.destination {
+            Some(Ok(found)) => Some(found.as_slice()),
+            Some(Err(error)) => return error_outcome(error.code(), error.message()),
+            None => None,
         };
         let request = match checked_folders.filter(|_| !models_read && result.checked_copy.is_some()) {
             Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy) {
@@ -2099,11 +2099,12 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
-        if let Some(send) = &request.conversation {
-            if let Err(outcome) = self.check_conversation(send, request.thread.as_deref(), client.from_surface) {
-                return outcome;
-            }
-        } else if let Some(key) = &request.draft_key {
+        if let Err(outcome) = self.check_conversation(request, client.from_surface) {
+            return outcome;
+        }
+        if request.conversation.is_none()
+            && let Some(key) = &request.draft_key
+        {
             match self.recorded().draft_settled(key) {
                 Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
                 Err(error) => return error_outcome(ErrorCode::StorageError, &error),

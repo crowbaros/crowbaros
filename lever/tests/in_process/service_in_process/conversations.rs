@@ -101,7 +101,11 @@ impl Book {
     }
 
     fn idle(&mut self) -> String {
-        let sent = self.call(self.first(1, "Read the index"));
+        self.finish_first(self.first(1, "Read the index"))
+    }
+
+    fn finish_first(&mut self, message: Value) -> String {
+        let sent = self.call(message);
         assert_eq!(sent["reply"], "sent", "{sent}");
         let id = sent["thread"].as_str().unwrap();
         drive_init_and_session(&mut self.svc, &self.harness, &mut self.log, id, "book", "ask-first");

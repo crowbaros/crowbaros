@@ -7692,6 +7692,18 @@ Request:
   first, so its exclusions are known before the message goes. A project that
   starts work in copies refuses a first message without `workspace`. As with a
   [fork's copy](#fork-thread-and-choose-fork-copy), no setup runs.
+- For an existing project conversation, include the displayed place in
+  `workspace` on each send and retry. Use
+  `{"type":"root","folder":"/work/Book"}` for the thread's working folder
+  or `{"type":"existing_copy","id":"c-ending","path":"/work/copies/c-ending"}`
+  for a managed copy. Both paths must be absolute. A copy requires both its
+  ID and its working path. Leave out `cwd` and `project`. Lever checks the
+  place again after deferred work, including when a competing first send
+  joins the conversation. A mismatch returns `project-error` before sending
+  or queuing anything. A move within the project keeps the conversation
+  and its receipts. An accepted key still resolves after the move.
+  Clients that omit `workspace` on an existing conversation rely on the
+  current location of the bound thread.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
@@ -7708,7 +7720,9 @@ Request:
 - `text`: message text (may be empty when `images` is non-empty).
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
-  empty. The client can include `request` and the `conversation` guard.
+  empty. The client can include `request`. On a project conversation,
+  include `conversation`, `workspace` and `expected_mode` to check the
+  destination and access.
   A change to the original message gets `invalid-request` naming the field.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.

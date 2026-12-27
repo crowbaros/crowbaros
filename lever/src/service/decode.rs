@@ -1642,7 +1642,7 @@ pub(super) fn draft_key(value: &Value) -> Decoded<String> {
     }
 }
 
-fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
+fn send_retry(value: &Value, continuing: bool) -> Decoded<Option<SendRetry>> {
     let Some(raw) = value.get("retry").filter(|raw| !raw.is_null()) else {
         return Ok(None);
     };
@@ -1656,6 +1656,9 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
         _ => false,
     };
     let changed = value.as_object().into_iter().flatten().find(|(name, field)| {
+        if continuing && name.as_str() == "workspace" {
+            return false;
+        }
         !matches!(
             name.as_str(),
             "op" | "thread" | "retry" | "conversation" | "request" | "expected_mode"
@@ -1669,8 +1672,24 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
     Ok(Some(retry))
 }
 
+fn expected_workspace(raw: &Value) -> Decoded<LaunchWorkspace> {
+    let path = |folder: &str| Path::new(folder).is_absolute() && !folder.contains(char::is_control);
+    if let Ok(workspace) = serde_json::from_value::<LaunchWorkspace>(raw.clone()) {
+        match &workspace {
+            LaunchWorkspace::Root { folder: Some(folder) } if path(folder) => return Ok(workspace),
+            LaunchWorkspace::ExistingCopy {
+                id: Some(id),
+                path: Some(folder),
+            } if crate::project::copies::valid_id(id) && path(folder) => return Ok(workspace),
+            _ => {}
+        }
+    }
+    refused("Include the displayed working folder or the copy ID and its working path.")
+}
+
 fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
-    let retry = send_retry(value)?;
+    let continuing = conversation.is_some() && filled(value, "thread").is_some();
+    let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
     let delegate = send_delegate(value)?;
@@ -1735,8 +1754,9 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     } else if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
-    let workspace = match value.get("workspace").filter(|v| !v.is_null()) {
-        None => None,
+    let workspace = match value.get("workspace") {
+        Some(raw) if continuing => Some(expected_workspace(raw)?),
+        None | Some(Value::Null) => None,
         Some(raw) if project.is_some() => match serde_json::from_value(raw.clone()) {
             Ok(LaunchWorkspace::Copy(_)) => {
                 return refused("Prepare the copy with create-project-copy, then send the message there.");

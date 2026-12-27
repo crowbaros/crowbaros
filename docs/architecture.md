@@ -2242,9 +2242,13 @@ today from the deliveries that establish these guarantees.
   store the message and its receipt together in the ordinary queue,
   preserving acceptance order. A mismatch leaves the draft with its
   sender. Both clients include the access shown in `expected_mode`.
-  Check it before starting or queuing work. Each key identifies one
-  project message across restarts. Replaying it returns its saved
-  destination without another prompt, even after access changes.
+  On an existing conversation they also send the displayed working
+  folder or copy ID and path in `workspace`, including on retry.
+  A move within the project keeps the association. Check the displayed
+  place and access before starting or queuing work and again after
+  deferred checks. Each key identifies one project message across
+  restarts. Replaying it returns its saved destination without another
+  prompt, even after a move within the project or a change of access.
   Taking back or dropping a queued message closes its key as unsent.
 - **The association follows project identity.** A rename, missing folder,
   archive or restore keeps it. Restore sends nothing. A message that names

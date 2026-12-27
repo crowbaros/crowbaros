@@ -7,25 +7,20 @@ impl Book {
         let copy = &prepared["copy"];
         let mut send = self.first(1, "Read the index");
         send["workspace"] = json!({"type":"existing_copy","id":copy["id"]});
-        let sent = self.call(send);
-        assert_eq!(sent["reply"], "sent", "{sent}");
-        let id = sent["thread"].as_str().unwrap();
-        drive_init_and_session(&mut self.svc, &self.harness, &mut self.log, id, "book", "ask-first");
-        wait_for_project_prompt(&mut self.svc, &self.harness, &mut self.log, id, 1);
-        finish_turn(&mut self.svc, &self.harness, &mut self.log, id, 1);
-        self.harness.take_calls();
+        let id = self.finish_first(send);
         let row = &self.rows()[0];
         assert_eq!(row["copy_id"], copy["id"]);
         assert_eq!(row["cwd"], copy["working"]["path"]);
         (
-            id.to_owned(),
+            id,
             json!({"type":"existing_copy","id":row["copy_id"],"path":row["cwd"]}),
         )
     }
 
     fn move_to_root(&mut self, thread: &str, workspace: &Value) {
         let identity = DirectoryIdentity::at(&self.folder).unwrap();
-        let from = json!({"project":self.project,"cwd":workspace["path"],"folder_identity":{self.folder.to_str().unwrap():identity}});
+        let folders = json!({self.folder.to_str().unwrap():identity});
+        let from = json!({"project":self.project,"cwd":workspace["path"],"folder_identity":folders});
         let to = json!({"project":self.project,"cwd":self.folder,"folder_identity":identity});
         let moved = self.call(json!({"op":"move-to-project","thread":thread,"turns":1,"from":from,"to":to}));
         assert_eq!(moved["reply"], "project-saved", "{moved}");
@@ -50,9 +45,12 @@ fn moving_out_of_a_copy_within_the_project_cannot_redirect_a_terminal_message() 
     let mut book = Book::open();
     let (id, workspace) = book.in_copy();
     let mut message = json!({"op":"send","conversation":book.project,"thread":id,
-        "draft_key":"index","expected_mode":"ask-first","text":"Edit the index"});
+        "draft_key":"index","workspace":workspace,"expected_mode":"ask-first","text":"Edit the index"});
     book.move_to_root(&id, &workspace);
     let refused = book.call_as(TERMINAL, &message);
+    assert_eq!(refused["code"], "project-error", "{refused}");
+    let retry = json!({"op":"send","thread":id,"conversation":book.project,"workspace":workspace,"retry":{"turn":1}});
+    let refused = book.call(retry);
     assert_eq!(refused["code"], "project-error", "{refused}");
     book.assert_only_first_turn();
 
@@ -116,6 +114,8 @@ fn an_incomplete_workspace_never_turns_into_an_unguarded_message_or_retry() {
     let mut book = Book::open();
     let id = book.idle();
     for workspace in [
+        Value::Null,
+        json!({}),
         json!({"type":"root"}),
         json!({"type":"root","folder":""}),
         json!({"type":"root","folder":"Book"}),

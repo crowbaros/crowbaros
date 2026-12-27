@@ -42,6 +42,7 @@ impl Service {
         &self,
         send: &ConversationSend,
         expected: Option<&str>,
+        workspace: Option<&LaunchWorkspace>,
         from_surface: bool,
     ) -> Result<Option<String>, RequestOutcome> {
         let record = self.recorded();
@@ -88,16 +89,44 @@ impl Service {
                 ..Default::default()
             });
         }
+        if expected.is_some()
+            && let Some(workspace) = workspace
+        {
+            let copy = record
+                .thread_copy(&thread)
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
+            let matches = match (workspace, copy) {
+                (LaunchWorkspace::Root { folder: Some(folder) }, None) => record
+                    .meta(&thread)
+                    .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?
+                    .is_some_and(|meta| meta.cwd == *folder),
+                (
+                    LaunchWorkspace::ExistingCopy {
+                        id: Some(id),
+                        path: Some(path),
+                    },
+                    Some(saved),
+                ) => saved.id == *id && saved.working.path == *path,
+                _ => false,
+            };
+            if !matches {
+                return Err(changed());
+            }
+        }
         Ok(Some(thread))
     }
 
     pub(super) fn check_conversation(
         &self,
-        send: &ConversationSend,
-        thread: Option<&str>,
+        request: &super::SendRequest,
         from_surface: bool,
     ) -> Result<(), RequestOutcome> {
-        if self.conversation_destination(send, thread, from_surface)?.as_deref() != thread {
+        let Some(send) = &request.conversation else {
+            return Ok(());
+        };
+        let thread = request.thread.as_deref();
+        let destination = self.conversation_destination(send, thread, request.workspace.as_ref(), from_surface)?;
+        if destination.as_deref() != thread {
             return Err(changed());
         }
         Ok(())
@@ -156,7 +185,7 @@ impl Service {
             key: draft_key.clone(),
             digest: hasher.finalize().into(),
         };
-        let destination = self.conversation_destination(&send, thread.as_deref(), from_surface)?;
+        let destination = self.conversation_destination(&send, thread.as_deref(), workspace.as_ref(), from_surface)?;
         if expected_mode.as_deref() == Some(CHOOSE_ACCESS) {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -174,7 +203,7 @@ impl Service {
             let copy = record
                 .thread_copy(&bound)
                 .map_err(|error| error_outcome(error.code(), error.message()))?;
-            let place_matches = match (workspace.as_ref(), copy) {
+            let place_matches = match (workspace.as_ref(), copy.as_deref()) {
                 (Some(LaunchWorkspace::ExistingCopy { id: Some(id), path }), Some(saved)) => {
                     saved.id == *id
                         && saved.working.path == meta.cwd
@@ -230,7 +259,13 @@ impl Service {
             *thread = Some(bound);
             *project = None;
             *expected_start = None;
-            *workspace = None;
+            *workspace = Some(match copy {
+                Some(saved) => LaunchWorkspace::ExistingCopy {
+                    id: Some(saved.id),
+                    path: Some(meta.cwd),
+                },
+                None => LaunchWorkspace::Root { folder: Some(meta.cwd) },
+            });
             *cwd = None;
         }
         Ok(Some(send))
