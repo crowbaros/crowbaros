@@ -559,6 +559,17 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   terminals. The kernel never sees Ctrl+Alt+Del, so with
   `--ctrl-alt-del-socket` the compositor says `ctrl-alt-del` at that socket,
   even locked, and Base reboots.
+- **The main graphics card.** At startup Fulcrum tries the firmware's boot
+  display card first (Linux's `boot_vga`), then the others in order of
+  their device paths in sysfs. The first card it can open with a connected
+  display offering a mode draws the desktop. The choice holds until
+  Fulcrum restarts.
+  To put a particular card first, set `FULCRUM_PRIMARY_DRM` to its PCI
+  address (for example `0000:03:00.0`) or its full `/dev/dri/by-path/*-card`
+  link. On Base, put the assignment beside `FULCRUM_LOG=info` in
+  `/etc/sv/crowbar-compositor/run` before the next boot. An absent card
+  or one with no display leaves the others in their usual order.
+  A `cardN` name can change across boots and is ignored.
 - **The GLES renderer**: where Mesa's EGL and GBM load, each monitor's frames
   are drawn by the GPU into GBM buffers the display scans out. Where they do
   not, or `FULCRUM_RENDERER=cpu` says so, the CPU renderer draws into dumb
@@ -1625,7 +1636,7 @@ alike.
 | `src/scene.rs` | What an output shows, back to front, for either renderer, frames included |
 | `src/render.rs` | The GLES renderer's compositor half: a texture for each surface, kept until its content changes, and a scene drawn inside its damage |
 | `src/damage.rs` | What changed on an output from one frame to the next, and what a buffer of a given age must draw |
-| `src/backend/` | Where frames go: `tty/` (a virtual terminal: `mod.rs`, with `drm.rs` for the displays and `input.rs` for libinput and the backend's own chords), `session.rs` (Fulcrum's client of seatd), `uevent.rs` (hotplug from netlink), `nested.rs` (a window on a host session), `headless.rs` (the tests), and `vblank.rs` (`test-support` only: a simulated periodic vertical blank with no rendering) |
+| `src/backend/` | Where frames go: `tty/` (a virtual terminal: `mod.rs`, with `cards.rs` for the choice of graphics card, `drm.rs` for the displays and `input.rs` for libinput and the backend's own chords), `session.rs` (Fulcrum's client of seatd), `uevent.rs` (hotplug from netlink), `nested.rs` (a window on a host session), `headless.rs` (the tests), and `vblank.rs` (`test-support` only: a simulated periodic vertical blank with no rendering) |
 | `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles/` (EGL and GLES: the context, textures, targets, draws, and native EGL fences), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, reading one with the CPU, and exporting, merging, and polling sync files), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `src/timing.rs` | Periodic 5 s `timing_us` debug summary (at `FULCRUM_LOG=debug`) reporting count, p50, p95, and max for loop turns, draws, GPU frame submission (`gpu_draw_incl_finish`), `glFinish` fallback (`gl_finish`), post-flush GPU fence wait (`gpu_fence_wait`), KMS commits, flip lateness and intervals, shared-memory copies, and input-to-flush latency; writes nothing while still |
