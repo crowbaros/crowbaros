@@ -2833,7 +2833,8 @@ while let Some((request, image)) = arrivals.next().await { /* keep it and redraw
 - `queue.show` takes the pictures the view still lacks, the most urgent
   first. It replaces the list before it: what scrolled away is dropped
   unless a worker already began it, and then its result is dropped.
-- The first argument of the closure is an error for a file that is no picture.
+- The first argument of the closure is an error for a file that is no picture,
+  and for the pixels of a saved wallpaper that are not as they were saved.
   Remember that too, or the view asks again. After the library changes, forget
   the view's pictures and call `queue.restart`.
 - `Thumbnails::get` does the same for one picture on the calling worker.

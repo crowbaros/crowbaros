@@ -16,6 +16,7 @@ use crate::{
     wallpaper::{self, Source},
 };
 use backdrop::SavedWallpaper;
+pub use backdrop::verify_picture;
 use desktop::Desktop;
 use files::invalid;
 pub use receipts::Application;
