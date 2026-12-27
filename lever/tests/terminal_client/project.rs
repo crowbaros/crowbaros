@@ -410,10 +410,59 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
         !hint.contains("same options") && hint.contains("same message"),
         "{hint}"
     );
-    let replay = lab.run(&["project", id, "--key", key, "the ending"], "");
+    let copy = thread["copy_id"].as_str().unwrap();
+    assert!(hint.contains(&format!("--use-copy {copy}")), "{hint}");
+    wait_for("the second line to finish", || {
+        person(&lab)(json!({"op":"list"}))["threads"][0]["state"] == "done"
+    });
+    let identity = crowbar_protocol::lever::DirectoryIdentity::at(&folder).unwrap();
+    let from = json!({"project":id,"cwd":thread["cwd"],"folder_identity":{folder.to_str().unwrap():identity}});
+    let to = json!({"project":id,"cwd":folder,"folder_identity":identity});
+    let moved = person(&lab)(json!({"op":"move-to-project","thread":thread["thread"],"turns":2,"from":from,"to":to}));
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+    let before = lab.rpc_messages();
+    let retry = |key: &str, message: &str| lab.run(&["project", id, "--key", key, "--use-copy", copy, message], "");
+    let replay = retry(key, "the ending");
     assert_eq!(replay.status, 0, "{replay:?}");
     assert!(replay.err.contains("already accepted"), "{replay:?}");
-    assert_eq!(person(&lab)(json!({"op":"list"}))["threads"][0]["turns"], 2);
+    assert_eq!(retry("unknown", "the ending").status, 1);
+    assert_eq!(retry(key, "other words").status, 1);
+    assert_eq!(lab.run(&["project", id, "--use-copy", copy, "unkeyed"], "").status, 1);
+    let row = &person(&lab)(json!({"op":"list"}))["threads"][0];
+    assert_eq!(row["turns"], 2);
+    assert_ne!(row["queued"], true);
+    assert_eq!(row["cwd"], json!(folder));
+    assert_eq!(lab.rpc_messages(), before);
+}
+
+#[test]
+fn a_terminal_with_a_stale_project_folder_does_not_offer_to_resend_there() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+    );
+    assert_eq!(read_framed(&mut connection)["op"], "resume");
+    write_framed(
+        &mut connection,
+        &json!({"reply":"resumed","thread":"t-1","mode":"ask-first",
+            "turns":[{"turn":1,"message":"Check","answer":"Ready."}]}),
+    );
+    client.wait_for_out("Ready.");
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "Read it").unwrap();
+    let send = read_framed(&mut connection);
+    assert_eq!(send["workspace"], json!({"type":"root","folder":"/book"}));
+    write_framed(
+        &mut connection,
+        &json!({"reply":"error","code":"project-error","message":"Open the project again."}),
+    );
+    drop(input);
+    assert_eq!(client.ended(), 1);
+    let err = client.err.lock().unwrap();
+    assert!(err.contains("Open the project again"), "{err}");
+    assert!(!err.contains("/resend"), "{err}");
 }
 
 #[test]
