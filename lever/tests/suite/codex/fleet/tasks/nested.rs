@@ -268,7 +268,7 @@ fn a_working_child_confirmed_independent_releases_the_pending_stop_in_the_open_p
     });
 }
 
-fn follow_up() -> Nested {
+fn follow_up(hold: bool) -> Nested {
     let mut origin = Machine::new();
     std::fs::remove_file(origin.directory.0.join("limited-tools")).unwrap();
     let owner = Machine::new();
@@ -277,14 +277,21 @@ fn follow_up() -> Nested {
     let (reader, group) = local(&mut origin, "read", "part 1");
     wait_until("first assignment", || origin.directory.0.join("ready-1").exists());
     let parent = std::mem::replace(&mut origin.thread, reader);
-    let (child, _) = local(&mut origin, "hold", "wait");
-    wait_until("work below the reader", || {
-        resume(&mut origin.person, &child)["turns"][0]["answer"] == "waiting"
-    });
+    if hold {
+        let (child, _) = local(&mut origin, "hold", "wait");
+        wait_until("work below the reader", || {
+            resume(&mut origin.person, &child)["turns"][0]["answer"] == "waiting"
+        });
+    }
     origin.release(1);
-    wait_until("reader awaiting its assignment", || {
+    wait_until("reader to finish its turn", || {
         resume(&mut origin.person, &origin.thread)["turns"][0]["state"] == "done"
     });
+    if !hold {
+        wait_until("assignment complete before follow-up", || {
+            call(&mut origin.person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"] == "done"
+        });
+    }
     let reply = call(
         &mut origin.person,
         json!({"op":"send","thread":origin.thread,"text":"wait"}),
@@ -319,7 +326,7 @@ fn follow_up() -> Nested {
 #[test]
 fn only_the_persons_stop_reaches_a_paired_assignment_given_in_a_follow_up() {
     for by_person in [false, true] {
-        let mut work = follow_up();
+        let mut work = follow_up(true);
         if !by_person {
             std::mem::swap(&mut work.parent, &mut work.origin.thread);
             let reply = lifecycle::cancel(&mut work.origin, json!({"group":work.group}));
@@ -354,6 +361,110 @@ fn only_the_persons_stop_reaches_a_paired_assignment_given_in_a_follow_up() {
         assert_eq!(work.synced(), State::Stopped);
         assert_eq!(heading(&work.outer()), Some("Group stopped"));
     }
+}
+
+#[test]
+fn a_thread_stop_includes_paired_work_after_a_completed_assignment() {
+    let mut work = follow_up(false);
+    let before = work.outer();
+    assert_eq!(before.state, crowbar_protocol::lever::TaskState::Done);
+    let mut watcher = handshake(&work.origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &work.parent);
+    let (ok, message) =
+        promotion::terminal(&work.origin.directory.0, &work.origin.lever)(&["--stop", &work.parent], "");
+    assert!(ok, "{message}");
+    assert_eq!(work.origin.tasks()[0]["fleet"]["state"], "stopping");
+    assert!(
+        message.contains("fleet sync") && message.contains(&work.origin.thread),
+        "{message}"
+    );
+    let pending = work.outer();
+    assert_eq!(pending.state, before.state);
+    assert!(pending.supersedes(&before) && !before.supersedes(&pending));
+    read_until(&mut watcher, |e| {
+        e["event"] == "task"
+            && e["task"]["id"] == pending.id
+            && e["task"]["delegates"]["pending_stops"][0] == work.origin.thread
+    });
+    work.origin.restart();
+    assert_eq!(
+        work.outer().pending_stop_threads(&work.parent).next(),
+        Some(work.origin.thread.as_str())
+    );
+    work.synced();
+    work.owner.wait_for("stopped", 1);
+    assert_eq!(work.synced(), State::Stopped);
+    let confirmed = work.outer();
+    assert_eq!(confirmed.state, before.state);
+    assert!(confirmed.pending_stop_threads(&work.parent).next().is_none());
+    assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+}
+
+#[test]
+fn a_group_stop_includes_an_already_stopping_follow_up() {
+    let mut work = follow_up(true);
+    let group = work.origin.tasks().into_iter().find(|t| t["id"] == work.task).unwrap()["group"].clone();
+    let request = json!({"op":"stop-group","thread":work.origin.thread,"group":group});
+    assert_eq!(call(&mut work.origin.person, request)["reply"], "ok");
+    assert!(work.outer().pending_stop_threads(&work.parent).next().is_none());
+    let (ok, message) = promotion::terminal(&work.origin.directory.0, &work.origin.lever)(
+        &["stop-group", &work.parent, &work.group],
+        "",
+    );
+    assert!(ok, "{message}");
+    assert!(
+        message.contains("fleet sync") && message.contains(&work.origin.thread),
+        "{message}"
+    );
+    work.origin.restart();
+    assert_eq!(heading(&work.outer()), Some("Stopping group"));
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+}
+
+#[test]
+fn a_group_stop_does_not_confirm_a_closed_follow_up() {
+    let mut work = follow_up(true);
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    assert_eq!(lifecycle::close(&mut work.origin, &work.task)["result"], "closed-task");
+    assert!(work.outer().delegates_status().is_none_or(|s| !s.contains("Stop")));
+    let request = json!({"op":"stop-group","thread":work.parent,"group":work.group});
+    assert_eq!(call(&mut work.origin.person, request)["reply"], "ok");
+    assert_eq!(heading(&work.outer()), Some("Stop unconfirmed"));
+    work.origin.restart();
+    assert_eq!(heading(&work.outer()), Some("Stop unconfirmed"));
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+}
+
+#[test]
+fn a_thread_stop_still_reports_a_wait_closed_after_interruption() {
+    let mut work = Nested::start("wait");
+    work.origin.restart();
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    assert_eq!(lifecycle::close(&mut work.origin, &work.task)["result"], "closed-task");
+    assert!(work.outer().delegates_status().is_none());
+    let request = json!({"op":"stop","thread":work.parent});
+    assert_eq!(call(&mut work.origin.person, request)["reply"], "ok");
+    assert!(work.outer().delegates.as_ref().is_some_and(|d| d.stop_unconfirmed));
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+}
+
+#[test]
+fn deleting_the_local_delegate_cannot_confirm_an_unknown_stop() {
+    let mut work = Nested::start("wait");
+    work.stop();
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    assert_eq!(lifecycle::close(&mut work.origin, &work.task)["result"], "closed-task");
+    let before = work.outer();
+    assert_eq!(heading(&before), Some("Stop unconfirmed"));
+    let delete = json!({"op":"delete","thread":work.origin.thread});
+    assert_eq!(call(&mut work.origin.person, delete)["reply"], "deleted");
+    let deleted = work.outer();
+    assert!(deleted.child.is_none() && deleted.supersedes(&before));
+    assert_eq!(heading(&deleted), Some("Stop unconfirmed"));
+    work.origin.restart();
+    assert_eq!(heading(&work.outer()), Some("Stop unconfirmed"));
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
 }
 
 #[test]

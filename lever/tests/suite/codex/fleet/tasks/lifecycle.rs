@@ -4,7 +4,8 @@ use crate::codex::{send_calls, tool_results};
 pub(super) fn miss_contact(origin: &mut Machine, task: &str) {
     let unavailable = TcpListener::bind(loopback()).unwrap().local_addr().unwrap();
     rejected(&mut origin.person, sync(&origin.thread, task, unavailable, false));
-    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
+    let member = origin.tasks().into_iter().find(|row| row["id"] == task).unwrap();
+    assert_eq!(member["fleet"]["unconfirmed"], true);
 }
 
 pub(super) fn cancel(origin: &mut Machine, arguments: Value) -> Value {
