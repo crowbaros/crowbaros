@@ -149,6 +149,9 @@ impl Walk {
                 return Err(failure(UNCHECKED));
             }
             let path = at.join(&name);
+            if path == Path::new(".git/lever-update") {
+                return Err(failure(super::REVIEW_BACKUP));
+            }
             let stat = statat(dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)?;
             self.charge(&path, &stat);
             let kind = FileType::from_raw_mode(stat.st_mode);

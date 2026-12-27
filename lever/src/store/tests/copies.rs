@@ -915,6 +915,10 @@ mod removal {
         for pending in [
             "INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
              VALUES ('act','b',1,'tool','command','Build','working',1)",
+            "INSERT INTO subagents(id,harness_instance,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+             VALUES ('agent','claude-code','b',1,'session','Check','working',1,1);
+             INSERT INTO subagent_acts(id,subagent_id,thread_id,harness_call_id,kind,title,state,seq)
+             VALUES ('act','agent','b','tool','command','Build','working',1)",
             "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
              VALUES ('message','b',1,'Check','confirming',10)",
         ] {
@@ -930,7 +934,7 @@ mod removal {
                 .conn
                 .execute("UPDATE threads SET cwd=?1 WHERE id='b'", [cwd])
                 .unwrap();
-            store.conn.execute(pending, []).unwrap();
+            store.conn.execute_batch(pending).unwrap();
             let active = store.removal_plan(target.clone(), None).unwrap();
             assert!(active.review.copies[0].blocked.is_some());
             copies.tree.reopen();
@@ -978,7 +982,16 @@ mod removal {
         blocked("command");
         store
             .conn
-            .execute_batch("DELETE FROM acts; UPDATE tasks SET state='starting',ended_at=NULL;")
+            .execute_batch(
+                "DELETE FROM acts;
+                 INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+                 VALUES ('queued','b',1,'Use the copy','queued',12);",
+            )
+            .unwrap();
+        blocked("message");
+        store
+            .conn
+            .execute_batch("DELETE FROM queued; UPDATE tasks SET state='starting',ended_at=NULL;")
             .unwrap();
         blocked("waiting");
         store

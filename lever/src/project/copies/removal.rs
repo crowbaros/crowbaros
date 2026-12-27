@@ -17,6 +17,8 @@ pub(crate) const REMOVING: &str = "Lever is removing this copy. Start a new thre
 pub(crate) const CHANGED: &str = "The copy or its work changed. Review it again before removing it.";
 const REPLACED: &str = "The copy’s folder was replaced or is a link. Lever left it alone. Check its location.";
 const UNCHECKED: &str = "Lever couldn’t check every file. Check access to both folders and try again.";
+const REVIEW_BACKUP: &str =
+    "This copy holds files from a review update. Keep the copy and check those files before removing it.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -164,6 +166,7 @@ pub(crate) fn inspect(mut review: CopyReview) -> Inspection {
                     CHANGED => CHANGED,
                     CHECK_GIT => CHECK_GIT,
                     OTHER_GIT_WORK => OTHER_GIT_WORK,
+                    REVIEW_BACKUP => REVIEW_BACKUP,
                     _ => UNCHECKED,
                 };
                 row.blocked.get_or_insert_with(|| message.to_owned());
