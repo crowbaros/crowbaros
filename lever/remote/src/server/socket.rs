@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Host, within};
+use super::{Host, IO_TIMEOUT, output::Output};
 use crate::Connection;
 use async_tungstenite::{
     WebSocketStream,
@@ -29,11 +29,12 @@ enum Step {
     Wake,
 }
 
-async fn session(host: &Host, mut stream: TcpStream, connection: &Arc<Connection>, accept: String) -> Option<()> {
+async fn session(host: &Host, stream: TcpStream, connection: &Arc<Connection>, accept: String) -> Option<()> {
     let head = format!(
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
-    within(stream.write_all(head.as_bytes())).await?.ok()?;
+    let mut stream = Output::new(stream, IO_TIMEOUT);
+    stream.write_all(head.as_bytes()).await.ok()?;
     let config = WebSocketConfig::default()
         .read_buffer_size(MAX_RESUME)
         .max_frame_size(Some(MAX_RESUME))
@@ -42,7 +43,7 @@ async fn session(host: &Host, mut stream: TcpStream, connection: &Arc<Connection
     let wakeups = host.feed.subscribe();
     let mut after = None;
     let mut subscribed = false;
-    let mut deadline = smol::Timer::after(super::IO_TIMEOUT);
+    let mut deadline = smol::Timer::after(IO_TIMEOUT);
     loop {
         let input = async { Some(Step::Client(socket.next().await?.ok()?)) };
         let output = async {
@@ -68,14 +69,14 @@ async fn session(host: &Host, mut stream: TcpStream, connection: &Arc<Connection
             }
             Step::Client(Message::Ping(_) | Message::Pong(_)) | Step::Wake => {}
             Step::Client(_) => {
-                let _ = within(socket.close(None)).await;
+                let _ = socket.close(None).await;
                 return None;
             }
             Step::Deliver(cursor, json) => {
                 if connection.is_closed() {
                     return None;
                 }
-                within(socket.send(Message::text(json.as_ref()))).await?.ok()?;
+                socket.send(Message::text(json.as_ref())).await.ok()?;
                 after = Some(cursor);
             }
         }

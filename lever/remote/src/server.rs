@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod output;
 mod request;
 mod socket;
 
@@ -181,7 +182,7 @@ impl Host {
                 Error::Storage | Error::Random => "503 Service Unavailable",
             }),
         };
-        let _ = within(response.send(stream)).await;
+        let _ = response.send(stream).await;
     }
 }
 
@@ -216,7 +217,8 @@ impl Response {
         }
     }
 
-    async fn send(self, mut stream: TcpStream) -> io::Result<()> {
+    async fn send(self, stream: TcpStream) -> io::Result<()> {
+        let mut stream = output::Output::new(stream, IO_TIMEOUT);
         let content = if self.status == "204 No Content" {
             String::new()
         } else {
