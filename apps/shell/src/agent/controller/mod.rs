@@ -544,6 +544,10 @@ impl AgentController {
         self.composer.staged_quotes_for_key(key)
     }
 
+    fn in_project_conversation(&self) -> bool {
+        self.in_hand.conversation.is_some() || self.composer.in_conversation_draft()
+    }
+
     fn matches_conversation(&self, id: &str, thread: &str) -> bool {
         self.project
             .get(id)

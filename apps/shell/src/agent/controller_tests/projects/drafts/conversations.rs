@@ -57,6 +57,7 @@ fn the_project_name_keeps_its_own_draft_across_summon_restart_and_fresh_threads(
         QuoteTarget::Conversation { thread: None, .. }
     ));
     no_replay(&act(&mut ctrl, ThreadAction::NewInProject("one".into())));
+    assert!(!ctrl.render_snapshot().conversation_draft);
     assert_ne!(first, active(&ctrl));
     ctrl.handle_intent(AgentIntent::DraftChanged("Separate draft".into()));
     let separate = active(&ctrl);
@@ -472,14 +473,4 @@ fn returning_to_a_project_conversation_from_focus_or_a_settled_draft_keeps_its_g
         assert!(ctrl.state().list_view());
         assert!(ctrl.state().thread().is_none());
     }
-}
-
-#[test]
-fn new_in_the_same_project_leaves_an_empty_conversation_draft_independent() {
-    let mut ctrl = restored();
-    act(&mut ctrl, conversation());
-    let original = active(&ctrl);
-    no_replay(&act(&mut ctrl, ThreadAction::NewInProject("one".into())));
-    assert!(!ctrl.render_snapshot().conversation_draft);
-    assert_ne!(active(&ctrl), original);
 }

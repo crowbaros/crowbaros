@@ -628,7 +628,6 @@ impl AgentController {
                     && !self.state.list_view()
                     && !self.composer.has_current_content(&self.state)
                     && !self.state.in_side()
-                    && !self.composer.in_conversation_draft()
                     && same
                     && !self.state.needs_first_run_card()
                 {

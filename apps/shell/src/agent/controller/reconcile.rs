@@ -66,7 +66,7 @@ impl AgentController {
         }
 
         if !self.fetches.reading_history {
-            if self.in_hand.conversation.is_none() && !self.composer.in_conversation_draft() {
+            if !self.in_project_conversation() {
                 self.fetches.prefetch_offer(&mut self.state, effects);
             }
             self.fetches.ask_for_open_picker(&mut self.state, effects);
