@@ -32,8 +32,8 @@ enum Prompt {
     Sent(String),
     Started,
     Active(String),
-    Submitted(String),
-    Reporting(String),
+    Submitted(String, u64),
+    Reporting(String, u64),
 }
 
 enum Call {
@@ -52,6 +52,7 @@ pub(super) struct ParentCalls {
     calls: HashMap<String, Call>,
     request_calls: HashMap<String, (String, Value)>,
     reports: Option<reports::Reports>,
+    origins: reports::Origins,
 }
 
 pub(super) fn main_only(value: &Value) -> bool {
@@ -94,13 +95,14 @@ impl ParentCalls {
     }
 
     pub(super) fn initialize(&mut self, session: &str, requested_hooks: bool, version: Option<&str>) {
-        self.end();
+        self.close();
         self.session = (requested_hooks && self.seen_prompts.is_some() && super::supports_limited(version))
             .then(|| session.into());
     }
 
     pub(super) fn close(&mut self) {
         self.end();
+        self.origins = reports::Origins::default();
         self.session = None;
     }
 
@@ -136,7 +138,7 @@ impl ParentCalls {
             self.finish(id);
             let fresh = seen.insert(id.into());
             if fresh
-                && matches!(self.prompt, Prompt::Active(_) | Prompt::Reporting(_))
+                && (matches!(self.prompt, Prompt::Active(_)) || self.reporting_request().is_some())
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
                 && main_event(value)
@@ -152,8 +154,8 @@ impl ParentCalls {
                 {
                     self.calls
                         .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
-                } else if let Some(reports) = &mut self.reports {
-                    reports.launch(id, block);
+                } else {
+                    self.origins.launch(id, block);
                 }
             }
         }
@@ -177,12 +179,20 @@ impl ParentCalls {
                 self.prompt = Prompt::Active(id.into());
             }
             Prompt::Active(current) if current == id => {}
-            Prompt::Idle if fresh && self.reports.as_mut().is_some_and(|reports| reports.submitted(input)) => {
-                self.turn_digests.clear();
-                self.prompt = Prompt::Submitted(id.into());
+            Prompt::Idle if fresh => {
+                if let Some(turn) = self.submit_report(input) {
+                    self.turn_digests.clear();
+                    self.prompt = Prompt::Submitted(id.into(), turn);
+                } else {
+                    self.end();
+                }
             }
-            Prompt::Submitted(current) | Prompt::Reporting(current)
-                if current == id && self.reports.as_mut().is_some_and(|reports| reports.submitted(input)) => {}
+            Prompt::Submitted(current, turn) | Prompt::Reporting(current, turn) if current == id => {
+                let turn = *turn;
+                if self.submit_report(input) != Some(turn) {
+                    self.end();
+                }
+            }
             _ => self.end(),
         }
         if !fresh {
@@ -217,18 +227,20 @@ impl ParentCalls {
         {
             self.finish(other);
         }
-        let report_mode_changed = matches!(self.prompt, Prompt::Reporting(_))
-            && !self
+        let report_mode_changed = matches!(self.prompt, Prompt::Reporting(..))
+            && self
                 .reports
                 .as_ref()
-                .is_some_and(|reports| reports.mode_matches(&input["permission_mode"]));
+                .is_some_and(|reports| !reports.mode_matches(&input["permission_mode"]));
         if let Some(Call::Observed(tool, arguments)) = self.calls.remove(id)
             && main
             && req["callback_id"] == CALL
             && input["hook_event_name"] == "PreToolUse"
             && match &self.prompt {
                 Prompt::Active(prompt) => input["prompt_id"] == *prompt,
-                Prompt::Reporting(prompt) => input["prompt_id"] == *prompt && !report_mode_changed,
+                Prompt::Reporting(prompt, _) => {
+                    self.reporting_request().is_some() && input["prompt_id"] == *prompt && !report_mode_changed
+                }
                 _ => false,
             }
             && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
@@ -242,9 +254,14 @@ impl ParentCalls {
         }
         let reason = if main && report_mode_changed {
             "Claude Code’s access no longer matches the request that started this work. Ask the person to send a new message to continue."
-        } else if main && matches!(self.prompt, Prompt::Reporting(_)) {
+        } else if main && self.reporting_request().is_some() {
             "Lever can’t verify this tool call against Claude Code’s background report. Ask the person to send a new message to continue."
-        } else if main && matches!(self.prompt, Prompt::Idle | Prompt::Submitted(_)) {
+        } else if main
+            && matches!(
+                self.prompt,
+                Prompt::Idle | Prompt::Submitted(..) | Prompt::Reporting(..)
+            )
+        {
             mcp::UNVERIFIED_REPORT
         } else {
             DENIED
@@ -340,15 +357,14 @@ impl ParentCalls {
     }
 
     pub(super) fn finish(&mut self, id: &str) {
-        if let Some(reports) = &mut self.reports {
-            reports.finish_call(id);
-        }
+        self.origins.finish_call(id);
         self.calls.remove(id);
         self.request_calls.remove(id);
     }
 
     pub(super) fn end_prompt(&mut self) {
         self.prompt = Prompt::Idle;
+        self.origins.end_prompt();
         self.calls.clear();
     }
 

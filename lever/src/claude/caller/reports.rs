@@ -2,7 +2,9 @@ use super::{ParentCalls, Prompt, main_event, main_only};
 use crate::claude::format::from_claude_mode;
 use crate::harness::BackgroundRequest;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+const MAX_PENDING_TASKS: usize = 1024;
 
 enum Work {
     Command,
@@ -19,6 +21,7 @@ impl Work {
 }
 
 struct Task {
+    turn: u64,
     work: Work,
     call: String,
     run: String,
@@ -35,6 +38,7 @@ impl Task {
 }
 
 struct Notification {
+    turn: u64,
     header: String,
     run: String,
 }
@@ -51,10 +55,16 @@ pub(super) struct Reports {
     request: BackgroundRequest,
     command: String,
     phase: Phase,
+    pending: HashSet<String>,
+    reporting: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Origins {
+    turn: Option<u64>,
     launches: HashMap<String, Work>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
-    reporting: Option<String>,
 }
 
 fn identifier(field: &Value) -> Option<&str> {
@@ -63,18 +73,15 @@ fn identifier(field: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
 }
 
-impl Reports {
-    fn one_command(&self, ids: &Value) -> bool {
-        ids.as_array()
-            .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == &self.command))
-    }
-
-    pub(super) fn mode_matches(&self, mode: &Value) -> bool {
-        mode.as_str().and_then(from_claude_mode) == Some(self.request.mode.as_str())
+impl Origins {
+    pub(super) fn end_prompt(&mut self) {
+        self.turn = None;
+        self.launches.clear();
+        self.tasks.retain(|_, task| task.background);
     }
 
     pub(super) fn launch(&mut self, id: &str, block: &Value) {
-        if self.phase != Phase::Working {
+        if self.turn.is_none() || self.launches.len() >= MAX_PENDING_TASKS {
             return;
         }
         let work = match block["name"].as_str() {
@@ -89,22 +96,24 @@ impl Reports {
         self.launches.remove(id);
     }
 
-    fn started(&mut self, value: &Value) {
-        let Some(task) = identifier(&value["task_id"]) else {
-            return;
-        };
-        if self.tasks.remove(task).is_some() {
-            return;
+    fn started(&mut self, task: &str, value: &Value) -> bool {
+        if self.tasks.remove(task).is_some()
+            || self.notifications.remove(task).is_some()
+            || self.tasks.len() + self.notifications.len() >= MAX_PENDING_TASKS
+        {
+            return false;
         }
+        let Some(turn) = self.turn else { return false };
         let Some(call) = identifier(&value["tool_use_id"]) else {
-            return;
+            return false;
         };
-        let Some(work) = self.launches.remove(call) else { return };
+        let Some(work) = self.launches.remove(call) else {
+            return false;
+        };
         let (Some(run), Some(background)) = (identifier(&value["run_id"]), value["is_backgrounded"].as_bool()) else {
-            return;
+            return false;
         };
-        if self.phase != Phase::Working
-            || !super::unowned(value)
+        if !super::unowned(value)
             || !value["parent_tool_use_id"].is_null()
             || value.get("origin").is_some()
             || value.get("wakeup_source").is_some()
@@ -114,27 +123,95 @@ impl Reports {
                 Work::Agent => value["spawn_depth"] != 1,
             }
         {
-            return;
+            return false;
         }
         self.tasks.insert(
             task.into(),
             Task {
+                turn,
                 work,
                 call: call.into(),
                 run: run.into(),
                 background,
             },
         );
+        true
     }
 
-    fn at_stop(&mut self, input: &Value) {
+    fn notified(&mut self, id: &str, value: &Value) -> bool {
+        self.notifications.remove(id);
+        let Some(task) = self.tasks.remove(id) else {
+            return false;
+        };
+        let (Some(status), Some(file)) = (value["status"].as_str(), value["output_file"].as_str()) else {
+            return false;
+        };
+        if !task.background
+            || !task.matches_run(value)
+            || value.get("tool_use_id").is_none()
+            || !matches!(status, "completed" | "failed")
+            || file.is_empty()
+            || file.contains(['\n', '\r', '<', '>'])
+        {
+            return false;
+        }
+        let header = format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{}</tool-use-id>\n<output-file>{file}</output-file>\n<status>{status}</status>\n<summary>",
+            task.call
+        );
+        self.notifications.insert(
+            id.into(),
+            Notification {
+                turn: task.turn,
+                header,
+                run: task.run,
+            },
+        );
+        true
+    }
+
+    fn submitted<'a>(&mut self, input: &'a Value) -> Option<(&'a str, Notification)> {
+        let prompt = input["prompt"].as_str()?;
+        let (id, _) = prompt
+            .strip_prefix("<task-notification>\n<task-id>")?
+            .split_once("</task-id>\n")?;
+        let notification = self.notifications.remove(id)?;
+        if !main_event(input)
+            || !prompt
+                .strip_prefix(&notification.header)
+                .and_then(|s| s.strip_suffix("\n</task-notification>"))
+                .is_some_and(|body| {
+                    body.contains("</summary>")
+                        && !body.contains("<task-notification>")
+                        && !body.contains("</task-notification>")
+                })
+        {
+            return None;
+        }
+        Some((id, notification))
+    }
+}
+
+fn one_command(ids: &Value, command: &str) -> bool {
+    ids.as_array()
+        .is_some_and(|ids| matches!(ids.as_slice(), [id] if id == command))
+}
+
+impl Reports {
+    pub(super) fn mode_matches(&self, mode: &Value) -> bool {
+        mode.as_str().and_then(from_claude_mode) == Some(self.request.mode.as_str())
+    }
+
+    fn at_stop(&mut self, input: &Value, origins: &Origins) {
         if self.phase != Phase::Working || !self.mode_matches(&input["permission_mode"]) {
             return;
         }
         self.phase = Phase::Finishing;
-        self.launches.clear();
-        self.tasks.retain(|id, task| {
-            if !task.background {
+        self.pending.retain(|id| {
+            let Some(task) = origins.tasks.get(id) else {
+                return false;
+            };
+            if !task.background || task.turn != self.request.turn {
                 return false;
             }
             let kind = match task.work {
@@ -149,67 +226,8 @@ impl Reports {
         });
     }
 
-    fn notified(&mut self, value: &Value) {
-        let Some(id) = identifier(&value["task_id"]) else {
-            return;
-        };
-        self.notifications.remove(id);
-        let Some(task) = self.tasks.remove(id) else { return };
-        let (Some(status), Some(file)) = (value["status"].as_str(), value["output_file"].as_str()) else {
-            return;
-        };
-        if self.phase != Phase::Waiting
-            || !task.matches_run(value)
-            || value.get("tool_use_id").is_none()
-            || !matches!(status, "completed" | "failed")
-            || file.is_empty()
-            || file.contains(['\n', '\r', '<', '>'])
-        {
-            return;
-        }
-        let header = format!(
-            "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{}</tool-use-id>\n<output-file>{file}</output-file>\n<status>{status}</status>\n<summary>",
-            task.call
-        );
-        self.notifications
-            .insert(id.into(), Notification { header, run: task.run });
-    }
-
-    pub(super) fn submitted(&mut self, input: &Value) -> bool {
-        let Some(prompt) = input["prompt"].as_str() else {
-            return false;
-        };
-        let Some((id, _)) = prompt
-            .strip_prefix("<task-notification>\n<task-id>")
-            .and_then(|s| s.split_once("</task-id>\n"))
-        else {
-            return false;
-        };
-        let Some(notification) = self.notifications.remove(id) else {
-            return false;
-        };
-        if !self.mode_matches(&input["permission_mode"])
-            || !main_event(input)
-            || !prompt
-                .strip_prefix(&notification.header)
-                .and_then(|s| s.strip_suffix("\n</task-notification>"))
-                .is_some_and(|body| {
-                    body.contains("</summary>")
-                        && !body.contains("<task-notification>")
-                        && !body.contains("</task-notification>")
-                })
-        {
-            return false;
-        }
-        self.reporting.get_or_insert(notification.run);
-        true
-    }
-
     fn can_wait_for_more(&mut self, value: &Value, prompt: &Prompt) -> bool {
-        if self.tasks.is_empty() && self.notifications.is_empty()
-            || value["is_error"] != false
-            || value["subtype"] != "success"
-        {
+        if self.pending.is_empty() || value["is_error"] != false || value["subtype"] != "success" {
             return false;
         }
         match self.phase {
@@ -217,12 +235,14 @@ impl Reports {
                 if matches!(prompt, Prompt::Active(_))
                     && main_event(value)
                     && value["user_message_uuid"] == self.command
-                    && value.get("user_message_uuids").is_none_or(|ids| self.one_command(ids)) =>
+                    && value
+                        .get("user_message_uuids")
+                        .is_none_or(|ids| one_command(ids, &self.command)) =>
             {
                 self.phase = Phase::Waiting;
                 true
             }
-            Phase::Waiting if matches!(prompt, Prompt::Reporting(_)) => {
+            Phase::Waiting if matches!(prompt, Prompt::Reporting(..)) => {
                 main_only(value)
                     && value["parent_tool_use_id"].is_null()
                     && value.get("wakeup_source").is_none()
@@ -244,9 +264,7 @@ impl ParentCalls {
                 request,
                 command: command.clone(),
                 phase: Phase::Sent,
-                launches: HashMap::new(),
-                tasks: HashMap::new(),
-                notifications: HashMap::new(),
+                pending: HashSet::new(),
                 reporting: None,
             });
         }
@@ -257,97 +275,150 @@ impl ParentCalls {
             return;
         }
         self.reports = None;
-        if matches!(self.prompt, Prompt::Submitted(_) | Prompt::Reporting(_)) {
-            self.end_prompt();
+        if matches!(self.prompt, Prompt::Submitted(..) | Prompt::Reporting(..)) {
+            self.calls.clear();
         }
     }
 
-    pub(in crate::claude) fn reporting_request(&self) -> Option<&BackgroundRequest> {
-        matches!(self.prompt, Prompt::Reporting(_)).then_some(&self.reports.as_ref()?.request)
+    pub(super) fn submit_report(&mut self, input: &Value) -> Option<u64> {
+        let (id, notification) = self.origins.submitted(input)?;
+        if let Some(reports) = &mut self.reports
+            && reports.request.turn == notification.turn
+            && reports.phase == Phase::Waiting
+            && reports.mode_matches(&input["permission_mode"])
+            && reports.pending.remove(id)
+        {
+            reports.reporting.get_or_insert(notification.run);
+        } else {
+            self.revoke_background_request(None);
+        }
+        Some(notification.turn)
     }
 
-    pub(in crate::claude) fn init(&mut self, value: &Value, prompted: bool) {
-        let Some(reports) = &mut self.reports else { return };
-        if main_event(value)
-            && self.session.as_deref() == value["session_id"].as_str()
-            && reports.mode_matches(&value["permissionMode"])
-        {
-            match &self.prompt {
-                Prompt::Active(_)
-                    if prompted
-                        && reports.phase == Phase::Sent
-                        && reports.one_command(&value["user_message_uuids"])
-                        && value.get("user_message_uuid").is_none_or(|id| id == &reports.command) =>
+    pub(in crate::claude) fn reporting_request(&self) -> Option<&BackgroundRequest> {
+        let Prompt::Reporting(_, turn) = self.prompt else {
+            return None;
+        };
+        let reports = self.reports.as_ref()?;
+        (reports.request.turn == turn && reports.reporting.is_some()).then_some(&reports.request)
+    }
+
+    pub(in crate::claude) fn init(&mut self, value: &Value, prompt: Option<(u64, &str)>) {
+        if main_event(value) && self.session.as_deref() == value["session_id"].as_str() {
+            match (&self.prompt, prompt) {
+                (Prompt::Active(_), Some((turn, command)))
+                    if one_command(&value["user_message_uuids"], command)
+                        && value.get("user_message_uuid").is_none_or(|id| id == command) =>
                 {
-                    reports.phase = Phase::Working;
+                    self.origins.turn = Some(turn);
+                    if let Some(reports) = &mut self.reports
+                        && reports.request.turn == turn
+                        && reports.command == command
+                        && reports.phase == Phase::Sent
+                        && reports.mode_matches(&value["permissionMode"])
+                    {
+                        reports.phase = Phase::Working;
+                    } else {
+                        self.revoke_background_request(None);
+                    }
                     return;
                 }
-                Prompt::Submitted(id)
-                    if !prompted
-                        && reports.phase == Phase::Waiting
-                        && value.get("user_message_uuid").is_none()
-                        && value.get("user_message_uuids").is_none() =>
+                (Prompt::Submitted(id, turn), None)
+                    if value.get("user_message_uuid").is_none() && value.get("user_message_uuids").is_none() =>
                 {
-                    self.prompt = Prompt::Reporting(id.clone());
+                    self.prompt = Prompt::Reporting(id.clone(), *turn);
+                    if self
+                        .reports
+                        .as_ref()
+                        .is_some_and(|reports| !reports.mode_matches(&value["permissionMode"]))
+                    {
+                        self.revoke_background_request(None);
+                    }
                     return;
                 }
                 _ => {}
             }
         }
         self.revoke_background_request(None);
+        if matches!(self.prompt, Prompt::Submitted(..) | Prompt::Reporting(..)) {
+            self.end_prompt();
+        }
     }
 
     pub(in crate::claude) fn report_reference(&self) -> Option<(u64, String)> {
-        Some((self.reporting_request()?.turn, self.turn_digests.last()?.clone()))
+        let Prompt::Reporting(_, turn) = self.prompt else {
+            return None;
+        };
+        Some((turn, self.turn_digests.last()?.clone()))
     }
 
     pub(in crate::claude) fn stop_hook(&mut self, input: &Value) {
-        if let Some(reports) = &mut self.reports
-            && matches!(&self.prompt, Prompt::Active(id) if input["prompt_id"] == *id)
+        if matches!(&self.prompt, Prompt::Active(id) if input["prompt_id"] == *id)
             && input["hook_event_name"] == "Stop"
             && main_event(input)
         {
-            reports.at_stop(input);
+            if let Some(reports) = &mut self.reports {
+                reports.at_stop(input, &self.origins);
+            }
+            self.origins.end_prompt();
         }
     }
 
     pub(in crate::claude) fn task_started(&mut self, value: &Value) {
-        if let Some(reports) = &mut self.reports
-            && self.session.as_deref() == value["session_id"].as_str()
+        if self.session.as_deref() == value["session_id"].as_str()
+            && let Some(id) = identifier(&value["task_id"])
         {
-            reports.started(value);
+            self.stop_task(id);
+            if self.origins.started(id, value)
+                && let Some(reports) = &mut self.reports
+                && reports.phase == Phase::Working
+            {
+                reports.pending.insert(id.into());
+            }
         }
     }
 
     pub(in crate::claude) fn task_updated(&mut self, value: &Value) {
-        let Some(reports) = &mut self.reports else { return };
         let Some(id) = identifier(&value["task_id"]) else {
             return;
         };
-        let Some(task) = reports.tasks.get_mut(id) else { return };
+        let Some(task) = self.origins.tasks.get_mut(id) else {
+            return;
+        };
         let patch = &value["patch"];
         if patch["status"] == "stopped" {
-            reports.tasks.remove(id);
+            self.stop_task(id);
         } else if let Some(background) = patch.get("is_backgrounded") {
-            task.background = background == true
-                && self.session.as_deref() == value["session_id"].as_str()
+            if self.session.as_deref() == value["session_id"].as_str()
                 && task.matches_run(value)
-                && reports.phase == Phase::Working;
+                && self.origins.turn == Some(task.turn)
+            {
+                task.background = background == true;
+            } else {
+                self.stop_task(id);
+            }
         }
     }
 
     pub(in crate::claude) fn task_notification(&mut self, value: &Value) {
-        if let Some(reports) = &mut self.reports
-            && self.session.as_deref() == value["session_id"].as_str()
+        if self.session.as_deref() == value["session_id"].as_str()
+            && let Some(id) = identifier(&value["task_id"])
         {
-            reports.notified(value);
+            let matched = self.origins.notified(id, value);
+            if !matched
+                || self
+                    .reports
+                    .as_ref()
+                    .is_some_and(|reports| reports.phase != Phase::Waiting)
+            {
+                self.stop_task(id);
+            }
         }
     }
 
     pub(in crate::claude) fn stop_task(&mut self, id: &str) {
         if let Some(reports) = &mut self.reports {
-            reports.tasks.remove(id);
-            reports.notifications.remove(id);
+            reports.pending.remove(id);
         }
     }
 

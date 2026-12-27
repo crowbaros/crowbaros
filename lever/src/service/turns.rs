@@ -3749,7 +3749,16 @@ impl Service {
             && source < turn
         {
             match self.record().bind_turn_reference(thread_id, turn, &reference) {
-                Ok(()) => Some(source),
+                Ok(())
+                    if !held
+                        && self
+                            .thread_harness(thread_id)
+                            .and_then(|harness| harness.reporting_request())
+                            .is_some_and(|request| request.turn == source) =>
+                {
+                    Some(source)
+                }
+                Ok(()) => None,
                 Err(err) => {
                     store_failed(log, &err);
                     self.request_kill_for_thread(thread_id, "could not save the turn reference");

@@ -862,15 +862,18 @@ impl ClaudeHarness {
                 }}));
                 return;
             }
-            if self.stop_requested
+            let rejected = self.stop_requested
                 || !caller::main_event(value)
                 || value
                     .get("session_id")
-                    .is_some_and(|id| id != &req["input"]["session_id"])
-            {
+                    .is_some_and(|id| id != &req["input"]["session_id"]);
+            if rejected {
                 self.caller.end();
             }
             let (response, reference) = self.caller.callback(req);
+            if rejected && req["callback_id"] == caller::PROMPT {
+                self.caller.end();
+            }
             if let Some(reference) = reference
                 && let Some((turn, thread_id)) = &self.active_turn
             {
@@ -1570,7 +1573,13 @@ impl ClaudeHarness {
             }
             "init" => {
                 let prompted = self.active_turn.is_some() && self.prompt_taken;
-                self.caller.init(value, prompted);
+                let prompt = self
+                    .active_turn
+                    .as_ref()
+                    .filter(|_| prompted)
+                    .map(|(turn, _)| *turn)
+                    .zip(self.prompt_uuid.as_deref());
+                self.caller.init(value, prompt);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
                     self.reset_main_stream();
