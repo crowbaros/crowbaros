@@ -67,37 +67,14 @@ impl AgentSurface {
         let thread = thread.filter(|_| !pictures.is_empty())?;
         let images: Rc<[std::sync::Arc<ViewedImageWire>]> = pictures
             .iter()
-            .filter(|picture| !picture.in_reply)
+            .filter(|picture| picture.in_reply.is_none())
             .map(|picture| picture.image.clone())
             .collect();
         let total = images.len();
         let mut row = div().pl(px(INDENT - RING)).flex().flex_wrap();
         let mut next = 0;
         for picture in pictures {
-            if picture.in_reply {
-                row = row.child(
-                    div()
-                        .flex_none()
-                        .w(px(TILE.0 + 2. * RING))
-                        .h(px(TILE.1 + 2. * RING))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .text_color(rgb(p.muted))
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(18.))
-                        .child(icon("reply", p.muted, 16.))
-                        .child("In reply"),
-                );
-                continue;
-            }
-            let index = next;
-            next += 1;
             let image = picture.image;
-            let whole = whole_size(image.width, image.height);
-            let shape = whole.is_none().then_some(TILE.0 / TILE.1);
-            let thumbnail = self.viewed_thumbnail(thread, image, shape);
             let name = image
                 .name
                 .as_deref()
@@ -105,12 +82,59 @@ impl AgentSurface {
                 .unwrap_or("Image");
             let tip = SharedString::from(name.to_owned());
             let id = format!("viewed:{place}:{}:{}", picture.act, image.id);
-            let (thread, images) = (thread.to_owned(), images.clone());
-            let size = whole.unwrap_or(TILE);
+            let thread = thread.to_owned();
+            let frame = div()
+                .relative()
+                .w(px(TILE.0))
+                .h(px(TILE.1))
+                .rounded(px(style::RADIUS_S))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center();
+            let (label, frame, images, index) = if let Some(reply) = picture.in_reply {
+                let frame = frame
+                    .flex_col()
+                    .text_color(rgb(p.muted))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .child(icon("reply", p.muted, 16.))
+                    .child("In reply");
+                (
+                    format!("Open {name} in the reply"),
+                    frame,
+                    Rc::from([reply.clone().into()]),
+                    0,
+                )
+            } else {
+                let index = next;
+                next += 1;
+                let whole = whole_size(image.width, image.height);
+                let shape = whole.is_none().then_some(TILE.0 / TILE.1);
+                let size = whole.unwrap_or(TILE);
+                let frame = frame
+                    .bg(rgb(p.surface))
+                    .child(match self.viewed_thumbnail(&thread, image, shape) {
+                        Some(render) => img(render)
+                            .w(px(size.0))
+                            .h(px(size.1))
+                            .when(whole.is_none(), |image| image.rounded(px(style::RADIUS_S)))
+                            .object_fit(ObjectFit::Fill)
+                            .into_any_element(),
+                        None => icon("image", p.muted, 20.).into_any_element(),
+                    })
+                    .child(style::picture_edge(p, style::RADIUS_S));
+                (
+                    format!("View full size, {name}, {} of {total}", index + 1),
+                    frame,
+                    images.clone(),
+                    index,
+                )
+            };
             let tile = div()
                 .id(SharedString::from(id.clone()))
                 .role(Role::Button)
-                .aria_label(format!("View full size, {name}, {} of {total}", index + 1))
+                .aria_label(label)
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                 .relative()
                 .flex_none()
@@ -122,28 +146,7 @@ impl AgentSurface {
                 .hover(move |s| s.bg(rgb(p.line)))
                 .focus(style::button_focus(p))
                 .child(self.thread_control(id))
-                .child(
-                    div()
-                        .relative()
-                        .w(px(TILE.0))
-                        .h(px(TILE.1))
-                        .rounded(px(style::RADIUS_S))
-                        .overflow_hidden()
-                        .bg(rgb(p.surface))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(match thumbnail {
-                            Some(render) => img(render)
-                                .w(px(size.0))
-                                .h(px(size.1))
-                                .when(whole.is_none(), |image| image.rounded(px(style::RADIUS_S)))
-                                .object_fit(ObjectFit::Fill)
-                                .into_any_element(),
-                            None => icon("image", p.muted, 20.).into_any_element(),
-                        })
-                        .child(style::picture_edge(p, style::RADIUS_S)),
-                );
+                .child(frame);
             let tile = activate_once(
                 tile,
                 move |this, w, cx| this.open_lightbox_viewed(&thread, &images, index, w, cx),

@@ -64,7 +64,7 @@ fn pictures_that_come_after_the_turn_ended_reach_their_act_and_only_its_owner() 
     );
     let counts = |ctrl: &crate::agent::AgentController| {
         let turn = &ctrl.state().turns()[0];
-        [&turn.acts, &turn.subagents[0].acts].map(|acts| pictures_of_run(acts).len())
+        [&turn.acts, &turn.subagents[0].acts].map(|acts| pictures_of_run(acts, &[]).len())
     };
     assert_eq!(counts(&ctrl), [0, 0]);
     let mut late = look("act-1", "viewed-1");
@@ -101,7 +101,7 @@ proptest! {
         let expected: Vec<(String, String)> = seen.iter().enumerate()
             .filter(|(place, (_, id))| !seen[..*place].iter().any(|(_, before)| before == id))
             .map(|(_, (at, id))| (format!("act-{at}"), format!("viewed-{id}"))).collect();
-        let shown: Vec<(String, String)> = pictures_of_run(&made).into_iter()
+        let shown: Vec<(String, String)> = pictures_of_run(&made, &[]).into_iter()
             .map(|picture| (picture.act.to_owned(), picture.image.id.clone())).collect();
         prop_assert_eq!(shown, expected);
     }

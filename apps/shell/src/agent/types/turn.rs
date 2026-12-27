@@ -958,23 +958,36 @@ pub(crate) enum WorkEntry<'a> {
 pub(crate) struct RunPicture<'a> {
     pub(crate) act: &'a str,
     pub(crate) image: &'a std::sync::Arc<ViewedImageWire>,
-    pub(crate) in_reply: bool,
+    pub(crate) in_reply: Option<&'a ViewedImageWire>,
 }
 
 /// The pictures a run of acts looked at, in the order they were first seen.
 /// Identical pictures share an id and show once.
-pub(crate) fn pictures_of_run<'a>(acts: impl IntoIterator<Item = &'a Act>) -> Vec<RunPicture<'a>> {
-    let mut seen = std::collections::HashSet::new();
-    acts.into_iter()
-        .flat_map(|act| {
-            act.viewed_images.iter().map(|image| RunPicture {
-                act: &act.id,
-                image,
-                in_reply: false,
-            })
-        })
-        .filter(|picture| seen.insert(picture.image.id.as_str()))
-        .collect()
+pub(crate) fn pictures_of_run<'a>(
+    acts: impl IntoIterator<Item = &'a Act>,
+    replies: &[&'a ViewedImageWire],
+) -> Vec<RunPicture<'a>> {
+    let mut seen = std::collections::HashMap::new();
+    let mut pictures = Vec::new();
+    for act in acts {
+        for image in &act.viewed_images {
+            let at = *seen.entry(image.id.as_str()).or_insert_with(|| {
+                pictures.push(RunPicture {
+                    act: &act.id,
+                    image,
+                    in_reply: None,
+                });
+                pictures.len() - 1
+            });
+            let picture = &mut pictures[at];
+            if picture.in_reply.is_none() {
+                picture.in_reply = replies.iter().copied().find(|reply| {
+                    image.id == reply.id || image.original_id.is_some() && image.original_id == reply.original_id
+                });
+            }
+        }
+    }
+    pictures
 }
 
 /// Representative icon asset for a collapsed work-burst summary row.

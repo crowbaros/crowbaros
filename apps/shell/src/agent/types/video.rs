@@ -98,25 +98,19 @@ impl<'a> ReplyVideos<'a> {
 
 impl Turn {
     pub(crate) fn work_pictures<'a>(
-        &self,
-        subagent: Option<&Subagent>,
+        &'a self,
+        subagent: Option<&'a Subagent>,
         acts: impl IntoIterator<Item = &'a Act>,
     ) -> Vec<RunPicture<'a>> {
-        let mut pictures = pictures_of_run(acts);
-        for picture in &mut pictures {
-            let matches = |card: &VideoCard| {
-                let Some(ReplyPicture::Kept(image)) = &card.video.picture else {
-                    return false;
-                };
-                picture.image.id == image.id
-                    || image.original_id.is_some() && image.original_id == picture.image.original_id
-            };
-            picture.in_reply = match subagent {
-                Some(sub) => sub.videos.iter().any(|video| matches(&video.card)),
-                None => self.videos.iter().any(matches),
-            };
-        }
-        pictures
+        let kept = |card: &'a VideoCard| match &card.video.picture {
+            Some(ReplyPicture::Kept(image)) => Some(image),
+            _ => None,
+        };
+        let replies: Vec<_> = match subagent {
+            Some(sub) => sub.videos.iter().filter_map(|video| kept(&video.card)).collect(),
+            None => self.videos.iter().filter_map(kept).collect(),
+        };
+        pictures_of_run(acts, &replies)
     }
 
     pub(crate) fn reply_videos(&self) -> ReplyVideos<'_> {

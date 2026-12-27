@@ -809,7 +809,7 @@ mod tests {
                         let thread = controller.state().thread().unwrap().to_owned();
                         let turn = &controller.state().turns()[0];
                         let subagents = turn.subagents.iter().flat_map(|sub| &sub.acts);
-                        for picture in pictures_of_run(turn.acts.iter().chain(subagents)) {
+                        for picture in pictures_of_run(turn.acts.iter().chain(subagents), &[]) {
                             let answer = super::viewed::answer(ViewedImageRequest {
                                 thread: thread.clone(),
                                 id: picture.image.id.clone(),
@@ -930,11 +930,11 @@ mod tests {
                     assert_eq!(placed[0].caption(), "Launch times by day");
                     let work = turn.work_pictures(None, &turn.acts);
                     assert_eq!(work.len(), 1);
-                    assert!(work[0].in_reply);
+                    assert!(work[0].in_reply.is_some());
                 }
                 "viewed-image" | "viewed-images" | "viewed-image-removed" | "viewed-image-full" => {
                     let turn = &state.turns()[0];
-                    let shown = pictures_of_run(&turn.acts).len();
+                    let shown = pictures_of_run(&turn.acts, &[]).len();
                     let looks = turn.acts.iter().flat_map(|act| &act.viewed_images).count();
                     let expected = match name {
                         "viewed-image" | "viewed-image-full" => (1, 1),
@@ -974,8 +974,8 @@ mod tests {
                 "viewed-images-subagent" => {
                     let turn = &state.turns()[0];
                     assert!(controller.open_subagent_showing().is_some(), "{name}");
-                    assert!(pictures_of_run(&turn.acts).is_empty(), "{name}");
-                    assert_eq!(pictures_of_run(&turn.subagents[0].acts).len(), 5, "{name}");
+                    assert!(pictures_of_run(&turn.acts, &[]).is_empty(), "{name}");
+                    assert_eq!(pictures_of_run(&turn.subagents[0].acts, &[]).len(), 5, "{name}");
                 }
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
                 "project-list" | "project-activity" => {

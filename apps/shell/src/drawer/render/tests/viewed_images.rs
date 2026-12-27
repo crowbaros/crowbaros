@@ -756,3 +756,28 @@ fn an_earlier_version_in_another_work_row_stays_in_place(cx: &mut TestAppContext
         ["View full size, one.png, 1 of 1", "View full size, Sample"]
     );
 }
+
+#[gpui::test]
+fn either_occurrence_can_identify_a_reencoded_work_picture_and_keep_focus(cx: &mut TestAppContext) {
+    for at in [0, 1] {
+        let mut acts = [
+            look(1, "returned", Some("one.png")),
+            look(2, "returned", Some("one.png")),
+        ];
+        acts[at]["viewed_images"][0]["original_id"] = json!("source");
+        let mut video = json!({"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}});
+        let turn = json!({"turn":1,"state":"done","ended":2,"message":"Compare","answer":"![Sample](one.png)",
+            "acts":acts,"videos":[video]});
+        let mut drawer = open(cx, 360., &turn);
+        focus_button(drawer.win, "View full size, one.png, 1 of 1");
+        video["picture"] = look(3, "saved", Some("one.png"))["viewed_images"][0].clone();
+        video["picture"]["state"] = json!("kept");
+        video["picture"]["original_id"] = json!("source");
+        let event = json!({"event":"video","thread":"thread","turn":1,"video":video});
+        drawer.event(parse_agent_event(&event).unwrap());
+        assert_eq!(drawer.thumbnails(), ["View full size, Sample"]);
+        assert_eq!(drawer.focused().as_deref(), Some("Open one.png in the reply"));
+        drawer.keys("enter");
+        assert_eq!(drawer.asked(), ["saved"]);
+    }
+}
