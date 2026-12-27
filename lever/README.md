@@ -7197,7 +7197,10 @@ blocks with the project. Removing one may free less space than it shows.
   each in `paths` and `revisions`. Git checks include staged and unstaged
   changes, untracked files and commits beyond the reach of the project’s
   references, even on a detached head. Ignored build output does not count.
-  A tracked file still counts if its name matches an ignore rule. Lever
+  A tracked file still counts if its name matches an ignore rule. Scripts
+  in the copy’s Git hooks folder count too. When a review leaves earlier
+  revisions with files filtered out, Lever checks that it can reproduce
+  those commits from revisions the project still has. Lever
   records a delegate’s own starting snapshot in `git.start_revision` when
   it differs from the base. It protects the files in that snapshot too.
   An older copy without that record can show the snapshot as a unique commit.
@@ -7206,6 +7209,9 @@ blocks with the project. Removing one may free less space than it shows.
   says why the copy must stay. A replaced folder or link, a turn, a command,
   a waiting task or a reserved launch can block a whole group. Lever also
   keeps a copy whose Git folder holds a linked worktree or submodule.
+  A dependency built in an ignored folder can have submodules of its own.
+  A linked worktree there still blocks removal. An interrupted review
+  update keeps the copy and the files set aside during the update.
 
 Show the review before sending `remove-copies` with its `confirmation`.
 That value works once and expires after five minutes or a restart. When
