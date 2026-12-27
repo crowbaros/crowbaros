@@ -202,6 +202,37 @@ fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
 }
 
 #[test]
+fn stopping_only_the_inner_group_updates_an_interrupted_outer_assignment() {
+    let mut work = Nested::start("wait");
+    work.origin.restart();
+    let before = work.outer();
+    let mut watcher = handshake(&work.origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &work.parent);
+    let group = work.origin.tasks().remove(0)["group"].clone();
+    let request = json!({"op":"stop-group","thread":work.origin.thread,"group":group});
+    assert_eq!(call(&mut work.origin.person, request)["reply"], "ok");
+    let pending = work.outer();
+    assert!(!pending.group_stopped);
+    assert_eq!(
+        pending.pending_stop_threads(&work.parent).collect::<Vec<_>>(),
+        [&work.origin.thread]
+    );
+    assert!(pending.supersedes(&before) && !before.supersedes(&pending));
+    read_until(&mut watcher, |e| {
+        e["event"] == "task"
+            && e["task"]["id"] == pending.id
+            && e["task"]["delegates"]["pending_stops"][0] == work.origin.thread
+    });
+    work.synced();
+    work.owner.wait_for("stopped", 1);
+    assert_eq!(work.synced(), State::Stopped);
+    let confirmed = work.outer();
+    assert!(confirmed.supersedes(&pending) && !pending.supersedes(&confirmed));
+    assert!(confirmed.pending_stop_threads(&work.parent).next().is_none());
+}
+
+#[test]
 fn closing_the_remote_wait_before_stopping_the_group_cannot_confirm_a_stop() {
     let mut work = Nested::start("wait");
     lifecycle::miss_contact(&mut work.origin, &work.task);
