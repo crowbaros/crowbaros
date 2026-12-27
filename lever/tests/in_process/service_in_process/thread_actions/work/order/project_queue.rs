@@ -204,12 +204,13 @@ fn a_full_project_leaves_another_projects_places_free_and_a_new_limit_releases_t
     let opened = by_person(pair, &json!({"op":"open-project","path":art,"create":true}));
     assert_eq!(opened["reply"], "project-saved", "{opened}");
     let book = std::mem::replace(&mut pair.project, art);
+    pair.harness.take_calls();
+    offer_model(pair, "fake", MODEL);
     let send = json!({"op":"send","text":"Check the cover.","cwd":pair.project,"mode":FULL,"instance":"fake"});
     let sent = by_person(pair, &send);
     let parent = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}"));
     drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, parent, "cover", FULL);
     wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, parent, 1);
-    offer_model(pair, "fake", MODEL);
     pair.project = book;
     plan.until("the other folder has a project", |plan| {
         !plan
