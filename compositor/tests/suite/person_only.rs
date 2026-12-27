@@ -136,6 +136,7 @@ struct Desk {
     other_id: String,
     hands: Hands,
     output: u32,
+    is_listed: bool,
     harness: LeverOpsHarness,
     _shell: Client,
     control: Control,
@@ -228,6 +229,11 @@ impl Desk {
             other,
             hands,
             output,
+            is_listed: match authority {
+                Authority::None => false,
+                Authority::UseOnce | Authority::UseAlways => told != Told::WhenItConnects,
+                Authority::UseDisplay | Authority::Yolo | Authority::Opened => true,
+            },
             harness,
             _shell: shell,
             control,
@@ -309,6 +315,8 @@ impl Desk {
                 hands.tap(keyboard, KEY_ALPHA);
             }
             Virtual::KeyAfterActivate => {
+                hands.give_keyboard(&self.other_id);
+                heard(&mut self.other);
                 hands.client.bind(zwlr_foreign_toplevel_manager_v1::NAME, 3).unwrap();
                 hands.client.roundtrip().unwrap();
                 let listed = hands.client.events.iter().rev().find(|event| {
@@ -316,13 +324,15 @@ impl Desk {
                         && event.name == "title"
                         && matches!(event.args.first(), Some(Arg::String(Some(title))) if title == KEEPER)
                 });
-                if let Some(handle) = listed.map(|event| event.object) {
+                let handle = listed.map(|event| event.object);
+                assert_eq!(handle.is_some(), self.is_listed, "the wlr list");
+                if let Some(handle) = handle {
                     let seat = hands.client.bind("wl_seat", 5).unwrap();
                     let activate = zwlr_foreign_toplevel_handle_v1::Request::Activate { seat: ObjectId(seat) };
                     hands.client.request(handle, activate).unwrap();
+                    let keyboard = hands.keyboard();
+                    hands.tap(keyboard, KEY_ALPHA);
                 }
-                let keyboard = hands.keyboard();
-                hands.tap(keyboard, KEY_ALPHA);
             }
             Virtual::PointerInTheWindow => {
                 hands.give_keyboard(window);
@@ -346,6 +356,38 @@ impl Desk {
         }
         drained(&self.compositor);
         thread::sleep(Duration::from_millis(30));
+        if route == Virtual::KeyAfterActivate {
+            assert_eq!(
+                heard(&mut self.other),
+                [""; 0],
+                "keys meant for {KEEPER} went to {OTHER}"
+            );
+        }
+    }
+
+    fn answer(&mut self, given: u32) -> (&'static str, Option<u32>) {
+        self.hands
+            .client
+            .wait_until(|client| client.events.iter().any(|event| event.object == given))
+            .unwrap();
+        let answer = self.hands.client.events.iter().find(|event| event.object == given);
+        let answer = answer.unwrap();
+        let why = match answer.args.first() {
+            Some(Arg::Uint(why)) if answer.name == "refused" => Some(*why),
+            _ => None,
+        };
+        (answer.name, why)
+    }
+
+    fn typed_later(&mut self, window: &str) -> u32 {
+        let given = self.hands.give_keyboard_later(window);
+        let keyboard = self.hands.keyboard();
+        self.hands.tap(keyboard, KEY_ALPHA);
+        given
+    }
+
+    fn events_waiting(&self) -> usize {
+        self.compositor.with(|state| state.virtual_events_waiting())
     }
 
     fn end_turn(&mut self) {
@@ -492,6 +534,109 @@ fn while_nobody_tells_the_program_input_waits_and_is_then_refused_with_nothing_l
                 drained(&desk.compositor);
                 assert_eq!(heard(&mut desk.keeper), [""; 0], "{authority:?}");
             });
+        }
+    });
+}
+
+#[test]
+fn keys_after_a_window_that_was_refused_the_keyboard_go_to_no_window() {
+    let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+    assert_eq!(desk.hands.give_keyboard(&other), None);
+    desk.teller.now_says(None);
+    let given = desk.typed_later(&keeper);
+    assert_eq!(desk.answer(given), ("refused", Some(reason::UNAVAILABLE)));
+    drained(&desk.compositor);
+    thread::sleep(SOON);
+    assert_eq!(heard(&mut desk.keeper), [""; 0]);
+    assert_eq!(heard(&mut desk.other), [""; 0]);
+}
+
+#[test]
+fn a_window_whose_program_nobody_told_holds_back_no_input_for_the_next_window() {
+    for closes in [true, false] {
+        let mut desk = Desk::new(Authority::Yolo, Told::Never);
+        let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+        let begun = Instant::now();
+        let given = desk.typed_later(&keeper);
+        let next = desk.typed_later(&other);
+        desk.teller.was_asked(5);
+        if closes {
+            drop(std::mem::replace(&mut desk.keeper, desk.compositor.app()));
+            assert_eq!(desk.answer(given), ("refused", Some(reason::NOT_FOUND)));
+        } else {
+            assert_eq!(desk.answer(given), ("refused", Some(reason::UNAVAILABLE)));
+        }
+        let _again = Teller::start(&desk.authority, false);
+        assert_eq!(desk.answer(next), ("done", None), "closes: {closes}");
+        until_heard(&mut desk.other, "wl_keyboard.key");
+        assert_eq!(
+            begun.elapsed() < Duration::from_secs(3),
+            closes,
+            "{:?}",
+            begun.elapsed()
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Stop,
+    StepIn,
+    Lock,
+}
+
+fn waiting_input_ends(ends: Ends) {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    desk.compositor
+        .with(|state| state.set_human_hold_duration(Duration::from_millis(300)));
+    let keeper = desk.keeper_id.clone();
+    desk.the_person_uses(&keeper);
+    let op = desk.start(Op::Key, &keeper);
+    let given = desk.typed_later(&keeper);
+    desk.teller.was_asked(5);
+    assert_eq!(desk.events_waiting(), 3, "{ends:?}");
+    let begun = Instant::now();
+    let why = match ends {
+        Ends::Stop => {
+            assert_eq!(reply(&mut desk.control, r#"{"op":"stop_agent"}"#), OK);
+            assert_eq!(desk.events_waiting(), 0);
+            assert_eq!(reply(&mut desk.control, r#"{"op":"resume_agent"}"#), OK);
+            reason::STOPPED
+        }
+        Ends::StepIn => {
+            desk.compositor.key(KEY_ENTER, true);
+            desk.compositor.key(KEY_ENTER, false);
+            reason::STEPPED_IN
+        }
+        Ends::Lock => {
+            desk.compositor.with(|state| state.lock("test"));
+            reason::LOCKED
+        }
+    };
+    let OpOutcome::Refused { reason: of_the_op, .. } = desk.outcome(op) else {
+        panic!("{ends:?}: the op was done");
+    };
+    assert_eq!(of_the_op, why, "{ends:?}");
+    assert_eq!(desk.answer(given), ("refused", Some(why)), "{ends:?}");
+    drained(&desk.compositor);
+    heard(&mut desk.keeper);
+    thread::sleep(Duration::from_millis(400));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{ends:?}: the wait ended by itself"
+    );
+    let _again = Teller::start(&desk.authority, false);
+    thread::sleep(SOON);
+    drained(&desk.compositor);
+    assert_eq!(heard(&mut desk.keeper), [""; 0], "{ends:?}");
+}
+
+#[test]
+fn a_stop_the_person_stepping_in_or_the_lock_ends_virtual_input_that_waits_for_its_program() {
+    thread::scope(|scope| {
+        for ends in [Ends::Stop, Ends::StepIn, Ends::Lock] {
+            scope.spawn(move || waiting_input_ends(ends));
         }
     });
 }

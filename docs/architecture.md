@@ -3901,7 +3901,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
   `IncomingReply`, and their payload types, held to the `shell-control`
   fixtures, with hand-written readers where lenient decoding is required.
-  The eight other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
+  The nine other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
   shell's settings-bridge relay in
   [`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs),
   its launcher client and notification link, the unlock helper in

@@ -499,8 +499,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   at its deadline, read against the wall clock. While YOLO mode is on, every act as root passes at once with
   `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
   not, and the `yolo_mode` checks below let the Agent take captures and the
-  clipboard and use any window with no share, each take and use still
-  outlined; while the desktop is locked those stay refused and no ask is
+  clipboard and use any window with no share, but those [only the person
+  uses](#apps-only-the-person-uses), each take and use still outlined; while the desktop is locked those stay refused and no ask is
   drawn. A thread's root allowance lets that thread's acts through, with
   `"reason":"root-allowance"`, and no other thread's or the person's. It
   ends when the shell ends it, when Lever ends the thread's shares (the
@@ -1006,8 +1006,10 @@ arrange is unchanged. Today 1Password is the one such app.
   the others, each time a thread begins to use a window. So a process that became the program
   since then is caught. A client once told of as `person_only` stays so until it goes.
 - Until the answer comes, the thread's input waits and nothing reaches the window. After 3
-  seconds an op is refused `unavailable` and a virtual event is dropped. A use that has begun
-  goes on, so a restart of the authority holds up only what begins during it.
+  seconds an op is refused `unavailable`, and so are the virtual events for that window. Those
+  behind them for another window have an answer of their own. A stop, the person stepping in,
+  the lock and the window's closing end the wait at once. A use that has begun goes on, so a
+  restart of the authority holds up only what begins during it.
 - `person_only` comes before `not_shared`, so that no thread is led to ask for a share.
   `grant_share` and `grant_shares` refuse `use_window` for such a window. A `use_display`
   share leaves the window out.
@@ -1344,7 +1346,8 @@ is offered the first three, without the shares), Fulcrum offers:
     go where they were aimed. The window is entered with the first key, and
     a key held down in the window that had the keyboard is let go there. The
     keyboard leaves a window when the thread's use of it ends, and stays
-    through a hold, a stop, or the lock.
+    through a hold, a stop, or the lock. When another window is refused it,
+    the keyboard is in no window, so the keys meant for that one are dropped.
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
@@ -1536,7 +1539,7 @@ alike.
 | `protocols/` | The protocol XML Fulcrum speaks, each file with its own license. [Where each came from](protocols/README.md) |
 | `src/main.rs`, `src/lib.rs` | The program `crowbar-compositor`, which reads the flags and starts a backend, and the library it and the tests are built on |
 | `src/event_loop.rs` | One thread on `epoll`, with timers in the loop and a waker for other threads |
-| `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
+| `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell, and what the unlock authority is asked and has told: which windows only the person uses), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
 | `src/model/` | What each part keeps: its types and constants, in a file named for the part (`surface.rs` for `src/surface/`, `shares.rs` for `src/shares/`), with `ids.rs` for the IDs the parts name each other's things by and `limits.rs` for the number each limit is |
 | `src/dispatch/` | How each request reaches the code that carries it out: `turn.rs` (one turn of the loop: what is ready is read, and what is queued is sent), `mod.rs` (a request checked, decoded, and handed to its protocol's code), `registry.rs` (`wl_registry.bind`), `agent_ops.rs` (requests on `crowbar_agent_ops_v1`), and `wlr_toplevels.rs` (requests on `zwlr_foreign_toplevel_handle_v1`) |
 | `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, the person's actions socket, the recorder's socket, and per-thread Wayland sockets |

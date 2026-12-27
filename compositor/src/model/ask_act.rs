@@ -283,7 +283,7 @@ pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
                 lines: vec![
                     "Every thread and every program of yours may act as root.".into(),
                     "sudo takes no password, at a console and over SSH. Anything running as you has full root.".into(),
-                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share.".into(),
+                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share. Only you can use an app that keeps your secrets, such as 1Password.".into(),
                 ],
             },
             Section {

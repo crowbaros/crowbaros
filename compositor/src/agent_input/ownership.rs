@@ -44,6 +44,9 @@ impl State {
             return Err((PERSON_ONLY.0, PERSON_ONLY.1.into()));
         }
         if self.must_ask_its_program(thread, surface) {
+            if check_human_hold && self.person_stepped_in_to(thread, surface) {
+                return Err((STEPPED_IN.0, STEPPED_IN.1.into()));
+            }
             return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
         }
         let rect = self.window_rect(&self.windows[window_idx]);
@@ -59,7 +62,7 @@ impl State {
         };
         let pkey = self.process_key_for_client(client_id);
         if check_human_hold && self.is_process_held_by_human(pkey) {
-            return Err(("stepped_in", "the person stepped in to this window".into()));
+            return Err((STEPPED_IN.0, STEPPED_IN.1.into()));
         }
         if let Some(owner) = self.agent_input.window_owner(surface).cloned()
             && owner != thread
@@ -87,6 +90,13 @@ impl State {
             && !self.locked_for(thread, window)
             && self.must_ask_its_program(thread, window);
         ask.then_some(window)
+    }
+
+    pub(crate) fn person_stepped_in_to(&mut self, thread: &str, window: SurfaceId) -> bool {
+        self.authorize_window_use(thread, window) != UseAuthorization::Denied
+            && self
+                .app_surface_process_key(window)
+                .is_some_and(|pkey| self.is_process_held_by_human(pkey))
     }
 
     pub(super) fn why_denied<'a>(&self, window: SurfaceId, otherwise: &'a str) -> (&'static str, &'a str) {

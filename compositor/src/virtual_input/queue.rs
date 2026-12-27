@@ -94,14 +94,15 @@ impl State {
             queue.pointer_lost = false;
         }
         queue.events.push_back(event);
-        self.run_virtual_queue(id, true);
+        self.run_virtual_queue(id, None);
         true
     }
 
-    /// Runs a thread's queue until it is empty, an op is in flight, or the
-    /// pace holds the next key. With `asks`, also until which program the next
-    /// event's window belongs to has to be asked first.
-    fn run_virtual_queue(&mut self, id: u64, asks: bool) {
+    /// Runs a thread's queue until it is empty, an op is in flight, the pace
+    /// holds the next key, or the program of the next event's window has to be
+    /// asked about first. `not_told` is a window whose program nobody told in
+    /// time: its events run now, and are refused.
+    fn run_virtual_queue(&mut self, id: u64, not_told: Option<SurfaceId>) {
         loop {
             let Some(queue) = self.virtual_input.queue_mut(id) else {
                 return;
@@ -109,7 +110,9 @@ impl State {
             if queue.waiting {
                 return;
             }
-            if asks && let Some(window) = self.window_to_ask_about_first(id) {
+            if let Some(window) = self.window_to_ask_about_first(id)
+                && not_told != Some(window)
+            {
                 self.wait_for_program(id, window);
                 return;
             }
@@ -149,16 +152,16 @@ impl State {
     }
 
     pub(crate) fn virtual_input_timer(&mut self, id: u64) {
-        let mut asks = true;
+        let mut not_told = None;
         if let Some(queue) = self.virtual_input.queue_mut(id) {
             queue.timer = None;
             queue.waiting = false;
-            asks = queue.asks_about.take().is_none();
+            not_told = queue.asks_about.take();
         }
-        self.run_virtual_queue(id, asks);
+        self.run_virtual_queue(id, not_told);
     }
 
-    fn window_to_ask_about_first(&self, id: u64) -> Option<SurfaceId> {
+    fn window_to_ask_about_first(&mut self, id: u64) -> Option<SurfaceId> {
         let queue = self.virtual_input.queue(id)?;
         let event = queue.events.front().filter(|event| !event.is_release())?;
         let st = self.agent_input.thread(&queue.thread);
@@ -172,8 +175,10 @@ impl State {
                     PointerAt::Desktop(x, y) => self.virtual_window_at((x, y)),
                     PointerAt::WindowBy(..) | PointerAt::WindowAt(..) => st?.keyboard_window,
                 }),
-        };
-        self.window_to_ask_about(&queue.thread, window?)
+        }?;
+        let thread = queue.thread.clone();
+        let window = self.window_to_ask_about(&thread, window)?;
+        (!self.person_stepped_in_to(&thread, window)).then_some(window)
     }
 
     fn wait_for_program(&mut self, id: u64, window: SurfaceId) {
@@ -200,7 +205,7 @@ impl State {
                     self.event_loop.cancel_timer(timer);
                 }
             }
-            self.while_just_told(&thread, window, |state| state.run_virtual_queue(id, true));
+            self.while_just_told(&thread, window, |state| state.run_virtual_queue(id, None));
         }
     }
 
@@ -226,6 +231,9 @@ impl State {
         let result = match event {
             VirtualEvent::GiveKeyboard { window, reply } => {
                 let result = self.agent_input_give_keyboard_op(thread, &window);
+                if result.is_err() && keyboard_window != parse_window_id(&window) {
+                    self.agent_keyboard_in_no_window(thread);
+                }
                 if let Some(reply) = reply {
                     self.finish_agent_op(reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
                 }

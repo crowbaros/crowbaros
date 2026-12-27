@@ -9,7 +9,15 @@ use std::time::Instant;
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_op_v1, crowbar_agent_ops_v1};
 
-use crate::{State, event_loop::TimerKey, model::agent_ops::AgentOpReplyTarget};
+use crate::{
+    State,
+    event_loop::TimerKey,
+    model::{
+        agent_ops::AgentOpReplyTarget,
+        ids::{SurfaceId, parse_window_id},
+        virtual_input::VirtualEvent,
+    },
+};
 
 fn op_reason_code(code: &str) -> u32 {
     use crowbar_agent_op_v1::reason;
@@ -79,6 +87,54 @@ impl State {
             let from = self.agent_thread(&thread).and_then(|st| st.pointer_window);
             self.virtual_pointer_in_no_window(&thread, from);
         }
+        self.virtual_queue_goes_on(id);
+    }
+
+    pub(crate) fn virtual_queues_look_again(&mut self, ended: impl Fn(&Self, &str, SurfaceId) -> bool) {
+        for (id, thread, window) in self.virtual_input.queues_asking() {
+            if !ended(self, &thread, window) {
+                continue;
+            }
+            let timer = self.virtual_input.queue_mut(id).and_then(|queue| {
+                queue.asks_about = None;
+                queue.timer.take()
+            });
+            if let Some(timer) = timer {
+                self.cancel_timer(timer);
+            }
+            self.virtual_queue_goes_on(id);
+        }
+    }
+
+    pub(crate) fn drop_virtual_events(&mut self, why: (&str, &str)) -> Vec<String> {
+        let dropped: Vec<_> = self
+            .virtual_input
+            .queues_mut()
+            .map(|queue| (queue.thread.clone(), std::mem::take(&mut queue.events)))
+            .collect();
+        let mut keyboards_elsewhere = Vec::new();
+        for (thread, events) in dropped {
+            self.virtual_input.note_dropped(events.len() as u64);
+            if events.iter().any(|event| matches!(event, VirtualEvent::Motion(_))) {
+                let from = self.agent_thread(&thread).and_then(|st| st.pointer_window);
+                self.virtual_pointer_in_no_window(&thread, from);
+            }
+            for event in &events {
+                if let VirtualEvent::GiveKeyboard { window, reply } = event {
+                    if self.agent_thread(&thread).and_then(|st| st.keyboard_window) != parse_window_id(window) {
+                        keyboards_elsewhere.push(thread.clone());
+                    }
+                    if let Some(reply) = reply {
+                        self.finish_agent_op(*reply, Err(why));
+                    }
+                }
+            }
+        }
+        self.virtual_queues_look_again(|_, _, _| true);
+        keyboards_elsewhere
+    }
+
+    fn virtual_queue_goes_on(&mut self, id: u64) {
         let Some(queue) = self.virtual_input.queue_mut(id) else {
             return;
         };

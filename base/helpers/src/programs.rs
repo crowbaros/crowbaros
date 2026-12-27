@@ -2,9 +2,10 @@ use crowbar_ipc::frames;
 use crowbar_ipc::identity_check::Action;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(5);
@@ -25,18 +26,45 @@ enum FromCompositor {
     Error { message: String },
 }
 
-fn runs_one_of<'a>(pid: u32, programs: impl IntoIterator<Item = &'a Path>) -> bool {
-    let Ok(running) = std::fs::metadata(format!("/proc/{pid}/exe")) else {
-        return true;
-    };
-    programs
-        .into_iter()
-        .filter_map(|program| std::fs::metadata(program).ok())
-        .any(|program| (program.dev(), program.ino()) == (running.dev(), running.ino()))
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Runs {
+    File { device: u64, inode: u64 },
+    OneRootMayNotLookAt,
+    Unknown,
+}
+
+impl Runs {
+    fn told_by(file: io::Result<(u64, u64)>, link: io::Result<PathBuf>) -> Self {
+        match (file, link) {
+            (Ok((device, inode)), _) => Self::File { device, inode },
+            (Err(error), Ok(_)) if error.kind() == ErrorKind::PermissionDenied => Self::OneRootMayNotLookAt,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn of(pid: u32) -> Self {
+        let exe = PathBuf::from(format!("/proc/{pid}/exe"));
+        Self::told_by(file_at(&exe), std::fs::read_link(&exe))
+    }
+
+    fn may_be_one_of<'a>(self, programs: impl IntoIterator<Item = &'a Path>) -> bool {
+        match self {
+            Self::File { device, inode } => programs
+                .into_iter()
+                .filter_map(|program| file_at(program).ok())
+                .any(|program| program == (device, inode)),
+            Self::OneRootMayNotLookAt => false,
+            Self::Unknown => true,
+        }
+    }
+}
+
+fn file_at(path: &Path) -> io::Result<(u64, u64)> {
+    std::fs::metadata(path).map(|file| (file.dev(), file.ino()))
 }
 
 fn is_person_only(pid: u32) -> bool {
-    runs_one_of(pid, Action::ALL.map(Action::program))
+    Runs::of(pid).may_be_one_of(Action::ALL.map(Action::program))
 }
 
 fn tell(compositor: &Path, is_person_only: impl Fn(u32) -> bool) -> Result<Infallible, String> {
@@ -83,7 +111,6 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
-    use std::io::ErrorKind;
     use std::os::unix::net::UnixListener;
     use std::process::{Child, Command, Stdio};
 
@@ -210,7 +237,7 @@ mod tests {
             let running = Running::start(started);
             let listed: Vec<&Path> = listed.into_iter().map(std::path::PathBuf::as_path).collect();
             assert_eq!(
-                runs_one_of(running.0.id(), listed.iter().copied()),
+                Runs::of(running.0.id()).may_be_one_of(listed.iter().copied()),
                 expected,
                 "{started:?} {listed:?}"
             );
@@ -225,5 +252,22 @@ mod tests {
         assert!(is_person_only(gone.0.id()));
         assert!(is_person_only(0));
         assert!(!is_person_only(std::process::id()));
+    }
+    #[test]
+    fn a_program_root_may_not_look_at_is_another_and_one_that_is_gone_counts_as_one() {
+        let refused = || Err(io::Error::from(ErrorKind::PermissionDenied));
+        let gone = || Err(io::Error::from(ErrorKind::NotFound));
+        let link = || Ok(PathBuf::from("/tmp/.mount_app/usr/bin/app"));
+        let no_link = |kind: ErrorKind| Err(io::Error::from(kind));
+        for (file, link, expected) in [
+            (refused(), link(), false),
+            (refused(), no_link(ErrorKind::PermissionDenied), true),
+            (refused(), no_link(ErrorKind::NotFound), true),
+            (gone(), link(), true),
+            (gone(), no_link(ErrorKind::NotFound), true),
+        ] {
+            let runs = Runs::told_by(file, link);
+            assert_eq!(runs.may_be_one_of([Path::new("/bin/cat")]), expected, "{runs:?}");
+        }
     }
 }
