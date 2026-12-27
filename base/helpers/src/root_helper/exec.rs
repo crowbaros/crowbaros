@@ -180,7 +180,13 @@ pub(super) fn run_install(
     tools: &dyn Tools,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, Failure> {
-    let ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) = act else {
+    let ResolvedAct::Software(SoftwareAct::Install {
+        packages,
+        sync,
+        half_installed,
+        ..
+    }) = act
+    else {
         return Err((RootErrorCode::Internal, "This act installs nothing.".into()));
     };
     let (lists, install) = commands.split_at(usize::from(*sync));
@@ -190,7 +196,12 @@ pub(super) fn run_install(
     let Ok(installed) = Installed::read(tools) else {
         return ran;
     };
-    let left = installed.not_set_up(packages);
+    let mut left = installed.not_set_up(packages);
+    for dependency in installed.not_set_up(half_installed) {
+        if !left.contains(&dependency) {
+            left.push(dependency);
+        }
+    }
     if left.is_empty() {
         return ran_result(act);
     }

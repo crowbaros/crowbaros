@@ -475,18 +475,26 @@ fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_n
 struct Listed {
     listed: &'static str,
     provided: &'static str,
+    dependencies: &'static str,
     would_install: Result<&'static str, &'static str>,
 }
 
 const NOTHING_THERE: Listed = Listed {
     listed: "",
     provided: "",
+    dependencies: "",
     would_install: Ok(""),
 };
 
 impl Tools for Listed {
     fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
-        Ok(Some(if args == ["-l"] { self.listed } else { self.provided }.into()))
+        let rows = match args {
+            ["-l"] => self.listed,
+            ["-s", "", "-p", "provides"] => self.provided,
+            ["-s", "", "-p", "run_depends"] => self.dependencies,
+            _ => panic!("{args:?}"),
+        };
+        Ok(Some(rows.into()))
     }
 
     fn would_install(&self, _packages: &[&str]) -> Result<String, String> {
@@ -781,6 +789,63 @@ fn an_install_sets_up_what_is_there_half_installed_and_is_done_only_when_every_p
 }
 
 #[test]
+fn setup_includes_only_unfinished_dependencies_once_before_the_packages_that_need_them() {
+    let installed = Installed::read(&Listed {
+        listed: "uu app-1_1 A\nuu lib-1_1 L\nuu zed-1_1 Z\nii ready-1_1 R\nuu other-1_1 O\n",
+        provided: "lib-1_1: virtual-1_1\n",
+        dependencies: "app-1_1: virtual>=0\napp-1_1: ready>=1_1\nlib-1_1: zed-1_1\napp-1_1: zed>=0\n",
+        ..NOTHING_THERE
+    })
+    .unwrap();
+    for asked in [&["app"][..], &["lib", "app"], &["app-1_1", "virtual", "zed"]] {
+        let act = install_on(installed.clone(), asked);
+        let commands = act.commands();
+        assert_eq!(commands[1].1, ["--", "zed", "lib", "app"]);
+        assert!(
+            act.words()
+                .rows
+                .iter()
+                .any(|row| row.value == "/usr/bin/xbps-reconfigure -- zed lib app")
+        );
+    }
+}
+
+#[test]
+fn an_install_is_unfinished_when_its_dependency_still_needs_setup() {
+    let before = Listed {
+        listed: "uu app-1_1 A\nuu lib-1_1 L\n",
+        dependencies: "app-1_1: lib>=0\n",
+        ..NOTHING_THERE
+    };
+    let act = install_on(Installed::read(&before).unwrap(), &["app"]);
+    let after = Listed {
+        listed: "ii app-1_1 A\nuu lib-1_1 L\n",
+        ..before
+    };
+    let commands = [("/bin/true".into(), vec![])];
+    let (code, why) = run_install(&act, &commands, &after, &mut |_, _| {}).unwrap_err();
+    assert_eq!(code, RootErrorCode::IoError);
+    assert_eq!(why, "Not fully installed: lib. Install it again to finish it.");
+}
+
+#[test]
+fn a_half_removed_package_stops_the_install_before_the_ask_and_names_what_to_remove() {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.installed = Installed::read(&Listed {
+        listed: "hr lib-1_1 L\nuu app-1_1 A\n",
+        dependencies: "app-1_1: lib>=0\n",
+        ..NOTHING_THERE
+    })
+    .unwrap();
+    for name in ["lib", "lib-1_1", "app"] {
+        let act = RootAct::software_install(&[name.into()], None);
+        let (code, why) = Resolver::for_one_request(&backend).resolve(&act).unwrap_err();
+        assert_eq!(code, RootErrorCode::Conflict);
+        assert_eq!(why, "lib was only partly removed. Remove lib first, then try again.");
+    }
+}
+
+#[test]
 fn xbps_itself_finishes_a_half_installed_package_with_its_own_script() {
     if !has_xbps_and_is_root() {
         return;
@@ -788,14 +853,17 @@ fn xbps_itself_finishes_a_half_installed_package_with_its_own_script() {
     let (root, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (at, repo_path) = (root.path().to_str().unwrap(), repo.path().to_str().unwrap());
     goes_by(root.path(), repo_path);
-    let packages: [(&str, &str, &[&str]); 2] = [
-        ("half", "usr/bin/half", &["--provides", "thing-0_1"]),
+    let packages: [(&str, &str, &[&str]); 3] = [
+        ("half", "usr/bin/half", &["--provides", "thing-0_1", "-D", "libhalf>=0"]),
+        ("libhalf", "usr/lib/libhalf", &[]),
         ("other", "usr/bin/other", &[]),
     ];
     let script = repo.path().join("half/INSTALL");
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
     std::fs::write(&script, "#!/bin/sh\n[ \"$1\" != post ] || echo \"$2\" >> ./set-up\n").unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir(repo.path().join("libhalf")).unwrap();
+    std::fs::copy(&script, repo.path().join("libhalf/INSTALL")).unwrap();
     publish(repo.path(), &packages);
     runs("/usr/bin/xbps-install", &["-r", at, "-y", "-U", "half", "other"]);
     let set_up = || std::fs::read_to_string(root.path().join("set-up")).unwrap_or_default();
@@ -815,7 +883,8 @@ fn xbps_itself_finishes_a_half_installed_package_with_its_own_script() {
         listed.contains("ii half-1.0_1") && listed.contains("uu other-1.0_1"),
         "{listed}"
     );
-    assert_eq!(set_up(), "half\n");
+    assert!(listed.contains("ii libhalf-1.0_1"), "{listed}");
+    assert_eq!(set_up(), "libhalf\nhalf\n");
 }
 
 #[test]

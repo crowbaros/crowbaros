@@ -14,7 +14,6 @@ pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -79,7 +78,7 @@ pub(super) enum SoftwareAct {
     Install {
         packages: Vec<String>,
         sync: bool,
-        half_installed: BTreeSet<String>,
+        half_installed: Vec<String>,
         marked_together: Vec<Vec<String>>,
     },
     Remove {
@@ -94,13 +93,13 @@ impl SoftwareAct {
     pub(super) fn install(packages: Vec<String>, sync: bool) -> Self {
         Self::Install {
             marked_together: vec![packages.clone()],
-            half_installed: BTreeSet::new(),
+            half_installed: Vec::new(),
             packages,
             sync,
         }
     }
 
-    fn install_where(packages: Vec<String>, sync: bool, installed: &Installed) -> Self {
+    fn install_where(packages: Vec<String>, sync: bool, installed: &Installed) -> Result<Self, String> {
         let (mut there, mut not_there) = (Vec::new(), Vec::new());
         for package in &packages {
             let behind = installed.packages_behind(package);
@@ -113,15 +112,15 @@ impl SoftwareAct {
                 }
             }
         }
-        Self::Install {
-            half_installed: installed.half_installed(&packages),
+        Ok(Self::Install {
+            half_installed: installed.half_installed(&packages)?,
             packages,
             sync,
             marked_together: [there, not_there]
                 .into_iter()
                 .filter(|names| !names.is_empty())
                 .collect(),
-        }
+        })
     }
 }
 
@@ -703,7 +702,7 @@ pub(super) fn refuse_while_a_restore_waits(backend: &dyn Backend) -> Result<(), 
 pub(super) struct Resolver<'a> {
     backend: &'a dyn Backend,
     needs_index: OnceCell<bool>,
-    installed: OnceCell<Installed>,
+    installed: OnceCell<Result<Installed, String>>,
     installs_software: Cell<bool>,
 }
 
@@ -745,7 +744,7 @@ impl<'a> Resolver<'a> {
 fn against_the_system(
     act: ResolvedAct,
     backend: &dyn Backend,
-    installed: &OnceCell<Installed>,
+    installed: &OnceCell<Result<Installed, String>>,
     after_an_install: bool,
 ) -> Result<ResolvedAct, (RootErrorCode, String)> {
     match act {
@@ -775,9 +774,15 @@ fn against_the_system(
             RootErrorCode::InvalidInput,
             format!("No time zone named '{zone}' is in {ZONEINFO_DIR}."),
         )),
-        ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) => Ok(ResolvedAct::Software(
-            SoftwareAct::install_where(packages, sync, installed.get_or_init(|| backend.installed())),
-        )),
+        ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) => {
+            let installed = installed
+                .get_or_init(|| backend.installed())
+                .as_ref()
+                .map_err(|why| (RootErrorCode::IoError, why.clone()))?;
+            SoftwareAct::install_where(packages, sync, installed)
+                .map(ResolvedAct::Software)
+                .map_err(|why| (RootErrorCode::Conflict, why))
+        }
         ResolvedAct::Software(SoftwareAct::Update { .. }) => Ok(ResolvedAct::Software(SoftwareAct::Update {
             xbps_on_hold: backend.xbps_on_hold(),
         })),

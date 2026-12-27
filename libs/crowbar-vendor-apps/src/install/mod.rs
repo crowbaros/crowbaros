@@ -353,17 +353,24 @@ pub(crate) fn label(cx: &Context, name: &str) -> String {
 }
 
 fn title_with_no_recipe(cx: &Context, name: &str, record: Option<&Record>) -> String {
-    let own = |name: &str| App::named_for(name).name;
-    let title = match record.and_then(|record| record.void.as_ref()) {
+    let own = |name: &str, record: Option<&Record>| match record.and_then(|record| record.void.as_ref()) {
         Some(entry) => entry.app.name.clone(),
-        None => own(name),
+        None => App::named_for(name).name,
     };
+    let title = own(name, record);
+    let folded = title.to_lowercase();
     let (recipes, _) = cx.places.list_all();
-    let installed = cx.home.installed_names();
-    let mut others = (recipes.into_iter().map(|found| (found.name, found.entry.app.name)))
-        .chain(installed.into_iter().map(|other| (other.clone(), own(&other))));
-    let is_anothers = others.any(|(other, titled)| other != name && titled.to_lowercase() == title.to_lowercase());
-    vendor_apps::label(&title, name, !is_anothers)
+    let same_title = recipes
+        .iter()
+        .any(|found| found.name != name && found.entry.app.name.to_lowercase() == folded);
+    let same_without_recipe = || {
+        cx.home.installed_names().into_iter().any(|other| {
+            other != name
+                && !recipes.iter().any(|found| found.name == other)
+                && own(&other, cx.home.record(&other).ok().flatten().as_ref()).to_lowercase() == folded
+        })
+    };
+    vendor_apps::label(&title, name, !same_title && !same_without_recipe())
 }
 
 pub(super) fn unmet_packages(recipe: &Recipe, out: &Output<'_>) -> Vec<String> {

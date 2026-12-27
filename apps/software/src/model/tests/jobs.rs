@@ -83,7 +83,11 @@ fn an_app_that_still_runs_is_named_once_it_is_updated_or_removed_and_no_process_
     let ended = json!({"finished_at": 2, "outcome": "done"});
     let done = job(&json!({"request": request, "result": ended}));
     let old = "first still runs its old version. Close it and open it again to use the new one.\n";
-    let told = result(&view(&done, JobState::Finished, old).unwrap()).unwrap();
+    let updated = view(&done, JobState::Finished, old).unwrap();
+    let told = result(&updated).unwrap();
+    assert_eq!(told.sign, Sign::Done);
+    let elsewhere = crate::model::elsewhere::elsewhere(&updated, &super::SMALL.1).unwrap();
+    assert_eq!((elsewhere.sign, &elsewhere.words), (Sign::Done, &told.words));
     assert_eq!(
         (told.title.as_str(), told.words.as_str()),
         (
@@ -95,6 +99,7 @@ fn an_app_that_still_runs_is_named_once_it_is_updated_or_removed_and_no_process_
     let told = result(&view(&done, JobState::Finished, part).unwrap()).unwrap();
     let words = "First has a part in the background that runs its old version until you restart.";
     assert_eq!(told.words, words);
+    assert_eq!(told.sign, Sign::Done);
     for of_another in [
         removed.replace("first's", "second's"),
         format!("  {old}"),

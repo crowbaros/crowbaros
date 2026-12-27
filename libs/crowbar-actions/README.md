@@ -1572,8 +1572,9 @@ else uses that library behind.
 Before anybody is asked, `software::plan_install` has XBPS say what the install
 would change. Every install, `software install` among them, goes by Void's list
 of packages as it is now, read in memory. A repository that does not answer is
-left out, and where XBPS then finds no install, the list on the disk is asked
-instead. An app from its maker that needs a package is looked at before its
+left out. If that leaves XBPS unable to find the package, it tries the list
+on disk. A refusal from a repository that did answer stands even if the list
+on disk would allow the install. An app from its maker that needs a package is looked at before its
 download. The install stops as a `conflict` when a package that is there would
 get another version, since the system has to be updated first, or would make way
 for a new one. It stops the same way when XBPS finds that what is installed does not
@@ -1581,7 +1582,9 @@ go with the new packages, or conflicts with one of them. One function,
 `refusal_of_an_install` in `crowbar-ipc`, gives the words for the look before the
 ask and for the root helper: what to do, and after it what XBPS printed. A
 conflict with old versions alone of an installed package (`lib<2.0_1`) waits for an
-update, and any other says to remove that package. A package that XBPS holds back stays as it is. While the system
+update, and any other says to remove that package. An install that needs an
+update tells Software to check again, whether the install began at a terminal
+or ran as a job. A package that XBPS holds back stays as it is. While the system
 waits to go back to a snapshot, an install that would stop here gives that as
 the reason: the restart comes before an update.
 

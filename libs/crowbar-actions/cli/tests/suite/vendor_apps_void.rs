@@ -342,6 +342,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let conflict_with_its_words = "It conflicts with mesa, so it was stopped. Remove mesa first, then try again.\n/usr/bin/xbps-install (exit status: 11): CONFLICT: ";
     let broken = "ERROR: needed-1_1: broken.";
     let and_broken = format!("{no_answer}\n{broken}");
+    let and_conflict = format!("{no_answer}\n{conflict}");
+    let and_unresolved = format!("{no_answer}\n{unresolved}");
     for (now, says, status, before, refusal) in [
         (new, "", 0, "", None),
         (&*update, "", 0, new, Some(update_first)),
@@ -350,6 +352,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (&*update, no_answer, 0, new, Some(update_first)),
         (new, &*and_broken, 0, &*update, Some(update_first)),
         (new, broken, 0, new, Some(broken)),
+        ("", &*and_conflict, 11, new, Some("It conflicts with mesa")),
+        ("", &*and_unresolved, 8, new, Some("The system has to be updated first")),
         ("", no_answer, 2, new, None),
         ("", no_answer, 2, &*update, Some(update_first)),
         ("", unresolved, 8, new, Some(update_first_with_its_words)),
@@ -418,6 +422,32 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
             .map(args)
             .collect();
         assert_eq!(asked, asked_for, "{now} {says}");
+    }
+}
+
+#[test]
+fn an_install_at_a_terminal_that_needs_an_update_invalidates_the_last_look_at_void() {
+    for args in [["software", "install", "bat"], ["vendor-apps", "install", "first"]] {
+        for (why, behind) in [
+            ("ERROR: Transaction aborted due to unresolved dependencies.", true),
+            (
+                "CONFLICT: bat-1_1 with installed pkg other-2_1 (matched by other>=0)",
+                false,
+            ),
+        ] {
+            let void = Void::new();
+            void.app("first", "packages = [\"bat\"]");
+            void.machine
+                .program("xbps-install", &format!("echo '{why}' >&2; exit 8"));
+            let _told = void.answers(Answer::Yes);
+            let jobs = void.machine.jobs();
+            assert!(!ReadyUpdates::read(&jobs).is_behind());
+            let ran = void.machine.run(&args);
+            assert!(!ran.status.success());
+            let error = String::from_utf8_lossy(&ran.stderr);
+            assert!(error.contains(why), "{error}");
+            assert_eq!(ReadyUpdates::read(&jobs).is_behind(), behind, "{args:?} {error}");
+        }
     }
 }
 

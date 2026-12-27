@@ -213,9 +213,9 @@ impl Backend for FakeBackend {
         self.xbps_on_hold
     }
 
-    fn installed(&self) -> Installed {
+    fn installed(&self) -> Result<Installed, String> {
         self.installed_reads.fetch_add(1, Ordering::Relaxed);
-        self.installed.clone()
+        Ok(self.installed.clone())
     }
 
     fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String> {

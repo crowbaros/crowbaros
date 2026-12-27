@@ -13,7 +13,7 @@ use super::{
     PACKAGE_DATABASE, PACKAGE_LISTS, UpdateRoot, XBPS_SETTINGS_FOLDERS, changed_packages, holds_updates_back,
     join_update_dry_runs, parse_package_lists, split_row_identifier, update_everything,
 };
-use crate::error::ActionError;
+use crate::error::{ActionError, ErrorKind};
 use crate::pending_package::PendingPackage;
 use crate::snapshots::{self, RESTORE_WAITS};
 use crate::software::xbps::{installed_versions, needs_index};
@@ -55,19 +55,33 @@ pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, Actio
 /// is the reason given instead of any other: no update helps before the restart.
 pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
     validate_packages(packages, "software install")?;
-    let rows = install_rows(packages, true).or_else(|error| {
-        if !error.message.contains(NO_ANSWER) {
-            return Err(error);
+    let installed = std::cell::OnceCell::new();
+    let is_installed = |name: &str| {
+        installed
+            .get_or_init(|| installed_versions().unwrap_or_default())
+            .contains_key(name)
+    };
+    let plan = |anew| {
+        let rows = install_rows(packages, anew);
+        let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
+        match refusal_of_an_install(dry_run, is_installed) {
+            Some(refusal) => Err(ActionError::conflict(refusal)),
+            None => pending_from(&rows?, &HashMap::new()),
         }
-        install_rows(packages, false).map_err(|_| error)
-    });
-    let is_installed = |name: &str| installed_versions().is_ok_and(|there| there.contains_key(name));
-    let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
-    refusal_of_an_install(dry_run, is_installed)
-        .map_or_else(
-            || pending_from(&rows?, &HashMap::new()),
-            |refusal| Err(ActionError::conflict(refusal)),
-        )
+    };
+    plan(true)
+        .or_else(|error| {
+            if error.kind != ErrorKind::Unavailable || !error.message.contains(NO_ANSWER) {
+                return Err(error);
+            }
+            plan(false).map_err(|cached| {
+                if cached.kind == ErrorKind::Conflict {
+                    cached
+                } else {
+                    error
+                }
+            })
+        })
         .map_err(|error| restart_comes_first(root_helper_socket, error))
 }
 
