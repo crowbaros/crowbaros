@@ -4537,9 +4537,10 @@ It never asks the person at this point. The parent can give the work again.
   them by itself when a change of settings made it forget them.
 
 While Lever makes the task's copy, both clients say **Preparing its copy**.
-If files keep changing, Lever pauses between attempts. During a pause other
-work can take the place. Both clients keep showing **Preparing its copy**
-while a place is free and show the project limit when the project fills.
+If files keep changing, Lever pauses between attempts. Other work can take
+the place during a pause and keep it when Lever tries again. Both clients
+show **Preparing its copy** through the folder check while a place is free
+and show the project limit when the project fills.
 Those waits pass by themselves. In the following cases only the person can
 let the task go on. The [`needs` field](#tasks) says how.
 

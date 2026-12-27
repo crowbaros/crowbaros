@@ -79,13 +79,14 @@ impl Service {
         let Some(due) = due else {
             return broadcasts;
         };
-        let mut remaining = BTreeMap::new();
+        let mut remaining = self.project_places(&due);
         let mut preparing = BTreeSet::new();
         let mut resting = BTreeSet::new();
         for waiting in &due {
             let task = waiting.task.id.as_str();
-            let checking = self.checking_task_start(task);
-            let copy = match self.start_copy_of(task).map(|copy| copy.slot.clone()) {
+            let slot = self.start_copy_of(task).map(|copy| copy.slot.clone());
+            let checking = matches!(slot, Some(Slot::Ordered(_))) || self.task_start_check(task).is_some();
+            let copy = match slot {
                 Some(Slot::Made(copy, _)) => Some(copy),
                 Some(Slot::Failed(error)) => {
                     if let Some(ended) = self.copy_not_made(task, error, now, log) {
@@ -97,18 +98,18 @@ impl Service {
                 Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
             let delayed = !checking && self.turns.task_start_waits(task, now);
-            let retrying_copy = delayed && copy.is_none() && waiting.task.copy.is_some();
-            if retrying_copy {
+            let resting_copy = delayed && copy.is_none() && waiting.task.copy.is_some();
+            if resting_copy {
                 resting.insert(task.to_owned());
             } else if delayed && copy.is_none() {
                 continue;
             }
             let mut place = false;
             let next: Result<Option<StartCheck>, String> = (|| {
-                if !checking && !retrying_copy && copy.is_none() && self.start_waits(waiting)? {
+                if !checking && !resting_copy && copy.is_none() && self.start_waits(waiting)? {
                     return Ok(None);
                 }
-                place = self.project_place(waiting, &mut remaining, !retrying_copy)?;
+                place = self.project_place(waiting, &mut remaining, !resting_copy)?;
                 if !place && self.start_copy_of(task).is_some() {
                     self.end_start_copies(|copied| copied == task);
                     return Ok(None);
@@ -134,7 +135,7 @@ impl Service {
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 }
             }
-            if place && (retrying_copy || self.start_copy_of(task).is_some()) {
+            if place && waiting.task.copy.is_some() && (resting_copy || self.start_in_progress(task)) {
                 preparing.insert(task.to_owned());
             }
         }

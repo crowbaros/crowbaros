@@ -136,6 +136,13 @@ impl TurnTracker {
         })
     }
 
+    pub(in crate::service) fn retrying_copy(&self, task: &str) -> bool {
+        self.task_starts
+            .put_off
+            .get(task)
+            .is_some_and(|start| start.lost_copies > 0)
+    }
+
     fn starts_due(&self, now: Instant) -> Vec<(String, u64)> {
         let mut due: Vec<_> = self
             .working_turns()
