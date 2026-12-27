@@ -155,6 +155,10 @@ enum Step {
         #[serde(default)]
         before_submit: Option<PathBuf>,
         #[serde(default)]
+        before_init: Option<PathBuf>,
+        #[serde(default)]
+        register_after_interrupt: bool,
+        #[serde(default)]
         notification_only: bool,
     },
     #[serde(rename = "command")]
@@ -295,6 +299,8 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
+    #[serde(default)]
+    keep_queued_on_interrupt: bool,
     #[serde(default)]
     background_always_on: bool,
     /// A permission mode whose change is answered after a while.
@@ -529,6 +535,7 @@ struct BackgroundWork {
     until: Option<PathBuf>,
     begins_ms: u64,
     before_submit: Option<PathBuf>,
+    before_init: Option<PathBuf>,
     notification_only: bool,
 }
 
@@ -1318,6 +1325,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 until,
                 begins_ms,
                 before_submit,
+                before_init,
+                register_after_interrupt,
                 notification_only,
             } => {
                 if let Some(id) = tool_use_id {
@@ -1336,6 +1345,13 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     );
                 }
                 let mut guard = lock.lock().unwrap();
+                if *register_after_interrupt {
+                    append_log(
+                        guard.log_path.as_deref(),
+                        &json!({"event":"launching","task_id":task_id}),
+                    );
+                    guard = cv.wait_while(guard, |state| !state.interrupted).unwrap();
+                }
                 guard.background.push_back(BackgroundWork {
                     task_id: task_id.clone(),
                     agent: *agent,
@@ -1346,6 +1362,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     until: until.clone(),
                     begins_ms: *begins_ms,
                     before_submit: before_submit.clone(),
+                    before_init: before_init.clone(),
                     notification_only: *notification_only,
                 });
                 emit(out, &guard.background_tasks());
@@ -1679,6 +1696,15 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
             );
             callback(ctx, "UserPromptSubmit", json!({"prompt":prompt}));
         }
+        if let Some(path) = work.before_init {
+            append_log(
+                lock.lock().unwrap().log_path.as_deref(),
+                &json!({"event":"report_submitted","task_id":id}),
+            );
+            while !path.exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         run_unprompted(
             ctx,
             init,
@@ -1686,6 +1712,9 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
             &json!({"kind":"task-notification","producer":"session-task","runId":run}),
         );
         guard = lock.lock().unwrap();
+        if guard.script.keep_queued_on_interrupt {
+            guard = cv.wait_while(guard, |state| !state.steers.is_empty()).unwrap();
+        }
         while let Some(message) = guard.steers.pop_front() {
             let steps = select_steps(&guard.script, &message.text, guard.prompts);
             guard.prompts += 1;
@@ -2253,7 +2282,7 @@ fn main() -> ExitCode {
                         );
                         let mut cancelled = Vec::new();
                         let mut still_queued = Vec::new();
-                        if cancel_queued {
+                        if cancel_queued && !guard.script.keep_queued_on_interrupt {
                             for steer in guard.steers.drain(..) {
                                 emit(
                                     &out,

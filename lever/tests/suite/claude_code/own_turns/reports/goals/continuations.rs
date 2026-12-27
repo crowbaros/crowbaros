@@ -1,3 +1,5 @@
+mod ordering;
+
 use super::*;
 
 fn release(dir: &Path, name: &str) {
@@ -167,14 +169,17 @@ fn goal_arrival_a_completion_without_a_report_releases_the_waiting_message() {
 }
 
 fn delayed(dir: &Path, steps: Value) -> Conversation {
-    let mut draft = command("draft", steps);
-    draft["before_submit"] = json!(dir.join("submit"));
-    let mut book = Conversation::configured(
+    overlapping(
         dir,
+        command("draft", steps),
         json!([{"step":"text","text":"Compared."}]),
-        draft,
-        &["--wake-quiet-ms".into(), "500".into()],
-    );
+        json!({}),
+    )
+}
+
+fn overlapping(dir: &Path, mut draft: Value, next: Value, options: Value) -> Conversation {
+    draft["before_submit"] = json!(dir.join("submit"));
+    let mut book = Conversation::scripted(dir, next, draft, &["--wake-quiet-ms".into(), "500".into()], options);
     announced(&mut book, dir, "ready");
     let saved = book.submit(1, "Compare endings");
     assert!(matches!(saved["reply"].as_str(), Some("queued" | "sent")), "{saved}");

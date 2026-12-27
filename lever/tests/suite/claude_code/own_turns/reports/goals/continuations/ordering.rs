@@ -1,0 +1,151 @@
+use super::*;
+
+fn logged(dir: &Path, name: &str) {
+    common::wait_within(std::time::Duration::from_secs(5), name, || {
+        live_log_entries(&dir.join("log"))
+            .iter()
+            .any(|event| event["event"] == name)
+    });
+}
+
+#[test]
+fn goal_ordering_claude_keeps_a_submitted_report_when_the_next_prompt_is_withdrawn() {
+    let dir = TempDir::new();
+    let mut draft = command("draft", json!([targets("late"),{"step":"text","text":"Reviewed."}]));
+    draft["before_init"] = json!(dir.0.join("init"));
+    let mut book = overlapping(&dir.0, draft, json!([{"step":"text","text":"Compared."}]), json!({}));
+    release(&dir.0, "submit");
+    logged(&dir.0, "report_submitted");
+    book.change(1, "stop", 1);
+    assert_eq!(
+        turn_events(&mut book.peer, &book.thread, 3).last().unwrap()["event"],
+        "stopped"
+    );
+    logged(&dir.0, "cancel_async_message");
+    release(&dir.0, "init");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    let report = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(report.last().unwrap()["event"], "done", "{report:?}");
+    assert_eq!(text_of(&report), "Reviewed.");
+    assert_eq!(json!(calls(&dir.0)), json!([["late", false]]));
+    assert!(
+        !live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|event| event["event"] == "interrupt")
+    );
+}
+
+#[test]
+fn goal_ordering_claude_keeps_the_stopped_owner_when_a_command_registers_late() {
+    let dir = TempDir::new();
+    let mut next = command(
+        "other",
+        json!([{"step":"sleep_ms","ms":500},{"step":"text","text":"Old work."}]),
+    );
+    next["register_after_interrupt"] = json!(true);
+    next["until"] = json!(dir.0.join("other"));
+    let mut book = Conversation::start(&dir.0, json!([next]), json!([{"step":"text","text":"Reviewed."}]));
+    book.send(1, "Compare endings");
+    logged(&dir.0, "launching");
+    book.change(1, "stop", 1);
+    let ended = turn_events(&mut book.peer, &book.thread, 3);
+    assert_eq!(ended.last().unwrap()["event"], "stopped", "{ended:?}");
+    logged(&dir.0, "stop_task");
+    assert_eq!(stop_requests(&dir.0), ["other"]);
+    release(&dir.0, "ready");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 4)), "Reviewed.");
+    release(&dir.0, "other");
+    late(&mut book, 5);
+}
+
+#[test]
+fn goal_ordering_claude_a_second_idle_notification_gets_its_own_quiet_window() {
+    let dir = TempDir::new();
+    let mut draft = command("draft", json!([]));
+    draft["notification_only"] = json!(true);
+    let mut other = command("other", json!([{"step":"text","text":"Compared."}]));
+    other["after_ms"] = json!(1250);
+    other["before_submit"] = json!(dir.0.join("submit"));
+    let mut book = Conversation::configured(
+        &dir.0,
+        json!([other,started("other"),{"step":"text","text":"Comparing."}]),
+        draft,
+        &["--wake-quiet-ms".into(), "1000".into()],
+    );
+    book.send(1, "Compare endings");
+    assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 3)), "Comparing.");
+    assert_eq!(book.page()["goals"][1]["scope"]["background"], 1);
+    announced(&mut book, &dir.0, "ready");
+    common::wait_until("second command to finish", || {
+        book.page()["goals"][1].get("scope").is_none()
+    });
+    let saved = call(
+        &mut book.peer,
+        json!({"op":"send","thread":book.thread,"text":"Read the introduction"}),
+    );
+    assert_eq!(saved["reply"], "queued", "{saved}");
+    release(&dir.0, "submit");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 4)), "Compared.");
+    assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 5)), "Ready.");
+}
+
+#[test]
+fn goal_ordering_claude_whole_thread_stop_withdraws_a_prompt_returned_as_still_queued() {
+    let dir = TempDir::new();
+    let draft = command(
+        "draft",
+        json!([{"step":"text","text":"Reviewing."},{"step":"sleep_ms","ms":30000}]),
+    );
+    let mut book = overlapping(
+        &dir.0,
+        draft,
+        json!([{"step":"text","text":"Compared."}]),
+        json!({"keep_queued_on_interrupt":true}),
+    );
+    release(&dir.0, "submit");
+    read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 4);
+    let reply = call(&mut book.person, json!({"op":"stop","thread":book.thread}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    logged(&dir.0, "cancel_async_message");
+    common::wait_until("both turns to stop", || {
+        let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+        history["turns"][2]["state"] == "stopped" && history["turns"][3]["state"] == "stopped"
+    });
+    let log = live_log_entries(&dir.0.join("log"));
+    let waiting = log.iter().find(|event| event["event"] == "steer_queued").unwrap();
+    let cancels: Vec<_> = log
+        .iter()
+        .filter(|event| event["event"] == "cancel_async_message")
+        .collect();
+    assert_eq!(cancels.len(), 1, "{log:?}");
+    assert_eq!(cancels[0]["message_uuid"], waiting["uuid"]);
+    assert_eq!(cancels[0]["cancelled"], true);
+    assert_eq!(
+        log.iter().filter(|event| event["event"] == "interrupt").count(),
+        1,
+        "{log:?}"
+    );
+}
+
+#[test]
+fn goal_ordering_claude_a_report_taking_the_prompt_mid_command_cannot_use_its_access() {
+    let dir = TempDir::new();
+    let mut book = delayed(
+        &dir.0,
+        json!([
+            {"step":"command","id":"review","movable":false,"until":dir.0.join("finish")},
+            targets("late"), {"step":"text","text":"Reviewed."}
+        ]),
+    );
+    release(&dir.0, "submit");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    release(&dir.0, "finish");
+    let report = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(report.last().unwrap()["event"], "done", "{report:?}");
+    let prompt = turn_events(&mut book.peer, &book.thread, 3);
+    assert_eq!(prompt.last().unwrap()["event"], "done", "{prompt:?}");
+    assert_eq!(text_of(&prompt), "Read: Compare endings Reviewed.");
+    assert_eq!(json!(calls(&dir.0)), json!([["late", false]]));
+}

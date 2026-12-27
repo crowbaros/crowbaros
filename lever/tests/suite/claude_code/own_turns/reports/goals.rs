@@ -22,16 +22,21 @@ impl Conversation {
         Self::configured(dir, next, launch, &[])
     }
 
-    fn configured(dir: &Path, next: Value, mut launch: Value, args: &[String]) -> Self {
+    fn configured(dir: &Path, next: Value, launch: Value, args: &[String]) -> Self {
+        Self::scripted(dir, next, launch, args, json!({}))
+    }
+
+    fn scripted(dir: &Path, next: Value, mut launch: Value, args: &[String], mut script: Value) -> Self {
         launch["until"] = json!(dir.join("ready"));
-        let script = json!({"version":"2.1.358","rules":[
+        script["version"] = json!("2.1.358");
+        script["rules"] = json!([
             {"contains":"Read the index","steps":[launch,
                 {"step":"emit","message":{"type":"user","message":{"role":"user","content":[
                     {"type":"tool_result","tool_use_id":"start-draft","content":"Running","is_error":false}]}}},
                 {"step":"text","text":"Waiting."}]},
             {"contains":"Compare endings","steps":next},
             {"contains":"","steps":[{"step":"text","text":"Ready."}]}
-        ]});
+        ]);
         let (lever, mut peer) = configured_parent_with_args(dir, script, args);
         let mut person = handshake(&lever.person);
         let folder = dir.join("work");
