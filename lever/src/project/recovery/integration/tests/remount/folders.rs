@@ -282,3 +282,59 @@ fn a_new_file_with_the_same_contents_and_mode_never_becomes_the_added_file_to_de
     assert!(!path.exists());
     assert_eq!(fs::read(kit.state.join("later")).unwrap(), b"proposal");
 }
+
+#[test]
+fn an_identical_replacement_of_an_edited_file_is_held_during_recovery() {
+    let kit = Kit::new(&[("docs/page", b"before")], 1);
+    kit.edit(0, "docs/page", "proposal");
+    let point = apply(&kit).point;
+    let path = kit.root.join("docs/page");
+    let aside = kit.state.join("apart");
+    fs::rename(&path, &aside).unwrap();
+    fs::copy(&aside, &path).unwrap();
+    let (receipt, preview, current) = kit.review(&point);
+    assert!(!current);
+    assert!(preview.digest.is_none());
+    assert_eq!(receipt.left, ["docs/page"]);
+    fs::rename(&path, kit.state.join("later")).unwrap();
+    fs::rename(&aside, &path).unwrap();
+    assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+    assert_eq!(fs::read(path).unwrap(), b"before");
+    assert_eq!(fs::read(kit.state.join("later")).unwrap(), b"proposal");
+}
+
+#[test]
+fn the_missing_identity_of_an_older_addition_never_authorizes_deleting_a_replacement() {
+    let mut kit = Kit::new(&[("src", b"before")], 1);
+    kit.edit(0, "added", "proposal");
+    kit.edit(0, "src", "updated");
+    let point = apply(&kit).point;
+    let book = kit.keeper.open().unwrap();
+    book.conn.execute("DELETE FROM restore_steps", []).unwrap();
+    drop(book);
+    kit.restart();
+    let (receipt, preview, _) = kit.review(&point);
+    assert_eq!(receipt.left, ["added"]);
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, "src");
+    assert_eq!(kit.recover(&point).state, IntegrationState::Interrupted);
+    assert_eq!(fs::read(kit.root.join("added")).unwrap(), b"proposal");
+    assert_eq!(fs::read(kit.root.join("src")).unwrap(), b"before");
+}
+
+#[test]
+fn returning_a_folder_invalidates_a_partial_preview_before_it_can_touch_any_file() {
+    let mut kit = Kit::new(&[("a", b"before"), ("docs/page", b"original")], 1);
+    kit.edit(0, "a", "first");
+    kit.edit(0, "docs/page", "second");
+    stop_at_page(&kit, kit.all(), false);
+    replace(&kit);
+    kit.restart();
+    let point = history(&kit).point;
+    let old = recover(&kit, &point);
+    bring_back(&kit);
+    assert!(kit.job(old).run(|| true).is_err());
+    assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"first");
+    assert_eq!(fs::read(kit.root.join("docs/page")).unwrap(), b"second");
+    assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+}

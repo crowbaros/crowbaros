@@ -45,23 +45,39 @@ fn recorded(book: &Book, point: &Point, change: &Change, place: &Place, temporar
     Ok(preserved(written, beside.is_some()))
 }
 
-fn settle_file(book: &Book, places: &Places<'_>, change: &Change, point: &Point) -> Result<Swapped, Trouble> {
+fn settle_file(
+    book: &Book,
+    places: &Places<'_>,
+    change: &Change,
+    point: &Point,
+    applying: bool,
+) -> Result<Swapped, Trouble> {
     let Some(temporary) = change.temporary.as_deref().map(OsStr::new) else {
         return Ok(Swapped::Done);
     };
     let step = Progress::load(book, &point.id, &change.path)?;
-    let missing =
-        || lost("The folder for this file is missing or was replaced. Return the original folder and review again.");
-    let Some(mut place) = places.place(&change.path, None)? else {
-        if point.staged {
-            return Err(missing().into());
+    let unavailable = || {
+        if !point.staged {
+            return Ok(preserved(false, change.after.is_some()));
         }
-        return Ok(Swapped::Left);
+        if step.as_ref().is_some_and(|step| step.written) {
+            if applying && change.before.is_some() {
+                return Ok(Swapped::AwaitingCleanup);
+            }
+            return Ok(preserved(true, change.before.is_some()));
+        }
+        Err(
+            lost("The folder for this file is missing or was replaced. Return the original folder and review again.")
+                .into(),
+        )
+    };
+    let Ok(Some(mut place)) = places.place(&change.path, None) else {
+        return unavailable();
     };
     if let Some(folder) = step.as_ref().and_then(|step| step.folder.as_ref())
         && *folder != DirectoryIdentity::of(&place.folder)?.0
     {
-        return Err(missing().into());
+        return unavailable();
     }
     if !point.staged {
         if let Some(step) = step
@@ -90,16 +106,19 @@ fn settle_file(book: &Book, places: &Places<'_>, change: &Change, point: &Point)
     Ok(preserved(written, !matches!(beside, Now::Absent)))
 }
 
-fn settle_one(book: &mut Book, point: &Point, scope: &Scope, registered: &[String]) -> Result<(), Trouble> {
+fn settle_one(
+    book: &mut Book,
+    point: &Point,
+    scope: &Scope,
+    registered: &[String],
+    application: Option<&str>,
+) -> Result<(), Trouble> {
     let mut places = Places::open(point.base()?, &point.scope, scope, registered)?;
-    places.integration = book.conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM integrations WHERE point=?1)",
-        [&point.parent],
-        |row| row.get(0),
-    )?;
+    places.integration = application.is_some();
+    let applying = application == Some(point.id.as_str());
     let (mut done, mut kept, mut ended) = (Done::default(), Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
-        match settle_file(book, &places, &change, point) {
+        match settle_file(book, &places, &change, point, applying) {
             Ok(swapped) => done.record(
                 swapped,
                 change.path,
@@ -109,7 +128,7 @@ fn settle_one(book: &mut Book, point: &Point, scope: &Scope, registered: &[Strin
             Err(_) => ended = Ended::NotYet,
         }
     }
-    finish(book, &point.id, &done, &kept, ended)?;
+    finish(book, &point.id, &done, &kept, ended, places.integration)?;
     Ok(())
 }
 
@@ -118,15 +137,24 @@ pub(in crate::project::recovery) fn settle(
     turn: &str,
     scope: &Scope,
     registered: &[String],
+    application: Option<&str>,
 ) -> Result<(), ProjectError> {
     let unfinished: Vec<String> = book
         .conn
-        .prepare("SELECT id FROM points WHERE parent=?1 AND ended=0")
-        .and_then(|mut query| query.query_map([turn], |row| row.get(0))?.collect())
+        .prepare(
+            "SELECT id FROM points WHERE parent=?1 AND (NOT ended OR (id=?2 AND EXISTS(
+               SELECT 1 FROM files f JOIN restore_steps s USING(point,path)
+               WHERE f.point=?2 AND f.after AND f.temporary IS NOT NULL AND s.written)))",
+        )
+        .and_then(|mut query| {
+            query
+                .query_map(rusqlite::params![turn, application], |row| row.get(0))?
+                .collect()
+        })
         .map_err(|error| storage(&error))?;
     for id in unfinished {
         if let Some(point) = book.point(&id)? {
-            let _ = settle_one(book, &point, scope, registered);
+            let _ = settle_one(book, &point, scope, registered, application);
         }
     }
     Ok(())

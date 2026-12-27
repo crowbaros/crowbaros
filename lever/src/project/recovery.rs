@@ -406,7 +406,7 @@ impl RecoveryJob {
         let restoring = self.keeper.restoring.clone();
         let _restoring = restoring.lock();
         let mut book = self.keeper.open()?;
-        restore::settle(&mut book, &self.point, &self.scope, &self.registered)?;
+        restore::settle(&mut book, &self.point, &self.scope, &self.registered, None)?;
         let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
         let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
         let point = book.point(wanted_point)?.ok_or_else(missing)?;

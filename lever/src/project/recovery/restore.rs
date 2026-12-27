@@ -26,6 +26,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_FILE: u64 = 16 << 20;
+const UNCONFIRMED: &str = "Lever couldn’t confirm the files. Review the saved result before retrying.";
 pub(super) const GROUP: &str =
     "Lever can’t keep this file’s group in this folder. Check the group and folder permissions before trying again.";
 pub(super) const GIT_LAYOUT: &str =
@@ -101,6 +102,12 @@ pub(super) struct Place {
     name: OsString,
     integration: bool,
     progress: Progress,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Target {
+    folder: String,
+    file: Option<progress::Identity>,
 }
 
 impl Place {
@@ -443,6 +450,38 @@ impl<'a> Places<'a> {
             .is_none_or(|group| self.inherited_group(&file.path) == Some(group))
     }
 
+    pub(super) fn target(&self, path: &str) -> Option<Target> {
+        let place = self.place(path, None).ok()??;
+        Some(Target {
+            folder: DirectoryIdentity::of(&place.folder).ok()?.0,
+            file: progress::at(&place, &place.name).ok()?,
+        })
+    }
+
+    pub(super) fn recovery_target(
+        &self,
+        book: &Book,
+        point: &str,
+        change: &Change,
+    ) -> rusqlite::Result<Option<Target>> {
+        let Some(target) = self.target(&change.path) else {
+            return Ok(None);
+        };
+        let step = Progress::load(book, point, &change.path)?;
+        let created = step.as_ref().and_then(|step| step.created);
+        if step
+            .as_ref()
+            .and_then(|step| step.folder.as_ref())
+            .is_some_and(|saved| saved != &target.folder)
+            || target.file.is_some()
+                && (change.before.is_none() || matches!(created, Some(progress::Identity::Local(_))))
+                && created != target.file
+        {
+            return Ok(None);
+        }
+        Ok(Some(target))
+    }
+
     pub(super) fn look(&self, path: &str) -> Now {
         if self.ignored(path, &[]).unwrap_or(true) {
             return Now::Unusable;
@@ -506,6 +545,7 @@ impl Done {
         match swapped {
             Swapped::Done | Swapped::DoneBeside => self.restored.push(path),
             Swapped::Left | Swapped::Beside => self.left.push(path),
+            Swapped::AwaitingCleanup => {}
         }
     }
 }
@@ -519,6 +559,7 @@ fn move_file(place: &Place, from: &OsStr, to: &OsStr, flags: RenameFlags) -> rus
 pub(super) enum Swapped {
     Done,
     DoneBeside,
+    AwaitingCleanup,
     /// The file is as it was.
     Left,
     /// It changed twice at that moment. The newest version is in its place
@@ -736,12 +777,18 @@ impl Restore<'_> {
             })?;
             done.record(swapped, path, &self.temporary(index), &mut beside_kept);
         }
+        if !made.is_empty() && !done.left.is_empty() {
+            let uncertain = |_| lost(UNCONFIRMED);
+            let tx = book.conn.transaction().map_err(uncertain)?;
+            save_left(&tx, &self.id, &done.left, &beside_kept)
+                .and_then(|()| tx.commit())
+                .map_err(uncertain)?;
+        }
         remove_empty(&made);
         self.open_up(&made);
-        if finish(book, &self.id, &done, &beside_kept, Ended::Whole).is_err() && places.integration {
-            return Err(lost(
-                "Lever couldn’t confirm the files. Review the saved result before retrying.",
-            ));
+        if finish(book, &self.id, &done, &beside_kept, Ended::Whole, places.integration).is_err() && places.integration
+        {
+            return Err(lost(UNCONFIRMED));
         }
         done.left.extend(beside_kept);
         Ok(done)
@@ -768,27 +815,41 @@ enum Ended {
     NotYet,
 }
 
-fn finish(book: &mut Book, id: &str, done: &Done, beside: &[String], ended: Ended) -> rusqlite::Result<()> {
-    let tx = book.conn.transaction()?;
+fn save_left(tx: &rusqlite::Transaction<'_>, id: &str, left: &[String], beside: &[String]) -> rusqlite::Result<()> {
     for path in beside {
         tx.execute(
             "INSERT OR IGNORE INTO restore_kept(parent,path) SELECT parent,?2 FROM points WHERE id=?1",
             [id, path],
         )?;
     }
-    if ended != Ended::NotYet {
-        tx.execute("DELETE FROM restore_steps WHERE point=?1", [id])?;
-    } else {
-        for path in &done.restored {
-            tx.execute(
-                "UPDATE files SET temporary=NULL WHERE point=?1 AND path=?2 AND after",
-                [id, path],
-            )?;
-        }
-    }
-    for path in &done.left {
+    for path in left {
         tx.execute("DELETE FROM files WHERE point=?1 AND path=?2", [id, path])?;
         tx.execute("DELETE FROM restore_groups WHERE point=?1 AND path=?2", [id, path])?;
+    }
+    Ok(())
+}
+
+fn finish(
+    book: &mut Book,
+    id: &str,
+    done: &Done,
+    beside: &[String],
+    ended: Ended,
+    integration: bool,
+) -> rusqlite::Result<()> {
+    let tx = book.conn.transaction()?;
+    save_left(&tx, id, &done.left, beside)?;
+    if ended != Ended::NotYet {
+        tx.execute(
+            "DELETE FROM restore_steps WHERE point=?1 AND NOT (written AND ?2)",
+            rusqlite::params![id, integration],
+        )?;
+    }
+    for path in &done.restored {
+        tx.execute(
+            "UPDATE files SET temporary=NULL WHERE point=?1 AND path=?2 AND after",
+            [id, path],
+        )?;
     }
     tx.execute(
         "UPDATE points SET ended=?2,interrupted=?3 WHERE id=?1",

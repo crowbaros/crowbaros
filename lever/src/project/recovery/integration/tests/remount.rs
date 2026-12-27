@@ -29,7 +29,7 @@ fn interrupted_path(kit: &Kit) -> String {
         .conn
         .query_row(
             "SELECT f.temporary FROM files f JOIN points p ON p.id=f.point
-         WHERE NOT p.ended AND f.after ORDER BY f.path LIMIT 1",
+         WHERE f.after AND f.temporary IS NOT NULL ORDER BY p.number DESC,f.path LIMIT 1",
             [],
             |row| row.get(0),
         )
@@ -268,7 +268,7 @@ fn a_late_write_through_the_displaced_handle_has_its_exact_path_on_the_receipt()
 }
 
 #[test]
-fn a_missing_swap_folder_keeps_the_step_open_until_the_folder_returns() {
+fn a_missing_swap_folder_holds_cleanup_and_only_unconfirmed_swaps_stay_open() {
     for written in [false, true] {
         let mut kit = Kit::new(&[("docs/page", b"original")], 1);
         kit.edit(0, "docs/page", "proposal");
@@ -283,14 +283,29 @@ fn a_missing_swap_folder_keeps_the_step_open_until_the_folder_returns() {
         fs::rename(&docs, &aside).unwrap();
         kit.restart();
         let point = history(&kit).point;
-        assert!(kit.job(Act::Review { point: point.clone() }).run(|| true).is_err());
-        assert_eq!(history(&kit).state, IntegrationState::Interrupted);
+        let held = |kit: &Kit| {
+            let (receipt, preview, current) = kit.review(&point);
+            assert!(!current);
+            assert_eq!(receipt.state, IntegrationState::Interrupted);
+            assert_eq!(receipt.written.iter().any(|path| path == "docs/page"), written);
+            assert!(receipt.left.contains(&format!("docs/{saved}")));
+            assert!(preview.digest.is_none());
+            assert_eq!(preview.files.len(), 1);
+            assert!(preview.files[0].conflict.is_some());
+            let book = kit.keeper.open().unwrap();
+            let apply = book.point(&format!("apply-{point}")).unwrap().unwrap();
+            assert_eq!(apply.ended, written);
+            let saved_result = history(kit);
+            assert_eq!(saved_result.state, IntegrationState::Interrupted);
+            assert!(saved_result.left.contains(&format!("docs/{saved}")));
+        };
+        held(&kit);
         assert_eq!(interrupted_path(&kit), saved);
         assert_eq!(fs::read(aside.join("page")).unwrap(), b"proposal");
         assert_eq!(fs::read(aside.join(&saved)).unwrap(), b"original");
         fs::create_dir(&docs).unwrap();
         fs::write(docs.join("page"), "other folder").unwrap();
-        assert!(kit.job(Act::Review { point: point.clone() }).run(|| true).is_err());
+        held(&kit);
         assert_eq!(fs::read(docs.join("page")).unwrap(), b"other folder");
         assert_eq!(interrupted_path(&kit), saved);
         fs::rename(&docs, kit.state.join("other")).unwrap();
