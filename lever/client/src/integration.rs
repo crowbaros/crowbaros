@@ -162,9 +162,16 @@ fn receipt(row: &IntegrationReceipt, full: bool) {
         for path in &row.restored {
             println!("Restored  {}", plain(path));
         }
+    }
+    if full || row.kept_notice().is_some() {
         for path in &row.left {
             println!("Left for review  {}", plain(path));
         }
+    }
+    if let Some(notice) = row.kept_notice() {
+        println!("{notice}");
+    }
+    if full {
         limits(row.other_acts);
     }
 }

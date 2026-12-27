@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS restore_groups (
     group_id INTEGER NOT NULL,
     PRIMARY KEY(point,path)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restore_kept (
+    parent TEXT NOT NULL REFERENCES points(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    PRIMARY KEY(parent,path)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS integrations (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL,
@@ -509,6 +514,13 @@ impl Book {
             .query_row([digest], |row| row.get(0))
             .optional()?;
         Ok(data.filter(|data| Digest::from(Sha256::digest(data)) == *digest))
+    }
+
+    pub(super) fn kept_beside(&self, parent: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn
+            .prepare_cached("SELECT path FROM restore_kept WHERE parent=?1 ORDER BY path")?
+            .query_map([parent], |row| row.get(0))?
+            .collect()
     }
 
     pub(super) fn restores(&self, point: &str) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {

@@ -162,6 +162,13 @@ impl Kit {
         self.keeper.open().unwrap()
     }
 
+    fn interrupted_step(&self, book: &Book, path: &str, temporary: &str, swapped: bool) {
+        let places = Places::open(&self.root, &self.scope, &self.scope, &[]).unwrap();
+        let mut place = places.place(path, None).ok().flatten().unwrap();
+        place.identify_swap(temporary, swapped);
+        place.save_step(book, "stopped", path);
+    }
+
     fn holds_no_temporary_file(&self) -> bool {
         self.holds_no_temporary_file_in("")
     }
@@ -431,6 +438,7 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
                 fs::set_permissions(kit.root.join(&name), fs::Permissions::from_mode(0o600)).unwrap();
             }
         }
+        kit.interrupted_step(&book, path, &temporary, !matches!(path, "waiting" | "staged"));
     }
     let displaced = kit.root.join(".crowbar-restore-swapped-restricted");
     fs::set_permissions(displaced, fs::Permissions::from_mode(0o400)).unwrap();
@@ -509,9 +517,18 @@ fn a_restore_that_stopped_while_staging_never_touches_the_files() {
     .unwrap();
     kit.write("a", "before\n");
     kit.write(".crowbar-restore-a", "bef");
+    keep(&book.conn, &found("before\n").entry.digest, b"before\n").unwrap();
+    kit.interrupted_step(&book, "a", ".crowbar-restore-a", false);
     kit.write("nested/b", "before\n");
     kit.write("nested/.crowbar-restore-b", "mine");
-    assert!(kit.preview().restores.is_empty());
+    let preview = kit.preview();
+    assert!(preview.restores.is_empty());
+    assert!(
+        preview
+            .not_covered
+            .iter()
+            .any(|path| path == "nested/.crowbar-restore-b")
+    );
     assert_eq!(kit.text("a"), "before\n");
     assert_eq!(kit.text("nested/b"), "before\n");
     assert_eq!(kit.text("nested/.crowbar-restore-b"), "mine");
@@ -721,6 +738,7 @@ fn clean_up_stays_inside_the_project_as_it_is_now() {
         kit.write(path, text);
         fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
     }
+    kit.interrupted_step(&book, "nested/a", ".crowbar-restore-a", true);
     let nested = folder(&kit.root.join("nested")).identity;
     kit.registered.push(nested);
     kit.restart();
@@ -940,7 +958,8 @@ fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
         for path in ["a", "beside"] {
             fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let place = places.place("a", None).ok().flatten().unwrap();
+        let mut place = places.place("a", None).ok().flatten().unwrap();
+        place.identify_swap("beside", true);
         let (swapped, text, beside) = expected;
         assert_eq!(put_back(&place, "beside".as_ref(), written), swapped);
         assert_eq!(kit.text("a"), text);

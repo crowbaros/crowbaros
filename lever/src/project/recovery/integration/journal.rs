@@ -12,6 +12,15 @@ fn encoded(receipt: &IntegrationReceipt) -> Result<String> {
     serde_json::to_string(receipt).map_err(|_| lost("Lever couldn’t save this recovery point. Keep the copies."))
 }
 
+fn include_kept(book: &Book, receipt: &mut IntegrationReceipt) -> Result<()> {
+    for path in book.kept_beside(&receipt.point)? {
+        if !receipt.left.contains(&path) {
+            receipt.left.push(path);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn history(book: &Book, project: &str, before: Option<&str>) -> Result<IntegrationResult> {
     let mut query = book.conn.prepare(
         "SELECT receipt,EXISTS(SELECT 1 FROM points WHERE parent=integrations.point
@@ -26,6 +35,7 @@ pub(super) fn history(book: &Book, project: &str, before: Option<&str>) -> Resul
     })? {
         let (raw, pending) = row?;
         let mut receipt = read(raw)?;
+        include_kept(book, &mut receipt)?;
         if pending && !receipt.state.resolved() {
             receipt.state = IntegrationState::Interrupted;
         }
@@ -53,10 +63,11 @@ fn get(book: &Book, project: &str, point: &str) -> Result<IntegrationReceipt> {
         )
         .optional()?
         .ok_or_else(missing)?;
-    let receipt = read(raw)?;
+    let mut receipt = read(raw)?;
     if receipt.project != project || receipt.point != point {
         return Err(missing());
     }
+    include_kept(book, &mut receipt)?;
     Ok(receipt)
 }
 
@@ -273,6 +284,7 @@ impl Job {
         self.plan.owns(&receipt.destination)?;
         let root = scope(&receipt.destination);
         restore::settle(book, point, &root, &self.plan.registered)?;
+        include_kept(book, &mut receipt)?;
         let still_open: bool = book.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND ended=0)",
             [point],
@@ -363,6 +375,11 @@ impl Job {
         let head = compare::head(&receipt.destination)?;
         let digest = fingerprint((point, receipt.state, &head, &stamps));
         let mut expected = stamps.into_iter().map(|(path, now, _, _)| (path, now)).collect();
+        wanted.sort_by_key(|file| {
+            Path::new(&file.path)
+                .ends_with(".gitignore")
+                .then(|| std::cmp::Reverse(file.path.clone()))
+        });
         let mut recovery = preview(&receipt.destination, files, digest, &places, &wanted);
         if receipt.state.resolved() {
             recovery.digest = None;

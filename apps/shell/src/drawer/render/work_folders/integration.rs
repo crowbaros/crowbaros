@@ -114,7 +114,7 @@ fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
     if !saved.left.is_empty() {
         body = body.child(format!("Left for review · {}", saved.left.join(", ")));
     }
-    body
+    body.children(saved.kept_notice())
 }
 
 fn preview(preview: &IntegrationPreview, p: Palette) -> Div {

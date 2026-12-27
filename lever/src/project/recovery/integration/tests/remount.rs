@@ -34,6 +34,19 @@ fn interrupted_path(kit: &Kit) -> String {
         .unwrap()
 }
 
+fn stop_before_journal(kit: &Kit, action: Act) -> Book {
+    let book = kit.keeper.open().unwrap();
+    book.conn
+        .execute_batch(
+            "CREATE TRIGGER stop_before_journal BEFORE UPDATE OF written ON restore_steps
+         BEGIN SELECT RAISE(FAIL,'interrupted'); END;",
+        )
+        .unwrap();
+    assert!(kit.job(action).run(|| true).is_err());
+    book.conn.execute_batch("DROP TRIGGER stop_before_journal;").unwrap();
+    book
+}
+
 fn check_after_remount(delete: bool, recover: bool) {
     let mut kit = Kit::new(&[("a", b"original"), ("b", b"other")], 1);
     if delete {
@@ -53,15 +66,7 @@ fn check_after_remount(delete: bool, recover: bool) {
     } else {
         kit.all()
     };
-    let book = kit.keeper.open().unwrap();
-    book.conn
-        .execute_batch(
-            "CREATE TRIGGER stop_before_journal BEFORE UPDATE OF written ON restore_steps
-         BEGIN SELECT RAISE(FAIL,'interrupted'); END;",
-        )
-        .unwrap();
-    assert!(kit.job(action).run(|| true).is_err());
-    book.conn.execute_batch("DROP TRIGGER stop_before_journal;").unwrap();
+    let book = stop_before_journal(&kit, action);
     let first = kit.root.join("a");
     if recover {
         assert_eq!(fs::read(&first).unwrap(), b"original");
@@ -71,7 +76,7 @@ fn check_after_remount(delete: bool, recover: bool) {
     } else {
         assert_eq!(fs::read(&first).unwrap(), b"proposed");
     }
-    staging::another_mount(&book);
+    staging::another_mount();
     drop(book);
     kit.restart();
     let point = history(&kit).point;
@@ -110,6 +115,47 @@ fn a_remount_during_recovery_does_not_replay_a_finished_swap() {
 }
 
 #[test]
+fn older_device_numbers_can_identify_a_swap_but_never_authorize_cleanup() {
+    for deleted in [false, true] {
+        let mut kit = Kit::new(&[("page", b"before"), ("waiting", b"unchanged")], 1);
+        let page = kit.root.join("page");
+        fs::set_permissions(&page, fs::Permissions::from_mode(0o600)).unwrap();
+        if deleted {
+            fs::remove_file(kit.copy(0).join("page")).unwrap();
+        } else {
+            kit.edit(0, "page", "after");
+        }
+        kit.edit(0, "waiting", "later");
+        let book = stop_before_journal(&kit, kit.all());
+        let moved = interrupted_path(&kit);
+        let pending = moved.strip_suffix("-0").unwrap().to_owned() + "-1";
+        book.conn
+            .execute_batch(
+                "UPDATE restore_steps SET
+             original=CAST(x'5a00000000000000'||substr(original,1,8) AS BLOB),
+             created=CAST(x'5a00000000000000'||substr(created,1,8) AS BLOB);
+             DELETE FROM restore_groups;",
+            )
+            .unwrap();
+        drop(book);
+        kit.restart();
+        let point = history(&kit).point;
+        let (receipt, recovery, _) = kit.review(&point);
+        assert_eq!(receipt.written, ["page"]);
+        assert_eq!(receipt.state, IntegrationState::Interrupted);
+        assert!(receipt.left.contains(&moved));
+        assert!(receipt.left.contains(&pending));
+        assert!(receipt.left.iter().any(|path| path == "waiting"));
+        assert_eq!(recovery.files.len(), 1);
+        assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+        assert_eq!(fs::read(page).unwrap(), b"before");
+        assert_eq!(fs::read(kit.root.join("waiting")).unwrap(), b"unchanged");
+        assert_eq!(fs::read(kit.root.join(moved)).unwrap(), b"before");
+        assert_eq!(fs::read(kit.root.join(pending)).unwrap(), b"later");
+    }
+}
+
+#[test]
 fn a_remount_discards_only_the_proven_pending_staged_file() {
     let mut kit = Kit::new(&[("chapter", b"original")], 1);
     kit.edit(0, "chapter", "proposal");
@@ -124,7 +170,7 @@ fn a_remount_discards_only_the_proven_pending_staged_file() {
     assert!(stopped.is_err());
     let staged = kit.root.join(interrupted_path(&kit));
     assert_eq!(fs::read(&staged).unwrap(), b"proposal");
-    staging::another_mount(&kit.keeper.open().unwrap());
+    staging::another_mount();
     kit.restart();
     assert_eq!(kit.review(&history(&kit).point).0.state, IntegrationState::Unchanged);
     assert!(!staged.exists());
@@ -166,6 +212,8 @@ fn an_unconfirmed_empty_file_with_the_same_name_is_kept_and_reported_across_rest
     kit.restart();
     let receipt = kit.review(&history(&kit).point).0;
     assert!(receipt.left.contains(&name), "{receipt:?}");
+    assert!(receipt.kept_notice().unwrap().contains("other edits"));
+    assert!(receipt.outcome().contains("review kept files"));
     assert_eq!(fs::metadata(&path).unwrap().ino(), held.metadata().unwrap().ino());
     kit.restart();
     assert!(history(&kit).left.contains(&name));
@@ -197,7 +245,8 @@ fn a_late_write_through_the_displaced_handle_has_its_exact_path_on_the_receipt()
         let point = history(&kit).point;
         let (receipt, _, _) = kit.review(&point);
         assert_eq!(fs::read(kit.root.join(&beside)).unwrap(), b"someone's later edit");
-        assert_eq!(receipt.left, [beside.clone()]);
+        assert_eq!(receipt.left, [beside.as_str()]);
+        assert!(receipt.kept_notice().unwrap().contains("other edits"));
         assert_eq!(receipt.written, ["docs/chapter"]);
         if recover {
             assert_eq!(receipt.restored, ["docs/chapter"]);
@@ -205,7 +254,7 @@ fn a_late_write_through_the_displaced_handle_has_its_exact_path_on_the_receipt()
             assert_eq!(receipt.state, IntegrationState::Interrupted);
         }
         kit.restart();
-        assert_eq!(history(&kit).left, [beside.clone()]);
+        assert_eq!(history(&kit).left, [beside.as_str()]);
         if !recover {
             assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
         }

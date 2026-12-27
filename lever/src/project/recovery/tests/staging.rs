@@ -7,6 +7,7 @@ type Fault = fn(&mut fs::File, &[u8]) -> std::io::Result<()>;
 thread_local! {
     static NEXT_WRITE: Cell<Option<Fault>> = const { Cell::new(None) };
     static INHERIT_ANOTHER_GROUP: Cell<bool> = const { Cell::new(false) };
+    static MOUNT: Cell<u64> = const { Cell::new(0) };
     static INTERRUPT: Cell<Option<Stop>> = const { Cell::new(None) };
 }
 
@@ -44,6 +45,10 @@ pub(in crate::project::recovery) fn before_write(output: &mut fs::File, bytes: &
         fault(output, bytes)?;
     }
     Ok(())
+}
+
+pub(in crate::project::recovery) fn needs_name() -> bool {
+    NEXT_WRITE.get().is_some()
 }
 
 pub(in crate::project::recovery) fn short_write() {
@@ -231,19 +236,19 @@ fn a_crash_between_the_deletion_and_its_journal_update_leaves_proof_in_the_moved
     assert!(kit.read("page").is_none());
 }
 
-pub(in crate::project::recovery) fn another_mount(book: &Book) {
-    book.conn.execute_batch(
-        "UPDATE restore_steps SET
-            original=CASE WHEN length(original)=16 THEN CAST(x'5a00000000000000'||substr(original,9) AS BLOB) ELSE original END,
-            created=CASE WHEN length(created)=16 THEN CAST(x'5a00000000000000'||substr(created,9) AS BLOB) ELSE created END;"
-    ).unwrap();
+pub(in crate::project::recovery) fn devices(folder: u64, device: u64) -> (u64, u64) {
+    (folder ^ MOUNT.get(), device ^ MOUNT.get())
+}
+
+pub(in crate::project::recovery) fn another_mount() {
+    MOUNT.set(MOUNT.get() ^ 1);
 }
 
 #[test]
 fn a_remount_between_a_turn_deletion_and_its_journal_update_keeps_the_backup() {
     let mut kit = Kit::new();
     moved_original(&kit);
-    another_mount(&kit.book());
+    another_mount();
     kit.restart();
     let preview = kit.preview();
     assert_eq!(preview.restores.len(), 1);

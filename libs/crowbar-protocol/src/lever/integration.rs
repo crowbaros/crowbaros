@@ -174,10 +174,18 @@ pub struct IntegrationReceipt {
 }
 
 impl IntegrationReceipt {
+    pub fn kept_notice(&self) -> Option<&'static str> {
+        self.left
+            .iter()
+            .any(|path| path.rsplit('/').next().is_some_and(|name| name.starts_with(".crowbar-restore-")))
+            .then_some("Lever kept the hidden .crowbar-restore- files for review. They may contain other edits. Check them before deleting them.")
+    }
+
     pub fn outcome(&self) -> &'static str {
         match self.state {
             IntegrationState::Interrupted => "Interrupted · review recovery",
             IntegrationState::Recovered => "Recovered",
+            IntegrationState::Unchanged if self.kept_notice().is_some() => "No changes applied · review kept files",
             IntegrationState::Unchanged => "No files changed",
             IntegrationState::Applied => match &self.check {
                 None => "Applied · no project check",

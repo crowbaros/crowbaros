@@ -271,7 +271,8 @@ impl RecoveryJob {
 
     fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
         let base = point.base()?;
-        let (candidates, incomplete, missing) = self.candidates(book, point)?;
+        let (candidates, incomplete, mut missing) = self.candidates(book, point)?;
+        missing.extend(book.kept_beside(&self.point).map_err(|error| storage(&error))?);
         let reported = if self.restore.is_some() {
             Reported::default()
         } else {

@@ -253,3 +253,27 @@ fn missing_or_changed_group_evidence_holds_the_recovery_for_review() {
         assert_eq!(fs::read_to_string(path).ok().as_deref(), (!deleted).then_some("after"));
     }
 }
+
+#[test]
+fn undoing_nested_rules_retraces_the_safe_intermediate_states() {
+    let kit = Kit::new(
+        &[
+            (".gitignore", b"docs/page\n"),
+            ("docs/.gitignore", b"!page\n"),
+            ("docs/page", b"earlier"),
+        ],
+        1,
+    );
+    kit.edit(0, ".gitignore", "unused\n");
+    kit.edit(0, "docs/.gitignore", "temp\n");
+    kit.edit(0, "docs/page", "proposal");
+    let View::Receipt(applied) = kit.run(kit.all()) else {
+        panic!()
+    };
+    assert_eq!(applied.state, IntegrationState::Applied);
+    assert_eq!(applied.written.len(), 3);
+    assert_eq!(kit.recover(&applied.point).state, IntegrationState::Recovered);
+    assert_eq!(fs::read(kit.root.join(".gitignore")).unwrap(), b"docs/page\n");
+    assert_eq!(fs::read(kit.root.join("docs/.gitignore")).unwrap(), b"!page\n");
+    assert_eq!(fs::read(kit.root.join("docs/page")).unwrap(), b"earlier");
+}

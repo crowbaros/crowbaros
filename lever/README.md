@@ -7217,6 +7217,12 @@ attributes stays out of the selection. Other edits remain available.
 When Git rewrites a private copy file with ordinary read permissions,
 Lever compares its contents and keeps the destination's own mode.
 Changing whether a file can run or giving others write access blocks it.
+Lever checks the destination group before replacing a file and keeps
+that group for recovery, including when a deletion is undone. If the
+folder would give the file a different group, Lever leaves it alone.
+An older receipt without a group cannot restore a deleted file with
+group permissions. The combined `.gitignore` edits must leave every
+selected path visible throughout application and recovery.
 Resolve conflicts in a copy and compare again.
 The copies, Git index and commits stay in place.
 
@@ -7242,13 +7248,19 @@ Review the files and the recovery preview. **No files changed** means
 there is nothing to put back. A conflict blocks recovery. Stopping before
 the first file goes back keeps the earlier result and check. Resuming an
 interrupted recovery skips files it already put back.
+If a file beside the result may contain another edit, **Left for review**
+gives its exact path, including the hidden `.crowbar-restore-` name.
+Check that file before deleting it. The receipt keeps the path after
+recovery too.
 The saved result survives a restart and removal of the source copies.
 Running a check is separate from applying. The receipt keeps the latest
 check and up to 16 `earlier_checks`, without command output. A current
 check needs a finished run, the same saved action and a matching snapshot
-of the destination’s files and Git state. Missing coverage, including
-skipped hard links, a changed dependency or an unfinished check leaves
-`check_current` false. After Lever has decided the outcome, Stop can no
+of the destination’s files and Git state. A changed dependency, an
+unfinished check or missing coverage leaves `check_current` false.
+Skipped hard links, ignored files and excluded names such as `BUILD`,
+`node_modules` and `.env` count as missing coverage. Lever does not
+read those inputs to verify a check. After Lever has decided the outcome, Stop can no
 longer change it. Read
 `check.status` for success or failure. Restoring files cannot recall
 messages or undo effects of commands outside these files.
@@ -8356,9 +8368,17 @@ and `left` also names the hidden file beside it that has the other. Permissions
 that someone changed since the turn stay. After an unfinished turn Lever can't
 tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
 `restore` in both requests. A preview lists earlier ones as `restores`. If a
-restore stopped partway, the next preview of that turn removes its temporary
-files, keeps what was already put back and marks it `interrupted`. The preview
-then shows the rest. A folder that is missing or was replaced is refused.
+restore stopped partway, the next preview of that turn removes only verified
+temporary files, keeps what was already put back and marks it `interrupted`.
+The preview then shows the rest. A folder that is missing or was replaced is refused.
+
+Where the filesystem permits it, Lever writes an unnamed file and
+records its identity before giving it a name. After a restart Lever
+verifies the project folder and filesystem again. It matches files by
+inode, creation time where available and group, so a new device number
+after a remount does not hide a completed swap. Lever keeps a file it
+cannot identify, even an empty one, and reports its path in
+`not_covered`. A late edit to a displaced file is kept there too.
 
 Restoring is refused with `working` while the thread works. Only the person
 can use these requests, for a thread in its original project and outside the
