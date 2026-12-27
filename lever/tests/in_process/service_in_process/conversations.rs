@@ -13,13 +13,15 @@ struct Book {
     db: rusqlite::Connection,
     project: String,
     folder: PathBuf,
+    state: TempDir,
     dir: TempDir,
 }
 
 impl Book {
     fn open() -> Self {
         let dir = TempDir::new();
-        let (mut svc, harness, mut log, database) = build_service(&dir, full_capabilities(), None);
+        let state = TempDir::new();
+        let (mut svc, harness, mut log, database) = build_service(&state, full_capabilities(), None);
         let folder = dir.0.join("Book");
         let open = json!({"op":"open-project","path":folder,"create":true});
         assert!(
@@ -39,6 +41,7 @@ impl Book {
             db,
             project,
             folder,
+            state,
             dir,
         }
     }
@@ -174,7 +177,7 @@ fn racing_project_messages_commit_once_in_acceptance_order_across_clients_and_re
     assert_eq!(calls, ordered);
     assert_eq!(book.harness.spawns(), 1);
     drop(book.svc);
-    let (svc, harness, log, _) = build_service(&book.dir, full_capabilities(), None);
+    let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
     book.svc = svc;
     book.harness = harness;
     book.log = log;
@@ -532,7 +535,7 @@ fn project_receipts_distinguish_a_withdrawn_or_dropped_message_from_a_delivered_
         let receipt = book.call(json!({"op":"resolve-draft","key":follow["draft_key"]}));
         assert!(receipt["thread"].is_null() && receipt["retired"] != true, "{receipt}");
         drop(book.svc);
-        let (svc, harness, log, _) = build_service(&book.dir, full_capabilities(), None);
+        let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
         book.svc = svc;
         book.harness = harness;
         book.log = log;
