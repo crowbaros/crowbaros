@@ -1,3 +1,6 @@
+#[path = "project/ordering.rs"]
+mod ordering;
+
 use super::*;
 
 fn person(lab: &Lab) -> impl FnMut(Value) -> Value {
