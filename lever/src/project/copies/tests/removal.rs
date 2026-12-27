@@ -252,6 +252,32 @@ fn detached_packed_and_abandoned_commits_are_unique_until_reachable_in_the_proje
 }
 
 #[test]
+fn a_shallow_project_can_switch_branches_and_amend_without_losing_its_copys_history() {
+    let fixture = Fixture::repository();
+    fixture.commit("outside the clone");
+    let boundary = fixture.commit("last included");
+    let project = fixture.root.join("shallow");
+    let url = format!("file://{}", fixture.source.display());
+    git(&fixture.root, &["clone", "-q", "--depth=1", &url, "shallow"]);
+    assert_eq!(git(&project, &["rev-parse", "--is-shallow-repository"]), "true");
+    git(&project, &["switch", "-qc", "topic"]);
+    put(&project, "page", "only on topic");
+    let original = save(&project, "on topic");
+    let copy = fixture.made(&request(), folder(&project)).unwrap();
+    let clean = approved(&[&copy]);
+    git(&project, &["switch", "-q", "main"]);
+    assert_eq!(work(&copy), (vec![], vec![]));
+    git(&project, &["switch", "-q", "topic"]);
+    git(&project, &["commit", "-q", "--amend", "-m", "replacement"]);
+    assert_eq!(work(&copy), (vec![], vec![original]));
+    assert!(matches!(remove(&clean).as_slice(), [Outcome::Kept(_)]));
+    let shallow = project.join(".git/shallow");
+    assert_eq!(fs::read_to_string(&shallow).unwrap().trim(), boundary);
+    fs::remove_file(shallow).unwrap();
+    assert!(inspect(plan(&[&copy]).review).review.copies[0].blocked.is_some());
+}
+
+#[test]
 fn a_pending_project_reference_cannot_make_a_copys_only_commit_safe_to_discard() {
     let fixture = Fixture::repository();
     fixture.commit("start");
