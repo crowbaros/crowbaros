@@ -9027,11 +9027,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
   `copies/.copying-<copy-id>` is one that Lever is still making and
-  `copies/.removing-<copy-id>` one that it is removing. A folder gets that
-  name before anything in it is deleted, and its record goes before its files
-  do. Lever's next start removes both. `copies/.preparing-<copy-id>` is complete and waits to be
-  published. Lever keeps it, unless it was made for a delegate and no task
-  took it. Such a copy is removed under either name.
+  `copies/.removing-<copy-id>` one set aside after a failed start. Lever's
+  next start clears these two kinds of unfinished work. A copy under
+  `copies/.preparing-<copy-id>` is complete and waits to be published.
+  Lever keeps it unless it was made for a delegate and no task took it.
+  Lever can clear an unused delegate’s copy under either its prepared or
+  its published name.
   For [removal on request](#review-copies-remove-copies), Lever first records
   the decision and keeps new work out. `copies/.review-<nonce>` holds a copy
   while Lever rechecks the group. Under `copies/.discard-<nonce>` deletion
@@ -9039,8 +9040,10 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   each approved entry in `copies/.approved-<nonce>`. The intent in the
   database identifies that inventory by its digest. Lever checks each
   remaining entry against it and refuses a replacement or a later edit.
-  It clears the inventory when the folder is gone. The database record
-  stays to identify the threads that used the copy.
+  A link or replacement at either hidden folder leaves the removal pending.
+  When the original folder is back, a restart can finish. Lever clears the
+  inventory when the folder is gone. The database record stays to identify
+  the threads that used the copy.
   The `projects`, `project_folders` and `project_copies` tables in
   the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row

@@ -5,6 +5,7 @@ use super::{
     root, under,
 };
 use rustix::fs::{AtFlags, Dir, FileType, RenameFlags, renameat_with, statat, unlinkat};
+use rustix::io::Errno;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -77,8 +78,9 @@ impl<'a> Staged<'a> {
             return Err(failure(CHANGED));
         }
         let Some(parent) = parent(copy)? else { return Ok(None) };
+        let occupied = |name: &str| !matches!(statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW), Err(Errno::NOENT));
         let erasing = format!(".discard-{nonce}");
-        if root(&parent, &erasing, copy)?.is_some() {
+        if occupied(&erasing) {
             return Ok(Some(Self {
                 parent,
                 copy,
@@ -88,8 +90,7 @@ impl<'a> Staged<'a> {
             }));
         }
         let name = format!(".review-{nonce}");
-        let staged = root(&parent, &name, copy)?.is_some();
-        if !staged {
+        if !occupied(&name) {
             if root(&parent, &copy.id, copy)?.is_none() {
                 if root(&parent, &format!(".preparing-{}", copy.id), copy)?.is_some() {
                     return Err(failure(CHANGED));
@@ -118,16 +119,24 @@ impl<'a> Staged<'a> {
     }
 
     fn check(&self) -> Result<()> {
+        let dir = self.directory()?;
         if !self.erasing {
             self.parent.sync_all()?;
             let path = Path::new(&self.copy.working.path).with_file_name(&self.name);
             let until = Instant::now() + super::super::TIME_LIMIT;
-            let inventory = Inventory::prepare(&self.parent)?;
-            let measured = measure(self.copy, &self.directory()?, &path, until, inventory)?;
+            let saved = Saved::read(&self.parent, self.removal)?.is_some();
+            let inventory = if saved {
+                Inventory::default()
+            } else {
+                Inventory::prepare(&self.parent)?
+            };
+            let measured = measure(self.copy, &dir, &path, until, inventory)?;
             if measured.seal != self.removal.seal {
                 return Err(failure(CHANGED));
             }
-            measured.inventory.save(&self.parent, self.removal)?;
+            if !saved {
+                measured.inventory.save(&self.parent, self.removal)?;
+            }
         }
         Ok(())
     }
@@ -224,6 +233,33 @@ mod tests {
         let (_fixture, entries, hidden) = interrupted();
         assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
         assert_eq!(fs::read_dir(hidden.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_replaced_hidden_folder_stays_pending_until_its_original_returns() {
+        for step in ["review", "discard"] {
+            let fixture = Fixture::repository();
+            let copy = made(&fixture);
+            let entries = approved(&[&copy]);
+            let job = Staged::open(&entries[0]).unwrap().unwrap();
+            job.check().unwrap();
+            let name = format!(".{step}-{}", job.removal.nonce);
+            if step == "discard" {
+                rename(&job.parent, &job.name, &name).unwrap();
+            }
+            let hidden = Path::new(&copy.working.path).with_file_name(name);
+            let keep = hidden.with_file_name("kept");
+            fs::rename(&hidden, &keep).unwrap();
+            symlink(&fixture.source, &hidden).unwrap();
+            assert!(matches!(remove(&entries).as_slice(), [Outcome::Interrupted]), "{step}");
+            assert_eq!(fs::read_link(&hidden).unwrap(), fixture.source);
+            assert_eq!(fs::read(fixture.source.join("page")).unwrap(), b"original");
+            assert_eq!(fs::read(keep.join("page")).unwrap(), b"original");
+            fs::remove_file(&hidden).unwrap();
+            fs::rename(&keep, &hidden).unwrap();
+            assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]), "{step}");
+            assert_eq!(fs::read_dir(hidden.parent().unwrap()).unwrap().count(), 0);
+        }
     }
 
     #[test]
