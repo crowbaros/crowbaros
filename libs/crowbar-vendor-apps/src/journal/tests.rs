@@ -59,6 +59,35 @@ fn installed(home: &Home) -> (String, std::path::PathBuf) {
 }
 
 #[test]
+fn a_step_can_register_a_linked_or_nested_launcher_entry() {
+    for (taken, relative, id) in [
+        ("codex.desktop", "codex.desktop", "codex.desktop"),
+        ("maker/codex.desktop", "maker/codex.desktop", "maker-codex.desktop"),
+        ("maker", "maker/codex.desktop", "maker-codex.desktop"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let home = Home::at(dir.path());
+        let lock = home.lock().unwrap();
+        let mut journal = install(&home, &lock, "1", &Output::Discard);
+        journal
+            .take_for_step(&format!(".local/share/applications/{taken}"))
+            .unwrap();
+        let entry = home.applications().join(relative);
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        let source = home.app("codex").join("codex.desktop");
+        fs::write(
+            &source,
+            "[Desktop Entry]\nType=Application\nName=Codex\nExec=codex %u\nMimeType=x-scheme-handler/codex;\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(source, entry).unwrap();
+        journal.commit(&mut record("1")).unwrap();
+        let cache = fs::read_to_string(home.applications().join("mimeinfo.cache")).unwrap();
+        assert!(cache.contains(&format!("x-scheme-handler/codex={id};")), "{cache}");
+    }
+}
+
+#[test]
 fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
@@ -82,6 +111,30 @@ fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(bin, ["codex"]);
+}
+
+#[test]
+fn an_update_that_drops_the_launcher_unregisters_its_links() {
+    let dir = TempDir::new().unwrap();
+    let home = Home::at(dir.path());
+    let lock = home.lock().unwrap();
+    let out = Output::Discard;
+    let entry = "[Desktop Entry]\nType=Application\nName=Codex\nExec=codex %u\nMimeType=x-scheme-handler/codex;\n";
+    let files = crate::launcher::files(&home, "codex", entry.into(), vec![]);
+    let mut first = install(&home, &lock, "1", &out);
+    first.take(".local/share/applications/codex.desktop").unwrap();
+    crate::launcher::write(&home, &files).unwrap();
+    first.commit(&mut record("1")).unwrap();
+    let registered = || {
+        fs::read_to_string(home.applications().join("mimeinfo.cache"))
+            .unwrap()
+            .contains("codex.desktop")
+    };
+    assert!(registered());
+    let mut journal = install(&home, &lock, "2", &out);
+    journal.take(".local/share/applications/codex.desktop").unwrap();
+    journal.commit(&mut record("2")).unwrap();
+    assert!(!registered());
 }
 
 #[test]

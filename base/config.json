@@ -84,6 +84,7 @@
     "libheif-tools",
     "libjxl-tools",
     "xdg-utils",
+    "desktop-file-utils",
     "perl-File-MimeInfo",
     "ripgrep",
     "bubblewrap",

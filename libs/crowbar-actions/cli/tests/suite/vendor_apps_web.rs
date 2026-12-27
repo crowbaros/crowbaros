@@ -98,7 +98,9 @@ impl Person {
                 let path = file.unwrap().path();
                 match fs::symlink_metadata(&path).unwrap().is_dir() {
                     true => folders.push(path),
-                    false if path.ends_with(".lock") => {}
+                    false
+                        if path.ends_with(".lock")
+                            || super::vendor_apps_actions::is_launcher_cache(&self.home(""), &path) => {}
                     false => {
                         files.insert(path.clone(), fs::read(path).unwrap_or_default());
                     }

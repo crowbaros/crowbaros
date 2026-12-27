@@ -66,7 +66,17 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
 - **An app with a window.** An AppImage, or a Debian package or a tarball
   whose recipe has a `[desktop]`, gets a launcher entry in the home and icons
   when available. The shell lists the app through the launcher
-  service's `launcher_entries` request (#459). See
+  service's `launcher_entries` request (#459). When the installer adds,
+  removes or restores an entry, it runs `update-desktop-database` in
+  `~/.local/share/applications`. This includes a step that names the entry
+  or its folder in `install.creates`.
+  This keeps the links GTK apps can open through GIO in step with the
+  entries there. The installer never edits `mimeapps.list` or changes
+  the person's chosen defaults. For a file type with no chosen default,
+  [Open With](../README.md#open-with) can fall back to the first app in
+  the refreshed cache. For example, installing Zed can make it the app
+  that opens `.rs` files. If the cache cannot be refreshed, the command
+  says how to try again and the install or removal goes on. See
   [An AppImage](#an-appimage), [A Debian package](#a-debian-package) and
   [A tarball](#a-tarball).
 - **List.** Every recipe, CrowbarOS's and the person's own, with the app's
@@ -139,9 +149,9 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
   first starts, registers itself for its `t3code:` links: it writes
   `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
   `NoDisplay=true` that no launcher lists, its icon in
-  `~/.local/share/icons`, the folder's `mimeinfo.cache` and
-  `intent.cache`, and `~/.config/mimeapps.list`. The command never made
-  them, so it leaves them; installing the app again makes them work again.
+  `~/.local/share/icons`, and `~/.config/mimeapps.list`. The command leaves
+  those files in place. The shared cache still lists the entry T3 Code
+  wrote for itself.
 - **A name with no recipe.** It says so. For a package of a [Void app](#a-void-app)
   it names that app's recipe, as `telegram` for `telegram-desktop`. For any other
   name it says whether Void's repositories carry it, from `xbps-query -R <name>`,

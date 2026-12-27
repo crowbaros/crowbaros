@@ -690,21 +690,10 @@ pub(crate) fn remove_app(
             removed_links.push(link_path.display().to_string());
         }
     }
-    let mut removed_creates = Vec::new();
-    for path in &record.creates {
-        // A record that names more than a step may make is not followed.
-        if let Err(e) = crowbar_actions::vendor_apps::recipe::check_creates(path) {
-            out.err_line(&format!(
-                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
-            ));
-            continue;
-        }
-        if cx.home.remove(path).map_err(ActionError::io)? {
-            out.out_line(&format!("Removed ~/{path}, which {name}'s install step made."));
-            removed_creates.push(path.clone());
-        }
-    }
-    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop).map_err(ActionError::io)?;
+    let mut links = launcher::Links::default();
+    let removed = remove_files(cx, name, &record, &mut links, out);
+    links.refresh(&cx.home, out);
+    let (removed_creates, removed_desktop_files) = removed.map_err(ActionError::io)?;
     if removed_desktop_files > 0 {
         out.out_line(&format!(
             "Removed its launcher entry and icons, {removed_desktop_files} files."
@@ -750,6 +739,33 @@ pub(crate) fn remove_app(
         stays: None,
         trashed,
     })
+}
+
+fn remove_files(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    links: &mut launcher::Links,
+    out: &Output<'_>,
+) -> Result<(Vec<String>, usize), String> {
+    let mut removed_creates = Vec::new();
+    for path in &record.creates {
+        // A record that names more than a step may make is not followed.
+        if let Err(e) = crowbar_actions::vendor_apps::recipe::check_creates(path) {
+            out.err_line(&format!(
+                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
+            ));
+            continue;
+        }
+        let removed = cx.home.remove(path)?;
+        links.changed(Path::new(path));
+        if removed {
+            out.out_line(&format!("Removed ~/{path}, which {name}'s install step made."));
+            removed_creates.push(path.clone());
+        }
+    }
+    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop, links)?;
+    Ok((removed_creates, removed_desktop_files))
 }
 
 fn ready_for_the_trash(

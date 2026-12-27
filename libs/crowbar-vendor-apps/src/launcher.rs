@@ -5,10 +5,14 @@
 //! as the person and removed with the app. Nothing is asked of root.
 
 use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crate::beneath;
 use crate::format::appimage::Icon;
+use crate::output::Output;
 use crate::store::Home;
+use crowbar_actions::apps::PERSONAL_APPLICATIONS;
 
 /// The files an app's launcher needs, each by its path relative to the
 /// home, with its bytes.
@@ -91,7 +95,7 @@ pub(crate) fn write(home: &Home, files: &Files) -> Result<(), String> {
 /// Removes each file a record names, and returns how many there were. A
 /// path outside the launcher's two folders is never touched, whatever the
 /// record says, nor is a folder.
-pub(crate) fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String> {
+pub(crate) fn remove(home: &Home, recorded: &[PathBuf], links: &mut Links) -> Result<usize, String> {
     let mut removed = 0;
     for relative in recorded {
         let path = home.join(relative);
@@ -103,15 +107,57 @@ pub(crate) fn remove(home: &Home, recorded: &[PathBuf]) -> Result<usize, String>
             continue;
         }
         let (folder, name) = split(relative)?;
+        links.changed(relative);
         let Some(dir) = beneath::dir(home.root(), folder, false)? else {
             continue;
         };
         // The app's file alone: a link or a folder put there since is someone's.
-        if dir.kind(name) == Some(beneath::Kind::File) && dir.remove_file(name)? {
-            removed += 1;
+        match dir.kind(name) {
+            Some(beneath::Kind::File) => removed += usize::from(dir.remove_file(name)?),
+            None => {}
+            Some(_) => continue,
         }
     }
     Ok(removed)
+}
+
+#[derive(Default)]
+pub(crate) struct Links(bool);
+
+impl Links {
+    pub(crate) fn changed(&mut self, relative: &Path) {
+        self.0 |= relative.starts_with(PERSONAL_APPLICATIONS);
+    }
+
+    pub(crate) fn refresh(self, home: &Home, out: &Output<'_>) {
+        if !self.0 {
+            return;
+        }
+        let problem = match beneath::dir(home.root(), Path::new(PERSONAL_APPLICATIONS), false) {
+            Ok(Some(dir)) => refresh_links(&dir),
+            Ok(None) => return,
+            Err(error) => Some(error),
+        };
+        if let Some(problem) = problem {
+            out.err_line(&format!(
+                "crowbar vendor-apps: could not refresh app links ({problem}). To try again, run update-desktop-database ~/{PERSONAL_APPLICATIONS}."
+            ));
+        }
+    }
+}
+
+fn refresh_links(dir: &beneath::Dir) -> Option<String> {
+    let mut command = Command::new("/usr/bin/update-desktop-database");
+    command
+        .env_clear()
+        .current_dir(dir.through(".".as_ref()))
+        .args(["--quiet", "."]);
+    match crate::exec::output_within(&mut command, Duration::from_secs(5)) {
+        Ok(Some(result)) if result.status.success() => None,
+        Ok(Some(result)) => Some(result.status.to_string()),
+        Ok(None) => Some("it took too long".into()),
+        Err(error) => Some(error.to_string()),
+    }
 }
 
 /// The entry's path, as the person reads it, from the app's files.
@@ -139,6 +185,48 @@ mod tests {
             extension: "png",
             bytes: b"png".to_vec(),
         }
+    }
+
+    #[test]
+    fn gio_opens_the_apps_links_only_while_its_launcher_entry_is_installed() {
+        let dir = TempDir::new().unwrap();
+        let home = Home::at(dir.path());
+        let link = "crowbar-notes://open/a%20note?line=2&column=4";
+        let open = || {
+            Command::new("/usr/bin/gio")
+                .env_clear()
+                .env("HOME", home.root())
+                .env("XDG_DATA_HOME", home.root().join(".local/share"))
+                .env("XDG_CONFIG_HOME", home.root().join(".config"))
+                .env("XDG_CONFIG_DIRS", home.root().join("empty"))
+                .env("XDG_DATA_DIRS", home.root().join("empty"))
+                .args(["open", link])
+                .output()
+                .unwrap()
+        };
+        let entry = crate::desktop_entry::rewrite(
+            "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %u\nMimeType=x-scheme-handler/crowbar-notes;\n",
+            Path::new("/bin/echo"),
+            None,
+        )
+        .unwrap();
+        let files = files(&home, "notes", entry, vec![]);
+        assert!(!open().status.success());
+        let lock = home.lock().unwrap();
+        let mut journal = crate::journal::Journal::begin(&home, "notes", &lock, &Output::Discard).unwrap();
+        fs::create_dir(home.app("notes")).unwrap();
+        journal.take(files[0].0.to_str().unwrap()).unwrap();
+        write(&home, &files).unwrap();
+        journal.commit(&mut crate::store::Record::default()).unwrap();
+        let opened = open();
+        assert!(opened.status.success(), "{opened:?}");
+        assert_eq!(opened.stdout, format!("{link}\n").as_bytes());
+        let mut links = Links::default();
+        assert_eq!(remove(&home, std::slice::from_ref(&files[0].0), &mut links).unwrap(), 1);
+        links.refresh(&home, &Output::Discard);
+        assert!(!open().status.success());
+        let cache = fs::read_to_string(home.applications().join("mimeinfo.cache")).unwrap();
+        assert!(!cache.contains("notes.desktop"), "{cache}");
     }
 
     #[test]
@@ -173,8 +261,8 @@ mod tests {
                 .unwrap_err()
                 .contains("is not this app's")
         );
-        assert_eq!(remove(&home, &paths).unwrap(), 2);
-        assert_eq!(remove(&home, &paths).unwrap(), 0);
+        assert_eq!(remove(&home, &paths, &mut Links::default()).unwrap(), 2);
+        assert_eq!(remove(&home, &paths, &mut Links::default()).unwrap(), 0);
     }
 
     #[test]
@@ -195,7 +283,7 @@ mod tests {
         let recorded: Vec<_> = files.iter().map(|(p, _)| p.clone()).collect();
         for error in [
             write(&home, &files).unwrap_err(),
-            remove(&home, &recorded).unwrap_err(),
+            remove(&home, &recorded, &mut Links::default()).unwrap_err(),
             check_free(&home, &files, &recorded).unwrap_err(),
         ] {
             assert!(error.contains("is a symbolic link"), "{error}");
@@ -218,7 +306,7 @@ mod tests {
             PathBuf::from(".local/share/applications"),
             dir.path().join(".bashrc"),
         ];
-        assert_eq!(remove(&home, &recorded).unwrap(), 0);
+        assert_eq!(remove(&home, &recorded, &mut Links::default()).unwrap(), 0);
         assert!(dir.path().join(".bashrc").exists());
         assert!(dir.path().join(".local/share/applications").is_dir());
     }

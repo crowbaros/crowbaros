@@ -329,8 +329,6 @@ impl Person {
         self.home.join(relative)
     }
 
-    /// Every file and link under `~/.local`, but the apps' lock, relative
-    /// to the home.
     pub(super) fn files_in_local(&self) -> Vec<String> {
         fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -346,6 +344,7 @@ impl Person {
         walk(&self.at(".local"), &mut found);
         let mut files: Vec<String> = found
             .iter()
+            .filter(|p| !super::vendor_apps_actions::is_launcher_cache(&self.home, p))
             .map(|p| p.strip_prefix(&self.home).unwrap().display().to_string())
             .filter(|p| p != ".local/share/crowbaros/apps/.lock")
             .collect();
