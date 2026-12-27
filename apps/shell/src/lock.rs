@@ -19,8 +19,10 @@ use gpui::{
     prelude::*,
     *,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 use view::LockScreen;
+
+const TRY_AGAIN: Duration = Duration::from_secs(2);
 
 /// Whether a snapshot puts the lock screen up or takes it down.
 pub(crate) fn lock_screen_changes(snapshot: &compositor::Snapshot, showing: bool) -> bool {
@@ -55,12 +57,8 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     let followed = model.clone();
     let displays = cx.observe_displays(move |_, cx| follow_displays(&followed, cx));
     let session = cx.new(|_| Session::new(model.clone(), displays));
-    model.update(cx, |m, _| m.lock = Some(session.clone()));
+    model.update(cx, |m, _| m.lock = Some(session));
     follow_displays(model, cx);
-    if let Some((_, screen)) = screens(cx).first() {
-        let caps_lock = screen.update(cx, |_, window, _| window.capslock().on);
-        session.update(cx, |session, cx| session.caps_lock_is(caps_lock.unwrap_or(false), cx));
-    }
 }
 
 fn screens(cx: &App) -> Vec<(DisplayId, WindowHandle<LockScreen>)> {
@@ -77,6 +75,7 @@ fn primary_display(model: &Entity<Model>, cx: &mut App) -> Option<DisplayId> {
     let bar = model.read(cx).bar;
     let under_bar = bar.and_then(|bar| bar.update(cx, |_, window, cx| window.display(cx)).ok().flatten());
     under_bar
+        .filter(|display| cx.find_display(display.id()).is_some())
         .or_else(|| cx.displays().into_iter().min_by_key(|display| u64::from(display.id())))
         .map(|display| display.id())
 }
@@ -90,10 +89,31 @@ fn sign_in_display(model: &Entity<Model>, cx: &mut App) -> Option<DisplayId> {
 
 fn follow_displays(model: &Entity<Model>, cx: &mut App) {
     cover_displays(model, cx);
-    if screens(cx).is_empty() && !cx.displays().is_empty() {
-        model.update(cx, |m, _| m.lock = None);
-    }
+    cover_the_rest_later(model, cx);
     leave_if_nothing_is_kept(model, cx);
+}
+
+fn cover_the_rest_later(model: &Entity<Model>, cx: &mut App) {
+    let shown: HashSet<_> = screens(cx).into_iter().map(|(display, _)| display).collect();
+    let covered = cx.displays().iter().all(|display| shown.contains(&display.id()));
+    let Some(session) = model.read(cx).lock.as_ref().filter(|_| !covered) else {
+        return;
+    };
+    if shown.is_empty() && session.read(cx).leaves() {
+        model.update(cx, |m, _| m.lock = None);
+        return;
+    }
+    let (model, session) = (model.clone(), session.clone());
+    let locked = session.entity_id();
+    let again = cx.spawn(async move |cx| {
+        cx.background_executor().timer(TRY_AGAIN).await;
+        cx.update(|cx| {
+            if model.read(cx).lock.as_ref().map(Entity::entity_id) == Some(locked) {
+                follow_displays(&model, cx);
+            }
+        });
+    });
+    session.update(cx, |session, _| session.tries_again(again));
 }
 
 fn leave_if_nothing_is_kept(model: &Entity<Model>, cx: &mut App) {
@@ -160,6 +180,10 @@ fn open_screen(
     cx.open_window(options, move |window, cx| {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        if signs_in {
+            let caps_lock = window.capslock().on;
+            session.update(cx, |session, cx| session.caps_lock_is(caps_lock, cx));
+        }
         cx.new(|cx| LockScreen::new(model, session, display, focus, cx))
     })?;
     Ok(())

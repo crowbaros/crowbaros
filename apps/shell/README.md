@@ -113,8 +113,9 @@ While the desktop is locked, the shell stays as long as another display can
 show the lock screen, or something typed or an answer from the unlock helper
 would be lost. It then exits once the person unlocks. With no display left
 and nothing to lose, it exits at once, so that an unlock after the display
-slept does not wait for a restart. It also exits when no display's lock screen
-opens, and the next shell tries again.
+slept does not wait for a restart. When a display's lock screen does not open,
+the shell tries again every two seconds. If none opens and the shell was about
+to exit, it exits.
 `compositor/tests/shell_outputs.rs` runs the real shell through a lost output,
 unlocked and locked, on a GPU (#271).
 The [desktop check](../../lab/void/README.md#the-desktop-check) builds Base's

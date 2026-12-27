@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    Answer, KeyboardInteractivity, LockScreen, answered, follow_displays, once_nothing_is_lost, prepare, screens,
-    set_lock_screen, sign_in_screen,
+    Answer, KeyboardInteractivity, LockScreen, answered, cover_the_rest_later, follow_displays, once_nothing_is_lost,
+    prepare, screens, set_lock_screen, sign_in_screen,
 };
 use crate::{
     apply_appearance,
@@ -23,10 +23,11 @@ use gpui::{
 };
 use proptest::prelude::*;
 use std::{
-    cell::{Cell, RefCell},
-    collections::{BTreeSet, VecDeque},
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 const FIRST: u64 = 1;
@@ -389,9 +390,78 @@ fn a_lock_screen_that_opens_on_no_display_is_not_taken_for_one_that_shows() {
     fails.set(true);
     cx.update(|cx| follow_displays(&model, cx));
     assert_eq!(left.get(), 1);
-    assert_eq!(lock(&mut cx), (false, 0));
     fails.set(false);
     assert_eq!(lock(&mut cx), (true, 1));
+}
+
+#[test]
+fn a_lock_screen_that_opens_on_no_display_is_tried_again_while_the_desktop_is_locked() {
+    let fails = Rc::new(Cell::new(true));
+    let failing = fails.clone();
+    let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(()), move || {
+        anyhow::ensure!(!failing.get(), "the GPU is not ready");
+        Ok(None)
+    });
+    let model = test_model(LauncherClient::default(), &mut cx);
+    let shown = |cx: &mut HeadlessAppContext| {
+        cx.background_executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.update(|cx| screens(cx).len())
+    };
+    for unlocked_meanwhile in [false, true] {
+        fails.set(true);
+        cx.update(|cx| set_lock_screen(&model, true, cx));
+        assert_eq!((shown(&mut cx), shown(&mut cx)), (0, 0));
+        if unlocked_meanwhile {
+            cx.update(|cx| set_lock_screen(&model, false, cx));
+        }
+        fails.set(false);
+        assert_eq!(shown(&mut cx), usize::from(!unlocked_meanwhile));
+        cx.update(|cx| set_lock_screen(&model, false, cx));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_display_left_without_a_lock_screen_gets_one_and_sign_in_stays_where_it_is(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    for bare in [1, 7] {
+        let shows = 8 - bare;
+        desk.lock(true);
+        desk.click(shows, MouseButton::Left);
+        desk.keys("a b");
+        let (_, screen) = desk.screens().into_iter().find(|(id, _)| *id == bare).unwrap();
+        screen.update(desk.cx, |_, window, _| window.remove_window()).unwrap();
+        let model = desk.model.clone();
+        desk.cx.update(|cx| cover_the_rest_later(&model, cx));
+        desk.cx.run_until_parked();
+        assert_eq!(desk.screens().len(), 1);
+        desk.cx.executor().advance_clock(Duration::from_secs(5));
+        desk.cx.run_until_parked();
+        assert_eq!(desk.screens().len(), 2);
+        assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![shows], vec![shows]));
+        let typed = desk
+            .model
+            .read_with(desk.cx, |m, cx| m.lock.as_ref().unwrap().read(cx).typed());
+        assert_eq!(typed, 2);
+        desk.lock(false);
+    }
+}
+
+#[gpui::test]
+fn sign_in_leaves_a_display_whose_lock_screen_opened_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.lock(true);
+    let (_, first) = desk.screens()[0];
+    first.update(desk.cx, |_, window, _| window.remove_window()).unwrap();
+    let model = desk.model.clone();
+    desk.cx.update(|cx| follow_displays(&model, cx));
+    desk.cx.run_until_parked();
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![1], vec![1]));
+    desk.click(7, MouseButton::Left);
+    assert_eq!((desk.with_keyboard(), desk.with_controls()), (vec![7], vec![7]));
 }
 
 #[gpui::test]
@@ -400,23 +470,28 @@ fn a_display_with_only_the_wallpaper_draws_nothing_new_for_a_key(cx: &mut TestAp
     desk.plug(7);
     desk.plug(9);
     desk.lock(true);
-    let changed = Rc::new(RefCell::new(BTreeSet::new()));
-    for (id, screen) in desk.screens() {
-        let changed = changed.clone();
-        desk.cx.update(|cx| {
-            let screen = screen.entity(cx).unwrap();
-            cx.observe(&screen, move |_, _| changed.borrow_mut().extend([id]))
-                .detach();
-        });
+    let screens = desk.screens();
+    for (_, screen) in &screens {
+        desk.view(*screen);
     }
+    let mut seen = BTreeMap::new();
+    let mut woken = |desk: &mut Desk| {
+        let woken = screens.iter().filter(|(id, screen)| {
+            let wakes = desk.cx.frame_wake_count((*screen).into());
+            seen.insert(*id, wakes) != Some(wakes)
+        });
+        woken.map(|(id, _)| *id).collect::<Vec<_>>()
+    };
+    woken(&mut desk);
+    assert!(woken(&mut desk).is_empty());
     desk.keys("a");
-    assert_eq!(changed.take(), BTreeSet::from([1]));
+    assert_eq!(woken(&mut desk), [1]);
     desk.click(7, MouseButton::Left);
-    assert_eq!(changed.take(), BTreeSet::from([1, 7]));
+    assert_eq!(woken(&mut desk), [1, 7]);
     desk.keys("b enter");
     let asked_by = desk.session();
     desk.answer(asked_by, wrong());
-    assert_eq!(changed.take(), BTreeSet::from([7]));
+    assert_eq!(woken(&mut desk), [7]);
 }
 
 fn picture(mark: u8) -> RenderedWallpaper {

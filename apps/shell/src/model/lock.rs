@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::Model;
-use gpui::{Context, DisplayId, Entity, KeyDownEvent, Subscription};
+use gpui::{Context, DisplayId, Entity, KeyDownEvent, Subscription, Task};
 
 const MAX_PASSWORD: usize = 1024;
 
@@ -13,6 +13,7 @@ pub(crate) struct Session {
     error: Option<String>,
     busy: bool,
     leaving: bool,
+    again: Option<Task<()>>,
     _displays: Subscription,
 }
 
@@ -26,6 +27,7 @@ impl Session {
             error: None,
             busy: false,
             leaving: false,
+            again: None,
             _displays: displays,
         }
     }
@@ -43,6 +45,14 @@ impl Session {
 
     pub(crate) fn leave(&mut self) {
         self.leaving = true;
+    }
+
+    pub(crate) fn leaves(&self) -> bool {
+        self.leaving
+    }
+
+    pub(crate) fn tries_again(&mut self, again: Task<()>) {
+        self.again = Some(again);
     }
 
     pub(crate) fn leaves_nothing_behind(&self) -> bool {

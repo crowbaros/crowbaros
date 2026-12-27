@@ -17,6 +17,7 @@ pub(crate) struct LockScreen {
     model: Entity<Model>,
     session: Entity<Session>,
     display: DisplayId,
+    signs_in: bool,
     focus: FocusHandle,
 }
 
@@ -28,18 +29,19 @@ impl LockScreen {
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut signed_in = false;
-        cx.observe(&session, move |_, session, cx| {
-            let signs_in = session.read(cx).display() == Some(display);
-            if std::mem::replace(&mut signed_in, signs_in) || signs_in {
+        cx.observe(&session, |screen, session, cx| {
+            let signs_in = session.read(cx).display() == Some(screen.display);
+            if std::mem::replace(&mut screen.signs_in, signs_in) || signs_in {
                 cx.notify();
             }
         })
         .detach();
+        let signs_in = session.read(cx).display() == Some(display);
         Self {
             model,
             session,
             display,
+            signs_in,
             focus,
         }
     }
@@ -154,7 +156,7 @@ impl Render for LockScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = self.face(window, cx);
         let (width, height) = face.geometry.display;
-        let screen = if self.session.read(cx).display() == Some(self.display) {
+        let screen = if self.signs_in {
             self.sign_in(&face, cx)
         } else {
             face.wallpaper.clone().layer((width, height), 0.)
