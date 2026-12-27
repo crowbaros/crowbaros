@@ -657,7 +657,7 @@ The lock screen shows the time, the date and the sign-in controls over a wallpap
 
 **Controls.** Give the name, the masked field and its submit button one place each. An account without a password gets **Unlock** in place of the field. Below them, keep room for a message of two lines, so an error or the quiet **Caps Lock is on** moves nothing. Caps Lock also has its sign in the field, which stays beside an error. On a small display, keep the time on one line, make the card smaller, and let the date and the avatar drop away before the controls crowd.
 
-**Displays.** Draw the wallpaper on every display. The clock and the controls are on the primary one, the display with the bar, and move to another when the person clicks anywhere on it. What was typed, the progress, an error and Caps Lock go with them. When their display goes away, they move to another at once. Every other display shows only the wallpaper.
+**Displays.** Draw the wallpaper on every display. The clock and the controls are on the primary one, the display with the bar, and move to another when the person clicks anywhere on it. What was typed, the progress, an error and Caps Lock go with them. When their display goes away, they move to another at once. Every other independent display shows only the wallpaper. A mirror repeats its source, including any sign-in controls on it, centered with black bars where needed to keep the picture in proportion.
 
 ## Trusted surfaces
 

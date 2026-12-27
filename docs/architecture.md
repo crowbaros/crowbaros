@@ -2153,6 +2153,18 @@ state kept inside its part.
   [`backend/tty`](../compositor/src/backend/) draws on a virtual terminal,
   `nested.rs` in a window on a host session, in a build with the `nested`
   feature, and `headless.rs` for the tests.
+  On a virtual terminal only the [main graphics card](../compositor/README.md#where-it-stands)
+  owns logical outputs, client buffers and the desktop layout. Fulcrum
+  chooses it at startup by the person's stable device preference, then
+  the firmware boot display and bus path, skipping cards without a display.
+  Other cards mirror the first lit output. Each has a worker that handles
+  its own connectors, scaling into dumb buffers and page flips. It asks
+  for the latest scene when it can accept a frame. The compositor draws
+  that scene with the pointer and the person's recording exclusions,
+  or the lock screen or idle art when those cover the desktop. It bounds
+  the image read back to 1920 × 1080. A mirror contributes no frame
+  callbacks or pacing deadlines. Its first locked flip counts toward the
+  same bounded wait before suspend as the main display.
 - **Lever's harness adapters.** `Harness`,
   `HarnessFactory`, and `HarnessKindSpec` in
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
