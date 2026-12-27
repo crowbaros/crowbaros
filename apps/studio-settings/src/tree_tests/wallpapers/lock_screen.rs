@@ -9,7 +9,7 @@ use crowbar_actions::{
 use crowbar_protocol::settings::{ControlRequest, LOCK_SCREEN_TAB};
 use crowbar_theme::{
     lock_screen::LockScreenLayout,
-    wallpaper::{Adjustments, Dim},
+    wallpaper::{Adjustments, Dim, Plain, SetupEdits},
 };
 use gpui::{Bounds, Pixels};
 
@@ -153,7 +153,7 @@ fn turning_follow_off_changes_nothing_on_show_and_the_desktop_goes_its_own_way(c
         &view,
         &AppearanceChange {
             wallpaper: Some(WallpaperChange::Picture("harbor/harbor-east.png".parse().unwrap())),
-            setup: crowbar_theme::wallpaper::SetupEdits {
+            setup: SetupEdits {
                 dim: Dim::new(30),
                 tint: Some(true),
                 ..Default::default()
@@ -224,6 +224,28 @@ fn a_click_in_the_gallery_gives_the_lock_screen_its_own_wallpaper_in_one_step(cx
     click_control(cx, Role::RadioButton, "Wallpaper: Gradient");
     assert_ne!(ground(&account), kept);
     assert!(on(cx, Role::RadioButton, "Wallpaper: Gradient"));
+}
+
+#[gpui::test]
+fn both_tabs_mark_the_same_plain_wallpaper_while_the_lock_screen_follows(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    let gradient = AppearanceChange {
+        wallpaper: Some(WallpaperChange::Plain(Plain::Gradient)),
+        setup: SetupEdits {
+            keep: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    elsewhere(&account, cx, &view, &gradient);
+    apply_theme(&account.paths, "nullkeel-light", None);
+    crate::tree_tests::tests::notify(cx, &view);
+    assert!(account.locks_with().follows_desktop);
+    visible(cx, Role::Heading, "Lock screen wallpaper: Gradient");
+    for tab in ["Lock Screen", "Desktop"] {
+        click_control(cx, Role::Tab, tab);
+        assert!(on(cx, Role::RadioButton, "Wallpaper: Gradient"), "{tab}");
+    }
 }
 
 #[gpui::test]

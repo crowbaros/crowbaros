@@ -221,7 +221,6 @@ impl PageId {
     }
 }
 
-/// What a link asks for on the page it leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PagePart {
     TimeZonePicker,

@@ -460,11 +460,11 @@ impl AppearanceState {
 
     pub(in crate::pages) fn in_use(&self, target: WallpaperTarget) -> Option<Choice> {
         let look = self.look();
-        let (colors, shown) = (self.colors_of(&look).colors, look.on(target));
+        let colors = self.colors_of(&look).colors;
+        let own = target == WallpaperTarget::Lock && look.lock.is_some();
+        let shown = look.on(target);
         shown.wallpaper().filter(|choice| match choice {
-            Choice::Plain(kind) => {
-                target == WallpaperTarget::Desktop || shown.kept.is_none_or(|kept| kept == kind.ground(&colors))
-            }
+            Choice::Plain(kind) => !own || shown.kept.is_none_or(|kept| kept == kind.ground(&colors)),
             Choice::Picture(_) => true,
         })
     }
