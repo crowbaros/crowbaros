@@ -45,6 +45,15 @@ enum Pairing {
     Saved {},
 }
 
+fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetReport>) -> Result<FleetReport> {
+    match received {
+        Ok(report) if call.accepts(pair, &report) => Ok(report),
+        _ if matches!(call, FleetCall::Answer { .. }) => Err(Failure::UnknownAnswer),
+        Err(error) => Err(error),
+        Ok(_) => Err(Failure::Verification),
+    }
+}
+
 impl Worker {
     pub(super) fn run(
         trust: Arc<Trust>,
@@ -87,26 +96,7 @@ impl Worker {
     fn start(&self, first: FleetRequest) -> Result<FleetReply> {
         match first {
             FleetRequest::List {} => self.trust.list(),
-            FleetRequest::Offer { name, listen: bind } => {
-                let listener = listen(bind)?;
-                let (local, private) = self.trust.identity(name)?;
-                let code = transport::random()?;
-                let expires = now().saturating_add(CODE_LIFETIME);
-                let offered = FleetReply::Offered {
-                    local: local.clone(),
-                    address: listener.local_addr()?,
-                    code: SecretValue::new(encode(&*code)),
-                    seconds: CODE_LIFETIME.as_secs(),
-                };
-                match self.next(offered, Some(expires))? {
-                    FleetRequest::Wait {} => (),
-                    FleetRequest::Cancel {} => return Ok(FleetReply::Cancelled {}),
-                    _ => return Err(Failure::Step),
-                }
-                let stream = accept(&listener, &self.stop, Some(expires))?;
-                drop(listener);
-                self.pair(stream, Role::Responder, local, private, code, expires)
-            }
+            FleetRequest::Offer { name, listen } => self.offer(name, listen, CODE_LIFETIME),
             FleetRequest::Join { name, address, code } => {
                 let code = decode(code.as_str())?;
                 let (local, private) = self.trust.identity(name)?;
@@ -123,10 +113,32 @@ impl Worker {
                 self.trust.revoke(&pair)?;
                 Ok(FleetReply::Revoked { pair })
             }
-            FleetRequest::Route { pair, thread, listen } => self.route(pair, thread, listen),
+            FleetRequest::Listen { pair, listen } => self.serve(pair, None, listen),
+            FleetRequest::Route { pair, thread, listen } => self.serve(pair, Some(thread), listen),
             FleetRequest::Contact { destination, operation } => self.contact(destination, operation),
             FleetRequest::Wait {} | FleetRequest::Confirm { .. } | FleetRequest::Cancel {} => Err(Failure::Step),
         }
+    }
+
+    fn offer(&self, name: String, bind: SocketAddr, lifetime: Duration) -> Result<FleetReply> {
+        let listener = listen(bind)?;
+        let (local, private) = self.trust.identity(name)?;
+        let code = transport::random()?;
+        let expires = now().saturating_add(lifetime);
+        let offered = FleetReply::Offered {
+            local: local.clone(),
+            address: listener.local_addr()?,
+            code: SecretValue::new(encode(&*code)),
+            seconds: lifetime.as_secs(),
+        };
+        match self.next(offered, Some(expires))? {
+            FleetRequest::Wait {} => (),
+            FleetRequest::Cancel {} => return Ok(FleetReply::Cancelled {}),
+            _ => return Err(Failure::Step),
+        }
+        let stream = accept(&listener, &self.stop, Some(expires))?;
+        drop(listener);
+        self.pair(stream, Role::Responder, local, private, code, expires)
     }
 
     fn pair(
@@ -169,6 +181,7 @@ impl Worker {
             self.trust.revoke(&pair)?;
             return Err(Failure::Unavailable);
         }
+        self.trust.key_for(&pair)?;
         Ok(FleetReply::Paired { pair })
     }
 
@@ -184,62 +197,66 @@ impl Worker {
         let mut channel = Channel::paired(stream, &self.stop, Role::Initiator, &key, pair)?;
         self.trust.key_for(pair)?;
         channel.send(&operation)?;
-        let response: FleetReport = channel.receive().map_err(|error| {
-            if matches!(operation, FleetCall::Answer { .. }) {
-                Failure::UnknownAnswer
-            } else {
-                error
-            }
-        })?;
-        self.trust.key_for(pair)?;
-        match (&operation, &response) {
-            (FleetCall::Verify {}, FleetReport::Verified {})
-            | (FleetCall::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {})
-            | (FleetCall::Answer { .. }, FleetReport::Stale {} | FleetReport::Invalid {}) => (),
-            (FleetCall::Pending {}, FleetReport::Question(decision)) if decision.ticket.comes_from(pair) => (),
-            (FleetCall::Answer { ticket, .. }, FleetReport::Answered { ticket: receipt }) if ticket == receipt => (),
-            _ => return Err(Failure::Verification),
-        }
+        let received = channel.receive().and_then(|response| {
+            self.trust.key_for(pair)?;
+            Ok(response)
+        });
+        let response = confirmed_report(pair, &operation, received)?;
         Ok(FleetReply::Received { destination, response })
     }
 
-    fn route(&self, pair: FleetPair, thread: String, address: SocketAddr) -> Result<FleetReply> {
+    fn serve(&self, pair: FleetPair, thread: Option<String>, address: SocketAddr) -> Result<FleetReply> {
         let key = self.trust.key_for(&pair)?;
         let listener = listen(address)?;
-        let reply = FleetReply::Routing {
-            pair: pair.clone(),
-            thread: thread.clone(),
-            address: listener.local_addr()?,
+        let address = listener.local_addr()?;
+        let reply = match &thread {
+            Some(thread) => FleetReply::Routing {
+                pair: pair.clone(),
+                thread: thread.clone(),
+                address,
+            },
+            None => FleetReply::Listening {
+                pair: pair.clone(),
+                address,
+            },
         };
         match self.next(reply, None)? {
             FleetRequest::Wait {} => (),
             FleetRequest::Cancel {} => return Ok(FleetReply::Cancelled {}),
             _ => return Err(Failure::Step),
         }
-        let route = Route {
-            pair,
-            thread,
-            id: encode(&*transport::random()?),
+        let route = match thread {
+            Some(thread) => Some(Route {
+                pair: pair.clone(),
+                thread,
+                id: encode(&*transport::random()?),
+            }),
+            None => None,
         };
         let mut offered = None;
         loop {
             let stream = accept(&listener, &self.stop, None)?;
-            let Ok(mut channel) = Channel::paired(stream, &self.stop, Role::Responder, &key, &route.pair) else {
+            let Ok(mut channel) = Channel::paired(stream, &self.stop, Role::Responder, &key, &pair) else {
                 continue;
             };
             let Ok(call) = channel.receive::<FleetCall>() else {
                 continue;
             };
-            self.trust.key_for(&route.pair)?;
-            let report = match call {
-                FleetCall::Verify {} => FleetReport::Verified {},
-                FleetCall::Answer { ref ticket, .. } if offered.as_ref() != Some(ticket) => FleetReport::Stale {},
-                call => self.forward(&route, call)?,
+            self.trust.key_for(&pair)?;
+            let report = match (&route, call) {
+                (_, FleetCall::Verify {}) => FleetReport::Verified {},
+                (None, FleetCall::Pending {}) => FleetReport::VerificationOnly {},
+                (None, FleetCall::Answer { .. }) => FleetReport::Stale {},
+                (_, FleetCall::Answer { ref ticket, .. }) if offered.as_ref() != Some(ticket) => FleetReport::Stale {},
+                (Some(route), call) => self.forward(route, call)?,
             };
             match &report {
                 FleetReport::Question(decision) => offered = Some(decision.ticket.clone()),
                 FleetReport::Answered { .. } | FleetReport::LocalOnly {} | FleetReport::Idle {} => offered = None,
-                FleetReport::Stale {} | FleetReport::Invalid {} | FleetReport::Verified {} => (),
+                FleetReport::Stale {}
+                | FleetReport::Invalid {}
+                | FleetReport::Verified {}
+                | FleetReport::VerificationOnly {} => (),
             }
             let _ = channel.send(&report);
         }
@@ -253,5 +270,88 @@ impl Worker {
             reply,
         })?;
         result.recv().map_err(|_| Failure::Cancelled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::lever::{FleetAnswer, FleetTicket, MachineId};
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn a_lost_or_unrelated_receipt_cannot_confirm_or_deny_a_sent_answer() {
+        let machine = |name: &str| FleetMachine {
+            id: MachineId(name.into()),
+            name: name.into(),
+        };
+        let pair = FleetPair {
+            local: machine("Reader"),
+            peer: machine("Writer"),
+            pairing: "confirmed".into(),
+        };
+        let ticket = FleetTicket {
+            origin: pair.peer.id.clone(),
+            destination: pair.local.id.clone(),
+            pairing: pair.pairing.clone(),
+            route: "one".into(),
+            thread: "t-owner".into(),
+            turn: 3,
+            request: "r-live".into(),
+            subagent: None,
+        };
+        let call = FleetCall::Answer {
+            ticket: ticket.clone(),
+            answer: FleetAnswer::Decline {},
+        };
+        let other = FleetTicket {
+            request: "r-other".into(),
+            ..ticket
+        };
+        for report in [
+            Err(Failure::Unavailable),
+            Err(Failure::Unpaired),
+            Ok(FleetReport::Verified {}),
+            Ok(FleetReport::Answered { ticket: other }),
+        ] {
+            assert_eq!(confirmed_report(&pair, &call, report), Err(Failure::UnknownAnswer));
+        }
+        assert_eq!(
+            confirmed_report(&pair, &call, Ok(FleetReport::Stale {})),
+            Ok(FleetReport::Stale {})
+        );
+        assert_eq!(
+            confirmed_report(&pair, &FleetCall::Verify {}, Err(Failure::Unavailable)),
+            Err(Failure::Unavailable)
+        );
+    }
+
+    #[test]
+    fn expiry_precedes_even_an_already_queued_wait_for_the_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_control, stop) = UnixStream::pair().unwrap();
+        let (news, events) = mpsc::channel();
+        let (input, commands) = mpsc::channel();
+        let worker = Worker {
+            trust: Arc::new(Trust::new(directory.path().to_owned())),
+            stop,
+            news,
+            commands,
+        };
+        input.send(FleetRequest::Wait {}).unwrap();
+        let offer = worker.offer("Writer".into(), (Ipv4Addr::LOCALHOST, 0).into(), Duration::ZERO);
+        assert_eq!(offer, Err(Failure::Expired));
+        let News::Continue(FleetReply::Offered { local, seconds, .. }) = events.try_recv().unwrap() else {
+            panic!("expected one offer");
+        };
+        assert_eq!(seconds, 0);
+        assert!(events.try_recv().is_err());
+        assert_eq!(
+            worker.trust.list().unwrap(),
+            FleetReply::List {
+                local: Some(local),
+                pairs: Vec::new()
+            }
+        );
     }
 }

@@ -24,6 +24,7 @@ pub struct FleetPair {
 }
 
 impl FleetPair {
+    /// Returns the same pairing from the other Lever's point of view.
     pub fn reversed(&self) -> Self {
         Self {
             local: self.peer.clone(),
@@ -58,6 +59,7 @@ pub struct FleetTicket {
 }
 
 impl FleetTicket {
+    /// Checks both identities and the pairing. Only the origin can check liveness.
     pub fn comes_from(&self, pair: &FleetPair) -> bool {
         self.origin == pair.peer.id && self.destination == pair.local.id && self.pairing == pair.pairing
     }
@@ -90,6 +92,23 @@ pub struct FleetDecision {
     pub can_decline: bool,
 }
 
+impl FleetDecision {
+    /// Checks the selected origin and that there is a complete question to show.
+    pub fn is_for(&self, pair: &FleetPair) -> bool {
+        self.ticket.comes_from(pair)
+            && !self.ticket.route.is_empty()
+            && !self.ticket.thread.trim().is_empty()
+            && self.ticket.turn > 0
+            && !self.ticket.request.trim().is_empty()
+            && self.ticket.subagent.as_ref().is_none_or(|id| !id.trim().is_empty())
+            && (1..=32).contains(&self.questions.len())
+            && self
+                .questions
+                .iter()
+                .all(|q| !q.prompt.trim().is_empty() && q.choices.iter().all(|choice| !choice.label.trim().is_empty()))
+    }
+}
+
 /// Only the owner maps these answers, in order, to its live harness questions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "choice", rename_all = "kebab-case", deny_unknown_fields)]
@@ -111,12 +130,31 @@ pub enum FleetCall {
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
     Verified {},
-    Question(FleetDecision),
+    Question(Box<FleetDecision>),
+    VerificationOnly {},
     Idle {},
     LocalOnly {},
     Answered { ticket: FleetTicket },
     Stale {},
     Invalid {},
+}
+
+impl FleetCall {
+    /// Matches a report to this operation on an authenticated connection.
+    pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
+        match (self, report) {
+            (Self::Verify {}, FleetReport::Verified {})
+            | (Self::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {} | FleetReport::VerificationOnly {}) => {
+                true
+            }
+            (Self::Pending {}, FleetReport::Question(decision)) => decision.is_for(pair),
+            (Self::Answer { ticket, .. }, FleetReport::Stale {} | FleetReport::Invalid {}) => ticket.comes_from(pair),
+            (Self::Answer { ticket, .. }, FleetReport::Answered { ticket: receipt }) => {
+                ticket == receipt && ticket.comes_from(pair)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Person socket only. Wait, Confirm and Cancel belong to the connection
@@ -141,6 +179,10 @@ pub enum FleetRequest {
     Cancel {},
     Revoke {
         pair: FleetPair,
+    },
+    Listen {
+        pair: FleetPair,
+        listen: SocketAddr,
     },
     Route {
         pair: FleetPair,
@@ -176,6 +218,10 @@ pub enum FleetReply {
     Revoked {
         pair: FleetPair,
     },
+    Listening {
+        pair: FleetPair,
+        address: SocketAddr,
+    },
     Routing {
         pair: FleetPair,
         thread: String,
@@ -185,4 +231,96 @@ pub enum FleetReply {
         destination: FleetDestination,
         response: FleetReport,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    proptest! {
+        #[test]
+        fn a_receipt_is_oriented_and_never_survives_a_new_pairing(
+            local in "[a-zA-Z0-9_-]{43}", peer in "[a-zA-Z0-9_-]{43}",
+            pairing in "[a-zA-Z0-9_-]{43}", next in "[a-zA-Z0-9_-]{43}",
+            thread in ".{1,40}", turn in any::<u64>(), request in ".{1,40}",
+            subagent in proptest::option::of(".{1,40}"),
+        ) {
+            prop_assume!(local != peer && pairing != next);
+            let machine = |id| FleetMachine { id: MachineId(id), name: "Same name".into() };
+            let pair = FleetPair { local: machine(local), peer: machine(peer), pairing };
+            let ticket = FleetTicket {
+                origin: pair.peer.id.clone(), destination: pair.local.id.clone(), pairing: pair.pairing.clone(),
+                route: "route".into(), thread, turn, request, subagent,
+            };
+            prop_assert_eq!(pair.reversed().reversed(), pair.clone());
+            prop_assert!(ticket.comes_from(&pair));
+            prop_assert!(!ticket.comes_from(&pair.reversed()));
+            let other_origin = FleetTicket { origin: pair.local.id.clone(), ..ticket.clone() };
+            let other_recipient = FleetTicket { destination: pair.peer.id.clone(), ..ticket.clone() };
+            prop_assert!(!other_origin.comes_from(&pair));
+            prop_assert!(!other_recipient.comes_from(&pair));
+            let call = FleetCall::Answer { ticket: ticket.clone(), answer: FleetAnswer::Decline {} };
+            let correct = FleetReport::Answered { ticket: ticket.clone() };
+            prop_assert!(call.accepts(&pair, &correct));
+            let mut changed = ticket.clone();
+            changed.turn ^= 1;
+            let incorrect = FleetReport::Answered { ticket: changed };
+            prop_assert!(!call.accepts(&pair, &incorrect));
+            let renewed = FleetPair { pairing: next, ..pair };
+            prop_assert!(!call.accepts(&renewed, &correct));
+            prop_assert!(!ticket.comes_from(&renewed));
+            let receipt = FleetReport::Answered { ticket };
+            let body = serde_json::to_vec(&receipt).unwrap();
+            prop_assert_eq!(serde_json::from_slice::<FleetReport>(&body).unwrap(), receipt);
+        }
+    }
+
+    #[test]
+    fn a_network_call_cannot_name_a_local_operation_or_carry_extra_authority() {
+        for value in [
+            json!({"op":"send","thread":"t-1","text":"Start"}),
+            json!({"call":"pending","thread":"t-1"}),
+            json!({"call":"verify","op":"launch-thread"}),
+            json!({"call":"stop","thread":"t-1"}),
+            json!({"call":"answer-secret","values":{}}),
+            json!({"call":"answer-share","share":"s-1"}),
+        ] {
+            assert!(serde_json::from_value::<FleetCall>(value).is_err());
+        }
+        for value in [
+            json!({"choice":"once"}),
+            json!({"choice":"always"}),
+            json!({"choice":"reply","answers":["text"],"root":true}),
+            json!({"choice":"decline","values":{}}),
+        ] {
+            assert!(serde_json::from_value::<FleetAnswer>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_private_frames_contain_the_one_time_code() {
+        let value = "synthetic-code-for-redaction";
+        let code = SecretValue::from(value);
+        let address = "127.0.0.1:1234".parse().unwrap();
+        let local = FleetMachine {
+            id: MachineId("local".into()),
+            name: "Here".into(),
+        };
+        let offered = FleetReply::Offered {
+            local,
+            address,
+            code: code.clone(),
+            seconds: 300,
+        };
+        let join = FleetRequest::Join {
+            name: "There".into(),
+            address,
+            code,
+        };
+        assert!(!format!("{offered:?} {join:?}").contains(value));
+        assert!(serde_json::to_string(&offered).unwrap().contains(value));
+        assert!(serde_json::to_string(&join).unwrap().contains(value));
+    }
 }

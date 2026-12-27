@@ -501,7 +501,9 @@ review. A Model that cannot read video still sees them.
 ### The sockets
 
 Every arrow goes from the program that connects to the program that listens.
-The diagram shows the main ones, and the table has them all.
+The diagram shows the main ones, and the table covers local sockets. The
+[fleet](#paired-machines-in-lever) also uses direct connections between two
+Levers when the person opens a pairing offer or a route.
 
 ```mermaid
 flowchart LR
@@ -2198,6 +2200,34 @@ the protocol code `fulcrum-codegen` writes from the XML in
 `compositor/protocols/`. Every binding to the kernel and to C is in
 `fulcrum-sys`. [Fulcrum's README](../compositor/README.md#layout) and
 [Lever's](../lever/README.md) say what each module holds.
+
+### Paired machines in Lever
+
+The [fleet contract](../lever/fleet.md) keeps each thread, its record and
+its policy on the machine that owns it. Only a person process on Lever's
+person socket can choose a pairing, listen address or thread. No listener
+starts with Lever. Cancellable workers in [`fleet`](../lever/src/fleet/)
+own the network connections, private state and deadlines. They wake
+Lever to inspect or settle a request on its service loop.
+
+- Each Lever owns a private static key and a local list of confirmed peers.
+  Its public key is its machine ID. Names help the person recognize the
+  machines. Addresses say where to try the selected ID. Neither grants
+  trust. A one-use, five-minute random code authenticates a Snow Noise
+  `XXpsk0` handshake. The person compares both IDs and confirms on each
+  original local connection. Each Lever saves the peer and the handshake
+  binding locally.
+- Each contact uses a fresh Noise `KK` handshake with the two pinned keys
+  and that pairing's binding. A changed address still has to prove the
+  same identity. Removing a pairing closes its local routes and prevents
+  further use. Pairing the same keys again gives a new binding.
+- The [wire types](../libs/crowbar-protocol/src/lever/fleet.rs) separate
+  the person socket from the network. A route has one destination and one
+  owning thread. The peer may verify it, ask for a waiting question or
+  answer the exact question offered. The owner checks the live turn and
+  request again, then uses its usual answer path. Protected decisions
+  stay local. A peer cannot submit an ordinary Lever request, start work,
+  move a thread, copy history or acquire a command or root allowance.
 
 ### Projects in Lever
 

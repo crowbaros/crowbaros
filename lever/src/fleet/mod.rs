@@ -62,7 +62,7 @@ impl Failure {
             ),
             Self::UnknownAnswer => (
                 Refused,
-                "The connection closed before the answer was confirmed. Check the request on its own machine before trying again.",
+                "Lever could not confirm delivery of the answer. Check the request on its own machine before trying again.",
             ),
             Self::Verification => (
                 Refused,

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use super::super::requests::public_fields;
 use super::super::turns::{RequestTarget, Waiting};
 use super::{RequestSender, Service, wire};
@@ -36,7 +39,7 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
         || record.choice.is_some()
         || record.note.is_some()
         || record.answer.is_some()
-        || !(1..=32).contains(&record.questions.len())
+        || record.questions.len() > 32
     {
         return None;
     }
@@ -45,7 +48,6 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
     for q in &record.questions {
         if q.id.is_empty()
             || !ids.insert(&q.id)
-            || q.prompt.trim().is_empty()
             || q.answer.is_some()
             || q.options.iter().any(|option| option.preview.is_some())
         {
@@ -66,7 +68,7 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
             choices,
         });
     }
-    Some(FleetDecision {
+    let question = FleetDecision {
         ticket: FleetTicket {
             origin: route.pair.local.id.clone(),
             destination: route.pair.peer.id.clone(),
@@ -80,7 +82,8 @@ fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
         title: record.title.clone(),
         questions,
         can_decline: record.answers.iter().any(|(key, _)| key == "no"),
-    })
+    };
+    question.is_for(&route.pair.reversed()).then_some(question)
 }
 
 impl Service {
@@ -106,8 +109,8 @@ impl Service {
         };
         match self.peers.fleet.submit(peer, state, request) {
             Ok(stopped) => {
-                for peer in stopped {
-                    self.peers.keep_reply(reply(peer, Err(Failure::Unpaired)));
+                for (peer, reason) in stopped {
+                    self.peers.keep_reply(reply(peer, Err(reason)));
                 }
                 wire::RequestOutcome::default()
             }
@@ -187,7 +190,7 @@ impl Service {
             if !request.link.share
                 && let Some(decision) = self.live_decision(route, &request.link.request)
             {
-                return FleetReport::Question(decision);
+                return FleetReport::Question(Box::new(decision));
             }
         }
         FleetReport::LocalOnly {}

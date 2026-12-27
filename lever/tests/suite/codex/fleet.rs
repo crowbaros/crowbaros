@@ -170,7 +170,7 @@ fn pending(reader: &RunningLever, destination: &FleetDestination) -> FleetDecisi
         panic!("a question should be waiting");
     };
     assert!(decision.ticket.comes_from(&destination.pair));
-    decision
+    *decision
 }
 
 fn answer(ticket: &FleetTicket) -> FleetCall {
@@ -196,6 +196,23 @@ fn unrelated_thread(lever: &RunningLever, id: &str) {
         [id],
     )
     .unwrap();
+}
+
+#[test]
+fn the_fleet_guide_shows_the_first_person_socket_exchange() {
+    let directory = TempDir::new();
+    let lever = start(&directory.0);
+    let mut person = handshake(&lever.person);
+    let mut examples = include_str!("../../../fleet.md")
+        .split("```json\n")
+        .skip(1)
+        .map(|block| serde_json::from_str::<Value>(block.split_once("```").unwrap().0).unwrap());
+    let first = examples.next().unwrap();
+    assert_eq!(
+        first,
+        serde_json::to_value(ClientRequest::Fleet(Box::new(FleetRequest::List {}))).unwrap()
+    );
+    assert_eq!(call(&mut person, first), examples.next().unwrap());
 }
 
 #[test]
@@ -366,4 +383,79 @@ fn a_different_machine_with_the_same_name_cannot_replace_a_selected_destination(
     };
     rejected(&mut handshake(&reader.person), contact(&wrong, FleetCall::Pending {}));
     assert_eq!(pending(&reader, &right).ticket.origin, second.local.id);
+}
+
+#[test]
+fn verifying_an_empty_destination_gives_the_peer_no_thread_or_work() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let reader = start(&b.0);
+    let pair = pair_machines(&owner, &reader);
+    let mut control = handshake(&owner.person);
+    let action = FleetRequest::Listen {
+        pair: pair.clone(),
+        listen: loopback(),
+    };
+    let FleetReply::Listening { pair: local, address } = request(&mut control, action) else {
+        panic!("expected an address for verification");
+    };
+    assert_eq!(local, pair);
+    write(&mut control, FleetRequest::Wait {});
+    let destination = FleetDestination {
+        pair: pair.reversed(),
+        address,
+    };
+    assert_eq!(
+        report(&reader, &destination, FleetCall::Verify {}),
+        FleetReport::Verified {}
+    );
+    assert_eq!(
+        report(&reader, &destination, FleetCall::Pending {}),
+        FleetReport::VerificationOnly {}
+    );
+    for lever in [&owner, &reader] {
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM threads", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    revoke(&owner, &pair);
+    assert!(read(&mut control).is_err());
+    rejected(
+        &mut handshake(&reader.person),
+        contact(&destination, FleetCall::Verify {}),
+    );
+}
+
+#[test]
+fn a_second_route_a_local_answer_and_a_stop_each_invalidate_an_offered_question() {
+    let a = TempDir::new();
+    let b = TempDir::new();
+    let owner = start(&a.0);
+    let reader = start(&b.0);
+    let pair = pair_machines(&owner, &reader);
+    let mut local = handshake(&owner.person);
+    let (thread, turn) = send(&mut local, None, "Review questions");
+    let asked = waiting(&mut local);
+    let (control, first) = route(&owner, &pair, &thread);
+    let earlier = pending(&reader, &first);
+    drop(control);
+    let (_control, second) = route(&owner, &pair, &thread);
+    let current = pending(&reader, &second);
+    assert_ne!(earlier.ticket.route, current.ticket.route);
+    assert_eq!(report(&reader, &second, answer(&earlier.ticket)), FleetReport::Stale {});
+    let decline = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"no"});
+    assert_eq!(call(&mut local, decline)["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut local, &thread, turn)), "\n\nSkipped.");
+    assert_eq!(report(&reader, &second, answer(&current.ticket)), FleetReport::Stale {});
+
+    let (_, turn) = send(&mut local, Some(&thread), "Review questions");
+    waiting(&mut local);
+    let latest = pending(&reader, &second);
+    assert_eq!(latest.ticket.turn, turn);
+    let stop = json!({"op":"stop","thread":thread,"turn":turn});
+    assert_eq!(call(&mut local, stop)["reply"], "ok");
+    assert_eq!(report(&reader, &second, answer(&latest.ticket)), FleetReport::Stale {});
 }

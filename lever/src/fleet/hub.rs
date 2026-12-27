@@ -33,6 +33,7 @@ pub(crate) enum Update {
 struct Job {
     pair: Option<FleetPair>,
     removing: bool,
+    answering: bool,
     pending: bool,
     wake: UnixStream,
     commands: mpsc::Sender<FleetRequest>,
@@ -51,7 +52,7 @@ impl Fleet {
         }
     }
 
-    pub(crate) fn submit(&mut self, peer: u64, state: PathBuf, request: FleetRequest) -> Result<Vec<u64>> {
+    pub(crate) fn submit(&mut self, peer: u64, state: PathBuf, request: FleetRequest) -> Result<Vec<(u64, Failure)>> {
         let expired = self.expired.remove(&peer);
         if matches!(
             request,
@@ -70,13 +71,27 @@ impl Fleet {
             return Ok(Vec::new());
         }
         let removing = matches!(request, FleetRequest::Revoke { .. });
+        let answering = matches!(
+            request,
+            FleetRequest::Contact {
+                operation: FleetCall::Answer { .. },
+                ..
+            }
+        );
         let pair = match &request {
-            FleetRequest::Revoke { pair } | FleetRequest::Route { pair, .. } => Some(pair.clone()),
+            FleetRequest::Revoke { pair } | FleetRequest::Listen { pair, .. } | FleetRequest::Route { pair, .. } => {
+                Some(pair.clone())
+            }
             FleetRequest::Contact { destination, .. } => Some(destination.pair.clone()),
             _ => None,
         };
+        let capacity = match request {
+            FleetRequest::Revoke { .. } => MAX_CONNECTIONS + 2,
+            FleetRequest::List {} => MAX_CONNECTIONS + 1,
+            _ => MAX_CONNECTIONS,
+        };
         if self.jobs.contains_key(&peer)
-            || self.jobs.len() >= MAX_CONNECTIONS + usize::from(removing)
+            || self.jobs.len() >= capacity
             || self.jobs.values().any(|job| job.removing && job.pair == pair)
         {
             return Err(Failure::Busy);
@@ -97,7 +112,12 @@ impl Fleet {
                     return true;
                 }
                 if job.pending {
-                    stopped.push(id);
+                    let reason = if job.answering {
+                        Failure::UnknownAnswer
+                    } else {
+                        Failure::Unpaired
+                    };
+                    stopped.push((id, reason));
                 }
                 false
             });
@@ -107,6 +127,7 @@ impl Fleet {
             Job {
                 pair,
                 removing,
+                answering,
                 pending: true,
                 wake,
                 commands,
@@ -141,7 +162,11 @@ impl Fleet {
                     if job.pending {
                         updates.push(Update::Reply {
                             peer,
-                            result: Err(Failure::Unavailable),
+                            result: Err(if job.answering {
+                                Failure::UnknownAnswer
+                            } else {
+                                Failure::Unavailable
+                            }),
                         });
                     }
                     return false;

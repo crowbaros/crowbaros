@@ -13,13 +13,14 @@ pub(crate) const USAGE: &str = "\
 usage: crowbar-agent fleet list                         show this machine and its pairings
        crowbar-agent fleet offer NAME IP:PORT           offer a one-time code here
        crowbar-agent fleet pair NAME IP:PORT            enter the code from the offering machine
+       crowbar-agent fleet listen ID IP:PORT            let one peer verify this machine
        crowbar-agent fleet route ID THREAD IP:PORT      let one peer answer questions in this thread
-       crowbar-agent fleet check ID IP:PORT             verify the machine offering a route
+       crowbar-agent fleet check ID IP:PORT             verify the selected machine
        crowbar-agent fleet answer ID IP:PORT            read and answer one question on that machine
        crowbar-agent fleet remove ID                    revoke a pairing here
 
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
-Use a specific local IP for offer and route. Port 0 chooses a free port.
+Use a specific local IP for offer, listen and route. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
 Ctrl+C cancels a wait or closes a route. The thread stays on its own machine.";
 
@@ -33,6 +34,7 @@ pub(crate) enum Action {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Operation {
+    Listen(SocketAddr),
     Route(String, SocketAddr),
     Check(SocketAddr),
     Answer(SocketAddr),
@@ -56,6 +58,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
         ["list"] => Ok(Action::List),
         ["offer", name, bind] if !name.trim().is_empty() => Ok(Action::Offer((*name).into(), address(bind)?)),
         ["pair", name, at] if !name.trim().is_empty() => Ok(Action::Pair((*name).into(), address(at)?)),
+        ["listen", id, bind] => peer(id, Operation::Listen(address(bind)?)),
         ["route", id, thread, bind] if !thread.trim().is_empty() => {
             peer(id, Operation::Route((*thread).into(), address(bind)?))
         }
@@ -222,6 +225,7 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
 fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> io::Result<Ended> {
     match operation {
         Operation::Remove => {
+            rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)?;
             if let Some(ended) = confirm(lever, "Remove this pairing and close its routes here?", None)? {
                 return Ok(ended);
             }
@@ -231,6 +235,26 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
             }
             eprintln!("Pairing removed here. Remove it on the other machine before pairing again.");
             Ok(Ended::Done)
+        }
+        Operation::Listen(listen) => {
+            let action = FleetRequest::Listen {
+                pair: pair.clone(),
+                listen: *listen,
+            };
+            let Some(FleetReply::Listening {
+                pair: selected,
+                address,
+            }) = request(lever, action)?
+            else {
+                return Ok(Ended::Failed);
+            };
+            if selected != pair {
+                eprintln!("The selected machine changed. Verification cancelled.");
+                return Ok(Ended::Refused);
+            }
+            eprintln!("Listening at {address} for identity checks only. Ctrl+C stops listening.");
+            request(lever, FleetRequest::Wait {})?;
+            Ok(Ended::Failed)
         }
         Operation::Route(thread, listen) => {
             let action = FleetRequest::Route {
@@ -255,7 +279,7 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
                 thread.escape_debug()
             );
             request(lever, FleetRequest::Wait {})?;
-            Ok(Ended::Stopped)
+            Ok(Ended::Failed)
         }
         Operation::Check(address) | Operation::Answer(address) => {
             let destination = FleetDestination {
@@ -274,8 +298,18 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
                 return Ok(Ended::Done);
             }
             match contact(lever, &destination, FleetCall::Pending {})? {
-                Some(FleetReport::Question(decision)) if decision.ticket.comes_from(&destination.pair) => {
-                    answer(lever, &destination, decision)
+                Some(FleetReport::Question(decision)) if decision.is_for(&destination.pair) => {
+                    answer(lever, &destination, *decision)
+                }
+                Some(FleetReport::Question(_)) => {
+                    eprintln!("The question was incomplete or came from another machine. No answer sent.");
+                    Ok(Ended::Refused)
+                }
+                Some(FleetReport::VerificationOnly {}) => {
+                    eprintln!(
+                        "Verified. The owner must open a thread with crowbar-agent fleet route to share questions."
+                    );
+                    Ok(Ended::Refused)
                 }
                 Some(FleetReport::Idle {}) => {
                     eprintln!("Verified. No question is waiting on that route.");
@@ -411,7 +445,13 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
         ticket: ticket.clone(),
         answer,
     };
-    match contact(lever, destination, operation)? {
+    let response = contact(lever, destination, operation).inspect_err(|_| {
+        eprintln!(
+            "No receipt. Check the request on {} before trying again.",
+            identity(&destination.pair.peer)
+        );
+    })?;
+    match response {
         Some(FleetReport::Answered { ticket: received }) if received == ticket => {
             eprintln!(
                 "Answer received by {} for thread {}.",
@@ -429,5 +469,56 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
             Ok(Ended::Refused)
         }
         _ => Ok(Ended::Failed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Command, command};
+    use crowbar_protocol::lever::FleetChoice;
+
+    fn read(args: &[&str]) -> Result<Command, String> {
+        command(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_code_an_ambiguous_peer_or_a_malformed_fleet_command_never_becomes_a_message() {
+        let id = "A".repeat(43);
+        assert!(matches!(read(&["fleet", "--help"]), Ok(Command::FleetHelp)));
+        assert!(matches!(read(&["fleet", "list"]), Ok(Command::Fleet(Action::List))));
+        assert!(matches!(read(&["fleet", "check", &id, "127.0.0.1:1234"]),
+            Ok(Command::Fleet(Action::Peer(MachineId(key), Operation::Check(_)))) if key == id));
+        assert!(matches!(read(&["--", "fleet", "list"]), Ok(Command::Once { .. })));
+        for args in [
+            &["fleet", "pair", "Reader", "127.0.0.1:1234", "private-code"][..],
+            &["fleet", "check", "Reader", "127.0.0.1:1234"],
+            &["fleet", "answer", &id, "example.org:1234"],
+            &["fleet", "route", &id, "", "127.0.0.1:0"],
+            &["fleet", "remove"],
+            &["fleet", "launch"],
+        ] {
+            let why = read(args).unwrap_err();
+            assert!(!why.contains("private-code"));
+        }
+    }
+
+    #[test]
+    fn numbered_answers_keep_the_order_of_the_choices_the_person_made() {
+        let question = FleetQuestion {
+            header: None,
+            prompt: "Pick drafts".into(),
+            multi_select: true,
+            choices: ["First", "Second"]
+                .map(|label| FleetChoice {
+                    label: label.into(),
+                    description: None,
+                })
+                .into(),
+        };
+        assert_eq!(choice(&question, "2, 1").as_deref(), Some("Second, First"));
+        assert_eq!(choice(&question, "2").as_deref(), Some("Second"));
+        assert_eq!(choice(&question, "Another draft").as_deref(), Some("Another draft"));
+        assert_eq!(choice(&question, " "), None);
     }
 }

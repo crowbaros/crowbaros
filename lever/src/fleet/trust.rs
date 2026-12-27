@@ -165,3 +165,37 @@ impl Trust {
         self.write(&saved)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn unreadable_replaced_or_public_trust_is_never_taken_for_a_new_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let trust = Trust::new(directory.path().to_owned());
+        let (local, _) = trust.identity("Reader".into()).unwrap();
+        let path = directory.path().join(FILE);
+        let copy = directory.path().join("copy");
+        fs::rename(&path, &copy).unwrap();
+        symlink(&copy, &path).unwrap();
+        assert!(matches!(trust.identity("Reader".into()), Err(Failure::Storage)));
+        fs::remove_file(&path).unwrap();
+        fs::rename(&copy, &path).unwrap();
+        fs::hard_link(&path, &copy).unwrap();
+        assert_eq!(trust.list(), Err(Failure::Storage));
+        fs::remove_file(&copy).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(trust.list(), Err(Failure::Storage));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(trust.identity("Reader".into()).unwrap().0, local);
+        let mut saved = trust.read().unwrap().unwrap();
+        saved.local.id = create_identity().unwrap().0;
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(matches!(trust.identity("Reader".into()), Err(Failure::Storage)));
+        fs::write(&path, b"{}").unwrap();
+        assert_eq!(trust.list(), Err(Failure::Storage));
+    }
+}
