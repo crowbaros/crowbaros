@@ -1062,6 +1062,10 @@ fn the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard() 
         eprintln!("no surface asks");
         room.ask(surface, EXCLUSIVE);
         assert_eq!(room.typed_into(), [surface.surface]);
+        room.unlock();
+        eprintln!("locks again");
+        room.lock();
+        assert_eq!(room.typed_into(), [surface.surface]);
         return;
     }
     let ran = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1074,7 +1078,10 @@ fn the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard() 
     assert!(ran.status.success(), "{log}");
     let (before, after) = log.split_once("no surface asks").unwrap();
     assert!(!before.contains("lock screen shown"), "{log}");
-    assert_eq!(after.matches("lock screen shown").count(), 1, "{log}");
+    let (first, second) = after.split_once("locks again").unwrap();
+    for shown in [first, second] {
+        assert_eq!(shown.matches("lock screen shown").count(), 1, "{log}");
+    }
 }
 
 #[test]

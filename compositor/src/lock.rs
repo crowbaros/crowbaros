@@ -174,6 +174,9 @@ impl State {
         self.arm_idle_timer();
         self.lock.shown_from_next_draw(&self.outputs);
         self.refresh_keyboard_focus();
+        if let Some(surface) = self.keyboard_focus_surface() {
+            self.lock_layer_shown(surface);
+        }
         self.forget_pointer_focus();
         self.set_client_cursor(None);
         self.refresh_pointer_focus();
