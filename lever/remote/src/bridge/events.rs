@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ClientRequest, Reply, STATUS_INTERVAL, ServerMessage, Session, io, lever, project, stream, wire};
+use crowbar_protocol::remote::Cursor;
 use lever::Event;
 use std::time::Instant;
 use wire::{Event as Update, TurnId};
@@ -122,7 +123,7 @@ impl Session<'_> {
             conversation: None,
         })?;
         match reply {
-            Reply::Resumed(record) if record.thread == id => self.recent(id, &record.turns),
+            Reply::Resumed(record) if record.thread == id => self.recent(id, &record.turns, record.more).map(drop),
             Reply::Error {
                 code: lever::ErrorCode::NoThread,
                 ..
@@ -131,14 +132,22 @@ impl Session<'_> {
         }
     }
 
-    pub(super) fn recent(&mut self, id: &str, turns: &[lever::TurnWire]) -> io::Result<()> {
+    pub(super) fn recent(&mut self, id: &str, turns: &[lever::TurnWire], more: bool) -> io::Result<Cursor> {
         self.refresh.remove(id);
         if !self.threads.contains_key(id) {
-            return Ok(());
+            return Ok(self.stream.cursor());
         }
         let previous = self.stream.snapshot();
         let cached = self.initial.as_ref().unwrap_or(&previous);
         let latest = turns.last().map(|turn| turn.turn);
+        let missing: Vec<_> = cached
+            .turns
+            .iter()
+            .filter(|t| {
+                more && t.thread == id && turns.first().is_some_and(|first| t.turn.0 < first.turn) && stream::live(t)
+            })
+            .map(|t| t.turn.0)
+            .collect();
         let mut updates = Vec::new();
         for record in turns {
             let old = cached.turns.iter().find(|t| t.thread == id && t.turn.0 == record.turn);
@@ -153,7 +162,32 @@ impl Session<'_> {
         for turn in updates {
             self.publish(Update::Turn { turn: Box::new(turn) })?;
         }
-        Ok(())
+        let cursor = self.stream.cursor();
+        for turn in missing {
+            self.refresh_older(id, turn)?;
+        }
+        Ok(cursor)
+    }
+
+    fn refresh_older(&mut self, id: &str, number: u64) -> io::Result<()> {
+        let reply = self.ask(ClientRequest::ReadTurns {
+            thread: id.to_owned(),
+            before: number + 1,
+        })?;
+        if !self.threads.contains_key(id) {
+            return Ok(());
+        }
+        let Reply::Turns(page) = reply else {
+            return Err(super::disconnected());
+        };
+        let record = page
+            .turns
+            .last()
+            .filter(|t| page.thread == id && t.turn == number)
+            .ok_or_else(super::disconnected)?;
+        self.publish(Update::Turn {
+            turn: Box::new(project::turn(id, record)),
+        })
     }
 
     fn event(&mut self, event: Event) -> io::Result<()> {

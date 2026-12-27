@@ -3,7 +3,7 @@
 use async_channel::{Receiver, Sender};
 use crowbar_protocol::remote::{
     Cursor, Frame,
-    lever::{Event, Row, Snapshot, State, SubagentItem, Turn},
+    lever::{Event, QueuedState, Row, Snapshot, State, SubagentItem, Turn},
 };
 use std::{
     collections::VecDeque,
@@ -157,6 +157,12 @@ impl Stream {
 
 pub(crate) fn live(turn: &Turn) -> bool {
     turn.state == State::Running
+        || turn.queued.iter().any(|item| {
+            matches!(
+                item.state,
+                QueuedState::Queued | QueuedState::Steering | QueuedState::Confirming | QueuedState::Going
+            )
+        })
         || turn.rows.iter().any(|row| match row {
             Row::Work { work, .. } => work.state == State::Running,
             Row::Subagent { state, items, .. } => {

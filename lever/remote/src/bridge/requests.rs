@@ -269,16 +269,16 @@ impl Session<'_> {
                 conversation: None,
             },
         };
-        let (turns, more) = match self.ask(ask)? {
-            Received::Turns(page) if page.thread == thread => (page.turns, page.more),
+        let (turns, more, cursor) = match self.ask(ask)? {
+            Received::Turns(page) if page.thread == thread => (page.turns, page.more, self.stream.cursor()),
             Received::Resumed(record) if record.thread == thread => {
-                self.recent(&thread, &record.turns)?;
-                (record.turns, record.more)
+                let cursor = self.recent(&thread, &record.turns, record.more)?;
+                (record.turns, record.more, cursor)
             }
             reply => return Ok(refusal(reply)),
         };
         Ok(Reply::Turns {
-            cursor: self.stream.cursor(),
+            cursor,
             turns: turns.iter().map(|t| project::turn(&thread, t)).collect(),
             more,
         })
