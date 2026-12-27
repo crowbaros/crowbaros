@@ -1,6 +1,9 @@
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -28,6 +31,20 @@ def example():
 
 
 class Alternatives(unittest.TestCase):
+    def test_the_desktop_scenario_prepares_the_chapter_the_assignments_expect(self):
+        session = Mock()
+        env = dict(PATH=os.environ['PATH'], GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        session.python.side_effect = lambda code, _: subprocess.run([sys.executable, '-c', code], check=True, env=env)
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(route.side, 'scripted_codex') as scripted, patch.object(route.side, 'fixture_file'),
+              patch.object(route.side, 'person', return_value=dict(reply='project-saved', project='guide')),
+              patch.object(route.drafts, 'open_drawer'), patch.object(route.copies, 'open_parent'),
+              patch.object(route, 'exercise') as exercise):
+            scripted.return_value.__enter__.return_value.tmp = folder
+            route.run(session)
+            guide = Path(exercise.call_args.args[-1])
+            self.assertEqual((guide / 'chapter.txt').read_text(), script.ORIGINAL)
+
     def test_the_pointer_waits_for_the_resized_button_and_follows_it_after_scrolling(self):
         session = Mock()
         session.person.return_value = 'reader', '/home/reader'

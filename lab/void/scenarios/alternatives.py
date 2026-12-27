@@ -245,7 +245,7 @@ def run(session):
     with side.scripted_codex(session) as stub:
         side.fixture_file(stub, 'visual_turn.py', Path(script.__file__).read_text())
         guide = stub.tmp + '/Guide'
-        session.python(copies.GUIDE.format(root=guide), stub.person)
+        session.python(copies.GUIDE.format(root=guide, chapter=script.ORIGINAL), stub.person)
         opened = side.person(stub, op='open-project', path=guide)
         session.check('Lever has the example guide', opened['reply'] == 'project-saved')
         drafts.open_drawer(session)
