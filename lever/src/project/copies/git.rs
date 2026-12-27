@@ -1,6 +1,5 @@
 mod objects;
 mod review;
-pub(super) use review::{GitWork, Version};
 mod source;
 mod start;
 
@@ -14,6 +13,7 @@ use git2::{
     Signature,
 };
 use objects::{LooseObject, Objects};
+pub(super) use review::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Version};
 use source::GitSource;
 pub(super) use source::verify_branch;
 pub(in crate::project) use source::{info_exclude, starts};

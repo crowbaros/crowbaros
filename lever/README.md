@@ -7119,7 +7119,8 @@ blocks with the project. Removing one may free less space than it shows.
 - `missing` lets the person clear the record when the folder is already gone.
   `unchecked` means Lever could not check the work safely. A `blocked` row
   says why the copy must stay. A replaced folder or link, a turn, a command,
-  a waiting task or a reserved launch can block a whole group.
+  a waiting task or a reserved launch can block a whole group. Lever also
+  keeps a copy whose Git folder holds a linked worktree or submodule.
 
 Show the review before sending `remove-copies` with its `confirmation`.
 That value works once and expires after five minutes or a restart. When

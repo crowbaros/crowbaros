@@ -9,7 +9,10 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::time::Instant;
 
-const CHECK_GIT: &str = "Lever couldn’t check all the Git work. Check the repository and try again.";
+pub(in super::super) const CHECK_GIT: &str =
+    "Lever couldn’t check all the Git work. Check the repository and try again.";
+pub(in super::super) const OTHER_GIT_WORK: &str =
+    "A Git worktree or submodule depends on this copy. Move that work before removing it.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) struct Version {
@@ -72,6 +75,14 @@ impl Repository {
             open_folder(&root.join(".git"))?;
         }
         let (admin, common) = source::directories(root)?.ok_or_else(invalid)?;
+        if own {
+            for entry in entries(&admin)? {
+                let name = entry.file_name();
+                if matches!(name.as_bytes(), b"worktrees" | b"modules") && !entries(&admin.join(name))?.is_empty() {
+                    return Err(failure(OTHER_GIT_WORK));
+                }
+            }
+        }
         if source::file_at(&common.join("objects/info/alternates"), 4096)?.is_some()
             || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
         {

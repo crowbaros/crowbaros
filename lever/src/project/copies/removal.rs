@@ -2,6 +2,7 @@ mod erase;
 mod inspect;
 mod inventory;
 
+use super::git::{CHECK_GIT, OTHER_GIT_WORK};
 use super::stage::{self, DIRECTORY};
 use super::{File, Path, ProjectCopy, ProjectError, Result, failure, identity};
 use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewedCopy};
@@ -161,6 +162,8 @@ pub(crate) fn inspect(mut review: CopyReview) -> Inspection {
                 let message = match error.message() {
                     REPLACED => REPLACED,
                     CHANGED => CHANGED,
+                    CHECK_GIT => CHECK_GIT,
+                    OTHER_GIT_WORK => OTHER_GIT_WORK,
                     _ => UNCHECKED,
                 };
                 row.blocked.get_or_insert_with(|| message.to_owned());

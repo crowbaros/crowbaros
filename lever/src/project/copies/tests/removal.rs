@@ -277,6 +277,41 @@ fn only_the_recorded_start_snapshot_is_exempt_and_its_files_are_still_protected(
 }
 
 #[test]
+fn a_copy_made_before_start_revisions_were_recorded_keeps_its_unidentified_snapshot() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    put(&fixture.source, "notes", "initial draft");
+    let copy = fixture.made(&request(), delegate(&fixture.source)).unwrap();
+    let start = git(at(&copy), &["rev-parse", "lever-start"]);
+    let mut stored = serde_json::to_value(&copy).unwrap();
+    stored["git"].as_object_mut().unwrap().remove("start_revision").unwrap();
+    let old = serde_json::from_value(stored).unwrap();
+    assert_eq!(work(&old).1, [start]);
+    assert_eq!(checked(&copy).work, CopyWork::Clean);
+    fs::remove_file(fixture.source.join("notes")).unwrap();
+    assert_eq!(work(&old).0, ["notes"]);
+}
+
+#[test]
+fn a_linked_worktree_outside_the_copy_still_needs_its_git_folder() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let decision = approved(&[&copy]);
+    let other = fixture.root.join("another");
+    git(
+        at(&copy),
+        &["worktree", "add", "-q", "--detach", other.to_str().unwrap()],
+    );
+    put(&other, "draft", "a branch of my own");
+    let check = inspect(plan(&[&copy]).review);
+    assert!(check.review.copies[0].blocked.as_ref().unwrap().contains("worktree"));
+    assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(git(&other, &["show", "HEAD:page"]), "original");
+    assert_eq!(fs::read(other.join("draft")).unwrap(), b"a branch of my own");
+}
+
+#[test]
 fn staged_deletions_tracked_ignored_files_and_changed_source_work_need_a_fresh_review() {
     let fixture = Fixture::repository();
     put(&fixture.source, ".gitignore", "page\n");
