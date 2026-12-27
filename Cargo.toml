@@ -24,6 +24,7 @@ members = [
     "base/zone-suggestions",
     "lever",
     "lever/client",
+    "lever/remote",
     "libs/crowbar-actions",
     "libs/crowbar-actions/cli",
     "libs/crowbar-calc",
