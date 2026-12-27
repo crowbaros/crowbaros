@@ -1,4 +1,4 @@
-use super::{Lab, Running, read_framed, screen_until, terminal, uid, write_framed};
+use super::{Lab, Ran, Running, read_framed, screen_until, terminal, uid, write_framed};
 use serde_json::json;
 use std::fs;
 use std::io::Write;
@@ -152,6 +152,46 @@ fn a_peer_answer_never_moves_the_owners_unfinished_input_to_chat() {
     keys.write_all(b"unfinished message\x04\x04").unwrap();
     assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn a_confirmed_independent_child_refuses_stop_but_remains_readable() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let origin = "A".repeat(43);
+    let owner = "B".repeat(43);
+    let pair = json!({"local":{"id":origin,"name":"Reader"},"peer":{"id":owner,"name":"Writer"},"pairing":"group"});
+    let address = "127.0.0.1:1234";
+    let id = json!({"origin":origin,"destination":owner,"pairing":"group","parent":"t-parent",
+        "turn":1,"group":"g-one","task":"task-one","position":0,"thread":"t-owner"});
+    for command in ["sync", "stop"] {
+        let client = lab
+            .agent(&["fleet", command, "t-parent", "task-one", address])
+            .spawn()
+            .unwrap();
+        let (mut person, _) = listener.accept().unwrap();
+        person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(read_framed(&mut person), json!({"version":1}));
+        write_framed(&mut person, &json!({"version":1}));
+        assert_eq!(
+            read_framed(&mut person),
+            json!({"op":"fleet","action":"sync-task","thread":"t-parent","task":"task-one",
+                "address":address,"stop":command == "stop"})
+        );
+        write_framed(
+            &mut person,
+            &json!({"reply":"fleet","result":"received","destination":{"pair":pair,"address":address},
+                "response":{"report":"task","outcome":"receipt","id":id,"state":"working","independent":true,
+                "child":{"thread":"t-child","turn":1},"limits":{"status":"available"}}}),
+        );
+        let ran = Ran::of(client.wait_with_output().unwrap());
+        assert!(ran.out.contains("child t-child turn 1 · Working"), "{ran:?}");
+        assert!(ran.err.contains("independent"), "{ran:?}");
+        assert!(!ran.err.contains("unconfirmed"), "{ran:?}");
+        assert_eq!(ran.status, i32::from(command == "stop"), "{ran:?}");
+    }
 }
 
 #[test]
