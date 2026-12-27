@@ -81,6 +81,7 @@ impl Repository {
             || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
             || source::file_at(&admin.join("HEAD.lock"), MAX_REFS)?.is_some()
             || source::file_at(&common.join("packed-refs.lock"), MAX_REFS)?.is_some()
+            || source::file_at(&common.join("shallow.lock"), MAX_REFS)?.is_some()
         {
             return Err(invalid());
         }
@@ -269,6 +270,11 @@ impl Repository {
         if sought.is_empty() {
             return Ok(found);
         }
+        let shallow = source::read(&self.common.join("shallow"), MAX_REFS)?
+            .unwrap_or_default()
+            .lines()
+            .map(source::oid)
+            .collect::<Result<BTreeSet<_>>>()?;
         let mut refs = self.references()?;
         let mut seen = BTreeSet::new();
         while let Some(id) = refs.pop() {
@@ -288,7 +294,7 @@ impl Repository {
             let _pin = self.objects.pin(id)?;
             let repo = &self.objects.repository;
             match self.kind(id)? {
-                ObjectType::Commit => refs.extend(repo.find_commit(id)?.parent_ids()),
+                ObjectType::Commit if !shallow.contains(&id) => refs.extend(repo.find_commit(id)?.parent_ids()),
                 ObjectType::Tag => refs.push(repo.find_tag(id)?.target_id()),
                 _ => {}
             }

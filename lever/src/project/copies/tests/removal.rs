@@ -267,6 +267,9 @@ fn a_shallow_project_can_switch_branches_and_amend_without_losing_its_copys_hist
     let clean = approved(&[&copy]);
     git(&project, &["switch", "-q", "main"]);
     assert_eq!(work(&copy), (vec![], vec![]));
+    put(&project, ".git/shallow.lock", "");
+    assert!(inspect(plan(&[&copy]).review).review.copies[0].blocked.is_some());
+    fs::remove_file(project.join(".git/shallow.lock")).unwrap();
     git(&project, &["switch", "-q", "topic"]);
     git(&project, &["commit", "-q", "--amend", "-m", "replacement"]);
     assert_eq!(work(&copy), (vec![], vec![original]));
