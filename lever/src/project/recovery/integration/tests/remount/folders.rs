@@ -41,6 +41,30 @@ fn only(kit: &Kit, point: &str, path: &str) -> IntegrationReceipt {
 }
 
 #[test]
+fn stopping_the_first_addition_never_reports_an_unstarted_temporary_file() {
+    let mut kit = Kit::new(&[("page", b"original")], 1);
+    kit.edit(0, "new1/a", "first");
+    kit.edit(0, "new2/b", "second");
+    stop(&kit, kit.all(), Stop::Created);
+    assert!(!kit.root.join("new2").exists());
+    kit.restart();
+    let point = history(&kit).point;
+    let receipt = kit.review(&point).0;
+    assert_eq!(receipt.state, IntegrationState::Unchanged);
+    assert!(receipt.written.is_empty());
+    assert!(
+        !receipt
+            .left
+            .iter()
+            .any(|path| path.starts_with("new2/.crowbar-restore-")),
+        "{:?}",
+        receipt.left
+    );
+    assert!(!kit.root.join("new2").exists());
+    assert_eq!(fs::read(kit.root.join("page")).unwrap(), b"original");
+}
+
+#[test]
 fn a_recorded_recovery_deletion_can_finish_after_its_empty_folder_is_removed() {
     let mut kit = Kit::new(&[("src", b"original")], 1);
     kit.edit(0, "src", "updated");
