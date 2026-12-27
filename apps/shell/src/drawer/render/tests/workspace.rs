@@ -177,7 +177,22 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
             .iter()
             .any(|(id, node)| *id == tree.focus && node.label() == Some("Return to workspace 4 from right"))
     );
-    click_drawer_control(&view, win, bring);
+    let name = "Bring here 0x3 · Editor — chapter.txt · right";
+    focus_button(win, name);
+    press_and_hold(win, "enter");
+    recheck(&mut peer, &live);
+    expect(
+        &mut peer,
+        json!({"op":"move_window","id":"0x3","workspace":4}),
+        json!({"reply":"error","message":"no such window"}),
+    );
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, node)| *id == tree.focus && node.label() == Some(name))
+    );
+    press_and_hold(win, "enter");
     recheck(&mut peer, &live);
     expect(
         &mut peer,
@@ -185,6 +200,19 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
         ok.clone(),
     );
     expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+    live.clients[0].workspace.id = 4;
+    live.visiting = None;
+    paint(win, &live);
+    assert!(control_bounds(&view, win, bring).is_none());
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    click_drawer_control(&view, win, visit);
+    recheck(&mut peer, &live);
+    expect(
+        &mut peer,
+        json!({"op":"show_agent_workspace","thread":"two"}),
+        ok.clone(),
+    );
+    live.visiting = Some("two".into());
     live.clients.retain(|client| client.thread.as_deref() == Some("one"));
     paint(win, &live);
     assert!(control_bounds(&view, win, bring).is_none());

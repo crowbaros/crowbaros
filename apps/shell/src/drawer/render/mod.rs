@@ -320,7 +320,13 @@ impl Render for AgentSurface {
             self.scroll.guard_request_keys = false;
         }
         self.scroll.stops.retain_visible(window);
-        if self.stop_focus().focused(window).is_some()
+        if (self.stop_focus().focused(window).is_some()
+            || self
+                .frame
+                .borrow()
+                .workspace_controls
+                .iter()
+                .any(|handle| handle.is_focused(window)))
             && let Some(previous) = window.focused(cx)
         {
             cx.defer_in(window, move |this, w, cx| {

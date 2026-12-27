@@ -812,7 +812,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
             "name": TOOL_TASK_WORKSPACE,
             "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. In desktop_context match the child thread to a window on workspace 0 and pass its window ID and the person’s numbered workspace. A visit shows the window and gives it the keyboard. Bringing a window leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
             "inputSchema":{"type":"object","properties":{
-                "task":name,
+                "task":{"type":"string","minLength":1,"maxLength":128},
                 "action":{"type":"string","enum":["visit","return","bring_here"]},
                 "window":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$"},
                 "workspace":{"type":"integer","minimum":1,"maximum":9}

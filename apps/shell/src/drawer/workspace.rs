@@ -19,9 +19,15 @@ impl Assignment {
             return None;
         }
         let child = &task.child.as_ref()?.thread;
-        let row = state.threads().iter().find(|row| row.thread == *child)?;
-        if row.archived || row.closing.is_some() || !task.matches_workspace_owner(parent, child, row.parent.as_deref()?)
-        {
+        let open = |id: &str| {
+            state
+                .threads()
+                .iter()
+                .find(|row| row.thread == id && !row.archived && row.closing.is_none())
+        };
+        open(parent)?;
+        let row = open(child)?;
+        if !task.matches_workspace_owner(parent, child, row.parent.as_deref()?) {
             return None;
         }
         Some(Self {
@@ -52,7 +58,7 @@ impl Assignment {
         if !available(snapshot) {
             return None;
         }
-        let mut entries = agent_workspaces::menu_entries(snapshot, &self.child);
+        let mut entries = agent_workspaces::window_entries(snapshot, &self.child, crate::agent::types::human_app_name);
         entries.retain(|entry| entry.action == WindowAction::BringHere);
         entries.sort_unstable_by(|a, b| a.window.cmp(&b.window));
         Some(entries)
@@ -60,7 +66,7 @@ impl Assignment {
 }
 
 fn available(snapshot: &Snapshot) -> bool {
-    snapshot.connected && !snapshot.locked && snapshot.workspace > 0
+    snapshot.connected && !snapshot.locked && (1..=9).contains(&snapshot.workspace)
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]

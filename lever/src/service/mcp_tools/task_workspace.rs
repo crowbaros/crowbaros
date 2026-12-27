@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::super::{ActionInvocationRequest, decode::MainCaller};
-use super::{ErrorCode, Log, RequestOutcome, Service, caller, error_outcome};
+use super::{Card, ErrorCode, Log, RequestOutcome, Service, caller, error_outcome};
 use crate::actions::ActionTool;
 use crate::fulcrum::DesktopContext;
 use crowbar_protocol::lever::action_tool_name;
@@ -24,6 +24,18 @@ pub(super) struct Selection {
     workspace: i32,
 }
 
+#[derive(PartialEq, Eq)]
+struct Scope {
+    owner: String,
+    visiting: Option<String>,
+    mode: String,
+}
+
+pub(super) struct Reviewed {
+    caller: MainCaller,
+    scope: Scope,
+}
+
 struct Plan {
     thing: &'static str,
     act: &'static str,
@@ -42,6 +54,23 @@ impl Selection {
             && super::super::coords::is_valid_window_id(id)
             && !id.bytes().any(|byte| byte.is_ascii_uppercase()))
         .then_some(selection)
+    }
+
+    pub(super) fn card(&self) -> Card {
+        let title = match self.action {
+            Action::Visit => "Visit the child’s workspace and give its window the keyboard?".into(),
+            Action::Return => format!("Return to workspace {}?", self.workspace),
+            Action::BringHere => format!("Bring the child’s window to workspace {}?", self.workspace),
+        };
+        Card {
+            title,
+            detail: format!(
+                "Task {} · Window {}\nThe window stays with the child. This grants no share.",
+                self.task, self.window
+            ),
+            replaces: Vec::new(),
+            elsewhere: None,
+        }
     }
 
     fn resolve<'a>(&self, desktop: &'a DesktopContext) -> Option<(&'a str, Plan)> {
@@ -108,30 +137,67 @@ impl Service {
             && matches!(record.task_parent(owner), Ok(Some(link)) if summary.matches_workspace_owner(parent, owner, &link))
     }
 
+    fn workspace_plan(
+        &mut self,
+        thread: &str,
+        caller: &MainCaller,
+        selection: &Selection,
+    ) -> Result<(Scope, Plan), RequestOutcome> {
+        let mode = caller.action_mode(self, thread).ok_or_else(|| refused(caller::STALE))?;
+        let desktop = self.fetch_fulcrum_snapshot().ok_or_else(|| refused(NO_DESKTOP))?;
+        let (owner, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
+        if !self.assigned_window(thread, &selection.task, owner) {
+            return Err(refused(UNAVAILABLE));
+        }
+        let visiting = desktop
+            .windows
+            .iter()
+            .find(|w| w.in_agent_workspace() && w.display.is_some())
+            .and_then(|w| w.thread.clone());
+        Ok((
+            Scope {
+                owner: owner.into(),
+                visiting,
+                mode,
+            },
+            plan,
+        ))
+    }
+
+    pub(super) fn review_workspace(
+        &mut self,
+        thread: &str,
+        caller: &MainCaller,
+        selection: &Selection,
+    ) -> Result<Box<Reviewed>, RequestOutcome> {
+        let (scope, _) = self.workspace_plan(thread, caller, selection)?;
+        Ok(Box::new(Reviewed {
+            caller: caller.clone(),
+            scope,
+        }))
+    }
+
     pub(super) fn task_workspace(
         &mut self,
         peer_id: u64,
         thread: &str,
         caller: &MainCaller,
         selection: &Selection,
+        reviewed: Option<&Reviewed>,
         log: &mut Log,
     ) -> RequestOutcome {
-        if caller.action_mode(self, thread).is_none() {
-            return refused(caller::STALE);
-        }
+        let caller = reviewed.map_or(caller, |review| &review.caller);
         self.refresh_actions();
         let wayland_display = self.thread_wayland_socket(thread, log);
         self.sync_fulcrum_wayland_generation();
         let Some(wayland_display) = wayland_display else {
             return refused(NO_DESKTOP);
         };
-        let Some(desktop) = self.fetch_fulcrum_snapshot() else {
-            return refused(NO_DESKTOP);
+        let (scope, plan) = match self.workspace_plan(thread, caller, selection) {
+            Ok(checked) => checked,
+            Err(error) => return error,
         };
-        let Some((owner, plan)) = selection.resolve(&desktop) else {
-            return refused(UNAVAILABLE);
-        };
-        if !self.assigned_window(thread, &selection.task, owner) {
+        if reviewed.is_some_and(|review| review.scope != scope) {
             return refused(UNAVAILABLE);
         }
         let Some(bin) = self.actions.binary().map(std::path::Path::to_path_buf) else {

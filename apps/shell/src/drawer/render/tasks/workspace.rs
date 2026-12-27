@@ -52,11 +52,16 @@ impl AgentSurface {
         };
         let mut visit = Some(self.workspace_action(button, p, window, cx));
         let mut actions = div().w_full().min_w_0().pl(px(24.)).flex().flex_col().gap(px(4.));
-        for entry in entries {
+        for entry in &entries {
             let label = if entry.label.is_empty() {
                 entry.window.clone()
+            } else if entries
+                .iter()
+                .any(|other| other.window != entry.window && other.label == entry.label)
+            {
+                format!("{} · {}", entry.window, entry.label)
             } else {
-                entry.label
+                entry.label.clone()
             };
             let text = entry.action.label();
             let bring = Button {
@@ -65,7 +70,11 @@ impl AgentSurface {
                 name: format!("{text} {label} · {title}"),
                 text: text.into(),
             };
-            let tip = format!("{label} · {}", entry.window);
+            let tip = if label == entry.label {
+                format!("{label} · {}", entry.window)
+            } else {
+                label.clone()
+            };
             let line = div()
                 .w_full()
                 .min_w_0()
@@ -104,6 +113,7 @@ impl AgentSurface {
             })
             .read(cx)
             .clone();
+        self.frame.borrow_mut().workspace_controls.push(focus.clone());
         let ink = evidence::link_ink(p);
         let glyph = match choice.action {
             Action::Visit(_) => Some("display"),
@@ -141,15 +151,6 @@ impl AgentSurface {
                 w.prevent_default();
                 cx.stop_propagation();
             });
-        activate_once(
-            control,
-            move |this, w, cx| {
-                if matches!(choice.action, Action::Bring(_)) && focus.is_focused(w) {
-                    this.focus_composer(w, cx);
-                }
-                this.use_task_workspace(&choice, cx);
-            },
-            cx,
-        )
+        activate_once(control, move |this, _, cx| this.use_task_workspace(&choice, cx), cx)
     }
 }

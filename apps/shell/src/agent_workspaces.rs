@@ -155,14 +155,19 @@ pub(crate) fn entry_subtitle(entry: &MenuEntry) -> Option<String> {
 
 /// A thread's windows, wherever they are.
 pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> {
+    window_entries(snapshot, thread, str::to_owned)
+}
+
+pub(crate) fn window_entries(snapshot: &Snapshot, thread: &str, name: impl Fn(&str) -> String) -> Vec<MenuEntry> {
     snapshot
         .clients
         .iter()
         .filter(|client| client.thread.as_deref() == Some(thread))
         .map(|client| {
             let title = client.title.trim();
-            let label = match (crate::catalog::unlisted_name(&client.class), title) {
-                (app, "") => app.to_string(),
+            let app = name(crate::catalog::unlisted_name(&client.class));
+            let label = match (app.as_str(), title) {
+                (_, "") => app,
                 ("", title) => title.to_string(),
                 (app, title) => format!("{app} — {title}"),
             };

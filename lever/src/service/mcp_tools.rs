@@ -75,6 +75,7 @@ struct Approval {
     turn: u64,
     arrived: Instant,
     work: Option<AllowedWork>,
+    workspace: Option<Box<task_workspace::Reviewed>>,
     replaces: Vec<String>,
 }
 
@@ -752,6 +753,16 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
+                let (card, workspace) = match &task {
+                    Some((caller, tasks::TaskTool::Workspace(selection, _))) => {
+                        let review = match self.review_workspace(&thread_id, caller, selection) {
+                            Ok(review) => review,
+                            Err(outcome) => return task_reply(outcome),
+                        };
+                        (Some(selection.card()), Some(review))
+                    }
+                    _ => (card, None),
+                };
                 let arrived = task.as_ref().map_or_else(Instant::now, |(caller, _)| caller.arrived);
                 let Card {
                     title,
@@ -813,6 +824,7 @@ impl Service {
                             turn,
                             arrived,
                             work,
+                            workspace,
                             replaces,
                         },
                         auth: auth.into(),
