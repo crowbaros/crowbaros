@@ -1,21 +1,22 @@
-//! The local videos a reply embeds: a row for each place, with the file it
-//! names and one private still. No part of a video is ever kept.
-
 use super::{NewVideo, Passage, PlacedVideo, Said, Speaker, Store, TurnRecord, VideoSource};
 use crate::attachments::previews::{self, Kept};
-use crate::attachments::{StillPicture, VideoFile};
+use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::fulcrum::encode_base64;
 use crate::sys;
-use crowbar_protocol::lever::{MAX_TURN_VIDEOS, SubagentState, TurnState, VideoStill, VideoWire};
+use crowbar_protocol::lever::{
+    MAX_TURN_VIDEOS, ReplyPicture, SubagentState, TurnState, VideoStill, VideoWire, ViewedImageWire,
+};
 use rusqlite::{OptionalExtension, Row, params};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const PLACED: &str = "SELECT t.turn_number, m.subagent_id,
         CASE WHEN m.id IS NOT NULL THEN
             (SELECT count(*) FROM subagent_messages p WHERE p.subagent_id=m.subagent_id AND p.seq<m.seq) END,
-        v.id, v.at, v.name
-     FROM videos v JOIN turns t ON t.id=v.turn_id LEFT JOIN subagent_messages m ON m.id=v.message_id";
+        v.id, v.at, v.name, v.is_picture, i.id, i.width, i.height
+     FROM videos v JOIN turns t ON t.id=v.turn_id LEFT JOIN subagent_messages m ON m.id=v.message_id
+     LEFT JOIN viewed_images i ON i.id=v.image_id AND i.thread_id=v.thread_id";
 
 fn placed(row: &Row<'_>) -> rusqlite::Result<PlacedVideo> {
     Ok(PlacedVideo {
@@ -26,6 +27,16 @@ fn placed(row: &Row<'_>) -> rusqlite::Result<PlacedVideo> {
             id: row.get(3)?,
             at: row.get::<_, i64>(4)? as u64,
             name: row.get(5)?,
+            picture: match row.get::<_, Option<String>>(7)? {
+                Some(id) => Some(ReplyPicture::Kept(ViewedImageWire {
+                    id,
+                    name: row.get(5)?,
+                    width: row.get(8)?,
+                    height: row.get(9)?,
+                    thumbnail_base64: String::new(),
+                })),
+                None => row.get::<_, bool>(6)?.then_some(ReplyPicture::Unavailable),
+            },
             still: None,
         },
     })
@@ -175,12 +186,13 @@ impl Store {
                     path,
                 } = video;
                 let id = format!("video-{}", sys::random_hex(12));
+                let is_picture = crowbar_protocol::video_embed::is_picture(&path);
                 let rows = self
                     .conn
                     .execute(
-                        "INSERT INTO videos (id, thread_id, turn_id, message_id, at, name, path)
-                         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-                         WHERE (SELECT count(*) FROM videos WHERE turn_id=?3) < ?8
+                        "INSERT INTO videos (id, thread_id, turn_id, message_id, at, name, path, is_picture)
+                         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                         WHERE (SELECT count(*) FROM videos WHERE turn_id=?3) < ?9
                          ON CONFLICT DO NOTHING",
                         params![
                             id,
@@ -190,7 +202,8 @@ impl Store {
                             at as i64,
                             name,
                             path,
-                            MAX_TURN_VIDEOS as i64
+                            is_picture,
+                            MAX_TURN_VIDEOS as i64,
                         ],
                     )
                     .map_err(unwritten)?;
@@ -203,6 +216,7 @@ impl Store {
                             id,
                             at,
                             name,
+                            picture: is_picture.then_some(ReplyPicture::Pending),
                             still: None,
                         },
                     };
@@ -217,7 +231,7 @@ impl Store {
     pub(crate) fn set_video_file(&self, thread: &str, id: &str, file: &VideoFile) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE videos SET path=?3, identity=?4 WHERE thread_id=?1 AND id=?2",
+                "UPDATE videos SET path=?3, identity=?4 WHERE thread_id=?1 AND id=?2 AND NOT is_picture",
                 params![thread, id, file.path, file.identity],
             )
             .map(|_| ())
@@ -227,7 +241,7 @@ impl Store {
     pub(crate) fn video_source(&self, thread: &str, id: &str) -> Result<Option<VideoSource>, String> {
         self.conn
             .query_row(
-                "SELECT path, identity FROM videos WHERE thread_id=?1 AND id=?2",
+                "SELECT path, identity FROM videos WHERE thread_id=?1 AND id=?2 AND NOT is_picture",
                 params![thread, id],
                 |row| {
                     let path: String = row.get(0)?;
@@ -241,6 +255,37 @@ impl Store {
             .map_err(unread)
     }
 
+    fn placed_video(&self, thread: &str, id: &str) -> Result<Option<PlacedVideo>, String> {
+        self.conn
+            .query_row(
+                &format!("{PLACED} WHERE v.thread_id=?1 AND v.id=?2"),
+                params![thread, id],
+                placed,
+            )
+            .optional()
+            .map_err(unread)
+    }
+
+    pub(crate) fn record_reply_picture(
+        &self,
+        thread: &str,
+        id: &str,
+        picture: Option<ViewedPicture>,
+    ) -> Result<Option<PlacedVideo>, String> {
+        let Some(mut placed) = self.placed_video(thread, id)? else {
+            return Ok(None);
+        };
+        if placed.video.picture != Some(ReplyPicture::Unavailable) {
+            return Ok(None);
+        }
+        if let Some(picture) = picture
+            && let Ok(image) = self.keep_reply_picture(thread, id, picture)
+        {
+            placed.video.picture = Some(ReplyPicture::Kept(image));
+        }
+        Ok(Some(placed))
+    }
+
     /// Keeps a video's still and gives the video with it, or nothing when the
     /// video's row is gone.
     pub(crate) fn record_video_still(
@@ -249,18 +294,12 @@ impl Store {
         id: &str,
         still: &StillPicture,
     ) -> Result<Option<PlacedVideo>, String> {
-        let Some(mut placed) = self
-            .conn
-            .query_row(
-                &format!("{PLACED} WHERE v.thread_id=?1 AND v.id=?2"),
-                params![thread, id],
-                placed,
-            )
-            .optional()
-            .map_err(unread)?
-        else {
+        let Some(mut placed) = self.placed_video(thread, id)? else {
             return Ok(None);
         };
+        if placed.video.picture.is_some() {
+            return Ok(None);
+        }
         let state = self.path().parent().ok_or("could not find the state folder")?;
         let kept = Kept::VideoStill;
         previews::remove(state, &self.state_identity, thread, kept, id);
@@ -326,13 +365,18 @@ impl Store {
     /// Reads the stills of a turn's videos, which a thread's record is read
     /// without.
     pub(crate) fn fill_video_stills(&self, thread: &str, turn: &mut TurnRecord) {
+        let mut read = HashMap::new();
         let said = turn.subagents.iter_mut().flat_map(|sub| &mut sub.messages);
         for video in turn
             .videos
             .iter_mut()
             .chain(said.flat_map(|message| &mut message.videos))
         {
-            video.still = self.video_still(thread, &video.id);
+            match &mut video.picture {
+                Some(ReplyPicture::Kept(image)) => self.fill_thumbnail(thread, image, &mut read),
+                Some(_) => {}
+                None => video.still = self.video_still(thread, &video.id),
+            }
         }
     }
 

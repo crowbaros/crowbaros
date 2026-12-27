@@ -980,10 +980,17 @@ CREATE TABLE videos (
     width INTEGER,
     height INTEGER,
     still_sha256 BLOB,
+    is_picture INTEGER NOT NULL,
+    image_id TEXT REFERENCES viewed_images(id),
+    picture_sha256 TEXT,
+    picture_bytes INTEGER,
+    CHECK (is_picture OR image_id IS NULL),
+    CHECK ((picture_sha256 IS NULL) = (picture_bytes IS NULL)),
     CHECK ((still_sha256 IS NULL) = (width IS NULL) AND (still_sha256 IS NULL) = (height IS NULL))
 );
 CREATE UNIQUE INDEX videos_by_place ON videos(turn_id, COALESCE(message_id, 0), at);
 CREATE INDEX videos_by_thread ON videos(thread_id);
+CREATE INDEX videos_by_image ON videos(image_id) WHERE image_id IS NOT NULL;
 CREATE INDEX videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;
 CREATE TABLE session_instructions (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

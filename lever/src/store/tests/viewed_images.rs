@@ -1,6 +1,7 @@
 use super::*;
 use crate::attachments::previews::attachments_root;
 use crate::attachments::{PictureFile, ViewedPicture};
+use crowbar_protocol::lever::ReplyPicture;
 use std::fs;
 use std::os::unix::fs::symlink;
 
@@ -157,4 +158,100 @@ fn a_linked_folder_is_neither_written_nor_read() {
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     let record = store.get_thread("thread").unwrap().unwrap();
     assert!(record.turns[0].acts[0].viewed_images.is_empty());
+}
+
+fn reply_picture(store: &Store, turn: u64) -> String {
+    let speaker = Speaker {
+        thread: "thread".into(),
+        turn,
+        subagent: None,
+    };
+    store.append_answer("thread", turn, "![Shot](shot.png)", 13).unwrap();
+    store.finish_turn("thread", turn, &TurnState::Done, None, 14).unwrap();
+    let said = store.said(&speaker, 0).unwrap().unwrap();
+    let embed = NewVideo {
+        message: None,
+        at: 0,
+        name: "shot.png".into(),
+        path: "/example/shot.png".into(),
+    };
+    let (placed, _) = store.add_videos(&speaker, said.turn_id, vec![embed]).unwrap().remove(0);
+    assert_eq!(placed.video.picture, Some(ReplyPicture::Pending));
+    assert_eq!(store.video_source("thread", &placed.video.id).unwrap(), None);
+    placed.video.id
+}
+
+#[test]
+fn the_reply_keeps_its_copy_when_an_act_replaces_the_same_picture_and_others_fill_the_budget() {
+    let store = store_in_temp("reply-picture");
+    let turn = begin_thread(&store, "thread", "Look");
+    let place = act(&store, turn, "first");
+    let second = act(&store, turn, "second");
+    let first = store
+        .record_viewed_images("thread", &place, vec![(0, picture("a"))])
+        .unwrap();
+    let id = reply_picture(&store, turn);
+    let shown = store
+        .record_reply_picture("thread", &id, Some(picture("a")))
+        .unwrap()
+        .unwrap();
+    let image = &first.viewed_images[0];
+    assert_eq!(shown.video.picture, Some(ReplyPicture::Kept(image.clone())));
+    assert_eq!(store.video_source("thread", &id).unwrap(), None);
+    let other = store
+        .record_viewed_images("thread", &place, vec![(0, picture("b"))])
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE viewed_images SET copy_bytes=64*1024*1024 WHERE id=?1",
+            [&other.viewed_images[0].id],
+        )
+        .unwrap();
+    store
+        .record_viewed_images("thread", &second, vec![(0, picture("c"))])
+        .unwrap();
+    assert!(
+        store
+            .viewed_files("thread", &other.viewed_images[0].id)
+            .unwrap()
+            .unwrap()
+            .copy_sha256
+            .is_none()
+    );
+    let files = store.viewed_files("thread", &image.id).unwrap().unwrap();
+    assert_eq!(files.originals, [picture("a").original.unwrap()]);
+    assert!(files.copy_sha256.is_some());
+    assert!(store.viewed_files("other", &image.id).unwrap().is_none());
+    let mut record = store.get_thread("thread").unwrap().unwrap();
+    store.fill_video_stills("thread", &mut record.turns[0]);
+    assert_eq!(record.turns[0].videos, [shown.video]);
+    store.delete_thread("thread", 15).unwrap();
+    assert!(store.viewed_files("thread", &image.id).unwrap().is_none());
+    assert!(
+        store
+            .record_reply_picture("thread", &id, Some(picture("x")))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn an_unsaved_reply_picture_reports_the_failure_live_and_on_replay_and_leaves_no_files() {
+    let store = store_in_temp("reply-picture-unsaved");
+    let turn = begin_thread(&store, "thread", "Look");
+    let id = reply_picture(&store, turn);
+    store
+        .conn
+        .execute_batch("CREATE TEMP TRIGGER full BEFORE UPDATE ON main.videos BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    let shown = store
+        .record_reply_picture("thread", &id, Some(picture("a")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(shown.video.picture, Some(ReplyPicture::Unavailable));
+    let record = store.get_thread("thread").unwrap().unwrap();
+    assert_eq!(record.turns[0].videos, [shown.video]);
+    let folder = attachments_root(store.path().parent().unwrap()).join("thread/viewed");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
 }

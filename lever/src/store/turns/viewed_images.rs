@@ -201,21 +201,71 @@ impl Store {
         act: &ActPlace,
         pictures: Vec<(usize, ViewedPicture)>,
     ) -> Result<ActRecord, String> {
+        self.record_pictures(thread, pictures, |placed| {
+            self.write_viewed_rows(act, placed)?;
+            self.act_with_viewed_images(thread, act)
+        })
+    }
+
+    pub(super) fn keep_reply_picture(
+        &self,
+        thread: &str,
+        id: &str,
+        picture: ViewedPicture,
+    ) -> Result<ViewedImageWire, String> {
+        self.record_pictures(thread, vec![(0, picture)], |placed| {
+            let [(_, Placed { files, picture })] = placed else {
+                return Err("could not place the picture".into());
+            };
+            let original = picture.original.as_ref();
+            let name = self
+                .conn
+                .query_row(
+                    "UPDATE videos SET image_id=?3, path=COALESCE(?4, path), picture_sha256=?5, picture_bytes=?6
+                     WHERE thread_id=?1 AND id=?2 AND is_picture AND image_id IS NULL RETURNING name",
+                    params![
+                        thread,
+                        id,
+                        files.id,
+                        original.map(|file| &file.path),
+                        original.map(|file| &file.sha256),
+                        original.map(|file| file.bytes as i64),
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("could not record a reply picture: {e}"))?;
+            Ok(ViewedImageWire {
+                id: files.id.clone(),
+                name,
+                width: picture.width,
+                height: picture.height,
+                thumbnail_base64: encode_base64(&picture.thumbnail),
+            })
+        })
+    }
+
+    fn record_pictures<T>(
+        &self,
+        thread: &str,
+        pictures: Vec<(usize, ViewedPicture)>,
+        write: impl FnOnce(&[(usize, Placed)]) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut fresh = Vec::new();
         let recorded = self
             .place_viewed_files(thread, pictures, &mut fresh)
             .and_then(|placed| {
                 self.all_or_none("record viewed images", || {
-                    let gone = self.write_viewed_rows(thread, act, &placed)?;
-                    Ok((gone, self.act_with_viewed_images(thread, act)?))
+                    self.write_picture_rows(thread, &placed)?;
+                    let result = write(&placed)?;
+                    Ok((self.prune_viewed(thread)?, result))
                 })
             });
         match recorded {
-            Ok((gone, act)) => {
+            Ok((gone, result)) => {
                 for (kept, id) in gone {
                     self.remove_viewed(thread, kept, &id);
                 }
-                Ok(act)
+                Ok(result)
             }
             Err(err) => {
                 for (kept, id) in fresh {
@@ -289,18 +339,9 @@ impl Store {
         Ok(placed)
     }
 
-    fn write_viewed_rows(
-        &self,
-        thread: &str,
-        act: &ActPlace,
-        placed: &[(usize, Placed)],
-    ) -> Result<Vec<(Kept, String)>, String> {
+    fn write_picture_rows(&self, thread: &str, placed: &[(usize, Placed)]) -> Result<(), String> {
         let failed = |e: rusqlite::Error| format!("could not record viewed images: {e}");
-        let owner = ActOwner::of(act).column();
-        self.conn
-            .execute(&format!("DELETE FROM act_images WHERE {owner}=?1"), [&act.id])
-            .map_err(failed)?;
-        for (position, Placed { files, picture }) in placed {
+        for (_, Placed { files, picture }) in placed {
             self.conn
                 .execute(
                     "INSERT INTO viewed_images
@@ -322,6 +363,17 @@ impl Store {
                     ],
                 )
                 .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    fn write_viewed_rows(&self, act: &ActPlace, placed: &[(usize, Placed)]) -> Result<(), String> {
+        let failed = |e: rusqlite::Error| format!("could not record viewed images: {e}");
+        let owner = ActOwner::of(act).column();
+        self.conn
+            .execute(&format!("DELETE FROM act_images WHERE {owner}=?1"), [&act.id])
+            .map_err(failed)?;
+        for (position, Placed { files, picture }) in placed {
             let original = picture.original.as_ref();
             self.conn
                 .execute(
@@ -341,12 +393,18 @@ impl Store {
                 )
                 .map_err(failed)?;
         }
+        Ok(())
+    }
+
+    fn prune_viewed(&self, thread: &str) -> Result<Vec<(Kept, String)>, String> {
+        let failed = |e: rusqlite::Error| format!("could not record viewed images: {e}");
         let mut gone = Vec::new();
         let mut unseen = self
             .conn
             .prepare(
                 "DELETE FROM viewed_images WHERE thread_id=?1
-                 AND NOT EXISTS (SELECT 1 FROM act_images WHERE image_id=viewed_images.id) RETURNING id",
+                 AND NOT EXISTS (SELECT 1 FROM act_images WHERE image_id=viewed_images.id)
+                 AND NOT EXISTS (SELECT 1 FROM videos WHERE image_id=viewed_images.id) RETURNING id",
             )
             .map_err(failed)?;
         for id in unseen
@@ -360,7 +418,8 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, copy_bytes FROM viewed_images
-                 WHERE thread_id=?1 AND copy_bytes IS NOT NULL ORDER BY used DESC",
+                 WHERE thread_id=?1 AND copy_bytes IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM videos WHERE image_id=viewed_images.id) ORDER BY used DESC",
             )
             .map_err(failed)?
             .query_map([thread], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))
@@ -434,7 +493,7 @@ impl Store {
         Ok(images)
     }
 
-    fn fill_thumbnail(&self, thread: &str, image: &mut ViewedImageWire, read: &mut HashMap<String, String>) {
+    pub(super) fn fill_thumbnail(&self, thread: &str, image: &mut ViewedImageWire, read: &mut HashMap<String, String>) {
         if let Some(thumbnail) = read.get(&image.id) {
             image.thumbnail_base64.clone_from(thumbnail);
             return;
@@ -537,8 +596,12 @@ impl Store {
         let originals = self
             .conn
             .prepare(
-                "SELECT path, sha256, bytes FROM act_images WHERE image_id=?1 AND path IS NOT NULL
-                 GROUP BY path, sha256, bytes ORDER BY MAX(rowid) DESC",
+                "SELECT path, sha256, bytes FROM (
+                     SELECT path, sha256, bytes, rowid AS seq FROM act_images WHERE image_id=?1 AND path IS NOT NULL
+                     UNION ALL
+                     SELECT path, picture_sha256, picture_bytes, rowid FROM videos
+                     WHERE image_id=?1 AND picture_sha256 IS NOT NULL)
+                 GROUP BY path, sha256, bytes ORDER BY MAX(seq) DESC",
             )
             .map_err(unread)?
             .query_map([id], |row| {
