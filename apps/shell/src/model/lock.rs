@@ -12,6 +12,7 @@ pub(crate) struct Session {
     caps_lock: bool,
     error: Option<String>,
     busy: bool,
+    leaving: bool,
     _displays: Subscription,
 }
 
@@ -24,6 +25,7 @@ impl Session {
             caps_lock: false,
             error: None,
             busy: false,
+            leaving: false,
             _displays: displays,
         }
     }
@@ -37,6 +39,14 @@ impl Session {
             self.display = display;
             cx.notify();
         }
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.leaving = true;
+    }
+
+    pub(crate) fn leaves_nothing_behind(&self) -> bool {
+        self.leaving && !self.busy && self.password.is_empty()
     }
 
     pub(crate) fn caps_lock(&self) -> bool {

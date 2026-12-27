@@ -109,10 +109,14 @@ With no display, the shell waits for one before it makes its layers. When
 the display with the bar goes away, Fulcrum closes the bar, dock and any
 lock screen on it. The shell exits even if a wallpaper remains elsewhere.
 Its service starts it again on the remaining displays or waits for one.
-While the desktop is locked, the shell stays, so that nothing the person
-typed is lost, and exits once they unlock.
-`compositor/tests/shell_outputs.rs` runs the real shell through both on a GPU
-(#271).
+While the desktop is locked, the shell stays as long as another display can
+show the lock screen, or something typed or an answer from the unlock helper
+would be lost. It then exits once the person unlocks. With no display left
+and nothing to lose, it exits at once, so that an unlock after the display
+slept does not wait for a restart. It also exits when no display's lock screen
+opens, and the next shell tries again.
+`compositor/tests/shell_outputs.rs` runs the real shell through a lost output,
+unlocked and locked, on a GPU (#271).
 The [desktop check](../../lab/void/README.md#the-desktop-check) builds Base's
 image and runs the shell as Base runs it, on a copy of that image. On Base the
 shell runs as its own service account, `crowbar-shell`, and connects to the

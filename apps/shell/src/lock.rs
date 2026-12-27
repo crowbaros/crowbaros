@@ -57,13 +57,9 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     let session = cx.new(|_| Session::new(model.clone(), displays));
     model.update(cx, |m, _| m.lock = Some(session.clone()));
     follow_displays(model, cx);
-    match screens(cx).first() {
-        Some((_, screen)) => {
-            let caps_lock = screen.update(cx, |_, window, _| window.capslock().on);
-            session.update(cx, |session, cx| session.caps_lock_is(caps_lock.unwrap_or(false), cx));
-        }
-        None if !cx.displays().is_empty() => model.update(cx, |m, _| m.lock = None),
-        None => {}
+    if let Some((_, screen)) = screens(cx).first() {
+        let caps_lock = screen.update(cx, |_, window, _| window.capslock().on);
+        session.update(cx, |session, cx| session.caps_lock_is(caps_lock.unwrap_or(false), cx));
     }
 }
 
@@ -93,6 +89,21 @@ fn sign_in_display(model: &Entity<Model>, cx: &mut App) -> Option<DisplayId> {
 }
 
 fn follow_displays(model: &Entity<Model>, cx: &mut App) {
+    cover_displays(model, cx);
+    if screens(cx).is_empty() && !cx.displays().is_empty() {
+        model.update(cx, |m, _| m.lock = None);
+    }
+    leave_if_nothing_is_kept(model, cx);
+}
+
+fn leave_if_nothing_is_kept(model: &Entity<Model>, cx: &mut App) {
+    let session = model.read(cx).lock.as_ref();
+    if cx.displays().is_empty() && session.is_some_and(|session| session.read(cx).leaves_nothing_behind()) {
+        model.update(cx, |m, _| m.lock = None);
+    }
+}
+
+fn cover_displays(model: &Entity<Model>, cx: &mut App) {
     let session = model.read(cx).lock.clone();
     let mut bare: HashSet<_> = cx.displays().into_iter().map(|display| display.id()).collect();
     let sign_in = sign_in_display(model, cx)
@@ -178,15 +189,18 @@ pub(crate) fn answered(model: &Entity<Model>, answer: Answer, cx: &mut App) {
     let session = model.read(cx).lock.clone();
     if let Some(session) = session.filter(|session| session.entity_id() == answer.asked_by) {
         session.update(cx, |session, cx| session.answered(answer.result, cx));
+        leave_if_nothing_is_kept(model, cx);
     }
 }
 
-/// Does `then` at once, or while the lock screen shows, when it goes.
-pub(crate) fn once_unlocked(model: &Entity<Model>, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
-    match model.read(cx).lock.clone() {
-        Some(session) => cx.observe_release(&session, |_, cx| then(cx)).detach(),
-        None => then(cx),
-    }
+pub(crate) fn once_nothing_is_lost(model: &Entity<Model>, then: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    let Some(session) = model.read(cx).lock.clone() else {
+        then(cx);
+        return;
+    };
+    cx.observe_release(&session, |_, cx| then(cx)).detach();
+    session.update(cx, |session, _| session.leave());
+    leave_if_nothing_is_kept(model, cx);
 }
 
 #[cfg(test)]

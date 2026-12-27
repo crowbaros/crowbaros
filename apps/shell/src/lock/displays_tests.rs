@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    Answer, KeyboardInteractivity, LockScreen, answered, once_unlocked, screens, set_lock_screen, sign_in_screen,
+    Answer, KeyboardInteractivity, LockScreen, answered, follow_displays, once_nothing_is_lost, screens,
+    set_lock_screen, sign_in_screen,
 };
 use crate::{
     apply_appearance, launcher_client::LauncherClient, model::Model, tests::test_model, theme_catalog::fallback,
@@ -11,11 +12,17 @@ use crowbar_theme::{
     wallpaper::{Info, Origin},
 };
 use gpui::{
-    AppContext, Bounds, Capslock, DevicePixels, DisplayId, Entity, EntityId, Modifiers, ModifiersChangedEvent,
-    MouseButton, Size, TestAppContext, VisualTestContext, WindowHandle, WindowOptions, point, px, size,
+    AppContext, Bounds, Capslock, DevicePixels, DisplayId, Entity, EntityId, HeadlessAppContext, Modifiers,
+    ModifiersChangedEvent, MouseButton, NoopTextSystem, Size, TestAppContext, VisualTestContext, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use proptest::prelude::*;
-use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+    sync::Arc,
+};
 
 const FIRST: u64 = 1;
 const PLACE: gpui::Point<gpui::Pixels> = point(px(9.), px(9.));
@@ -133,6 +140,15 @@ impl<'a> Desk<'a> {
         };
         self.on(display).simulate_keystrokes(keys);
         self.cx.run_until_parked();
+    }
+
+    fn leave(&mut self) -> Rc<Cell<usize>> {
+        let left = Rc::new(Cell::new(0));
+        let leaves = left.clone();
+        self.cx
+            .update(|cx| once_nothing_is_lost(&self.model, move |_| leaves.set(leaves.get() + 1), cx));
+        self.cx.run_until_parked();
+        left
     }
 
     fn session(&self) -> EntityId {
@@ -295,25 +311,107 @@ fn a_late_answer_says_nothing_to_the_next_lock_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_shell_stays_until_unlock_once_it_has_to_go(cx: &mut TestAppContext) {
+fn a_shell_that_has_to_go_loses_nothing_and_shows_the_lock_screen_while_it_can(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
-    let left = Rc::new(Cell::new(0));
-    let leave = |desk: &mut Desk| {
-        let left = left.clone();
-        let model = desk.model.clone();
-        desk.cx
-            .update(|cx| once_unlocked(&model, move |_| left.set(left.get() + 1), cx));
-    };
-    desk.lock(true);
-    leave(&mut desk);
-    desk.keys("a");
-    desk.unplug(1);
     desk.plug(7);
+    desk.lock(true);
+    let left = desk.leave();
+    desk.unplug(1);
+    assert_eq!((left.get(), desk.with_controls()), (0, vec![7]));
+    desk.keys("a");
+    desk.unplug(7);
+    desk.plug(9);
     assert_eq!((left.get(), desk.state().0), (0, "a".to_owned()));
+    desk.keys("enter");
+    desk.unplug(9);
+    assert_eq!((left.get(), desk.state().1), (0, true));
+    let asked_by = desk.session();
+    desk.answer(asked_by, wrong());
+    assert_eq!(left.get(), 1);
+}
+
+#[gpui::test]
+fn a_shell_that_has_to_go_goes_while_no_display_shows_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    let left = desk.leave();
+    assert_eq!(left.get(), 1);
+    for told_first in [true, false] {
+        desk.lock(true);
+        let left = if told_first {
+            let left = desk.leave();
+            assert_eq!(left.get(), 0);
+            desk.unplug(1);
+            left
+        } else {
+            desk.unplug(1);
+            desk.leave()
+        };
+        assert_eq!(left.get(), 1);
+        assert!(desk.screens().is_empty());
+        desk.plug(1);
+    }
+    desk.lock(true);
+    let left = desk.leave();
     desk.lock(false);
     assert_eq!(left.get(), 1);
-    leave(&mut desk);
-    assert_eq!(left.get(), 2);
+}
+
+#[test]
+fn a_lock_screen_that_opens_on_no_display_is_not_taken_for_one_that_shows() {
+    let fails = Rc::new(Cell::new(false));
+    let failing = fails.clone();
+    let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(()), move || {
+        anyhow::ensure!(!failing.get(), "the GPU is not ready");
+        Ok(None)
+    });
+    let model = test_model(LauncherClient::default(), &mut cx);
+    let lock = |cx: &mut HeadlessAppContext| {
+        cx.update(|cx| set_lock_screen(&model, true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| (model.read(cx).lock.is_some(), screens(cx).len()))
+    };
+    assert_eq!(lock(&mut cx), (true, 1));
+    let left = Rc::new(Cell::new(0));
+    let leaves = left.clone();
+    cx.update(|cx| once_nothing_is_lost(&model, move |_| leaves.set(leaves.get() + 1), cx));
+    cx.update(|cx| {
+        for (_, screen) in screens(cx) {
+            screen.update(cx, |_, window, _| window.remove_window()).unwrap();
+        }
+    });
+    assert_eq!(left.get(), 0);
+
+    fails.set(true);
+    cx.update(|cx| follow_displays(&model, cx));
+    assert_eq!(left.get(), 1);
+    assert_eq!(lock(&mut cx), (false, 0));
+    fails.set(false);
+    assert_eq!(lock(&mut cx), (true, 1));
+}
+
+#[gpui::test]
+fn a_display_with_only_the_wallpaper_draws_nothing_new_for_a_key(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx);
+    desk.plug(7);
+    desk.plug(9);
+    desk.lock(true);
+    let changed = Rc::new(RefCell::new(BTreeSet::new()));
+    for (id, screen) in desk.screens() {
+        let changed = changed.clone();
+        desk.cx.update(|cx| {
+            let screen = screen.entity(cx).unwrap();
+            cx.observe(&screen, move |_, _| changed.borrow_mut().extend([id]))
+                .detach();
+        });
+    }
+    desk.keys("a");
+    assert_eq!(changed.take(), BTreeSet::from([1]));
+    desk.click(7, MouseButton::Left);
+    assert_eq!(changed.take(), BTreeSet::from([1, 7]));
+    desk.keys("b enter");
+    let asked_by = desk.session();
+    desk.answer(asked_by, wrong());
+    assert_eq!(changed.take(), BTreeSet::from([7]));
 }
 
 fn picture(mark: u8) -> crate::wallpaper::RenderedWallpaper {
@@ -390,6 +488,7 @@ enum Step {
     Answer(bool),
     LateAnswer,
     Lock(bool),
+    Leave,
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -403,6 +502,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => any::<bool>().prop_map(Step::Answer),
         1 => Just(Step::LateAnswer),
         3 => prop::bool::weighted(0.7).prop_map(Step::Lock),
+        1 => Just(Step::Leave),
     ];
     prop::collection::vec(step, 1..40)
 }
@@ -420,6 +520,7 @@ fn walk(steps: Vec<Step>) {
     let mut cx = TestAppContext::single();
     let mut desk = Desk::new(&mut cx);
     let mut late = None;
+    let mut left = None;
     let mut locked = false;
     let mut expected = Expected {
         displays: BTreeSet::from([FIRST]),
@@ -489,7 +590,19 @@ fn walk(steps: Vec<Step>) {
                 }
                 locked = to;
             }
+            Step::Leave => {
+                left.get_or_insert_with(|| desk.leave());
+            }
             Step::Type(_) | Step::Backspace | Step::Submit | Step::Answer(_) => continue,
+        }
+        if let Some(left) = &left {
+            let kept = !expected.displays.is_empty() || expected.busy || !expected.password.is_empty();
+            let goes = !(locked && kept);
+            assert_eq!(left.get(), usize::from(goes), "{step:?}");
+            if goes {
+                assert!(desk.screens().is_empty(), "{step:?}");
+                break;
+            }
         }
         let covered: Vec<_> = desk.screens().iter().map(|(display, _)| *display).collect();
         if !locked {

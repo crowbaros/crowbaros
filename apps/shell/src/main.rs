@@ -872,7 +872,7 @@ fn run() -> anyhow::Result<()> {
         let locked = model.clone();
         cx.on_window_closed(move |cx, id| {
             if id == bar.window_id() {
-                lock::once_unlocked(&locked, |cx| cx.quit(), cx);
+                lock::once_nothing_is_lost(&locked, |cx| cx.quit(), cx);
             }
         })
         .detach();
@@ -976,7 +976,7 @@ mod tests {
         }
     }
 
-    pub(super) fn test_model(launcher_client: LauncherClient, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+    pub(super) fn test_model(launcher_client: LauncherClient, cx: &mut impl AppContext) -> Entity<Model> {
         let (tx, _rx) = events::channel();
         let controller = AgentController::new(false);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {

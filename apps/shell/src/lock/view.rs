@@ -28,7 +28,14 @@ impl LockScreen {
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        let mut signed_in = false;
+        cx.observe(&session, move |_, session, cx| {
+            let signs_in = session.read(cx).display() == Some(display);
+            if std::mem::replace(&mut signed_in, signs_in) || signs_in {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             model,
             session,
