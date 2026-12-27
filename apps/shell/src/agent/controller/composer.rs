@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use super::project::same_destination;
 use super::types::{
     AgentEffect, DiscardedDraft, DraftIntake, DraftPlace, DraftWorkspace, NewStagedQuote, QuoteSource, QuoteTarget,
-    RecheckDraft, SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
+    RecheckDraft, Selection, SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -69,7 +69,7 @@ pub(super) struct Composer {
     next_unsent_id: u64,
     empty_drafts: Vec<UnsentThreadDraft>,
     retired_unsent: HashSet<String>,
-    sent_unsent_threads: HashMap<String, String>,
+    sent_unsent_threads: HashMap<String, Selection>,
 }
 
 impl Composer {
@@ -183,8 +183,12 @@ impl Composer {
         }
     }
 
-    pub(super) fn thread_for_sent_draft(&self, id: &str) -> Option<&str> {
-        self.sent_unsent_threads.get(id).map(String::as_str)
+    pub(super) fn sent_destination(&self, id: &str) -> Option<&Selection> {
+        self.sent_unsent_threads.get(id)
+    }
+
+    fn thread_for_sent_draft(&self, id: &str) -> Option<&str> {
+        self.sent_destination(id).and_then(Selection::thread)
     }
 
     pub(super) fn matches_draft_target(&self, state: &AgentState, target_key: &str) -> bool {
@@ -601,6 +605,13 @@ impl Composer {
             image.id = self.next_image_id;
             self.next_image_id += 1;
         }
+        let conversation = match &target {
+            QuoteTarget::Conversation {
+                project,
+                thread: Some(_),
+            } => Some(project.id.clone()),
+            _ => None,
+        };
         let key = match target {
             QuoteTarget::Thread(tid) => {
                 let exists = state.thread() == Some(tid.as_str()) || state.threads().iter().any(|t| t.thread == tid);
@@ -621,9 +632,13 @@ impl Composer {
             }
             QuoteTarget::NewThread => self.new_quoted_draft(None),
             QuoteTarget::NewInProject(project) => self.new_quoted_draft(Some(*project)),
+            QuoteTarget::Conversation { project, thread } => {
+                thread.unwrap_or_else(|| self.conversation_draft(&project).id)
+            }
         };
         let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
         self.quotes.entry(key.clone()).or_default().push(StagedQuote {
+            conversation,
             id,
             preview,
             markdown,
@@ -644,6 +659,45 @@ impl Composer {
 }
 
 impl Composer {
+    pub(super) fn conversation_draft(
+        &mut self,
+        project: &crowbar_protocol::lever::ProjectSummary,
+    ) -> UnsentThreadDraft {
+        if let Some(saved) = self
+            .unsent_threads
+            .iter()
+            .find(|draft| draft.conversation && draft.project.as_ref().is_some_and(|saved| saved.id == project.id))
+        {
+            return saved.clone();
+        }
+        let draft = UnsentThreadDraft {
+            conversation: true,
+            project: Some(project.clone()),
+            id: self.allocate_unsent(),
+            inherited_instance: true,
+            fallback_title: Some("Project conversation".into()),
+            ..Default::default()
+        };
+        self.unsent_threads.insert(0, draft.clone());
+        draft
+    }
+
+    pub(super) fn in_conversation_draft(&self) -> bool {
+        self.active_unsent
+            .as_deref()
+            .and_then(|id| self.conversation_project(id))
+            .is_some()
+    }
+
+    pub(super) fn conversation_project(&self, id: &str) -> Option<&str> {
+        self.unsent_threads
+            .iter()
+            .find(|draft| draft.id == id && draft.conversation)?
+            .project
+            .as_ref()
+            .map(|project| project.id.as_str())
+    }
+
     fn new_quoted_draft(&mut self, project: Option<crowbar_protocol::lever::ProjectSummary>) -> String {
         let id = self.allocate_unsent();
         self.unsent_threads.insert(
@@ -677,6 +731,7 @@ impl Composer {
             return;
         }
         let picks = state.draft_picks();
+        draft.conversation &= draft.project.as_ref().map(|p| &p.id) == state.draft_project().map(|p| &p.id);
         draft.project = state.draft_project().cloned();
         draft.inherited_instance = picks.instance.is_none();
         draft.instance = state.active_instance().map(str::to_owned);
@@ -775,16 +830,25 @@ impl Composer {
         }
     }
 
+    fn has_staged(&self, key: &str) -> bool {
+        self.quotes.get(key).is_some_and(|q| !q.is_empty())
+            || self.attached_images.get(key).is_some_and(|i| !i.is_empty())
+            || self.attached_documents.get(key).is_some_and(|d| !d.is_empty())
+            || self.delegates.contains_key(key)
+            || self.waits_in_copy(key)
+            || self.pending_owner() == Some(key)
+    }
+
+    pub(super) fn blank_conversation(&self, draft: &UnsentThreadDraft) -> bool {
+        draft.conversation && draft.text.trim().is_empty() && !self.has_staged(&draft.id)
+    }
+
     pub(super) fn prune_unsent_if_empty(&mut self, key: &str) {
-        if !key.starts_with(UNSENT_DRAFT_PREFIX) || self.pending_owner() == Some(key) {
+        if !key.starts_with(UNSENT_DRAFT_PREFIX) || self.conversation_project(key).is_some() {
             return;
         }
         let has_text = self.drafts.get(key).is_some_and(|t| !t.trim().is_empty());
-        let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
-        let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
-        let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
-        let has_delegate = self.delegates.contains_key(key);
-        if !has_text && !has_quotes && !has_images && !has_docs && !has_delegate && !self.waits_in_copy(key) {
+        if !has_text && !self.has_staged(key) {
             self.drafts.remove(key);
             self.ignored.remove(key);
             self.quotes.remove(key);
@@ -925,12 +989,7 @@ impl Composer {
             if text.trim().is_empty() {
                 self.ignored.remove(&id);
             }
-            let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
-                || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
-                || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty())
-                || self.delegates.contains_key(&id)
-                || self.waits_in_copy(&id);
-            if has_staged || self.pending_owner() == Some(id.as_str()) {
+            if self.has_staged(&id) || self.conversation_project(&id).is_some() {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
                 }
@@ -1015,12 +1074,13 @@ impl Composer {
         before != self.unsent_threads.len() || was_active
     }
 
-    pub(super) fn acknowledge(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
+    pub(super) fn acknowledge(&mut self, from: Option<&str>, destination: Option<&str>, open: bool) -> Option<String> {
         let sent = self.forget_submission(from)?;
         if sent.key.is_some() {
             self.checking_receipt = false;
         }
         let owner = sent.owner;
+        let thread = destination.unwrap_or(&owner);
         self.rechecks.remove(&owner);
         self.ignored.remove(&owner);
         self.workspaces.remove(&owner);
@@ -1030,7 +1090,12 @@ impl Composer {
         reconcile_staged_delegate_on_sent(&mut self.delegates, &owner, thread, sent.delegate.as_ref());
         let input = open.then_some(self.current_draft.as_str());
         let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
-        self.finish_sent_unsent(&owner, thread);
+        if let Some(thread) = destination {
+            self.finish_sent_unsent(&owner, thread);
+        } else if let Some(draft) = self.unsent_threads.iter_mut().find(|draft| draft.id == owner) {
+            draft.text = self.drafts.get(&owner).cloned().unwrap_or_default();
+            return Some(draft.text.clone());
+        }
         next
     }
 
@@ -1041,8 +1106,8 @@ impl Composer {
             return;
         }
         if !new_thread_key.is_empty() {
-            self.sent_unsent_threads
-                .insert(key.to_string(), new_thread_key.to_string());
+            let sent = Selection::for_thread(new_thread_key, self.conversation_project(key));
+            self.sent_unsent_threads.insert(key.to_string(), sent);
         } else {
             self.retired_unsent.insert(key.to_string());
         }

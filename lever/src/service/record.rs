@@ -419,6 +419,14 @@ impl<'a> Recorded<'a> {
         Ok(writing)
     }
 
+    pub(super) fn conversation_target(
+        &self,
+        project: &str,
+        receipt: Option<(&str, &[u8; 32])>,
+    ) -> Result<crate::store::ConversationTarget, ProjectError> {
+        self.store.conversation_target(project, receipt)
+    }
+
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.store.draft_settled(key)
     }
@@ -2685,7 +2693,7 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
-    pub(super) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+    pub(super) fn resolve_draft(&self, key: &str) -> Result<crate::store::DraftReceipt, String> {
         self.store.resolve_draft(key)
     }
 

@@ -2220,6 +2220,44 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **One project conversation per local project.** The drawer and launcher
+  open it by project ID. The terminal resolves an exact name or ID and
+  requires an ID for namesakes. Only the ordinary main thread that Lever
+  marked in [`list`](../lever/README.md#list) and its updates can be the
+  conversation. A [resume](../lever/README.md#resume) from a project
+  carries both IDs, including after reconnect. Lever checks the binding
+  before reading the saved record and starts no harness for this read.
+  Keep both IDs in the drawer's saved selection and return paths.
+  Open a catalog only to check a choice or send a message.
+  Neither reading the project nor staging an app selection
+  creates a thread. **+**, **New thread**, independent launches, links,
+  requests and search results keep their own destinations.
+- **The first accepted message binds the conversation.** Only the person
+  can name the project in [`send`](../lever/README.md#send) on either
+  client socket. Lever checks the destination, folder or managed copy,
+  access and starting choices, then rechecks the binding after deferred
+  work. Save the project and thread IDs, first turn and draft receipt
+  together. Each ID is unique in the binding table. A competing first
+  send with compatible choices joins the same thread. When it is busy,
+  store the message and its receipt together in the ordinary queue,
+  preserving acceptance order. A mismatch leaves the draft with its
+  sender. Both clients include the access shown in `expected_mode`.
+  On an existing conversation they also send the displayed working
+  folder or copy ID and path in `workspace`, including on retry.
+  A move within the project keeps the association. Check the displayed
+  place and access before starting or queuing work and again after
+  deferred checks. Each key identifies one project message across
+  restarts. Replaying it returns its saved destination without another
+  prompt, even after a move within the project or a change of access.
+  Taking back or dropping a queued message closes its key as unsent.
+- **The association follows project identity.** A rename, missing folder,
+  archive or restore keeps it. Restore sends nothing. A message that names
+  a thread must still match the association at commit. Deleting the thread
+  or changing its project drops the association and retires its keys
+  atomically. A [retired receipt](../lever/README.md#resolve-draft)
+  confirms acceptance without a destination, so the drawer keeps only
+  later edits. Moving the thread back leaves it independent. Keep goal
+  tracking separate from conversation identity, turn state and access.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit
@@ -2801,6 +2839,18 @@ from what [Lever supports today](../lever/README.md#delegate).
   the parent's shares and root allowances. The child asks for its own. The
   answer returns even if the parent has less access by then, since the work
   used the parent's own.
+- **Fulcrum owns window placement.** The drawer and Lever match the current
+  attached assignment to the owning thread in a fresh Fulcrum snapshot.
+  Only that child’s windows on workspace 0 qualify. Fulcrum reports the
+  visited thread even after its last window closes. Visit and return leave
+  the conversation in place. The Agent uses the calling thread’s socket and
+  the ordinary window and workspace actions with the expected owner, home
+  workspace and visit. The drawer sends the same expectations over shell
+  control. Fulcrum checks them and the window’s placement when it acts.
+  Bringing a window over restores it and ends the visit in one operation,
+  preserving its owner and granting no share. Lock and typing checks apply
+  before the move. A confirmation stays bound to the original caller,
+  mode, assignment, visit and connection. Its details stay out of history.
 - **A child never stops asking because its parent changed.** A mode the person
   picks in a child or a Side holds beside the parent's limit. Two modes can
   differ in when they ask the person, so that no mode keeps to both. Keep that

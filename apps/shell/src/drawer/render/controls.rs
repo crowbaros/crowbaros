@@ -178,6 +178,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         }
         ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
         ThreadAction::CheckDelivery(_) => "check-delivery".into(),
+        ThreadAction::ProjectConversation(id) | ThreadAction::OpenConversation { project: id, .. } => {
+            format!("project-heading:{id}")
+        }
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),
@@ -540,6 +543,11 @@ impl AgentSurface {
 
     pub(super) fn thread_control(&self, id: String) -> impl IntoElement {
         self.control(id, true)
+    }
+
+    pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
+        self.frame.borrow_mut().workspace_controls.push(focus);
+        self.thread_control(id)
     }
 
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {

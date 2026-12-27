@@ -745,7 +745,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
             assert_eq!(view.selected_item().unwrap().kind.icon(), crowbar_ui::Icon::Pencil);
         })
         .unwrap();
-    win.simulate_keystrokes("enter");
+    win.simulate_keystrokes("d e t a i l s enter");
     win.run_until_parked();
     model.read_with(cx, |m, _| {
         assert!(m.popover::<Launcher>().is_none());
@@ -768,10 +768,19 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     let at = control_center(&mut win, gpui::Role::ListBoxOption, "other/Books");
     win.simulate_click(at, Default::default());
     win.run_until_parked();
-    assert_eq!(
-        model.read_with(cx, |m, _| m.agent.project().panel.clone()),
-        ProjectPanel::Inspect("two".into())
-    );
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.project().panel, ProjectPanel::Closed);
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "two");
+        assert!(m.agent.current_draft().is_empty());
+        assert!(!m.agent.state().sending());
+        let snapshot = m.agent.render_snapshot();
+        assert!(snapshot.conversation_draft);
+        assert!(snapshot.unsent_threads.iter().any(|draft| {
+            !draft.conversation
+                && draft.text == "A separate draft"
+                && draft.project.as_ref().is_some_and(|p| p.id == "two")
+        }));
+    });
 
     cx.update(|cx| toggle(model.clone(), cx));
     win.simulate_input("@notes");
@@ -785,6 +794,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
         assert!(m.popover::<Launcher>().is_none());
         assert!(m.agent_window.is_some());
         assert_eq!(m.agent.state().draft_project().unwrap().id, "one");
+        assert!(!m.agent.render_snapshot().conversation_draft);
         assert_eq!(m.agent.current_draft(), "");
         assert!(!m.agent.state().sending());
     });

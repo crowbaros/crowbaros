@@ -69,7 +69,17 @@ impl AgentSurface {
                     .line_height(p.interface.line(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                        body = body.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
+                        body = body.child(surface.inline_task_group(
+                            tasks::TaskRows {
+                                controller: &controller,
+                                parent: &parent,
+                                palette: p,
+                                now,
+                            },
+                            group,
+                            w,
+                            cx,
+                        ));
                     }
                 }
                 for turn in &parent.turns()[range] {
@@ -206,8 +216,17 @@ impl AgentSurface {
                                 record = record.child(message(&scope, &steer.text, steer.sender.as_ref(), w, cx));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
-                                record =
-                                    record.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
+                                record = record.child(surface.inline_task_group(
+                                    tasks::TaskRows {
+                                        controller: &controller,
+                                        parent: &parent,
+                                        palette: p,
+                                        now,
+                                    },
+                                    group,
+                                    w,
+                                    cx,
+                                ));
                             }
                             agent::TimelineItem::InspectViewer(id, presentation) => {
                                 record =

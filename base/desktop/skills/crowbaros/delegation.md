@@ -188,6 +188,13 @@ in its own workspace. If the work needs a window the person shared with you,
 keep it in this thread. Clipboard, desktop shares and root allowances stay
 with the source, and a delegate asks the person for its own.
 
+When the person asks to see a delegate’s app or bring it here, match the
+child in the current receipt with its window in `desktop_context`. Use
+`task_workspace` with the task ID, numbered workspace and window ID to
+visit or bring that window over. To return, match `visiting` to the child
+and omit the window ID, even if its last window closed. The child keeps
+the window. You still need your own share to see or use it.
+
 It can give part of its work to others within the limits in Lever Settings,
 also in order with `after`. Say in the brief if it shouldn't. Its task stays open
 until their results are back, and its last answer covers them. A task that comes

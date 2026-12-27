@@ -669,7 +669,10 @@ impl Launcher {
             cx.notify();
             return;
         }
-        let visit = if matches!(action, ThreadAction::InspectProject(_)) {
+        let visit = if matches!(
+            action,
+            ThreadAction::InspectProject(_) | ThreadAction::ProjectConversation(_)
+        ) {
             self.selected_item()
                 .map(|item| Choice::new(&item.id, Query::parse(&self.query).text))
         } else {

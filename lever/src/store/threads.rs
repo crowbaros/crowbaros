@@ -1,6 +1,7 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
 mod branches;
+mod conversations;
 mod delegates;
 mod discussion;
 mod forks;
@@ -18,6 +19,7 @@ mod sides;
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
+pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
@@ -3177,7 +3179,9 @@ impl Store {
                         coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
                         json_extract(c.setup,'$') IS 'removed' AS copy_removed,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
-                        t.finished, {result_on_hold} AS result_on_hold
+                        t.finished, {result_on_hold} AS result_on_hold,
+                        EXISTS(SELECT 1 FROM project_conversations pc
+                            WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
@@ -3207,6 +3211,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    conversation: r.get("conversation")?,
                     copy: thread_copy_row(r)?,
                     order: r.get("list_order")?,
                     queued: r.get("has_queued")?,

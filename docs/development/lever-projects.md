@@ -23,8 +23,25 @@ covers the whole trip from opening a folder to returning after a restart.
 
 ## What works today
 
+Choose a project name in the drawer or launcher, or run
+`crowbar-agent project "My book"` from any folder. The first message
+in that conversation starts an ordinary thread. Lever remembers it by
+project ID even if the name changes, the folder disappears, the project
+is archived or either client restarts. The drawer and terminal return to
+that same thread. Each client shows the folder or copy and access before
+sending. Opening a project, reading it and restoring it start no work.
+
+If both clients send first, Lever saves one binding and accepts compatible
+messages in order. Reuse the same key after a lost reply. A refused send
+keeps the draft available for review. Deleting the conversation or moving
+it to another project releases the binding. Neither project takes an
+existing thread as its conversation. The next first message starts fresh.
+A thread without a project stays independent. This
+[delivery](https://github.com/crowbaros/crowbaros/issues/2017) works
+without tracking goals.
+
 [Lever can start a thread in a directory](../../lever/README.md#send).
-The [terminal](../../lever/client/README.md) uses its working directory.
+With a plain message the [terminal](../../lever/client/README.md) uses its working directory.
 In the [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop),
 **New thread** starts in the focused project or, from **All projects**,
 at home with **No project**. The **+** on a saved project opens a draft
@@ -75,13 +92,14 @@ includes both idle and running work.
 Find a saved project in the launcher by name or folder. Open its
 primary or additional folders in Files or a terminal. From Files,
 Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)
-stages a path or selection in the project, draft or thread you choose.
+stages a path or selection in the project conversation, fresh draft or
+existing thread you choose. Review it before sending.
 The drawer can return to the source window or the thread's Agent workspace.
 
 **Threads** groups drafts and threads by project. Use the heading menu
 to pin, move, rename or choose an icon for a project. **Focus on project**
 limits the list and filter to one project. **All projects** brings the
-other headings back. Open a heading to see drafts, the five most recent
+other headings back. Open the disclosure to see drafts, the five most recent
 threads and the selection. Older threads with drafts or waiting, working
 or queued activity stay visible. **Show more** reveals the rest in groups
 of five. **No project** starts open. The count above the list includes
@@ -162,8 +180,9 @@ from anywhere on the desktop.
   destination. The person can always select **No project** before sending.
 - **P06. New thread in a project.** Keep a visible **+** on every project
   heading, even when folded. Give it the accessible name **New thread
-  in** followed by the project name. Pressing the name folds or unfolds
-  the list. Pressing **+** focuses a fresh draft there in one step.
+  in** followed by the project name. Press the name to open the project
+  conversation. A separate arrow folds or unfolds the list. Pressing
+  **+** focuses a fresh draft there in one step.
   Show the destination in the draft header. Press it to find another
   project by name or path, see its folder and change it without losing text.
 - **P13. Several drafts.** Reuse an empty draft for the same destination.
@@ -231,12 +250,13 @@ the invoking control. Preserve the existing text editing shortcuts.
 
 | Key | Effect in the drawer |
 | --- | --- |
-| Super+Space | Summon or put away the Agent, following the existing focus rules |
+| Super+Space | Summon or put away the Agent, keeping the place and draft you left |
 | Ctrl+K | Find a project, thread, saved message or command on this machine |
 | Tab in search | Switch between the selected project and all projects |
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
-| Ctrl+L | Focus the thread list |
+| Ctrl+L | Focus the thread list. Enter on a project name opens its conversation |
+| Tab on a project name | Focus its disclosure. Enter folds or unfolds the list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
 | Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |
 | Ctrl+O | Pop out or return to the drawer |

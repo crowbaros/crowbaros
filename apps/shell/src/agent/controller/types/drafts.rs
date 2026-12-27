@@ -59,7 +59,8 @@ impl DraftArchive {
         }
         let mut owners = HashSet::new();
         for draft in &self.drafts {
-            if !owners.insert(&draft.id)
+            if draft.conversation && (draft.project.is_none() || draft.side.is_some())
+                || !owners.insert(&draft.id)
                 || !draft
                     .id
                     .strip_prefix("draft:")

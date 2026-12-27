@@ -28,11 +28,23 @@ struct OpenGuidance {
 }
 
 #[derive(Debug)]
+pub(super) struct StartCheck {
+    scope: CatalogScope,
+    access: Option<String>,
+}
+
+impl StartCheck {
+    pub(super) fn access_unchanged(&self, state: &AgentState) -> bool {
+        self.access.is_some() && self.access == state.shown_mode()
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct CatalogFetches {
     guidance: Option<OpenGuidance>,
     pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
-    checking_start: Option<CatalogScope>,
+    checking_start: Option<StartCheck>,
     asked_offer: bool,
     asked_instances: bool,
     asked_instance_offers: HashSet<String>,
@@ -304,12 +316,18 @@ impl CatalogFetches {
         }
     }
 
-    pub(super) fn ask_for_thread_instances(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn ask_for_thread_instances(
+        &mut self,
+        state: &AgentState,
+        conversation_draft: bool,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         if state.configured()
             && state.connected()
             && !self.asked_instances
             && state.instances().is_empty()
-            && (state.in_side()
+            && (conversation_draft
+                || state.in_side()
                 || state.task_parent().is_some()
                 || !state.earlier_tasks().is_empty()
                 || state.threads().iter().any(|t| t.parent.is_some())
@@ -323,8 +341,8 @@ impl CatalogFetches {
         self.checking_start = None;
     }
 
-    pub(super) fn resume_start(&mut self, scope: &CatalogScope) -> bool {
-        self.checking_start.take().as_ref() == Some(scope)
+    pub(super) fn resume_start(&mut self, scope: &CatalogScope) -> Option<StartCheck> {
+        self.checking_start.take().filter(|check| &check.scope == scope)
     }
 
     pub(super) fn checking_start(&self) -> bool {
@@ -339,7 +357,10 @@ impl CatalogFetches {
                 .remove(&(state.active_instance().map(str::to_owned), model));
         }
         let waiting = self.recheck_destination(state, effects);
-        self.checking_start = waiting.then(|| state.catalog_scope());
+        self.checking_start = waiting.then(|| StartCheck {
+            scope: state.catalog_scope(),
+            access: state.shown_mode(),
+        });
         waiting
     }
 
@@ -378,7 +399,7 @@ impl CatalogFetches {
 
     pub(super) fn cancel_stale_start(&mut self, state: &AgentState) -> bool {
         self.checking_start
-            .take_if(|scope| *scope != state.catalog_scope())
+            .take_if(|check| check.scope != state.catalog_scope())
             .is_some()
     }
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod workspace;
+
 use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
@@ -414,6 +416,14 @@ impl FileNote {
             }))
             .collect()
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaskRows<'a> {
+    pub(super) controller: &'a AgentRenderSnapshot,
+    pub(super) parent: &'a agent::AgentState,
+    pub(super) palette: Palette,
+    pub(super) now: i64,
 }
 
 pub(super) enum TaskLink<'a> {
@@ -932,13 +942,17 @@ impl AgentSurface {
 
     pub(super) fn inline_task_group(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
+        rows: TaskRows<'_>,
         tasks: &[TaskSummary],
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            ..
+        } = rows;
         let state = &controller.state;
         let first = &tasks[0];
         let name = first.group_purpose.as_deref().unwrap_or(&first.group);
@@ -1046,12 +1060,11 @@ impl AgentSurface {
         }
         if tasks.iter().any(|t| t.recovery.is_some()) {
             return col
-                .child(self.recovery_group(controller, parent, tasks, p, now, cx))
+                .child(self.recovery_group(rows, tasks, window, cx))
                 .children(discussion(parent, tasks, p));
         }
-        let thread = parent.thread().unwrap_or_default();
         for task in tasks {
-            col = col.child(self.inline_task_row(controller, thread, task, p, now, cx));
+            col = col.child(self.inline_task_row(rows, task, window, cx));
         }
         let incomplete = tasks.len() > 1
             && !tasks.iter().any(|t| t.state.is_active())
@@ -1104,13 +1117,17 @@ impl AgentSurface {
 
     fn recovery_group(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
+        rows: TaskRows<'_>,
         tasks: &[TaskSummary],
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            ..
+        } = rows;
         let state = &controller.state;
         let thread = parent.thread().unwrap_or_default();
         let stopped = tasks.iter().any(|t| t.group_stopped);
@@ -1133,7 +1150,7 @@ impl AgentSurface {
             .text_color(rgb(p.muted));
         let status = TaskSummary::group_recovery(tasks);
         for task in tasks {
-            column = column.child(self.inline_task_row(controller, thread, task, p, now, cx));
+            column = column.child(self.inline_task_row(rows, task, window, cx));
             let Some(recovery) = task.recovery else { continue };
             let request = RecoveryAction::for_task(task)
                 .and_then(|action| action.request(thread, tasks))
@@ -1313,13 +1330,18 @@ impl AgentSurface {
 
     fn inline_task_row(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &str,
+        rows: TaskRows<'_>,
         task: &TaskSummary,
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            now,
+        } = rows;
+        let parent = parent.thread().unwrap_or_default();
         let state = &controller.state;
         let mark = harness(task, state);
         let model = state.model_label_for(Some(&task.instance), &task.model);
@@ -1704,9 +1726,20 @@ impl AgentSurface {
             body
         };
         if let Some(link) = &task.child {
-            self.task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
-                .aria_label(label)
-                .into_any_element()
+            let row = self
+                .task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
+                .aria_label(label);
+            match self.task_workspace(rows, task, window, cx) {
+                Some(actions) => div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(row)
+                    .child(actions)
+                    .into_any_element(),
+                None => row.into_any_element(),
+            }
         } else {
             let row = body
                 .pr(px(6.))

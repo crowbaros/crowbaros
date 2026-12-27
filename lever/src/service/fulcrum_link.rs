@@ -11,6 +11,12 @@ use std::path::PathBuf;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+#[derive(PartialEq, Eq)]
+pub(super) struct ThreadDisplay {
+    pub(super) path: PathBuf,
+    connection: u64,
+}
+
 fn ask_to_close(manager: &mut FulcrumWaylandManager, windows: &[DesktopWindow]) -> bool {
     let mut of_threads: BTreeMap<&str, Vec<DesktopWindow>> = BTreeMap::new();
     for window in windows {
@@ -153,6 +159,14 @@ impl FulcrumLink {
 
     pub(super) fn thread_socket_path(&self, thread_id: &str) -> Option<PathBuf> {
         self.manager.as_ref().and_then(|mgr| mgr.thread_socket_path(thread_id))
+    }
+
+    pub(super) fn thread_display(&self, thread: &str) -> Option<ThreadDisplay> {
+        let manager = self.manager.as_ref()?;
+        Some(ThreadDisplay {
+            path: manager.thread_socket_path(thread)?,
+            connection: manager.reconnect_generation(),
+        })
     }
 
     pub(super) fn poll_thread_socket(&mut self, thread_id: &str) -> Poll<Result<Option<PathBuf>, String>> {

@@ -133,6 +133,24 @@ impl State {
                     .map_err(str::to_string),
                 _ => Err("thread must be a thread's ID".to_string()),
             }),
+            "arrange_agent_workspace" => only(&["action", "thread", "window", "workspace", "visiting"], &request)
+                .and_then(|()| {
+                    let text = |field: &str| match request.get(field) {
+                        Some(Value::String(value)) => Ok(Some(value.as_str())),
+                        Some(Value::Null) => Ok(None),
+                        _ => Err(format!("{field} must be a string or null")),
+                    };
+                    let Some(Value::Number(workspace)) = request.get("workspace") else {
+                        return Err("a numbered workspace is required".into());
+                    };
+                    self.arrange_from_drawer(
+                        text("action")?.ok_or("an action is required")?,
+                        text("thread")?.ok_or("a thread is required")?,
+                        text("window")?,
+                        u32::try_from(*workspace).map_err(|_| "invalid workspace")?,
+                        text("visiting")?,
+                    ).map(|()| ok_reply()).map_err(str::to_string)
+                }),
             "thread_title" => only(&["thread", "title"], &request).and_then(|()| {
                 match (request.get("thread"), request.get("title")) {
                     (Some(Value::String(thread)), Some(Value::String(title))) => {

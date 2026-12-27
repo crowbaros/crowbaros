@@ -589,6 +589,7 @@ pub(crate) struct WaitedTurn {
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub conversation: bool,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
@@ -1387,6 +1388,13 @@ pub(crate) struct LaunchFolder {
     pub(crate) first: bool,
     pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DraftReceipt {
+    Unsent,
+    Sent(String),
+    Retired,
 }
 
 pub(crate) struct CopyLaunch {

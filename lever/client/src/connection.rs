@@ -590,8 +590,10 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    conversation: None,
                     request: None,
                     draft_key: None,
+                    expected_mode: None,
                     expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),
@@ -635,8 +637,10 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    conversation: None,
                     request: None,
                     draft_key: None,
+                    expected_mode: None,
                     expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),

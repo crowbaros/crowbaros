@@ -188,10 +188,8 @@ fn windows_and_workspaces(contract: &mut Contract) {
     answered(contract, &mut control, "show_agent_workspace");
     assert_eq!(snapshot(&mut control).field("visiting"), &Json::String(THREAD.into()));
 
-    reply(
-        &mut control,
-        &format!(r#"{{"op":"move_window","id":"{THREADS_WINDOW}","workspace":3}}"#),
-    );
+    answered(contract, &mut control, "arrange_agent_workspace");
+    assert_eq!(snapshot(&mut control).field("visiting"), &Json::Null);
     assert_eq!(
         window(&snapshot(&mut control), THREADS_WINDOW).field("workspace"),
         &Json::Number(3)

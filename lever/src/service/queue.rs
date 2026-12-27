@@ -17,6 +17,7 @@ use crowbar_protocol::lever::{
 use std::time::{Duration, Instant};
 
 pub(super) struct QueuedMessage<'a> {
+    pub(super) conversation: Option<&'a crate::store::ConversationSend>,
     pub(super) peer_id: Option<u64>,
     pub(super) catalog_folder: Option<QueuedFolder>,
     pub(super) thread_id: &'a str,
@@ -194,6 +195,7 @@ impl Service {
             .thread_harness(thread_id)
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            conversation: request.conversation.as_ref(),
             thread_id,
             catalog_folder,
             turn_number: turn,
@@ -442,6 +444,7 @@ impl Service {
         };
         let effects = self.queue(
             QueuedMessage {
+                conversation: request.conversation.as_ref(),
                 peer_id: Some(client.peer_id),
                 catalog_folder,
                 thread_id,
@@ -676,6 +679,7 @@ impl Service {
     /// answers `peer_id` with `queued`.
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
         let QueuedMessage {
+            conversation,
             peer_id,
             catalog_folder,
             thread_id,
@@ -706,6 +710,7 @@ impl Service {
             .flatten();
         let delegate_json = delegate.as_ref().and_then(|target| serde_json::to_string(target).ok());
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            conversation,
             thread_id,
             catalog_folder,
             turn_number: turn,

@@ -245,6 +245,34 @@ fn a_quote_keeps_its_destination_and_uses_current_project_preferences(cx: &mut T
 }
 
 #[gpui::test]
+fn a_click_stages_in_the_project_conversation_without_sending_or_replacing_a_draft(cx: &mut TestAppContext) {
+    let (model, mut win) = opened(cx);
+    win.simulate_keystrokes("ctrl-p");
+    win.simulate_input("conversation");
+    click(
+        &mut win,
+        Role::ListBoxOption,
+        "Project conversation in Notes, /work/Notes",
+    );
+    assert!(focused(&mut win, crate::quote_card::Stop::Comment));
+    win.simulate_input("Review this");
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.agent_window.is_some());
+        assert_eq!(m.agent.state().draft_project().unwrap().id, "notes");
+        assert!(m.agent.state().thread().is_none());
+        assert!(!m.agent.state().sending());
+        let snapshot = m.agent.render_snapshot();
+        assert!(snapshot.conversation_draft);
+        assert_eq!(snapshot.staged_quotes.len(), 1);
+        assert_eq!(snapshot.staged_quotes[0].markdown, "Selected passage");
+        assert_eq!(snapshot.staged_quotes[0].comment, "Review this");
+        assert!(snapshot.unsent_threads.iter().any(|d| d.text == "Keep these notes"));
+    });
+}
+
+#[gpui::test]
 fn a_click_stages_only_on_the_named_existing_thread_in_the_chosen_project(cx: &mut TestAppContext) {
     let (model, mut win) = opened(cx);
     click(
@@ -398,6 +426,7 @@ fn desktop_quotes_keep_the_exact_file_name_in_review_and_the_message() {
     assert_eq!(source.review_label(), format!("Editor\n{path}:12-14"));
     assert_eq!(source.card_label(), "Editor · A  B.txt :12-14");
     let quote = StagedQuote {
+        conversation: None,
         id: 1,
         preview: "Two  words".into(),
         markdown: "Two  words".into(),
@@ -866,6 +895,7 @@ fn choosing_a_destination_returns_the_keyboard_to_the_comment(cx: &mut TestAppCo
         .clone();
     click(&mut win, Role::Button, &to);
     assert!(popover(&mut win, |popover, _, _| popover.picker.is_some()));
+    win.simulate_input("Outline");
     click(&mut win, Role::ListBoxOption, "Outline, Notes · /work/Notes");
     assert!(focused(&mut win, Stop::Comment));
     win.simulate_input("Typed after choosing");
@@ -1452,4 +1482,41 @@ fn the_quote_window_follows_the_text_size_without_overlap_or_clipping(cx: &mut T
         win.run_until_parked();
         assert!(model.read_with(cx, |m, _| m.active_popover.is_none()), "{stop}");
     }
+}
+
+#[gpui::test]
+fn shared_conversation_folders_identify_and_filter_each_project_by_its_primary_folder(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    model.update(cx, |m, _| {
+        for event in [
+            json!({"event":"projects","projects":[
+                {"id":"book","name":"Book","primary":"/north/Book","folders":["/shared"]},
+                {"id":"notes","name":"Book","primary":"/south/Book","folders":["/shared"]}
+            ]}),
+            json!({"event":"threads","threads":[
+                {"thread":"a","project":"book","conversation":true,"cwd":"/shared"},
+                {"thread":"b","project":"notes","conversation":true,"cwd":"/shared"}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (model, mut win) = open_quote(model, cx);
+    win.simulate_keystrokes("ctrl-p");
+    win.simulate_input("conversation");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for root in ["north", "south"] {
+        let name = format!("Project conversation in Book, /{root}/Book · /shared");
+        assert!(tree.find(Role::ListBoxOption, &name).is_some(), "{name}");
+    }
+    win.simulate_input(" /south/Book");
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("b"));
+        assert_eq!(m.agent.staged_conversation("b"), Some("notes"));
+        assert_eq!(m.agent.staged_quotes_for_key("a"), 0);
+        assert!(!m.agent.state().sending());
+    });
 }

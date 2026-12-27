@@ -155,14 +155,19 @@ pub(crate) fn entry_subtitle(entry: &MenuEntry) -> Option<String> {
 
 /// A thread's windows, wherever they are.
 pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> {
+    window_entries(snapshot, thread, str::to_owned)
+}
+
+pub(crate) fn window_entries(snapshot: &Snapshot, thread: &str, name: impl Fn(&str) -> String) -> Vec<MenuEntry> {
     snapshot
         .clients
         .iter()
         .filter(|client| client.thread.as_deref() == Some(thread))
         .map(|client| {
             let title = client.title.trim();
-            let label = match (crate::catalog::unlisted_name(&client.class), title) {
-                (app, "") => app.to_string(),
+            let app = name(crate::catalog::unlisted_name(&client.class));
+            let label = match (app.as_str(), title) {
+                (_, "") => app,
                 ("", title) => title.to_string(),
                 (app, title) => format!("{app} — {title}"),
             };
@@ -207,6 +212,19 @@ pub(crate) fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Reques
 }
 
 pub(crate) fn bring_here(window: String, snapshot: &Snapshot) -> Vec<Request> {
+    let Some(client) = snapshot.clients.iter().find(|client| client.address == window) else {
+        return Vec::new();
+    };
+    if client.workspace.id == AGENT_WORKSPACE
+        && let Some(thread) = client.thread.as_deref()
+    {
+        return vec![Request::arrange(
+            crowbar_protocol::lever::WorkspaceAction::BringHere,
+            thread,
+            Some(window),
+            snapshot,
+        )];
+    }
     let mut requests = vec![Request::Move {
         window,
         workspace: snapshot.workspace,
@@ -716,6 +734,7 @@ mod tests {
 
     fn summary(thread: &str, title: &str) -> ThreadSummary {
         ThreadSummary {
+            conversation: false,
             result_on_hold: false,
             finished: false,
             copy: None,
@@ -888,30 +907,45 @@ mod tests {
 
     #[test]
     fn bring_here_moves_the_window_to_the_persons_workspace_and_ends_a_visit() {
-        let entry = MenuEntry {
-            window: "0x2".into(),
-            label: "foot".into(),
-            on: None,
-            minimized: false,
-            action: WindowAction::BringHere,
-        };
-        assert_eq!(
-            requests_for(&entry, &snapshot(3, None, vec![])),
-            vec![Request::Move {
-                window: "0x2".into(),
-                workspace: 3
-            }]
-        );
-        assert_eq!(
-            requests_for(&entry, &snapshot(3, Some("t-a"), vec![])),
-            vec![
-                Request::Move {
+        use crowbar_protocol::lever::{WorkspaceAction, WorkspaceExpectation};
+        for visiting in [None, Some("t-a"), Some("t-b")] {
+            let desktop = snapshot(3, visiting, vec![window("0x2", "foot", AGENT_WORKSPACE, Some("t-a"))]);
+            let entry = &menu_entries(&desktop, "t-a")[0];
+            assert_eq!(
+                requests_for(entry, &desktop),
+                vec![Request::Arrange {
+                    action: WorkspaceAction::BringHere,
+                    window: Some("0x2".into()),
+                    expected: WorkspaceExpectation {
+                        thread: "t-a".into(),
+                        workspace: 3,
+                        visiting: visiting.map(str::to_owned),
+                    },
+                }]
+            );
+            assert!(requests_for(entry, &snapshot(3, visiting, vec![])).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_launcher_can_bring_a_personal_window_or_a_picker_over_a_childs_window() {
+        for (title, workspace) in [("foot", 2), ("Picker", AGENT_WORKSPACE)] {
+            for visiting in [None, Some("t-a")] {
+                let desktop = snapshot(3, visiting, vec![window("0x2", title, workspace, None)]);
+                let mut expected = vec![Request::Move {
                     window: "0x2".into(),
-                    workspace: 3
-                },
-                Request::FocusWorkspace(3),
-            ]
-        );
+                    workspace: 3,
+                }];
+                if visiting.is_some() {
+                    expected.push(Request::FocusWorkspace(3));
+                }
+                assert_eq!(
+                    super::bring_here("0x2".into(), &desktop),
+                    expected,
+                    "{title}, {visiting:?}"
+                );
+            }
+        }
     }
 
     #[test]

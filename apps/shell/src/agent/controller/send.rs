@@ -21,14 +21,16 @@ impl AgentController {
         {
             self.desktop.remember_source(thread, source);
         }
-        self.composer.acknowledge(from, thread, open)
-    }
-
-    pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
-        self.composer.said_of = Some(self.composer.current_draft.clone());
-        self.state.show_error(why);
-        effects.push(AgentEffect::SyncAgentView);
-        effects.push(AgentEffect::NotifyDrawer);
+        if from.is_none()
+            && self.state.thread() == Some(thread)
+            && let Some(id) = self
+                .composer
+                .pending_owner()
+                .and_then(|owner| self.composer.conversation_project(owner))
+        {
+            self.in_hand.conversation = Some((thread.to_owned(), id.to_owned()));
+        }
+        self.composer.acknowledge(from, Some(thread), open)
     }
 
     pub(super) fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
@@ -489,6 +491,8 @@ impl AgentController {
                 }))
             } else {
                 AgentCommand::Send {
+                    conversation: None,
+                    expected_mode: None,
                     request: Some(self.state.begin_sending(&text, None)),
                     draft_key: None,
                     project: None,
@@ -562,7 +566,7 @@ impl AgentController {
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
-        if self.state.needs_access_choice() {
+        if self.state.needs_access_choice(self.composer.in_conversation_draft()) {
             self.refuse("Choose access from the available modes before sending.".into(), effects);
             return;
         }
@@ -629,7 +633,38 @@ impl AgentController {
         }
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
         let key = self.composer.active_key(&self.state);
+        let conversation = match &thread {
+            None => self.composer.conversation_project(&key).map(str::to_owned),
+            Some(id) => {
+                let staged = self.staged_conversation(id);
+                if staged.is_some_and(|project| !self.matches_conversation(project, id)) {
+                    return self.refuse(
+                        "A staged selection belongs to a different project conversation. Remove it and choose the project again.".into(),
+                        effects,
+                    );
+                }
+                self.in_hand.conversation_for(id).or_else(|| staged.map(str::to_owned))
+            }
+        };
         let draft_key = self.composer.next_key(&key);
+        if conversation.is_some() && thread.is_none() && draft_key.is_none() {
+            return self.refuse(
+                "The project draft could not be saved. Check local storage and try again.".into(),
+                effects,
+            );
+        }
+        let expected_mode = conversation.as_ref().and_then(|_| self.state.shown_mode());
+        let workspace = if conversation.is_some() && thread.is_some() {
+            let Some(place) = self.conversation_workspace(effects) else {
+                return;
+            };
+            Some(place)
+        } else {
+            self.composer
+                .workspace(&self.state)
+                .and_then(DraftWorkspace::for_send)
+                .map(Box::new)
+        };
         let request = Some(self.state.begin_sending(&text, draft_key.clone()));
         let (mode, model, effort) = if self.state.draft_project().is_some() {
             let picks = self.state.draft_picks();
@@ -686,17 +721,15 @@ impl AgentController {
             }
         } else {
             AgentCommand::Send {
+                conversation,
+                expected_mode,
                 draft_key,
                 request,
                 project: self.state.draft_project().cloned().map(|mut project| {
                     project.start = project.start.for_send(self.state.inherited_instance(None));
                     Box::new(project)
                 }),
-                workspace: self
-                    .composer
-                    .workspace(&self.state)
-                    .and_then(DraftWorkspace::for_send)
-                    .map(Box::new),
+                workspace,
                 thread,
                 instance,
                 text,

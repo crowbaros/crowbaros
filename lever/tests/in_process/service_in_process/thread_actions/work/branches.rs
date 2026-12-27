@@ -380,7 +380,13 @@ fn of_two_requests_for_the_last_place_the_first_to_be_saved_gets_it() {
 fn each_level_is_offered_the_tools_it_may_use_and_told_what_it_can_do() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     let top = working.parent.clone();
-    let task_tools = ["delegate_targets", "delegate", "task_result", "cancel_task"];
+    let task_tools = [
+        "delegate_targets",
+        "delegate",
+        "task_result",
+        "cancel_task",
+        "task_workspace",
+    ];
     let mut giver = top.clone();
     let mut chain = vec![top.clone()];
     for level in 1..=3 {
@@ -427,7 +433,7 @@ fn each_level_is_offered_the_tools_it_may_use_and_told_what_it_can_do() {
     let one = "Lever Settings allow 1 level of delegates, so a delegate can’t give work to others.";
     refused(&working.passes_on(&middle, "more", &assign("fake")), one);
     let offered = working.tool_names(&middle);
-    for (tool, kept) in task_tools.into_iter().zip([false, false, true, true]) {
+    for (tool, kept) in task_tools.into_iter().zip([false, false, true, true, true]) {
         assert_eq!(
             offered.contains(&tool.to_owned()),
             kept,
@@ -818,7 +824,13 @@ fn a_read_only_delegate_with_the_tools_gives_only_reading_and_answers_with_the_r
             "cancel_task"
         ]
     );
-    for tool in ["launch_thread", "send_thread", "read_thread", "make_project"] {
+    for tool in [
+        "launch_thread",
+        "send_thread",
+        "read_thread",
+        "make_project",
+        "task_workspace",
+    ] {
         assert_eq!(working.calls_tool(&reader, tool, json!({}))["ok"], false, "{tool}");
     }
     let listed = working.calls_tool(&reader, "delegate_targets", json!({}));

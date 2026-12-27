@@ -218,6 +218,7 @@ pub(crate) enum AgentEvent {
         key: Option<String>,
         saved: bool,
     },
+    DraftRetired(String),
     DraftResolved {
         key: String,
         thread: Option<String>,
@@ -529,14 +530,22 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadSource {
     Conversation(String),
+    Project { thread: String, project: String },
     History(crowbar_protocol::lever::HistoryLink),
     Returned(String),
 }
 
 impl ThreadSource {
+    pub(crate) fn for_thread(thread: String, project: Option<String>) -> Self {
+        match project {
+            Some(project) => Self::Project { thread, project },
+            None => Self::Conversation(thread),
+        }
+    }
+
     pub(crate) fn thread(&self) -> &str {
         match self {
-            Self::Conversation(id) | Self::Returned(id) => id,
+            Self::Conversation(id) | Self::Returned(id) | Self::Project { thread: id, .. } => id,
             Self::History(link) => &link.thread,
         }
     }
@@ -665,6 +674,10 @@ pub(crate) enum AgentCommand {
     UpdateProject(crowbar_protocol::lever::UpdateProject),
     Notes(NotesCommand),
     RememberThread(ThreadSource),
+    SelectConversation {
+        thread: String,
+        project: String,
+    },
     Select {
         thread: Option<String>,
     },
@@ -725,6 +738,8 @@ pub(crate) enum AgentCommand {
         key: String,
     },
     Send {
+        conversation: Option<String>,
+        expected_mode: Option<String>,
         draft_key: Option<String>,
         request: Option<String>,
         project: Option<Box<ProjectSummary>>,
@@ -742,6 +757,9 @@ pub(crate) enum AgentCommand {
         delegate: Option<SendDelegate>,
     },
     Retry {
+        conversation: Option<String>,
+        expected_mode: Option<String>,
+        workspace: Option<Box<SendWorkspace>>,
         thread: String,
         request: Option<String>,
         retry: SendRetry,

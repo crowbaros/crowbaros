@@ -570,8 +570,8 @@ fn opening_a_thread_beside_the_list_keeps_project_headings_in_place_until_the_li
             .unwrap()
             .top()
     };
-    click_drawer_control(&view, win, "project-heading:one");
-    click_drawer_control(&view, win, "project-heading:two");
+    click_drawer_control(&view, win, "project-disclosure:one");
+    click_drawer_control(&view, win, "project-disclosure:two");
     let published = |win: &mut VisualTestContext| {
         model.read_with(win, |m, _| {
             m.agent_view
@@ -717,7 +717,7 @@ fn a_project_opens_old_failures_and_unread_replies_without_paging_or_stopping_wo
         win.simulate_keystrokes("ctrl-l");
         let id = format!("project-{kind}:one");
         if expand {
-            click_drawer_control(&view, win, "project-heading:one");
+            click_drawer_control(&view, win, "project-disclosure:one");
             assert!(control_bounds(&view, win, "show-more:one").is_some());
         }
         assert!(control_bounds(&view, win, "thread:t-15").is_none());

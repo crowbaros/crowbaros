@@ -976,7 +976,10 @@ pub(crate) fn recover(
     action: &RecoveryAction,
 ) -> Result<Ended> {
     if matches!(action, RecoveryAction::SendAgain { .. }) {
-        let reply = lever.request(&ClientRequest::Resume { thread: thread.into() })?;
+        let reply = lever.request(&ClientRequest::Resume {
+            thread: thread.into(),
+            conversation: None,
+        })?;
         if !matches!(&reply, Reply::Resumed(record) if record.thread == thread) {
             refused(&reply);
             return Ok(Ended::Failed);
@@ -1113,7 +1116,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     }
 }
 
-fn retry_key() -> Result<String> {
+pub(crate) fn retry_key() -> Result<String> {
     let mut bytes = [0; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))

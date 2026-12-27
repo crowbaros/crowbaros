@@ -4651,7 +4651,10 @@ What follows is about a delegate with its parent's access:
   opens apps there and uses its own windows as any thread with its access can.
   For the parent's or the person's windows it needs a share of its own.
   Stopping the child or lowering the parent's access ends its waits and
-  withdraws a request to open an app.
+  withdraws a request to open an app. The person can choose **Visit** or
+  **Bring here** on the assignment in the drawer or ask the parent to do
+  it with [`task_workspace`](#the-agents-task-tools). The window stays the
+  child’s wherever it goes. The parent needs a share to see or use it.
 - **Its own grants.** The parent's shares and root allowances stay with the
   parent. The child asks the person for its own.
 - **Project notes.** The child can look up its [project's notes](#project-notes)
@@ -5263,7 +5266,7 @@ Lever offers task tools and two [message tools](#task-messages)
 on eligible parent threads, and on delegates that have [a level
 left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
-given. A main session responding to the person can also propose
+given. An ordinary parent also keeps `task_workspace` for that work. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
 `remove_task_copies`. The authenticated
 harness, session and active turn must agree with the thread record.
@@ -5414,7 +5417,29 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    works goes on and hears of the work it gave. A person's Stop on that
    child also clears its queue.
 
-Cancelling work follows the harness’s rules for changes. For giving work,
+5. When the person asks to see an assigned child’s app, match the child
+   from the latest receipt to a window on workspace 0 in `desktop_context`.
+   Pass the task ID, the window ID and the person’s numbered workspace to
+   `task_workspace`, for example
+   `{"task":"task-a","window":"0x2","workspace":4,"action":"visit"}`.
+   A visit restores that window and gives it the keyboard. To return, match
+   `desktop_context.visiting` to the child and use
+   `{"task":"task-a","workspace":4,"action":"return"}`. This works even
+   after the last window closes. Use `bring_here` with a window ID to move
+   that window to workspace 4, restore it and end any visit.
+
+   Lever checks the live main caller, its mode, the current attached
+   assignment and Fulcrum’s window owner before acting, including after
+   confirmation. A closed or already moved window, an independent child,
+   a read-only assignment, a locked session or a lost connection cannot
+   redirect the request. Fulcrum checks the owner, placement, numbered
+   workspace and current visit again when it acts. It protects the person’s
+   keyboard while they type. If Fulcrum reconnects while Lever gets the
+   desktop, the old session cannot act. Try again from a fresh turn.
+   A confirmation cannot carry over to a new connection. These actions
+   give the parent no input or capture rights.
+
+Cancelling work and arranging a child’s windows follow the harness’s rules for changes. For giving work,
 Lever's own card is the only question, on every harness. One card covers the
 whole request. Lever shows it when any of these is true:
 
@@ -6113,6 +6138,13 @@ Errors: `no-harness`, `no-thread`, `invalid-request`, `storage-error`.
 Lists unarchived threads in Lever's database, newest activity first. Pass
 `archived: true` to include archived records. Archive hides a thread and ends
 its processes, while keeping the contents of the record.
+
+A thread with `conversation: true` is its project's conversation. Match
+the row's `project` to the stable ID from [`projects`](#projects-open-project-add-project-folder-choose-project).
+List updates carry the same marker. Include archived rows when looking up
+the conversation. An archived conversation keeps its place until restored
+or deleted. With no marked row, offer a draft. The first
+[project message](#send) establishes the association.
 
 Request:
 
@@ -7722,6 +7754,47 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- `conversation` is the project ID when the person sends from the project
+  name in the drawer or launcher, or uses `crowbar-agent project`.
+  Both person and surface sockets accept it. A first send omits `thread`
+  and includes the same ID in `project`, the working folder in `cwd` and
+  a fresh `draft_key`. Later sends name the marked `thread` and keep
+  `conversation` so Lever can reject a moved or deleted destination.
+  An ordinary send, a Side thread and [`launch-thread`](#launch-thread)
+  leave this association alone.
+- On a conversation send, `expected_mode` names the access the person saw.
+  For a new thread using harness settings, read the concrete mode from
+  the folder's Models before sending. Lever also checks the access a
+  harness change would apply, including the access restored by cancelling
+  a pending move. A mismatch returns `invalid-mode` before the move,
+  turn or queue entry. This expectation grants no access. An explicit
+  `mode` still chooses access.
+  An accepted key returns its receipt even if the mode has since changed.
+  To check a receipt while a thread needs a new access choice or after
+  its folder changed within the project, repeat the original message
+  and options with its `thread`, `conversation` and `draft_key`. Set
+  `expected_mode` to `choose-access`. This cannot start or queue work,
+  even with an explicit `mode`. The terminal omits the old location
+  when checking a receipt after a move.
+- Lever records the binding and receipt with the first turn. A competing
+  first send can join the same thread when the place, access and starting
+  choices agree. Check the destination again if Lever refuses a conflict.
+  Keyed messages arriving during a turn queue in acceptance order. The
+  queue entry and receipt commit together. The terminal receives `sent`
+  or `queued` and follows the answer. The drawer receives `draft-resolved`
+  when joining a thread started elsewhere, so it opens the saved history.
+- The terminal can use a nonblank key of up to 128 bytes without control
+  characters on a conversation send. Repeating an accepted key with the
+  same project, message, attachments and explicit choices returns
+  `draft-resolved` with the saved thread. While that message still waits
+  in the queue, the terminal receives the same `queued` ID and follows it
+  through to its answer. Taking the message back or stopping it in the
+  queue marks the receipt withdrawn. Repeating that key returns an error.
+  Use a fresh key to send it again or to send a different message.
+  A project rename, archive or restore keeps the association.
+  A missing folder blocks new work there. Deleting the thread or moving
+  it out of the project releases the binding and retires its keys. Even
+  moving it back leaves the thread independent.
 - The drawer can include a fresh `draft_key` of 32 hexadecimal digits on
   a first message. Lever commits that key with the thread and its first
   turn. A key already settled cannot start another turn. A refusal
@@ -7754,6 +7827,18 @@ Request:
   first, so its exclusions are known before the message goes. A project that
   starts work in copies refuses a first message without `workspace`. As with a
   [fork's copy](#fork-thread-and-choose-fork-copy), no setup runs.
+- For an existing project conversation, include the displayed place in
+  `workspace` on each send and retry. Use
+  `{"type":"root","folder":"/work/Book"}` for the thread's working folder
+  or `{"type":"existing_copy","id":"c-ending","path":"/work/copies/c-ending"}`
+  for a managed copy. Both paths must be absolute. A copy requires both its
+  ID and its working path. Leave out `cwd` and `project`. Lever checks the
+  place again after deferred work, including when a competing first send
+  joins the conversation. A mismatch returns `project-changed` before sending
+  or queuing anything. A move within the project keeps the conversation
+  and its receipts. An accepted key still resolves after the move.
+  Clients that omit `workspace` on an existing conversation rely on the
+  current location of the bound thread.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
@@ -7770,7 +7855,10 @@ Request:
 - `text`: message text (may be empty when `images` is non-empty).
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
-  empty. Any other field gets `invalid-request`, and the message names it.
+  empty. The client can include `request`. On a project conversation,
+  include `conversation`, `workspace` and `expected_mode` to check the
+  destination and access.
+  A change to the original message gets `invalid-request` naming the field.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -8006,8 +8094,9 @@ take how the thread's last turn ended.
 
 #### `resolve-draft`
 
-Only the drawer can settle a first send. It asks about the key saved
-before the attempt, even if Lever or the drawer restarted.
+Only the drawer can use this lookup. It asks about the key saved
+before the attempt, even if Lever or the drawer restarted. The terminal
+can repeat a [conversation send](#send) with its original key.
 
 ```json
 {"op":"resolve-draft","key":"0123456789abcdef0123456789abcdef"}
@@ -8019,11 +8108,15 @@ Lever returns the same key and the result of the attempt.
 {"reply":"draft-resolved","key":"0123456789abcdef0123456789abcdef","thread":"t-01a2b3c4d5e6"}
 ```
 
-The thread ID means Lever saved the message. A `null` thread means
-Lever recorded that the attempt did not commit. It does not look in [another
-database](#which-databases-lever-opens). Either answer closes the key against
-late delivery, including a pending folder check.
-Repeating the lookup returns the same answer. A storage error leaves
+The thread ID means Lever saved the message. A `null` thread on its own
+means the attempt did not commit or the queued message was withdrawn.
+Keep the draft for review. When Lever
+accepted the message and the project conversation was then deleted or
+moved, it returns a `null` thread and `"retired":true`. Clear the accepted
+message, keep later edits and leave the old thread closed. The lookup
+never checks [another database](#which-databases-lever-opens). Every
+answer closes the key against late delivery, including a pending folder
+check. A storage error leaves
 the outcome unknown. Retry the lookup before allowing a fresh send.
 The lookup starts no harness, sends no prompt and grants no access.
 
@@ -8148,6 +8241,12 @@ A stale link adds no subscription and returns a null `source`.
 ```
 
 #### `resume`
+
+For a project conversation include the project ID in `conversation` along
+with the thread ID. Lever checks that the project is visible, the thread
+is available and the binding still matches. It reads only the saved
+record and starts no harness. A stale binding returns `no-thread` without
+history. Reopen the project to see its current destination.
 
 Reads a thread's record, newest turns first, and subscribes this
 connection to future events for that thread. If a discovered session
@@ -9288,9 +9387,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode.
-  `draft_sends` keeps only the drawer's first-send key and the resulting
-  thread ID or `NULL`. The receipt survives thread deletion so that a
-  delayed send cannot recreate the thread. Unsent drafts stay with the shell.
+  `project_conversations` pairs a local project ID with a single thread.
+  `draft_sends` keeps each draft key with its thread ID or `NULL`. A keyed
+  project message also records its project, a digest of the message and
+  explicit choices, its queue ID if it waited and whether it was withdrawn.
+  A receipt survives thread deletion so that a delayed send cannot recreate
+  the thread. Unsent drafts stay with the client.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning

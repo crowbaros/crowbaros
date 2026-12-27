@@ -34,6 +34,20 @@ fn workspace_schema(description: &str) -> Value {
     })
 }
 
+fn workspace_expectation(description: &str) -> Value {
+    json!({
+        "type":"object",
+        "description":description,
+        "properties":{
+            "thread":{"type":"string","minLength":1,"maxLength":128,"description":"Owning thread from desktop_context."},
+            "workspace":workspace_schema("The person's current numbered workspace."),
+            "visiting":{"type":"string","minLength":1,"maxLength":128,"description":"Thread being visited, even when empty. Omit for no visit."}
+        },
+        "required":["thread","workspace"],
+        "additionalProperties":false
+    })
+}
+
 fn window_id_schema(description: &str) -> Value {
     json!({
         "type": "string",
@@ -253,6 +267,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "expected": workspace_expectation("Return only from this thread's current visit, even after the last window closes."),
                     "workspace": workspace_schema("The workspace to show, from 1 to 9.")
                 },
                 "required": ["workspace"],
@@ -275,13 +290,14 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Move one of the person's windows to a workspace.".to_string(),
-            description: format!("Move a window (by its ID from 'windows list') to a workspace, from 1 to 9. The workspace that shows does not change. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            description: format!("Move a window (by its ID from 'windows list') to a workspace, from 1 to 9. Without expected, the workspace that shows stays the same. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
             mutates: true,
             needs_root: false,
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "window": window_id_schema("The window's ID from 'windows list'."),
+                    "expected": workspace_expectation("Bring a window from its owner's Agent workspace, restore it and end any visit in one step."),
                     "workspace": workspace_schema("The workspace to move it to, from 1 to 9.")
                 },
                 "required": ["window", "workspace"],
@@ -311,6 +327,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             input_schema: json!({
                 "type": "object",
                 "properties": {
+                    "expected": workspace_expectation("Visit only if the window is still in its owner's Agent workspace and the current visit matches."),
                     "window": window_id_schema("The window's ID from 'windows list'.")
                 },
                 "required": ["window"],

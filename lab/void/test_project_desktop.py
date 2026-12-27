@@ -68,9 +68,11 @@ class ProjectDesktop(unittest.TestCase):
 
         self.session.wait.side_effect = wait
         self.assertEqual(projects.launcher(self.stub, 'atlas', 'p-a'), menu)
+        self.assertEqual(self.session.type.call_args_list, [call('atlas'), call('details')])
+        self.assertEqual(self.session.key.call_args_list, [call('meta_l'), call('tab'), call('ret')])
 
     def folder_menu(self, recover=True):
-        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
+        rows = ['project-source:add-folder', 'project-new-thread:p-a', 'open-lever-settings', 'project-files:p-a:0',
                 'project-terminal:p-a:0']
         if recover:
             rows.append('recover-folder:' + projects.ATLAS)
@@ -81,7 +83,7 @@ class ProjectDesktop(unittest.TestCase):
         self.session.agent_view.side_effect = [menu, {'drawer_up': False}, {'drawer_up': False}]
 
     def test_each_terminal_must_report_its_own_folder_and_take_the_keyboard(self):
-        for index, folder, steps in [(0, projects.ATLAS, 3), (1, projects.MAPS, 6)]:
+        for index, folder, steps in [(0, projects.ATLAS, 4), (1, projects.MAPS, 7)]:
             with self.subTest(folder=folder):
                 self.session.key.reset_mock()
                 self.folder_menu()
@@ -108,7 +110,7 @@ class ProjectDesktop(unittest.TestCase):
                 focused = {'active': files}
                 self.session.snapshot.side_effect = [{'clients': []}, {'clients': [files]}, focused, focused]
                 projects.open_folder(self.stub, 'p-a', 1, 'files', projects.MAPS, keyboard=True)
-                self.assertEqual(self.session.key.call_args_list, [call('down')] * (4 + recover) + [call('ret')])
+                self.assertEqual(self.session.key.call_args_list, [call('down')] * (5 + recover) + [call('ret')])
 
     def test_a_matching_title_on_an_old_or_agent_window_cannot_prove_a_personal_launch(self):
         for address, owner, title in [('old', None, projects.MAPS), ('new', 'agent', projects.MAPS),
@@ -262,12 +264,25 @@ class ProjectDesktop(unittest.TestCase):
                        dict(turns=[dict(share_requests=[dict(share, answer='once')])])]:
             self.assertFalse(projects.refused(dict(state={**state, **change}), 'terminal', [request]))
 
+    def test_project_conversations_require_the_exact_threads_with_no_extra_starts(self):
+        first = dict(project='atlas', thread='index', conversation=True)
+        second = dict(project='beacon', thread='notes', conversation=True)
+        other = dict(project='atlas', thread='pdf')
+        bindings = {'atlas': 'index', 'beacon': 'notes'}
+        self.assertTrue(projects.bound_conversations([other, second, first], bindings))
+        for rows in [[first, second], [first, second, other, other], [first, second, first],
+                     [first, second, dict(other, conversation=True)],
+                     [dict(first, project='beacon'), second, other],
+                     [dict(first, conversation=False), second, dict(other, conversation=True)]]:
+            with self.subTest(rows=rows):
+                self.assertFalse(projects.bound_conversations(rows, bindings))
+
     def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
         for folded in [True, False]:
             with self.subTest(folded=folded):
                 self.stub.click_control.reset_mock()
                 self.stub.control.side_effect = projects.StubModelSession.control
-                heading = 'project-heading:beacon'
+                heading = 'project-disclosure:beacon'
                 listing = dict(drawer_up=True, state=dict(list_view=True), controls=[dict(id=heading), dict(id='new-thread-in:beacon')])
                 expanded = dict(listing, controls=listing['controls'] + [dict(id='project-details:beacon'), dict(id='draft:1')])
                 state = dict(cwd=projects.BEACON, thread=None, turns=[], threads=[{}, {}, {}])

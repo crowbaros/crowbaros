@@ -247,6 +247,29 @@ impl WindowsClient {
         self.answer(id)
     }
 
+    pub(crate) fn arrange(
+        &mut self,
+        action: u32,
+        thread: &str,
+        window: Option<&str>,
+        workspace: u32,
+        visiting: Option<&str>,
+    ) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::ArrangeAgentWorkspace {
+                id: NewId(id),
+                action,
+                thread: thread.into(),
+                window: window.map(str::to_owned),
+                workspace,
+                visiting: visiting.map(str::to_owned),
+            },
+        )?;
+        self.answer(id)
+    }
+
     pub(crate) fn move_window(&mut self, window: &str, workspace: u32) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
