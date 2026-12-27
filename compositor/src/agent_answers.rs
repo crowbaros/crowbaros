@@ -112,7 +112,7 @@ impl State {
             .queues_mut()
             .map(|queue| (queue.thread.clone(), std::mem::take(&mut queue.events)))
             .collect();
-        let mut keyboards_elsewhere = Vec::new();
+        let mut keyboards_not_given = Vec::new();
         for (thread, events) in dropped {
             self.virtual_input.note_dropped(events.len() as u64);
             if events.iter().any(|event| matches!(event, VirtualEvent::Motion(_))) {
@@ -120,18 +120,25 @@ impl State {
                 self.virtual_pointer_in_no_window(&thread, from);
             }
             for event in &events {
-                if let VirtualEvent::GiveKeyboard { window, reply } = event {
-                    if self.agent_thread(&thread).and_then(|st| st.keyboard_window) != parse_window_id(window) {
-                        keyboards_elsewhere.push(thread.clone());
-                    }
-                    if let Some(reply) = reply {
-                        self.finish_agent_op(*reply, Err(why));
-                    }
+                if self.is_keyboard_elsewhere(&thread, event) {
+                    keyboards_not_given.push(thread.clone());
+                }
+                if let VirtualEvent::GiveKeyboard { reply: Some(reply), .. } = event {
+                    self.finish_agent_op(*reply, Err(why));
                 }
             }
         }
         self.virtual_queues_look_again(|_, _, _| true);
-        keyboards_elsewhere
+        keyboards_not_given
+    }
+
+    pub(crate) fn is_keyboard_elsewhere(&self, thread: &str, given: &VirtualEvent) -> bool {
+        let VirtualEvent::GiveKeyboard { window, .. } = given else {
+            return false;
+        };
+        self.agent_thread(thread)
+            .and_then(|st| st.keyboard_window)
+            .is_some_and(|has_it| parse_window_id(window) != Some(has_it))
     }
 
     fn virtual_queue_goes_on(&mut self, id: u64) {

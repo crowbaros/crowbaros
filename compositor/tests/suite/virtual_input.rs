@@ -2429,6 +2429,29 @@ fn a_move_dropped_while_levers_op_runs_leaves_no_click_for_the_window_before() {
 }
 
 #[test]
+fn keys_after_a_give_keyboard_dropped_while_levers_op_runs_do_not_go_to_the_window_before() {
+    let mut desk = desk();
+    let (_other_app, other_id) = two_shared(&mut desk);
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let mut lever_ops = common::agent_ops::ThreadOpsClient::connect(&socket.path).unwrap();
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    let keyboard = hands.keyboard();
+    let op = lever_ops.start_text(&desk.work_id, &"b".repeat(20), 0).unwrap();
+    lever_ops.roundtrip().unwrap();
+    assert_eq!(hands.give_keyboard(&other_id), Some(crowbar_agent_op_v1::reason::BUSY));
+    lever_ops.wait_op(op, Duration::from_secs(5)).unwrap();
+    desk.work.take_keys().unwrap();
+    hands.tap(keyboard, KEY_ALPHA);
+    settle();
+    assert_eq!(
+        presses(&desk.work.take_keys().unwrap(), KEY_ALPHA),
+        0,
+        "the key went to the window the thread had left"
+    );
+}
+
+#[test]
 fn a_keymap_is_sent_only_when_every_keyboard_of_the_app_can_take_it() {
     let mut desk = desk();
     desk.work.listen_to_keyboard().unwrap();

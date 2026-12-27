@@ -500,8 +500,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
   not, and the `yolo_mode` checks below let the Agent take captures and the
   clipboard and use any window with no share, but those [only the person
-  uses](#apps-only-the-person-uses), each take and use still outlined; while the desktop is locked those stay refused and no ask is
-  drawn. A thread's root allowance lets that thread's acts through, with
+  uses](#apps-only-the-person-uses), each take and use still outlined; while
+  the desktop is locked those stay refused and no ask is drawn. A thread's root allowance lets that thread's acts through, with
   `"reason":"root-allowance"`, and no other thread's or the person's. It
   ends when the shell ends it, when Lever ends the thread's shares (the
   thread ends, or is archived or deleted), and when Lever goes, which also

@@ -44,6 +44,12 @@ impl State {
         }
     }
 
+    fn keyboard_not_given(&mut self, thread: &str, event: &VirtualEvent) {
+        if self.is_keyboard_elsewhere(thread, event) {
+            self.agent_keyboard_in_no_window(thread);
+        }
+    }
+
     fn enqueue_for_thread(&mut self, thread: String, event: VirtualEvent) -> bool {
         let id = match self.virtual_input.queue_of(&thread) {
             Some(id) => id,
@@ -221,6 +227,7 @@ impl State {
                 queue.pointer_lost = true;
             }
             self.refuse_give_keyboard(&event, BUSY.0, BUSY.1);
+            self.keyboard_not_given(thread, &event);
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }
         let st = self.agent_input.thread(thread);
@@ -229,10 +236,10 @@ impl State {
         let keyboard_window = st.and_then(|st| st.keyboard_window);
         let grabbed = st.and_then(|st| st.held_buttons.first().map(|&(window, _)| window));
         let result = match event {
-            VirtualEvent::GiveKeyboard { window, reply } => {
-                let result = self.agent_input_give_keyboard_op(thread, &window);
-                if result.is_err() && keyboard_window != parse_window_id(&window) {
-                    self.agent_keyboard_in_no_window(thread);
+            VirtualEvent::GiveKeyboard { ref window, reply } => {
+                let result = self.agent_input_give_keyboard_op(thread, window);
+                if result.is_err() {
+                    self.keyboard_not_given(thread, &event);
                 }
                 if let Some(reply) = reply {
                     self.finish_agent_op(reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
