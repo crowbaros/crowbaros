@@ -393,9 +393,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   With `--child ID`, omit `--copy` to leave the files alone. To check a fix
   in that child's Git copy, add `--copy commit=SHA` with a full local commit
   ID and no other copy options. The child keeps its ignored build output.
-  `git diff lever-previous lever-start` shows what changed since the last
+  `git diff lever-previous lever-start --` shows what changed since the last
   revision. If the first task used `--compare-with`,
-  `git diff lever-base lever-start` shows the whole change. Lever refuses
+  `git diff lever-base lever-start --` shows the whole change. Lever refuses
   a copy with edits or commits of its own. Omit `--child` to start a fresh
   conversation in a new copy.
 

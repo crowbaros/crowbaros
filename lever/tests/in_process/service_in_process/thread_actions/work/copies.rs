@@ -655,6 +655,62 @@ fn commit_fix(project: &std::path::Path) -> String {
         .to_string()
 }
 
+fn pending_review() -> (Working, PathBuf) {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (_, path) = working.copy_of(&child);
+    let path = PathBuf::from(path);
+    working.done(&child, 1);
+    working.turn_to(&parent);
+    working.child.clone_from(&child);
+    let pair = &mut working.pair;
+    let fix = commit_fix(&pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    fs::write(pair.project.join(INDEX_LOCK), "").unwrap();
+    pair.begins(request("again", &[task, copying(&json!({}))]));
+    assert!(
+        pair.until("the review is installed", |_| path
+            .join(".git/refs/lever-previous")
+            .exists())
+            .is_empty()
+    );
+    assert!(pair.wakes(2).is_empty());
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(pair.count("tasks"), 1);
+    (working, path)
+}
+
+#[test]
+fn an_unsettled_review_refuses_a_recheck_and_an_ordinary_message() {
+    let (mut working, path) = pending_review();
+    let check = recheck(&mut working);
+    assert_eq!(check["reply"], "error", "{check}");
+    let send = json!({"op":"send","thread":working.child,"text":"Go on."});
+    let reply = person(&mut working.pair, &send);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    working.pair.service.on_peer_gone(TOOL);
+    working
+        .pair
+        .until("the update rolls back", |_| !path.join(INDEX_LOCK).exists());
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
+    let allowed = recheck(&mut working);
+    assert_eq!(allowed["reply"], "sent", "{allowed}");
+}
+
+#[test]
+fn shutdown_waits_for_an_unsettled_review_to_roll_back() {
+    let (working, path) = pending_review();
+    let mut pair = working.pair;
+    pair.service.shutdown(&mut pair.log).unwrap();
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    assert!(!path.join(INDEX_LOCK).exists());
+    assert!(!path.join(".git/refs/lever-previous").exists());
+}
+
 #[test]
 fn a_cancelled_review_update_never_discards_the_existing_copy() {
     let mut working = working(project(FULL));
@@ -787,7 +843,10 @@ fn the_person_sees_the_revision_before_a_reviewer_gets_the_fix_and_both_diff_com
         }
     }
     let brief = working.opens(&child, 2, MODEL);
-    for command in ["git diff lever-previous lever-start", "git diff lever-base lever-start"] {
+    for command in [
+        "git diff lever-previous lever-start --",
+        "git diff lever-base lever-start --",
+    ] {
         assert!(brief.contains(command), "{brief}");
     }
     assert!(brief.contains(&fix), "{brief}");

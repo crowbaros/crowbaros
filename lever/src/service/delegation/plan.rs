@@ -191,6 +191,7 @@ impl Service {
             return Err(Refusal::Status(DelegateStatus::Off));
         }
         let earlier = match &choice.continue_child {
+            Some(child) if self.updating_review(child) && !self.is_preparing(request) => return Err(denied(BUSY)),
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
             None => None,
         };
@@ -540,7 +541,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if task.ended.is_none() || !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+        if task.ended.is_none() || !self.free_for_assignment(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)

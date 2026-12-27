@@ -4128,6 +4128,12 @@ Lever refuses and offers a new copy. For an independent review leave out
 `continue_child` and give a new copy the new revision and the original base.
 That child starts without the earlier conversation.
 
+While the copy is changing, wait for the update to finish before sending the
+reviewer a message or a recheck. Lever rolls back an unaccepted update when
+it shuts down. If a sudden exit leaves an interrupted update, Lever keeps
+the folder for inspection and refuses to run in it. Start a new child in a
+new copy. Keep the files in the old copy, including its Git folder.
+
 The returning child keeps the access it has and never gets more. Asking for its own access is
 fine and any other is refused. A child with its parent's access keeps the mode
 the person picked in it, as far as the parent allows now. If the two modes
@@ -4230,10 +4236,11 @@ trust the command as far as you trust the child, like any other command in its
 copy.
 
 `git diff lever-start` alone shows files that Git never tracked as deleted. With
-`compare_with`, `git diff lever-base lever-start` shows the work as it was
-given, new files included. After an update, `git diff lever-previous lever-start`
-shows just what changed since the previous revision. Each update moves
-`lever-previous` to the last `lever-start` and leaves `lever-base` in place.
+`compare_with`, `git diff lever-base lever-start --` shows the work as it was
+given, new files included. After an update, `git diff lever-previous lever-start --`
+shows just what changed since the previous revision. Each distinct revision
+moves `lever-previous` to the last `lever-start` and leaves `lever-base` in
+place. Giving the same revision again keeps both comparisons.
 A copy has no history from before it was made, so
 `git merge-base main HEAD` works only in the project. Files over 64 MiB, and
 everything past 256 MiB of edited and untracked files, stay out of

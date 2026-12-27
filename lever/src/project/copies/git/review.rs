@@ -192,12 +192,26 @@ fn install_files(
     checked: &BTreeMap<PathBuf, Stamp>,
     progress: &Progress<'_>,
 ) -> Result<()> {
+    let mut pruned = BTreeSet::new();
     for (path, item) in from {
         if to.get(path) != Some(item) {
             progress.check()?;
             let before = checked.get(path).copied().ok_or_else(|| invalid(EDITED))?;
             let incoming = to.contains_key(path).then_some((stage, path.as_path()));
             journal.replace(path, Some(before), incoming)?;
+            if incoming.is_none() {
+                pruned.extend(path.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()));
+            }
+        }
+    }
+    for directory in pruned.into_iter().rev() {
+        progress.check()?;
+        if !to
+            .range(directory.to_owned()..)
+            .next()
+            .is_some_and(|(file, _)| file != directory && file.starts_with(directory))
+        {
+            journal.prune(directory)?;
         }
     }
     for path in to.keys().filter(|path| !from.contains_key(*path)) {
@@ -270,23 +284,21 @@ pub(crate) fn update(
         return Err(invalid("The copy has staged edits. Keep those edits in this copy."));
     }
     let checked = clean(&root, &from, &mut checking)?;
-    for path in to.keys().filter(|path| !from.contains_key(*path)) {
-        if !matches!(settings::look(&root, path)?, settings::Found::Missing) {
-            return Err(invalid(COLLISION));
-        }
-    }
     permit()?;
     progress.check()?;
     source.verify()?;
     verify(&old.working)?;
     let branch = format!(".git/refs/heads/{}", saved.branch);
-    let locks = lock(&root, &branch)?;
+    let (accept, decision) = mpsc::channel();
+    let mut journal = Journal::new(root.try_clone()?, decision)?;
+    journal.lock(lock(&root, &branch)?);
     let refs = [
         (".git/refs/lever-previous", head),
         (".git/refs/lever-start", tip),
         (&branch, tip),
     ]
     .into_iter()
+    .skip(usize::from(head == tip))
     .map(|(name, id)| {
         let path = Path::new(name);
         Ok((path, id, stamp(&root, path)?))
@@ -297,8 +309,6 @@ pub(crate) fn update(
     if stamp(&root, index)? != Some(original_index) {
         return Err(invalid("The copy’s index changed during preparation."));
     }
-    let (accept, decision) = mpsc::channel();
-    let mut journal = Journal::new(root.try_clone()?, locks, decision)?;
     transfer_objects(&stage.directory, &root, &progress)?;
     install_files(&mut journal, &stage.directory, &from, &to, &checked, &progress)?;
     let mut installed = Progress::new(request, None, cancel, deadline);
@@ -319,7 +329,11 @@ pub(crate) fn update(
     verify(&old.working)?;
     source::verify_branch(path, &saved.branch)?;
     progress.check()?;
-    next.previous_revision.clone_from(&saved.base_revision);
+    next.previous_revision.clone_from(if head == tip {
+        &saved.previous_revision
+    } else {
+        &saved.base_revision
+    });
     next.compared.clone_from(&saved.compared);
     next.branch.clone_from(&saved.branch);
     copy.working.clone_from(&old.working);

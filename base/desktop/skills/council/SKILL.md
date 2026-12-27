@@ -59,7 +59,7 @@ out. For a reviewer in a copy pass
 ```
 
 The copy starts with the current files, uncommitted and untracked ones
-included. `git diff lever-base lever-start` there shows the whole change.
+included. `git diff lever-base lever-start --` there shows the whole change.
 Say so in its brief. For a committed change, also give the copy
 `"start":{"revision":"FULL_ID_OF_THE_COMMIT"}` so each reviewer checks
 the same files and can come back to them. Without Git leave
@@ -129,10 +129,12 @@ For a reviewer in a Git copy, give these fields with its assignment.
 The copy keeps its ignored build output. Give the reviewer both commands
 when the first round supplied `compare_with`.
 
-- `git diff lever-previous lever-start` shows the fixes since its last review.
-- `git diff lever-base lever-start` shows the whole change from the original base.
+- `git diff lever-previous lever-start --` shows the fixes since its last review.
+- `git diff lever-base lever-start --` shows the whole change from the original base.
 
-Without a base give only the first command. For a reviewer sharing this
+Without a base give only the first command. For a repeat of the same
+revision, omit `workspace` to keep the copy and both comparisons.
+For a reviewer sharing this
 folder, omit `workspace` and give the changed paths and the two commit IDs
 to compare here. Omitting `workspace` leaves a child's own copy as it was.
 

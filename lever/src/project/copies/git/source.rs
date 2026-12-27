@@ -127,7 +127,16 @@ pub(in crate::project) fn info_exclude(root: &Path) -> Result<Option<String>> {
 
 pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
     let marker = root.join(".git");
-    open_folder(&marker)?;
+    let admin = open_folder(&marker)?;
+    match openat(&admin, "lever-update", DIRECTORY, Mode::empty()).map(File::from) {
+        Err(Errno::NOENT) => {}
+        Ok(folder) if matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => {}
+        _ => {
+            return Err(invalid(
+                "A review update was interrupted. Keep this copy for inspection and start a fresh child in a new copy.",
+            ));
+        }
+    }
     if file_at(&marker.join("commondir"), 4096)?.is_some()
         || file_at(&marker.join("objects/info/alternates"), 4096)?.is_some()
         || line(&marker.join("HEAD"))? != format!("ref: refs/heads/{branch}")

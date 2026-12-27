@@ -604,6 +604,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.stop_review_updates();
         self.secret_files().stop(None);
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();

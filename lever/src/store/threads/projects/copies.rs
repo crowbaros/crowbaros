@@ -364,6 +364,11 @@ impl Store {
         let old = self.thread_copy(child)?.ok_or_else(copy_mismatch)?;
         let git = copy.git.as_ref().ok_or_else(copy_mismatch)?;
         let previous = old.git.as_ref().ok_or_else(copy_mismatch)?;
+        let comparison = if git.base_revision == previous.base_revision {
+            &previous.previous_revision
+        } else {
+            &previous.base_revision
+        };
         if old.id != copy.id
             || old.working != copy.working
             || old.source != copy.source
@@ -372,8 +377,8 @@ impl Store {
             || old.requested_exclusions != copy.requested_exclusions
             || git.branch != previous.branch
             || git.compared != previous.compared
-            || git.previous_revision.is_none()
-            || git.previous_revision != previous.base_revision
+            || git.base_revision.is_none()
+            || &git.previous_revision != comparison
         {
             return Err(copy_mismatch());
         }

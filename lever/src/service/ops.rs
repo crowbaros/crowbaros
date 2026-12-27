@@ -2773,6 +2773,12 @@ impl Service {
             })));
         };
 
+        if self.updating_review(tid) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Lever is updating this reviewer’s copy. Send the message after the update finishes.",
+            ));
+        }
         if self.ending_process_group(tid) {
             return Err(error_outcome(
                 ErrorCode::Working,

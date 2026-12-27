@@ -2798,7 +2798,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   original comparison commit and untouched files in place. The worker
   [keeps the old files](../lever/src/project/copies/git/review.rs) until
   the task and updated copy details are saved together. Giving up an update
-  restores the files it replaced and never removes the child's copy.
+  restores the files it replaced and never removes the child's copy. The child
+  and the copy stay reserved through acceptance or rollback. Shutdown waits
+  for the worker to finish. If the process dies and leaves the update folder
+  in Git without its live lock, Lever refuses that copy and keeps its files
+  for inspection. Use a new copy for further work.
 - **A copy lifts no limit and adds none.** It keeps edits apart. It is no
   boundary, so with Full access a child can still reach the original. The
   original project folder stays the source of a copy at any depth, and a copy

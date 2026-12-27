@@ -170,3 +170,70 @@ fn a_replaced_ignored_folder_cannot_redirect_an_incoming_file() {
     assert_eq!(fs::read(root.join("page")).unwrap(), b"first");
     assert_eq!(git(root, &["rev-parse", "HEAD"]), review.first);
 }
+
+#[test]
+fn a_tracked_directory_can_become_a_file_and_back_without_losing_ignored_output() {
+    let mut review = Review::new();
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    let root = at(&review.initial);
+    let source = &review.fixture.source;
+    fs::remove_dir_all(source.join("notes")).unwrap();
+    put(source, "notes", "single page");
+    fs::remove_file(source.join("page")).unwrap();
+    put(source, "page/first", "part one");
+    review.fix.start = CopyStart::Revision(review.fixture.commit("reorganize"));
+    put(root, "notes/cache", "mine");
+    put(root, ".git/info/exclude", "notes/cache\n");
+    assert!(review.update(|| Ok(()), true).is_err());
+    assert_eq!(fs::read(root.join("notes/cache")).unwrap(), b"mine");
+    fs::remove_file(root.join("notes/cache")).unwrap();
+    review.update(|| Ok(()), false).unwrap();
+    assert_eq!(fs::read(root.join("notes/new")).unwrap(), b"new");
+    assert_eq!(fs::read(root.join("page")).unwrap(), b"fixed");
+    let next = review.update(|| Ok(()), true).unwrap();
+    assert_eq!(fs::read(root.join("notes")).unwrap(), b"single page");
+    assert_eq!(fs::read(root.join("page/first")).unwrap(), b"part one");
+    assert_eq!(fs::read(root.join("target/output")).unwrap(), b"built");
+    assert_eq!(git(at(&next), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_retry_of_the_same_fix_keeps_the_comparison_and_a_removed_crate_leaves_no_directory() {
+    let mut review = Review::new();
+    review.initial = review.update(|| Ok(()), true).unwrap();
+    let root = at(&review.initial);
+    let repeated = review.update(|| Ok(()), true).unwrap();
+    assert_eq!(
+        repeated.git.as_ref().unwrap().previous_revision.as_ref(),
+        Some(&review.first)
+    );
+    assert_eq!(git(root, &["rev-parse", "lever-previous"]), review.first);
+    fs::remove_dir_all(review.fixture.source.join("notes")).unwrap();
+    review.fix.start = CopyStart::Revision(review.fixture.commit("remove the last file"));
+    review.update(|| Ok(()), false).unwrap();
+    assert_eq!(fs::read(root.join("notes/new")).unwrap(), b"new");
+    review.update(|| Ok(()), true).unwrap();
+    assert!(!root.join("notes").exists());
+}
+
+#[test]
+fn unfinished_work_in_the_update_journal_blocks_launch_and_refresh() {
+    let review = Review::new();
+    let root = at(&review.initial);
+    put(root, ".git/lever-update/0", "unsaved");
+    assert!(
+        verify_launch(&review.initial)
+            .unwrap_err()
+            .message()
+            .contains("interrupted")
+    );
+    assert!(
+        review
+            .update(|| Ok(()), true)
+            .unwrap_err()
+            .message()
+            .contains("interrupted")
+    );
+    assert_eq!(fs::read(root.join(".git/lever-update/0")).unwrap(), b"unsaved");
+    review.original();
+}

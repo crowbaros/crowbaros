@@ -143,8 +143,8 @@ To give the same child a newer commit in its own Git copy, use a new key,
 `continue_child` and
 `"workspace":{"type":"copy","start":{"revision":"FULL_COMMIT_ID"}}`.
 Leave out all other copy options. Ignored build output stays.
-`git diff lever-previous lever-start` shows the fix. If the first assignment
-gave `compare_with`, `git diff lever-base lever-start` shows the whole
+`git diff lever-previous lever-start --` shows the fix. If the first assignment
+gave `compare_with`, `git diff lever-base lever-start --` shows the whole
 change. Leave out `workspace` to keep the files as they are. If Lever finds
 edits or commits in the copy, leave them alone and offer a fresh child in
 a new copy.

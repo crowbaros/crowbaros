@@ -1,4 +1,4 @@
-use super::{File, OsStr, Path, PathBuf, Result, files, invalid, settings};
+use super::{COLLISION, File, OsStr, Path, PathBuf, Result, files, invalid, settings};
 use crate::project::copies::identity;
 use crate::project::copies::stage::{DIRECTORY, PRIVATE};
 use crate::project::entries::{changed, unchanged};
@@ -111,6 +111,7 @@ impl Drop for Lock {
 
 enum Change {
     Folder(PathBuf, String),
+    Pruned(PathBuf, Mode),
     File(Replacement),
 }
 
@@ -133,20 +134,37 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
-    pub(super) fn new(root: File, locks: Vec<Lock>, decision: mpsc::Receiver<()>) -> Result<Self> {
+    pub(super) fn new(root: File, decision: mpsc::Receiver<()>) -> Result<Self> {
         let git = folder(&root, Path::new(".git"), false)?;
-        let name = PathBuf::from(format!("lever-update-{}", crate::sys::random_hex(12)));
+        let name = PathBuf::from("lever-update");
         let backup = files::new_folder(&git, name.as_os_str())?;
-        Ok(Self {
+        let journal = Self {
             root,
             git,
             name,
             backup,
-            locks,
+            locks: Vec::new(),
             changes: Vec::new(),
             decision,
             accepted: false,
-        })
+        };
+        journal.backup.try_lock().map_err(|_| changed())?;
+        Ok(journal)
+    }
+
+    pub(super) fn lock(&mut self, locks: Vec<Lock>) {
+        self.locks = locks;
+    }
+
+    pub(super) fn prune(&mut self, path: &Path) -> Result<()> {
+        let (dir, name) = apart(&self.root, path, false)?;
+        let mode = Mode::from_raw_mode(folder(&self.root, path, false)?.metadata()?.mode());
+        match unlinkat(&dir, name, AtFlags::REMOVEDIR) {
+            Ok(()) => self.changes.push(Change::Pruned(path.to_owned(), mode)),
+            Err(Errno::NOTEMPTY) => {}
+            Err(err) => return Err(err.into()),
+        }
+        Ok(())
     }
 
     pub(super) fn put(&mut self, path: &Path, before: Option<Stamp>, data: &[u8]) -> Result<()> {
@@ -170,6 +188,9 @@ impl Journal {
     pub(super) fn replace(&mut self, path: &Path, before: Option<Stamp>, from: Option<(&File, &Path)>) -> Result<()> {
         if before.is_none() {
             self.ensure_parent(path)?;
+            if !matches!(settings::look(&self.root, path)?, settings::Found::Missing) {
+                return Err(invalid(COLLISION));
+            }
         }
         let (parent, name) = apart(&self.root, path, false)?;
         let saved = PathBuf::from(self.changes.len().to_string());
@@ -248,6 +269,11 @@ impl Drop for Journal {
                 Change::Folder(path, id) if !self.accepted => {
                     let _ = self.undo_folder(path, id);
                 }
+                Change::Pruned(path, mode) if !self.accepted => {
+                    if let Ok((dir, name)) = apart(&self.root, path, false) {
+                        let _ = mkdirat(&dir, name, *mode);
+                    }
+                }
                 Change::File(file) if !self.accepted => {
                     let _ = self.restore(file);
                 }
@@ -257,6 +283,7 @@ impl Drop for Journal {
                 _ => {}
             }
         }
+        self.locks.clear();
         let _ = unlinkat(&self.git, &self.name, AtFlags::REMOVEDIR);
     }
 }

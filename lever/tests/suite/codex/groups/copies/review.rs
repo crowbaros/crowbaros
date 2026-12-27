@@ -39,6 +39,9 @@ impl Reviews {
         let base = repo(&book);
         fs::write(book.join("text"), "reviewed").unwrap();
         fs::write(book.join("library"), "unchanged").unwrap();
+        for name in ["lever-base", "lever-previous", "lever-start", "--"] {
+            fs::write(book.join(name), "ordinary file").unwrap();
+        }
         fs::write(book.join(".gitignore"), "/target/\n").unwrap();
         let first = commit(&book, "change");
         let (_lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
@@ -138,17 +141,21 @@ fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_
     assert_eq!(git(copy, &["rev-parse", "HEAD"]), fix);
     assert_eq!(git(copy, &["status", "--porcelain"]), "");
     assert_eq!(
-        git(copy, &["diff", "lever-previous", "lever-start"]),
+        git(copy, &["diff", "lever-previous", "lever-start", "--"]),
         git(&reviews.book, &["diff", &reviews.first, &fix])
     );
     assert_eq!(
-        git(copy, &["diff", "lever-base", "lever-start"]),
+        git(copy, &["diff", "lever-base", "lever-start", "--"]),
         git(&reviews.book, &["diff", &reviews.base, &fix])
     );
     assert_eq!(
         fs::read_to_string(reviews.book.join("text")).unwrap(),
         "later local edit"
     );
+    let (n, retry) = reviews.send("repeat", &[again(&first, &fix, "Run here: cat text")]);
+    assert_eq!(retry["tasks"][0]["child"], child, "{retry}");
+    assert_eq!(report(&mut reviews.peer, &reviews.parent, n)[0]["answer"], "corrected");
+    assert_eq!(git(copy, &["rev-parse", "lever-previous"]), reviews.first);
     fs::write(reviews.book.join("skip"), "excluded").unwrap();
     let third = commit(&reviews.book, "another fix");
     let (n, receipt) = reviews.send("another", &[again(&first, &third, "Run here: cat text")]);
@@ -159,7 +166,7 @@ fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_
     assert_eq!(git(copy, &["rev-parse", "lever-previous"]), fix);
     assert_eq!(git(copy, &["rev-parse", "lever-base"]), reviews.base);
     assert_eq!(
-        git(copy, &["diff", "--name-only", "lever-previous", "lever-start"]),
+        git(copy, &["diff", "--name-only", "lever-previous", "lever-start", "--"]),
         "text"
     );
     assert_eq!(git(copy, &["status", "--porcelain"]), "");
@@ -198,7 +205,7 @@ fn a_clean_copy_can_advance_without_a_base_while_a_copy_of_uncommitted_work_stay
     assert_eq!(results[1]["state"], "refused");
     assert_eq!(git(own(clean), &["for-each-ref", "refs/lever-base"]), "");
     assert_eq!(
-        git(own(clean), &["diff", "lever-previous", "lever-start"]),
+        git(own(clean), &["diff", "lever-previous", "lever-start", "--"]),
         git(&reviews.book, &["diff", &reviews.first, &fix])
     );
     assert_eq!(files(own(dirty)), saved);

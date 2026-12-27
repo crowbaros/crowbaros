@@ -81,12 +81,12 @@ impl OwnCopy<'_> {
                 ));
             }
             if git.previous_revision.is_some() {
-                lines.push("git diff lever-previous lever-start shows what changed since the last revision you were given. Ignored build output stays in this copy.".into());
+                lines.push("git diff lever-previous lever-start -- shows what changed since the last revision you were given. Ignored build output stays in this copy.".into());
             }
             if let Some(compared) = &git.compared {
                 let commit = &compared.source_revision;
                 lines.push(format!(
-                    "git diff lever-base lever-start shows the work you were given, with everything since commit {}.",
+                    "git diff lever-base lever-start -- shows the work you were given, with everything since commit {}.",
                     commit.get(..12).unwrap_or(commit)
                 ));
             }
@@ -275,7 +275,7 @@ mod tests {
                 });
                 let text = told(&copy);
                 assert!(
-                    text.contains("git diff lever-base lever-start shows")
+                    text.contains("git diff lever-base lever-start -- shows")
                         && text.contains("since commit 0123456789ab."),
                     "{text}"
                 );

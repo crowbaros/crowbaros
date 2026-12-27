@@ -8,9 +8,9 @@ import subprocess
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
-print("whole", git("diff", "--name-only", "lever-base", "lever-start"))
+print("whole", git("diff", "--name-only", "lever-base", "lever-start", "--"))
 if git("for-each-ref", "refs/lever-previous"):
-    print("fix", git("diff", "--name-only", "lever-previous", "lever-start"))
+    print("fix", git("diff", "--name-only", "lever-previous", "lever-start", "--"))
 result = subprocess.run(
     ["cargo", "test", "--offline", "--locked", "--lib", "--message-format=json", "positive"],
     env={**os.environ, "CARGO_TARGET_DIR": "target", "CARGO_INCREMENTAL": "0"},
