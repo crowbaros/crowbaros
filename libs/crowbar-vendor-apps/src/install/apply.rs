@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use super::claims::{self, For, Held};
 use super::{
-    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_appimage, kept_program, label, names, next_step,
-    packages, refuse_systems_root, refuse_while_its_packages_need_an_update, reported_version, run_unmet_root_acts,
-    system, void_app, web, write_start,
+    AsRoot, Context, START_FILE, check_home, check_root_acts, kept_program, label, names, next_step, packages,
+    refuse_systems_root, refuse_while_its_packages_need_an_update, reported_version, run_unmet_root_acts, system,
+    void_app, web, write_start,
 };
 use crate::format::appimage::{self, AppImage};
 use crate::format::unpacked;
@@ -283,16 +283,22 @@ fn stage_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<launcher
     let (entry, text) = unpacked::entry(staged, named.as_deref())?;
     let icons = unpacked::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
     let icon = (!icons.is_empty()).then_some(name.as_str());
-    let kept = kept_program(cx, found)?;
-    let actions = recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
-    let rewritten = desktop_entry::rewrite(&text, &kept, icon)
-        .and_then(|entry| desktop_entry::add_actions(&entry, &kept, actions))
-        .and_then(|entry| match &desktop.app_id {
-            Some(id) => desktop_entry::with_app_id(&entry, id),
-            None => Ok(entry),
-        })
+    let rewritten = launcher_entry(cx, found, &text, icon)
         .map_err(|e| format!("the app's launcher entry {entry} is refused: {e}"))?;
     Ok(launcher::files(&cx.home, name, rewritten, icons))
+}
+
+fn launcher_entry(cx: &Context, found: &Found, text: &str, icon: Option<&str>) -> Result<String, String> {
+    let recipe = found.download()?;
+    let kept = kept_program(cx, found)?;
+    let mut entry = desktop_entry::rewrite(text, &kept, icon)?;
+    if let Some(start) = &recipe.start {
+        entry = desktop_entry::add_actions(&entry, &kept, &start.actions)?;
+    }
+    if let Some(id) = recipe.desktop.as_ref().and_then(|d| d.app_id.as_deref()) {
+        entry = desktop_entry::with_app_id(&entry, id)?;
+    }
+    Ok(entry)
 }
 
 /// An AppImage made ready in the staging folder: the file in the app's
@@ -345,11 +351,7 @@ fn stage_appimage(
         (AppImageVersion::Entry(entry), text, icons)
     };
     let icon = (!icons.is_empty()).then_some(name.as_str());
-    let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
-        .and_then(|entry| match desktop.and_then(|d| d.app_id.as_deref()) {
-            Some(id) => desktop_entry::with_app_id(&entry, id),
-            None => Ok(entry),
-        })
+    let rewritten = launcher_entry(cx, found, &text, icon)
         .map_err(|e| format!("the AppImage's launcher entry for {name} is refused: {e}"))?;
     Ok(StagedAppImage {
         record: AppImageRecord { file, version },
@@ -439,12 +441,12 @@ pub(super) fn put_in_place(
     launcher::check_free(&cx.home, &desktop, ours)?;
     let desktop_paths: Vec<_> = desktop.iter().map(|(path, _)| path.clone()).collect();
     let mut links = recipe.links_for(cx.arch);
-    if let Some(start) = &recipe.start
-        && let Some(target) = links.get_mut(&recipe.version[0])
-    {
-        check_program(&staged, target).map_err(|e| format!("cannot start {name}: {e}"))?;
+    if let Some(start) = &recipe.start {
+        if let Some(target) = recipe.version.first().and_then(|program| links.get_mut(program)) {
+            check_program(&staged, target).map_err(|e| format!("cannot start {name}: {e}"))?;
+            *target = START_FILE.into();
+        }
         write_start(cx, found, start, &staged)?;
-        *target = START_FILE.into();
     }
     let programs = fetched
         .unpacked

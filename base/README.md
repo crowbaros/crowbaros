@@ -649,6 +649,13 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   folder that is a link. Chrome answers most of those by
   opening the person's profile
   ([`desktop/thread-profile.sh`](desktop/thread-profile.sh)).
+- Zen's launcher entry runs [`/usr/local/lib/crowbaros/start/zen`](desktop/zen-start)
+  through the script its recipe puts beside the AppImage. The person's Zen
+  gets the arguments given. A thread's keeps its profile and the list of
+  profiles under `~/.local/state/crowbaros/threads/<thread>/zen`. It starts
+  with `--new-instance` so the person's running Zen cannot take the launch,
+  and refuses requests to choose or manage profiles. An earlier install gets
+  the script when Zen next updates or is installed again.
 - The Agent's Google Chrome windows, a thread's and the one below, have the
   app ID `google-chrome-agent`. The shell names them Google Chrome for the
   Agent, and a click on Google Chrome never goes to one. Their crash reports,

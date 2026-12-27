@@ -1,0 +1,32 @@
+#!/bin/sh
+app=${1:?usage: zen-start PROGRAM [ARGUMENT]...}
+shift
+if [ -z "${CROWBAR_THREAD_ID:-}" ]; then
+  exec "$app" "$@"
+fi
+
+for arg do
+  case "$arg" in
+    -*) option=${arg%%=*} ;;
+    *) continue ;;
+  esac
+  option=$(printf %s "${option#-}" | LC_ALL=C tr '[:upper:]' '[:lower:]') || exit 1
+  case "${option#-}" in
+    p|profile|profilemanager|createprofile|reset-profile|migration|remote|user-data-dir)
+      echo "Zen: a thread uses its own profile. Leave out $arg" >&2
+      exit 64 ;;
+  esac
+done
+
+browser=zen
+. /usr/local/lib/crowbaros/thread-profile.sh
+profile="$thread_dir/zen/profile"
+if [ -L "$profile" ]; then
+  echo "Zen: $profile is a link" >&2
+  exit 64
+fi
+(umask 077 && mkdir -p "$profile") || exit 1
+unset XRE_PROFILE_PATH XRE_PROFILE_LOCAL_PATH XRE_RESTART_TO_PROFILE_MANAGER MOZ_RESET_PROFILE_RESTART
+unset SELECTABLE_PROFILE_RESET_PATH SELECTABLE_PROFILE_RESET_STORE_ID
+export MOZ_APP_DATA="$thread_dir/zen" MOZ_LOCAL_APP_DATA="$thread_dir/zen"
+exec "$app" --new-instance --profile "$profile" "$@"

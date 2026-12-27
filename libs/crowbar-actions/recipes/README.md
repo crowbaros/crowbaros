@@ -339,7 +339,7 @@ Every key of a download's recipe. [A web app's](#a-web-app) and
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. `~/.local/bin` comes first in `PATH`, so a recipe of the person's own may take no name here, or in `install.creates`, that a program in `/usr/bin` or `/usr/local/bin` has when it is installed, and never one that people give a password to, such as `sudo` or `ssh`. Nor may it have a launcher entry under the name of one the system has, whether the app's own, a website's, or one named in `install.creates`. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it or names another, at most 255 characters. |
-| `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
+| `[start]` | no, and only for an AppImage or a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with` gives its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the kept AppImage or the program `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The launcher entry and any link to the program run the script. `[[start.actions]]` adds actions to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 180 characters that names all of the person's that is in them, such as `settings, sign-in and unsent messages`. See [below](#what-of-the-persons-is-in-keeps). Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[system]` | shipped: no, your own: never | The app's files that root puts in a folder under `/opt`. See [below](#an-app-with-system-files). |
@@ -895,7 +895,9 @@ entry = "t3code.desktop"
 - **The launcher entry** is the AppImage's own, at the top of its squashfs.
   Every `Exec` line starts the kept AppImage with the arguments the vendor
   gave, and `TryExec` names it, added where the vendor wrote none, so a
-  launcher passes over the entry if the file is gone. A quoted program with
+  launcher passes over the entry if the file is gone. With `[start]`, every
+  `Exec` and `TryExec` names the `crowbar-start` script beside the AppImage.
+  A quoted program with
   text straight after its closing quote, as in `"AppRun"--foo`, is
   refused, since that text would join the AppImage's path. `Icon` names the
   icons below; with none taken, the vendor's `Icon` is kept.
@@ -917,7 +919,7 @@ entry = "t3code.desktop"
   install is refused before anything is put in place. One of the app's own
   is the app's only while it is a file: a link or a folder put in its place
   since refuses the install too, and `remove` leaves it.
-- **A path the entry cannot hold.** `Exec` names the AppImage by its full
+- **A path the entry cannot hold.** `Exec` names the AppImage or script by its full
   path. A path with a space or another character the Desktop Entry
   Specification reserves is put in double quotes. A path that would need an
   escape inside them, `"`, `` ` ``, `$`, or `\`, or that holds `%`, which
@@ -1149,8 +1151,9 @@ the install is refused, and names the new host, until the recipe does too.
   the other app's settings and sign-in too, and `holds` says that it stays.
   ChatGPT keeps its own sign-in there. The recipes of Codex and Claude Code do
   name what is in it, and `holds` says that the desktop app uses it too.
-- **Zen** has no `[start]`, which an AppImage's recipe cannot have, so a thread
-  that starts it opens the person's own profile.
+- **Zen** names [`zen`](../../../base/desktop/zen-start) in `[start]`. It starts
+  the AppImage with the thread's own profile and `--new-instance` in a thread,
+  and passes the person's arguments through unchanged.
 - **Zen and Obsidian** give a version in the AppImage's launcher entry. Obsidian
   also brings its own interface up to date as it runs, in `~/.config/obsidian`.
   Its entry, as its maker wrote it, starts it with `--no-sandbox`.

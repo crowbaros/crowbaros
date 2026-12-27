@@ -188,19 +188,25 @@ install it again there. The app need not be removed first.
 
 ## Browsers and sign-ins
 
-In a thread, use `chromium` or `google-chrome`. Started there, they and
-`brave-browser` and `microsoft-edge` use that thread's own profiles, never the
-person's. Any other browser, such as Firefox, Vivaldi or Zen, opens the person's own
-profile with their sign-ins, so start one only when the person asks for that browser.
+In a thread, use `chromium` or `google-chrome`. Chromium, Google Chrome,
+`brave-browser` and `microsoft-edge` give the thread its own profiles. To
+use another profile in one of these, pass `--user-data-dir=FOLDER` as one
+argument. On an older Chrome install, check that
+`readlink ~/.local/bin/google-chrome` ends in `crowbar-start`.
+
+Zen gives the thread its own profile through `apps_start` with the ID
+`zen.desktop`. Check that the `Exec` line in
+`~/.local/share/applications/zen.desktop` runs `crowbar-start`. Running the
+AppImage directly opens the person's profile. An older install of Zen or
+Chrome without `crowbar-start` does the same until updated or installed again.
+
+Other browsers, including Firefox and Vivaldi, open the person's own profile
+with their sign-ins, so start one only when the person asks for that browser.
 Never open a site in one to use a password they saved, and never add 1Password's
 extension to a browser of yours: the extension opens with the app and shows no card.
-`xdg-open` opens a link in the person's default browser, which can be such a
-one: give the link to `chromium` instead. A Google Chrome installed before
-CrowbarOS did this uses the person's until it is next updated or installed
-again: check that `readlink ~/.local/bin/google-chrome` ends in
-`crowbar-start`. To use another profile, pass `--user-data-dir=FOLDER` as one
-argument. A site that needs a sign-in can be signed in to by the person in the
-thread's window, and it lasts as long as the thread.
+`xdg-open` uses the person's default browser, which may have their sign-ins.
+Give the link to `chromium` instead. The person can sign in to a site in the
+thread's window, and the sign-in lasts as long as the thread.
 For sign-ins that threads share, the person chooses Sign in for the Agent on
 Google Chrome in the launcher, then closes every window it opened. A thread
 gets the saved sign-ins when it first opens Google Chrome, and none saved
