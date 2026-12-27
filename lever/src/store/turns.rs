@@ -300,7 +300,7 @@ impl Store {
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         let source = self.latest_turn(thread_id)?.map(|(turn, _, _)| turn);
-        self.begin_harness_turn_from(thread_id, message, source, now)
+        self.begin_harness_turn_from(thread_id, message, source, None, now)
     }
 
     pub(crate) fn begin_harness_turn_from(
@@ -308,18 +308,24 @@ impl Store {
         thread_id: &str,
         message: &str,
         source: Option<u64>,
+        waiting: Option<u64>,
         now: i64,
     ) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
             let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
-            self.conn
-                .execute(
-                    "UPDATE turns SET resume_after=?2 WHERE thread_id=?1 AND turn_number=(
-                         SELECT max(turn_number) FROM turns WHERE thread_id=?1 AND state='working'
-                           AND turn_number<?2 AND origin IS NOT 'harness')",
-                    params![thread_id, turn as i64],
-                )
-                .map_err(|e| format!("could not record the waiting turn: {e}"))?;
+            if let Some(prompt) = waiting {
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE turns SET resume_after=?3 WHERE thread_id=?1 AND turn_number=?2
+                           AND state='working' AND origin IS NOT 'harness'",
+                        params![thread_id, prompt as i64, turn as i64],
+                    )
+                    .map_err(|e| format!("could not record the waiting turn: {e}"))?;
+                if changed != 1 {
+                    return Err("The waiting message is no longer active.".into());
+                }
+            }
             if let Some(source) = source {
                 self.inherit_goal(thread_id, turn, source)?;
             }

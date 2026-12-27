@@ -1588,8 +1588,8 @@ impl<'a> Recorded<'a> {
         self.store.check_session_resume(instance, key, session)
     }
 
-    pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64), String> {
-        let (recent, live) = self.store.resume_starts(thread, count)?;
+    pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64, Option<u64>), String> {
+        let (recent, live, current) = self.store.resume_starts(thread, count)?;
         let first = self
             .turns
             .shares()
@@ -1597,9 +1597,10 @@ impl<'a> Recorded<'a> {
             .filter(|s| s.thread_id == thread)
             .map(|s| s.turn)
             .chain(live)
+            .chain(current)
             .chain(self.turns.first_command_turn(thread))
             .fold(recent, u64::min);
-        Ok((recent, first))
+        Ok((recent, first, current))
     }
 
     pub(super) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
@@ -2851,11 +2852,12 @@ impl<'a> Recorder<'a> {
         if self.turns.has_open_task(thread_id) {
             self.turns.check_row_of(thread_id);
         }
+        let waiting = self.turns.working_turn(thread_id).map(|turn| turn.turn);
         match reopened {
             Some(turn) => Ok(turn),
             None => self
                 .store
-                .begin_harness_turn_from(thread_id, message, source, now)
+                .begin_harness_turn_from(thread_id, message, source, waiting, now)
                 .map_err(|err| {
                     store_failed(log, &err);
                 }),

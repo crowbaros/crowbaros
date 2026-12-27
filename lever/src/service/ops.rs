@@ -2552,9 +2552,7 @@ impl Service {
 
     fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
-        let (recent, first) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
-        let newest = recorded.latest_turn(thread_id)?.map(|(turn, ..)| turn);
-        let first = newest.map_or(first, |turn| first.min(turn));
+        let (recent, first, newest) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
         let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };

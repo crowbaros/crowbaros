@@ -3421,7 +3421,7 @@ impl Store {
         self.get_thread_turns(thread_id, 0, u64::MAX)
     }
 
-    pub(crate) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, Option<u64>), String> {
+    pub(crate) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, Option<u64>, Option<u64>), String> {
         self.conn
             .query_row(
                 "WITH recent AS (
@@ -3433,12 +3433,14 @@ impl Store {
                                WHERE thread_id=?1 AND state='waiting'
                      UNION ALL SELECT turn_number FROM queued WHERE thread_id=?1 AND state='queued'
                  )
-                 SELECT COALESCE((SELECT MIN(turn_number) FROM recent),0), MIN(turn_number) FROM live",
+                 SELECT COALESCE((SELECT MIN(turn_number) FROM recent),0), MIN(turn_number),
+                        (SELECT turn_number FROM thread_activity WHERE thread_id=?1) FROM live",
                 params![thread, count as i64],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)? as u64,
                         r.get::<_, Option<i64>>(1)?.map(|n| n as u64),
+                        r.get::<_, Option<i64>>(2)?.map(|n| n as u64),
                     ))
                 },
             )

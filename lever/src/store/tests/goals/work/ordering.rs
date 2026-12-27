@@ -4,12 +4,15 @@ use crowbar_protocol::lever::{MachineId, OwnedThread, ProjectPlace, ThreadState}
 fn overlap(name: &str) -> Tree {
     let (tree, _, [_, second]) = setup(name);
     assert_eq!(start(&tree, &message(&second, 1, "question")).unwrap(), 2);
-    assert_eq!(report(&tree), 3);
+    assert_eq!(report(&tree, Some(2)), 3);
     tree
 }
 
-fn report(tree: &Tree) -> u64 {
-    let turn = tree.store.begin_harness_turn_from("book", "", Some(1), 6).unwrap();
+fn report(tree: &Tree, waiting: Option<u64>) -> u64 {
+    let turn = tree
+        .store
+        .begin_harness_turn_from("book", "", Some(1), waiting, 6)
+        .unwrap();
     tree.store.append_answer("book", turn, "Private report.", 6).unwrap();
     turn
 }
@@ -80,7 +83,7 @@ fn goal_ordering_store_reused_call_updates_and_images_follow_the_later_step() {
 fn goal_ordering_store_multiple_reports_keep_the_continuation_even_at_equal_times() {
     let mut tree = overlap("goal-order-multiple");
     finish(&tree, 3, &TurnState::Done);
-    assert_eq!(report(&tree), 4);
+    assert_eq!(report(&tree, Some(2)), 4);
     finish(&tree, 4, &TurnState::Done);
     assert!(!tree.store.reopen_harness_turn("book", 4, 6).unwrap());
     tree.store.append_answer("book", 2, "Both endings.", 6).unwrap();
@@ -96,9 +99,28 @@ fn goal_ordering_store_multiple_reports_keep_the_continuation_even_at_equal_time
         .find(|row| row.id == "book")
         .unwrap();
     assert_eq!((summary.turns, summary.last_reply), (4, Some(2)));
-    assert_eq!(report(&tree), 5);
+    assert_eq!(report(&tree, None), 5);
     finish(&tree, 5, &TurnState::Done);
     assert!(tree.store.reopen_harness_turn("book", 5, 6).unwrap());
+    tree.close();
+}
+
+#[test]
+fn goal_ordering_store_a_stale_waiting_message_cannot_displace_a_running_one() {
+    let tree = overlap("goal-order-stale");
+    finish(&tree, 3, &TurnState::Done);
+    for stale in [1, 3, 9] {
+        assert!(
+            tree.store
+                .begin_harness_turn_from("book", "", Some(1), Some(stale), 6)
+                .is_err()
+        );
+        assert_eq!(
+            tree.store.latest_turn("book").unwrap(),
+            Some((2, TurnState::Working, None))
+        );
+        assert_eq!(tree.store.turn_before("book", u64::MAX).unwrap(), Some(3));
+    }
     tree.close();
 }
 
