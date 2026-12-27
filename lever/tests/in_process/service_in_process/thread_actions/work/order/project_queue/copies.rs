@@ -323,17 +323,45 @@ fn preparation_stays_visible_through_the_last_folder_check() {
     assert!(copy.get("preparing").is_none());
 }
 
-#[test]
-fn a_queued_copy_shows_the_project_wait_again_if_it_loses_its_place() {
+fn named_copy() -> Value {
+    copying(&json!({"branch":"draft"}))
+}
+
+fn starts_with_fresh_files(mut plan: Plan, index: usize) {
+    plan.open(index);
+    let child = plan.child(index).unwrap();
+    let (_, path) = plan.working.copy_of(&child);
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(&path).join("text")).unwrap(),
+        "After the wait."
+    );
+    let repo = git2::Repository::open(&path).unwrap();
+    assert_eq!(repo.head().unwrap().shorthand().unwrap(), "draft");
+    plan.rest();
+    assert_eq!(plan.working.pair.copies().len(), 1);
+    assert_eq!(plan.working.pair.count("project_copies"), 1);
+    let calls = plan.working.pair.harness.calls();
+    let sent = calls
+        .iter()
+        .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child));
+    assert_eq!(sent.count(), 1);
+}
+
+fn lose_place_during_preparation(reopen_before_release: bool) {
     let mut working = writer();
     settings(&mut working, json!({"per_project":2}));
-    let mut plan = Plan::on(working, "group", &[assign("fake"), assign("fake"), copy()]);
+    let mut plan = Plan::on(working, "group", &[assign("fake"), assign("fake"), named_copy()]);
     plan.open(0);
     plan.open(1);
     plan.working.pair.service.hold_copies_for_test(true);
     plan.ends(0, "Ready.", TurnOutcome::Done);
-    plan.until("the queued copy starts", |plan| !plan.working.pair.copies().is_empty());
-    plan.wake();
+    plan.until("the worker has read the files", |plan| {
+        plan.working
+            .pair
+            .copies()
+            .iter()
+            .any(|name| name.starts_with(".preparing-"))
+    });
     assert_eq!(plan.row(2)["copy"]["preparing"], true);
     settings(&mut plan.working, json!({"per_project":1}));
     plan.until("the task waits for a project place again", |plan| {
@@ -341,15 +369,115 @@ fn a_queued_copy_shows_the_project_wait_again_if_it_loses_its_place() {
         row["project_limit"] == 1 && row["copy"] == json!({})
     });
     assert!(plan.child(2).is_none());
-    plan.working.pair.service.hold_copies_for_test(false);
-    plan.working.pair.nothing_left();
+    if !reopen_before_release {
+        plan.working.pair.service.hold_copies_for_test(false);
+        plan.working.pair.nothing_left();
+    }
     std::fs::write(plan.working.pair.project.join("text"), "After the wait.").unwrap();
     plan.ends(1, "Done.", TurnOutcome::Done);
-    plan.open(2);
-    let (_, path) = plan.working.copy_of(&plan.child(2).unwrap());
-    assert_eq!(
-        std::fs::read_to_string(PathBuf::from(path).join("text")).unwrap(),
-        "After the wait."
-    );
+    plan.working.pair.service.hold_copies_for_test(false);
+    starts_with_fresh_files(plan, 2);
+}
+
+#[test]
+fn a_queued_copy_shows_the_project_wait_again_if_it_loses_its_place() {
+    lose_place_during_preparation(false);
+}
+
+#[test]
+fn a_place_reopened_before_the_old_worker_can_save_gets_a_fresh_copy() {
+    lose_place_during_preparation(true);
+}
+
+fn lose_place_after_publication(checking: bool) {
+    let mut working = writer();
+    settings(&mut working, json!({"per_project":1}));
+    let mut plan = Plan::on(working, "group", &[assign("fake")]);
+    plan.open(0);
+    let other = plan.working.pair.target.clone();
+    let mode = plan.working.text("SELECT mode FROM threads WHERE id=?1", &other);
+    let earlier = give_to(&mut plan.working, &other, "earlier");
+    let later = plan.give(&json!({"key":"later","assignments":[named_copy()]}));
+    plan.ids.push(later["tasks"][0]["task"].as_str().unwrap().to_owned());
+    plan.working.pair.harness.set_session_mode("chapter", "plan");
+    plan.working.pair.service.hold_copies_for_test(true);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.until("the later task starts its copy", |plan| {
+        !plan.working.pair.copies().is_empty()
+    });
+    plan.rest();
+    let old = plan.copy_is_published();
+    crate::service_in_process::copies::wait_for_copy_step(&plan.working.pair.service);
+    if checking {
+        plan.wake();
+    }
+    assert_eq!(std::fs::read_to_string(old.join("text")).unwrap(), "Original.");
+    assert_eq!(plan.row(1)["copy"]["preparing"], true);
+    let pair = &mut plan.working.pair;
+    pair.harness.set_session_mode("chapter", &mode);
+    pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
+    assert_eq!(plan.row(1)["copy"], json!({}));
+    assert!(plan.child(1).is_none());
+    std::fs::write(plan.working.pair.project.join("text"), "After the wait.").unwrap();
+    let stop = json!({"op":"withdraw-task","thread":other,"task":earlier["task"]});
+    let pair = &mut plan.working.pair;
+    assert_eq!(by_person(pair, &stop)["reply"], "ok");
+    pair.service.advance_waiting_tasks_after(Duration::ZERO, &mut pair.log);
+    starts_with_fresh_files(plan, 1);
+}
+
+#[test]
+fn a_published_copy_that_loses_its_place_before_the_worker_answers_releases_its_branch() {
+    lose_place_after_publication(false);
+}
+
+#[test]
+fn a_copy_that_loses_its_place_during_the_last_check_cannot_start_when_the_place_reopens() {
+    lose_place_after_publication(true);
+}
+
+#[test]
+fn a_copy_between_attempts_reports_preparation_and_leaves_room_for_other_work() {
+    let mut plan = waiting_copy();
+    let hour = Duration::from_secs(3600);
+    plan.working.pair.service.set_start_again_after(hour);
+    plan.working.pair.service.hold_copies_for_test(true);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.until("the copy starts", |plan| !plan.working.pair.copies().is_empty());
+    plan.working.pair.service.end_copies_as_changing_for_test();
+    plan.working.pair.nothing_left();
+    plan.waits(1);
+    let row = plan.row(1);
+    let again = plan.give(&request("group", &[assign("fake"), copy()]));
+    let other = plan.working.pair.target.clone();
+    let free = capacity(&mut plan.working, &other);
+    assert_eq!(row["project_limit"], 1);
+    assert_eq!(again["tasks"][1]["task"], plan.ids[1]);
+    assert_eq!(again["tasks"][1]["copy"], row["copy"]);
+    assert_eq!(row["copy"]["preparing"], true, "{row} {free}");
+    assert_eq!(free["project"], json!({"limit":1,"active":0,"queued":0}));
+    let give =
+        json!({"op":"delegate","thread":other,"turn":1,"key":"next","messages":true,"assignments":[assign("fake")]});
+    let given = by_person(&mut plan.working.pair, &give);
+    let child = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+    plan.working.opens(child, 1, MODEL);
+    plan.waits(1);
+    assert_eq!(plan.row(1)["copy"], json!({}));
+    let next = give_to(&mut plan.working, &other, "last");
+    let task = next["task"].as_str().unwrap();
+    plan.working.finishes(child, 1);
+    plan.until("the next task takes the place", |plan| {
+        !child_of(&plan.working, task).is_empty()
+    });
+    let last = child_of(&plan.working, task);
+    plan.working.opens(&last, 1, MODEL);
+    plan.working.finishes(&last, 1);
+    plan.waits(1);
+    assert_eq!(plan.row(1)["copy"]["preparing"], true);
+    assert!(plan.working.pair.copies().is_empty());
+    let pair = &mut plan.working.pair;
+    pair.service.hold_copies_for_test(false);
+    pair.service.advance_waiting_tasks_after(hour, &mut pair.log);
+    plan.open(1);
     assert_eq!(plan.working.pair.copies().len(), 1);
 }

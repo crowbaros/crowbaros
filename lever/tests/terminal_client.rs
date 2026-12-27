@@ -3362,7 +3362,7 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
 }
 
 #[test]
-fn repeating_a_delegate_key_shows_copy_preparation_as_soon_as_a_project_place_opens() {
+fn repeating_a_delegate_key_shows_what_the_task_needs_before_it_can_start() {
     let lab = Lab::empty();
     let person = lab.directory.join("runtime/crowbar-lever/person");
     fs::create_dir_all(person.parent().unwrap()).unwrap();
@@ -3382,12 +3382,19 @@ fn repeating_a_delegate_key_shows_copy_preparation_as_soon_as_a_project_place_op
         "Go",
     ];
     let mut original = None;
-    for (copy, expected) in [
+    for (copy, needs, expected) in [
         (
             json!({}),
+            None,
             "task-a · Waiting for a place in this project. Limit of 1 delegate at once.",
         ),
-        (json!({"preparing":true}), "task-a · Preparing its copy"),
+        (json!({"preparing":true}), None, "task-a · Preparing its copy"),
+        (json!({}), Some("unlock"), "task-a · Unlock the keyring to go on."),
+        (
+            json!({"preparing":true}),
+            Some("unlock"),
+            "task-a · Unlock the keyring to go on.",
+        ),
     ] {
         let mut client = Running::start(lab.agent(&args));
         let (mut lever, _) = listener.accept().unwrap();
@@ -3397,8 +3404,11 @@ fn repeating_a_delegate_key_shows_copy_preparation_as_soon_as_a_project_place_op
         assert_eq!(request["op"], "delegate");
         assert_eq!(request["key"], "once");
         assert_eq!(original.get_or_insert_with(|| request.clone()), &request);
-        let reply = json!({"reply":"delegated","thread":"t-1","turn":1,"key":"once","group":"g-1",
+        let mut reply = json!({"reply":"delegated","thread":"t-1","turn":1,"key":"once","group":"g-1",
             "tasks":[{"task":"task-a","after":[],"project_limit":1,"access":"parent","mode":"full-access","copy":copy}]});
+        if let Some(need) = needs {
+            reply["tasks"][0]["needs"] = json!(need);
+        }
         write_framed(&mut lever, &reply);
         assert_eq!(client.ended(), 0, "{}", client.err.lock().unwrap());
         let out = client.out.lock().unwrap();

@@ -211,7 +211,7 @@ fn copies_of_a_project_name_that_two_projects_share_ask_for_the_project_id() {
     assert_eq!(unknown["message"], "Choose an existing project.");
 }
 
-fn wait_for_copy_step(svc: &Service) {
+pub(super) fn wait_for_copy_step(svc: &Service) {
     let mut worker = [libc::pollfd {
         fd: *svc.wait_poll_fds().last().unwrap(),
         events: libc::POLLIN,
