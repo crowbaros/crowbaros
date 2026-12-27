@@ -267,3 +267,101 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
         Some("parent")
     );
 }
+
+#[gpui::test]
+fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_last_window_closes(
+    cx: &mut TestAppContext,
+) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = child_drawer(cx);
+    let (ours, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let compositor = patient(ours, None);
+    exchange_versions(&mut peer);
+    let mut live = desktop();
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+        m.snapshot = live.clone();
+        let mut parent = versions();
+        parent["turns"][0]["answer"] = json!("Read.");
+        m.agent.handle_event(parse_agent_event(&children()).unwrap());
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("one".into())));
+        for event in [
+            json!({"reply":"resumed","thread":"one","parent":children()["threads"][1]["parent"],
+                   "turns":[{"turn":1,"message":"First version","origin":"assignment","state":"done","answer":"Ready."}]}),
+            json!({"reply":"task-parent","thread":"one","parent":{"thread":"parent","turns":parent["turns"]}}),
+            children(),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1000., false, cx));
+    win.simulate_resize(size(px(1000.), px(950.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    let ok = json!({"reply":"ok"});
+    let paint = |win: &mut VisualTestContext, snapshot: &Snapshot| {
+        model.update(win, |m, _| m.snapshot = snapshot.clone());
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    for empty in [false, true] {
+        click_drawer_control(&view, win, "task-workspace:right");
+        recheck(&mut peer, &live);
+        expect(
+            &mut peer,
+            json!({"op":"show_agent_workspace","thread":"two"}),
+            ok.clone(),
+        );
+        live.visiting = Some("two".into());
+        if empty {
+            live.clients.retain(|client| client.thread.as_deref() == Some("one"));
+        }
+        paint(win, &live);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Return to workspace 4"))
+        );
+        if empty {
+            click_drawer_control(&view, win, "agent-workspace");
+        } else {
+            win.simulate_keystrokes("ctrl-shift-w");
+        }
+        expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+        live.visiting = None;
+        paint(win, &live);
+        model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("one")));
+    }
+}
+
+#[gpui::test]
+fn task_workspace_regression_the_chosen_minimized_window_is_identified(cx: &mut TestAppContext) {
+    let model = child_drawer(cx);
+    model.update(cx, |m, _| {
+        m.snapshot = desktop();
+        m.snapshot.clients[0].minimized = true;
+        let mut parent = versions();
+        parent["turns"][0]["answer"] = json!("Read.");
+        for event in [children(), parent] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (_, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
+    win.simulate_resize(size(px(427.), px(936.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for (window, minimized) in [("0x3", true), ("0x2", false)] {
+        let label = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label())
+            .find(|label| label.starts_with("Bring here") && label.contains(window))
+            .unwrap();
+        assert_eq!(label.contains("Minimized"), minimized, "{label}");
+    }
+}

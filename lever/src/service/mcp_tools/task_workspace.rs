@@ -234,6 +234,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn task_workspace_regression_approval_details_never_reach_history() {
+        for action in ["visit", "return", "bring_here"] {
+            for workspace in 1..=9 {
+                let card = Selection::parse(json!({
+                    "task":"private","action":action,"window":"0xab","workspace":workspace
+                }))
+                .unwrap()
+                .card();
+                assert!(card.detail.contains("private"));
+                assert_eq!(
+                    crate::thread_read::history_detail(&card.title, Some(&card.detail)),
+                    None,
+                    "{}",
+                    card.title
+                );
+            }
+        }
+    }
+
+    fn empty_visit() -> DesktopContext {
+        serde_json::from_value(json!({
+            "workspace":4,"active":null,"visiting":"one",
+            "displays":[{"name":"A","width":1280,"height":800,"x":0,"y":0,"scale":120}],
+            "windows":[{"id":"0x2","thread":"two","app_id":"Editor","title":"Chapter","workspace":0}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn task_workspace_regression_return_still_works_after_the_last_window_closes() {
+        let back = Selection::parse(json!({"task":"first","action":"return","window":"0x1","workspace":4})).unwrap();
+        assert_eq!(back.resolve(&empty_visit()).map(|(owner, _)| owner), Some("one"));
+    }
+
+    #[test]
+    fn task_workspace_regression_bringing_a_sibling_here_ends_an_empty_visit() {
+        let bring =
+            Selection::parse(json!({"task":"second","action":"bring_here","window":"0x2","workspace":4})).unwrap();
+        let desktop = empty_visit();
+        let (owner, plan) = bring.resolve(&desktop).unwrap();
+        assert_eq!(owner, "two");
+        assert!(plan.return_after_move);
+    }
+
+    #[test]
     fn only_the_selected_live_window_in_its_agents_workspace_can_be_used() {
         let mut desktop: DesktopContext = serde_json::from_value(json!({
             "workspace":4,"active":null,

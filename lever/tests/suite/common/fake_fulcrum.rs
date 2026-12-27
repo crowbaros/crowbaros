@@ -51,6 +51,8 @@ pub(crate) struct FakeFulcrumState {
     /// When true, Lever's manager connection is neither read nor answered,
     /// as when Fulcrum hangs, and no change is pushed on it.
     pub stall_manager: bool,
+    pub disconnect_manager: bool,
+    pub visiting: Option<String>,
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
     manager_refreshes: usize,
@@ -291,7 +293,7 @@ pub(crate) fn emit_context_batch(
                     app_id: w.app_id.clone(),
                     title: w.title.clone(),
                     workspace: w.workspace,
-                    display: Some("DP-1".to_string()),
+                    display: (w.workspace != 0).then(|| "DP-1".to_string()),
                     mode: crowbar_agent_context_v1::window_mode::FLOATING,
                     x: 0,
                     y: 0,
@@ -327,6 +329,9 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
     let mut filled_queues = Vec::new();
 
     while !state.lock().unwrap().stop {
+        if std::mem::take(&mut state.lock().unwrap().disconnect_manager) {
+            break;
+        }
         if state.lock().unwrap().stall_manager {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -387,7 +392,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             &mut conn,
                             id,
                             crowbar_agent_context_v1::Event::State {
-                                workspace: wins.first().map_or(1, |w| w.workspace),
+                                workspace: wins.first().map_or(1, |w| w.workspace.max(1)),
                                 active_window: wins.first().map(|w| w.id.clone()),
                                 locked: u32::from(state.lock().unwrap().locked),
                                 pointer_display: Some("DP-1".into()),
@@ -429,7 +434,9 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             if let Some(root) = &state.lock().unwrap().simulated_cgroups {
                                 let dir = root.join("threads").join(&thread_id);
                                 std::fs::create_dir_all(&dir).unwrap();
-                                std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+                                if !dir.join("cgroup.procs").exists() {
+                                    std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+                                }
                                 std::fs::write(dir.join("cgroup.kill"), "").unwrap();
                                 std::fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
                             }
@@ -503,6 +510,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
         let _ = conn.flush();
         std::thread::sleep(Duration::from_millis(5));
     }
+    drop(conn);
     for w in thread_workers {
         let _ = w.join();
     }

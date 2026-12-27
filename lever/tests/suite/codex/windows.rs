@@ -1,4 +1,6 @@
 use super::*;
+
+mod workspace;
 use crate::common::fake_fulcrum::FakeFulcrum;
 use crate::common::fake_root_helper::FakeRootHelper;
 use crate::common::{wait_until, wait_within};
@@ -62,9 +64,19 @@ if sys.argv[1] == "describe":
           for thing, act in [("windows", "focus"), ("windows", "move"), ("workspaces", "show")]]}))
 elif sys.argv[1] in ("windows", "workspaces"):
     assert sys.argv[3:] == ["--json", "--input", "-"]
-    with (Path(__file__).parent / "arranged").open("a") as log:
+    root = Path(__file__).parent
+    args = json.load(sys.stdin)
+    if (root / "pause-arrangement").exists():
+        import time
+        (root / "arranging").touch()
+        while (root / "pause-arrangement").exists():
+            time.sleep(.01)
+        owner, source = json.loads((root / "placement").read_text())
+        if "expected" in args and (source != 0 or owner != args["expected"]["thread"]):
+            sys.exit("The window is no longer on its owner's workspace.")
+    with (root / "arranged").open("a") as log:
         print(json.dumps([os.environ["CROWBAR_THREAD_ID"], os.environ["WAYLAND_DISPLAY"],
-                          sys.argv[1:3], json.load(sys.stdin)]), file=log)
+                          sys.argv[1:3], args]), file=log)
     print(json.dumps({"arranged": True}))
 else:
     assert sys.argv[1:] == ["apps", "start", "--json", "--input", "-"]
