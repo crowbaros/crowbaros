@@ -571,6 +571,55 @@ fn stopping_the_direct_turn_holds_its_wait_and_only_drops_its_own_queue_before_a
 }
 
 #[test]
+fn a_stopped_acknowledgement_starts_the_other_goals_queued_turn() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check the references");
+    let sent = book.call_as(TERMINAL, &start);
+    assert_eq!(sent["turn"], 2, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    let other = book.goal_work(&thread, &second, "continue", "Compare endings");
+    let queued = book.call_as(TERMINAL, &other);
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let stop = book.change(
+        &thread,
+        3,
+        json!({"kind":"stop","goal":first["goal"],"expected_revision":1}),
+    );
+    let stopped = book.call(stop);
+    assert_eq!(stopped["goal"]["state"], "stopped", "{stopped}");
+    assert!(
+        book.harness
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "book"))
+    );
+    book.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Stopped,
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let prompts: Vec<_> = book
+        .harness
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((turn, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, [(3, "Compare endings".to_owned())]);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][0]["state"], "stopped");
+    assert_eq!(status["goals"][1]["scope"]["turn"], 3);
+    let resumed = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(resumed["turns"][1]["state"], "stopped");
+}
+
+#[test]
 fn goal_work_requires_a_person_and_the_exact_message_receipt_conversation_revision_and_access() {
     let mut book = Book::open();
     let thread = book.idle();
