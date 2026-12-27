@@ -350,6 +350,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().events.push_back(event);
     }
 
+    pub(crate) fn report_own_turns(&self) {
+        self.inner.lock().unwrap().capabilities.ends_its_own_turns = true;
+    }
+
     pub(crate) fn push_events(&self, events: impl IntoIterator<Item = HarnessEvent>) {
         let mut g = self.inner.lock().unwrap();
         g.events.extend(events);
@@ -769,7 +773,7 @@ impl Harness for FakeHarness {
             supports_embedded_context: self.initialized && caps.supports_embedded_context,
             supports_resource_links: self.initialized && caps.supports_resource_links,
             holds_prompt_during_subagent_request: caps.holds_prompt_during_subagent_request,
-            ends_its_own_turns: false,
+            ends_its_own_turns: caps.ends_its_own_turns,
         }
     }
 
