@@ -2258,6 +2258,40 @@ today from the deliveries that establish these guarantees.
   confirms acceptance without a destination, so the drawer keeps only
   later edits. Moving the thread back leaves it independent. Keep goal
   tracking separate from conversation identity, turn state and access.
+- **A goal belongs to one project conversation.** Only the person can
+  [read or change goals](../lever/README.md#project-goals-and-change-goal)
+  on either client socket. Use the same project and thread IDs as a
+  conversation read. Check the recorded owner, including a pending
+  deletion or old session, and recheck the live binding in the store
+  transaction. A hidden or archived owner makes even a receipt unreadable
+  until restored. No operation opens a Model catalog, resumes a harness,
+  starts a turn, assigns work, changes access or writes a project note.
+  An independent thread, a fork and a Side have no claim on the goals.
+- **One message can be the source of several goals.** Give each goal a
+  stable ID and creation order. Reference both the `project_conversations`
+  binding and the person's original turn. Read the source from that turn.
+  Dropping either reference by deletion, a move out of the project or
+  detachment removes the goal, all its revisions and readable receipts
+  together. A rename or a move within the project keeps them.
+- **Each accepted change appends one revision.** Record the wording,
+  optional completion and stopping conditions, state, action, time and
+  originating client at each revision. Take the actor from the socket.
+  The highest revision is current. Check the expected revision of an
+  existing goal at commit. A stale edit leaves every goal untouched.
+  Save the change and its receipt in one transaction. A retry with the
+  same key, owner and change returns the original revision, even across
+  restart. Keep only a digest of a retired key to prevent reuse. A key
+  for a goal and a draft receipt have separate lifetimes.
+  Tell project watchers which conversation to reread on first acceptance.
+- **Goal state changes independently of work.** Add starts at revision
+  one, open. Edit keeps it open. Only the person can finish an open goal
+  or reopen a finished one. Both require the conversation to be idle.
+  Check live work and pending requests, waits, sends and unsaved endings
+  as for finishing a thread, and check stored work and queued messages
+  in the transaction. Stopped and awaiting review remain distinct from
+  finished. These manual changes cannot move a goal out of either state.
+  A reply, a thread's finished mark and a Model claim change no goal.
+  Reopening alone sends nothing.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit

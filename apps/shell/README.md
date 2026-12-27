@@ -1930,6 +1930,25 @@ exercise the choices and verify which prompts reach the harness.
   waiting request or search result still opens its own target.
   Returning from **Focus on project** with `Alt+Left` keeps the same
   project and conversation. Reading it starts no harness.
+- Choose **Project goals** or press `Ctrl+Shift+G` in that conversation.
+  Read the current goals in creation order. Up and Down select one.
+  Its source link opens your original message. Press `H` for the goal's
+  history, then Up or Down to read each revision and who saved it.
+  Escape returns to the list. Reading needs no Model.
+- Press `N` for **New goal** from your latest message. To start from an
+  earlier message you wrote, open its **…** menu and choose **Record
+  goal…**. Keep the wording or write the result you want. Tab reaches
+  **Done when** and **Stop when**. Both are optional. Press
+  `Ctrl+Enter` to save. Repeat for another goal from the same message.
+- Enter edits the selected open goal. If someone saved a correction in
+  the [terminal](../../lever/client/README.md), the drawer shows the
+  current wording and keeps your text available to copy. Go back with
+  Escape and open the latest revision to edit it. After a disconnect,
+  **Retry save** checks the same change with Lever.
+- When the conversation is idle, `F` finishes the selected open goal
+  and `R` reopens a finished one. A reply ending leaves goals open.
+  Saving a goal sends no message and leaves project notes alone.
+  Escape from the list returns you to your conversation draft.
 - The conversation keeps its identity through a rename, folder recovery,
   archive and restore. Restore starts no work. Deleting its thread or
   moving it into a different project leaves the name ready for a new

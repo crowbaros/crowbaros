@@ -239,6 +239,12 @@ A named place for work with the Agent. It has a primary folder and can include o
 
 The ordinary thread a person opens by project name in the drawer, launcher or terminal. Its first message starts it. Each local project has at most one.
 
+**Goal**
+
+A result the person wants in a project conversation. One message can be the source of several goals. Each keeps its identity, wording, optional completion and stopping conditions, and who changed it at each revision. It grants no access.
+
+A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. **Stopped** means work was halted. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
+
 **Project notes**:
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.
 

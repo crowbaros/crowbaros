@@ -2880,6 +2880,22 @@ thread you mean.
 the thread exists. It adds that the main session can ask with
 `request_thread`.
 
+#### Project goals
+
+You can keep several results in view in the same project conversation.
+In the drawer, open **Project goals** with `Ctrl+Shift+G`. In the
+[terminal](client/README.md), run `crowbar-agent project PROJECT --status`.
+Both show the current wording and original message. Use **History** or
+`--goal-history GOAL` for earlier revisions. Only you can record or
+correct a goal. A plain request is enough. You can also say when the
+work is done and where to stop.
+
+Each goal stays open across replies. When the conversation is idle,
+you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
+send no prompts, run no actions and leave project notes alone. Archiving
+keeps the goals for when you restore the conversation. Deleting it or
+moving it out of the project removes the goals and their history.
+
 #### Project notes
 
 A project keeps the decisions, facts, questions and references you want
