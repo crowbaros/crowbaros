@@ -2,6 +2,7 @@ use super::{
     CheckedFolder, ChosenCopy, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt,
     from_json, task_summary,
 };
+use crate::store::CopyRoot;
 use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
@@ -39,6 +40,7 @@ pub(crate) struct WaitingTask {
     pub project: Option<String>,
     pub task: TaskSummary,
     pub assignment: Assignment,
+    pub copy_root: Option<CopyRoot>,
     pub allowed: bool,
     pub folder: CheckedFolder,
 }
@@ -97,7 +99,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE tasks SET copy=?2 WHERE id=?1",
-                    params![task, copy.saved().map_err(|e| e.to_string())?],
+                    params![task, serde_json::to_string(copy).map_err(|e| e.to_string())?],
                 )
                 .map_err(failed)?;
         } else if works_in_a_copy(choice) {
@@ -156,6 +158,7 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed,
+                       json_extract(t.copy,'$.root') AS copy_root,
                        (SELECT value FROM meta WHERE key='task_project:'||g.id) AS admitted_project
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
@@ -169,6 +172,10 @@ impl Store {
                     project: row.get("admitted_project")?,
                     task: task_summary(row)?,
                     assignment: from_json(row, "assignment", &row.get::<_, String>("assignment")?)?,
+                    copy_root: row
+                        .get::<_, Option<String>>("copy_root")?
+                        .map(|root| from_json(row, "copy_root", &root))
+                        .transpose()?,
                     allowed: row.get("allowed")?,
                     folder: CheckedFolder {
                         cwd: row.get("work_folder")?,
@@ -373,6 +380,19 @@ impl Store {
             }
             if plan.copy().is_some() != works_in_a_copy(choice) {
                 return Err("A waiting task starts only in the place it was given.".into());
+            }
+            if let (Some(root), Some(taken)) = (&waiting.copy_root, plan.copy()) {
+                let managed = self
+                    .copy_for_thread(&waiting.parent)
+                    .map_err(|error| error.message().to_owned())?;
+                if !root.matches(&taken.copy.source, managed.as_ref().map(|(copy, _)| copy.as_ref()))
+                    || waiting
+                        .project
+                        .as_ref()
+                        .is_some_and(|project| *project != taken.copy.project)
+                {
+                    return Err("A waiting task needs a copy of the folder it was given.".into());
+                }
             }
             let (child, turn) = self
                 .begin_child(

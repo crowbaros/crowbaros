@@ -10,7 +10,7 @@ use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
     Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
-use crate::store::{ChosenCopy, DelegateGroup};
+use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
     same_access,
@@ -363,7 +363,7 @@ impl Service {
                             carries_tools: plan.carries_tools(),
                             allowed: check.allowed,
                             why,
-                            copy: self.later_copy((&request.thread, parent, folder), choice, place, &plan)?,
+                            copy: self.later_copy(check, index, parent, place, &plan, result)?,
                         });
                     }
                     match (self.taken(check, index, place, result)?, &mut plan) {
@@ -432,19 +432,32 @@ impl Service {
 
     fn later_copy(
         &self,
-        (thread, parent, folder): (&str, &ThreadMeta, &CheckedFolder),
-        choice: &Assignment,
+        check: &AssignmentCheck,
+        index: usize,
+        parent: &ThreadMeta,
         place: &Place,
         plan: &DelegatePlan,
+        result: &ProjectResult,
     ) -> Result<Option<Box<ChosenCopy>>, Refusal> {
         match (place, plan) {
             (Place::Folder, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
-                self.copy_order(thread, parent, folder, (choice, options), None, None)
-                    .map_err(|error| not_made(error.message(), why.is_some()))?;
+                let choice = &check.request.assignments[index];
+                let project = match self.taken(check, index, place, result)? {
+                    Taken::Copy(taken) => taken.copy.source,
+                    Taken::ToMake(_, None) => {
+                        self.copy_ready(&check.request.thread, parent, (choice, options), None)
+                            .map_err(|error| not_made(error.message(), why.is_some()))?
+                            .copied
+                            .source
+                    }
+                    _ => return Err(denied(UNVERIFIED)),
+                };
+                let managed = result.checked_copy.as_ref().map(|(copy, _)| copy.working.clone());
                 Ok(Some(Box::new(ChosenCopy {
                     options: (**options).clone(),
                     why: why.clone(),
+                    root: CopyRoot { project, managed },
                 })))
             }
             _ => Err(denied(ONLY_READS)),

@@ -851,6 +851,16 @@ impl Store {
         self.direct_copy(thread)
     }
 
+    pub(crate) fn copy_source_visible(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects p JOIN project_folders f ON f.project=p.id
+             WHERE p.id=?1 AND p.visibility='visible' AND p.archive_id IS NULL
+               AND f.path=?2 AND f.identity=?3 AND NOT f.missing)",
+            params![copy.project, copy.source.path, copy.source.identity],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND project_id!=?2)",

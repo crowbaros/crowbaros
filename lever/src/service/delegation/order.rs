@@ -12,7 +12,7 @@ use super::plan::Planning;
 use super::refusal::{Refusal, UNVERIFIED};
 use super::{DelegatePlan, DelegateStatus, FolderFingerprint, ProjectError, Service, ThreadMeta, refused, storage};
 use crate::log::Log;
-use crate::store::WaitingTask;
+use crate::store::{CopyAdmission, WaitingTask};
 use crowbar_protocol::lever::{ErrorCode, InstanceState, LaunchWorkspace, StartNeed};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -55,12 +55,12 @@ impl Service {
         let mut broadcasts = Vec::new();
         let due = self.recorded().any_waiting().and_then(|waiting| {
             if !waiting {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             broadcasts = self.record().end_held_out()?;
             let due = self.recorded().due_tasks()?;
             self.note_start_needs(&due)?;
-            Ok(due)
+            Ok(Some(due))
         });
         let due = match due {
             Ok(due) => {
@@ -73,14 +73,19 @@ impl Service {
                 return broadcasts;
             }
         };
-        let tasks: HashSet<_> = due.iter().map(|waiting| waiting.task.id.as_str()).collect();
+        let tasks: HashSet<_> = due.iter().flatten().map(|waiting| waiting.task.id.as_str()).collect();
         self.turns.keep_task_starts(&tasks);
         self.end_start_copies(|task| !tasks.contains(task));
+        let Some(due) = due else {
+            return broadcasts;
+        };
         let mut remaining = BTreeMap::new();
+        let mut preparing = BTreeSet::new();
         for waiting in &due {
             let task = waiting.task.id.as_str();
             let checking = self.checking_task_start(task);
-            if !checking && self.turns.task_start_waits(task, now) {
+            let delayed = !checking && self.turns.task_start_waits(task, now);
+            if delayed && self.start_copy_of(task).is_none() {
                 continue;
             }
             let copy = match self.start_copy_of(task).map(|copy| copy.slot.clone()) {
@@ -91,12 +96,17 @@ impl Service {
                 }
                 Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
+            let mut place = false;
             let next: Result<Option<StartCheck>, String> = (|| {
                 if !checking && copy.is_none() && self.start_waits(waiting)? {
                     return Ok(None);
                 }
-                let place = self.take_project_place(waiting, &mut remaining)?;
-                if checking || !place && (copy.is_some() || !self.queue_needs_check(waiting)?) {
+                place = self.take_project_place(waiting, &mut remaining)?;
+                if !place && copy.is_some() && !checking {
+                    self.end_start_copies(|copied| copied == task);
+                    return Ok(None);
+                }
+                if checking || delayed || !place && !self.queue_needs_check(waiting)? {
                     return Ok(None);
                 }
                 Ok(Some(StartCheck {
@@ -116,6 +126,13 @@ impl Service {
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 }
             }
+            if place && self.start_copy_of(task).is_some() {
+                preparing.insert(task.to_owned());
+            }
+        }
+        if let Err(err) = self.record().set_preparing_copies(&preparing) {
+            store_failed(log, &err);
+            self.turns.look_at_waiting_tasks_again(Some(now + UNSAVED_RETRY));
         }
         broadcasts
     }
@@ -131,20 +148,13 @@ impl Service {
                 StartNeed::Decision,
             ))
             .collect();
-        let mut preparing = BTreeSet::new();
         for waiting in due {
             let task = &waiting.task.id;
             if let Some(need) = self.start_need(waiting)? {
                 needs.insert(task.clone(), need);
             }
-            if self
-                .start_copy_of(task)
-                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
-            {
-                preparing.insert(task.clone());
-            }
         }
-        self.record().set_start_needs(&needs, &preparing)
+        self.record().set_start_needs(&needs)
     }
 
     fn start_need(&self, waiting: &WaitingTask) -> Result<Option<StartNeed>, String> {
@@ -445,13 +455,17 @@ impl Service {
                 return Err(NoStart::Refused(ONLY_READS.into()));
             };
             let why = waiting.task.copy.as_ref().and_then(|copy| copy.why.clone());
+            let admitted = Some(CopyAdmission {
+                owner: waiting.project.as_deref(),
+                checked: planning.directory.folders.unwrap_or_default(),
+                root: waiting.copy_root.as_ref(),
+            });
             let Some(StartCopy {
                 slot: Slot::Made(made, read),
                 for_free_parent,
                 ..
             }) = self.start_copy_of(&check.task)
             else {
-                let admitted = waiting.project.as_deref().zip(planning.directory.folders);
                 let order = self.copy_order(&waiting.parent, &parent, folder, (choice, options), None, admitted);
                 return Err(match order {
                     Ok(order) => NoStart::NeedsCopy(order),
@@ -461,6 +475,18 @@ impl Service {
             };
             if *for_free_parent && !acts_freely(&giving.mode) {
                 return Err(NoStart::Refused(NO_LONGER_FITS.into()));
+            }
+            let copied = self
+                .copied_folder(&waiting.parent, &parent, &giving.mode, admitted)
+                .map_err(|refusal| match refusal {
+                    Refusal::Access(reason) | Refusal::Unavailable(reason) => {
+                        NoStart::Refused(no_copy(&reason, why.is_some()))
+                    }
+                    Refusal::Status(status) => cannot_take(status),
+                    Refusal::Request(outcome) => outcome.into(),
+                })?;
+            if copied.project != made.project || copied.source != made.source {
+                return Err(NoStart::Refused(no_copy(FOLDER_CHANGED, why.is_some())));
             }
             let taken = self.take(&check.folders, choice, (made, read), why, result);
             *copy = Some(taken.map_err(|refusal| match refusal {

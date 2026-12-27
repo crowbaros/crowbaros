@@ -362,8 +362,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [another thread may change too](../README.md#overlapping-edits). If the
   [project is full](../README.md#waiting-for-a-project-place), a new task
   gets an ID and waits without a child. It still takes a place under its
-  parent. Check `crowbar-agent tasks THREAD` for its child once it starts.
-  Continuing an existing child needs a project place right away.
+  parent. While Lever makes and checks its copy, repeating the command
+  with the same key shows **Preparing its copy**. If the place fills again,
+  the reply shows the project limit. Check `crowbar-agent tasks THREAD` for
+  the child once it starts. Continuing an existing child needs a project
+  place right away.
 
   Open the child with the printed `--resume` command to follow it, answer it
   or read the whole answer. Its first message is marked `[Brief]`. The parent

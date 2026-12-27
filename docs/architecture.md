@@ -2850,12 +2850,17 @@ from what [Lever supports today](../lever/README.md#delegate).
   starting child its copy. [One entry](../lever/src/service/instances/projects/preparing.rs)
   for each request holds its copies and places through these checks, including
   those for any reader that gets a place during preparation. A task waiting
-  for others or for a project place keeps its choice with the saved assignment.
-  Prepare its copy when it is due. Report progress only while making the copy
-  and keep the task withdrawable until it starts. A failure, Stop or restart
-  can leave unused new copies to remove. Giving up a request answers the
-  caller and hands those copies over for removal. The child's folder comes
-  from the copy it was given. If that copy can't be made or verified, refuse
+  for others or for a project place keeps the path and identity of the
+  registered source and any managed copy it reads from. Verify them again
+  when the task is due, including after restart. Exclusions stay relative to
+  the chosen folder even if another folder is registered. An older order
+  without a saved source needs an unambiguous folder. Show preparation
+  through the final folder check and keep the task withdrawable until it
+  starts. If it loses its place, release its unused copy and make a fresh one
+  when the place opens. A failure, Stop or restart can also leave unused
+  copies to remove. Giving up a request answers the caller and hands those
+  copies over for removal. The child's folder comes from the copy it was
+  given. If that copy can't be made or verified, refuse
   the assignment. Never fall back to the shared folder.
 - **Only an explicit revision updates a returning child's copy.** Use the
   same copy worker and folder checks as for new work. Verify the saved branch

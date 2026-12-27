@@ -363,6 +363,9 @@ pub struct TaskSummary {
 /// Ends the refusal of a copy that Lever chose, in the words of the request.
 pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 
+/// Status while a waiting task's copy is being made and checked.
+pub const PREPARING_COPY: &str = "Preparing its copy";
+
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCopy {
@@ -597,7 +600,7 @@ impl TaskSummary {
                     .as_ref()
                     .is_some_and(|copy| copy.made.is_none() && (copy.preparing || self.project_limit.is_none()))
             {
-                return Some("Preparing its copy".into());
+                return Some(PREPARING_COPY.into());
             }
             if let Some(limit) = self.project_limit {
                 return Some(

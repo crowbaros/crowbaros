@@ -14,9 +14,9 @@ use crowbar_protocol::lever::{
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
     DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
-    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
-    RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
-    ThreadSummary, WindowsClosing, project_wait,
+    LaunchWorkspace, ModelInfo, NewThreadStart, PREPARING_COPY, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks,
+    RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary,
+    ThreadState, ThreadSummary, WindowsClosing, project_wait,
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
@@ -1300,13 +1300,15 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             access,
             mode,
             why,
-            ..
+            copy,
         } => {
             println!("{place} · {}", access_name(*access, mode));
             if let Some(line) = why {
                 println!("{}", plain(line));
             }
-            if let Some(limit) = project_limit {
+            if copy.as_ref().is_some_and(|copy| copy.preparing && copy.made.is_none()) {
+                println!("{} · {PREPARING_COPY}", plain(&member.task));
+            } else if let Some(limit) = project_limit {
                 println!("{} · {}", plain(&member.task), project_wait(*limit));
             } else {
                 println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));

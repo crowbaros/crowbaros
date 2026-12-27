@@ -8,6 +8,7 @@ pub(crate) use notes::NoteFilter;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, read_switches, switches_column};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
+use crate::store::CopyAdmission;
 use crate::sys;
 use crowbar_protocol::lever::{
     CopyFolder, DirectoryIdentity, LaunchWorkspace, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart,
@@ -392,7 +393,7 @@ impl Store {
         &self,
         thread: &str,
         cwd: &str,
-        admitted: Option<(&str, &[Folder])>,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
         let member = Membership::read(&self.conn, thread)?;
         if member.choices.is_some() || matches!(member.state.as_str(), "unavailable" | "opening") {
@@ -401,7 +402,7 @@ impl Store {
         let Some(project) = member.owner else {
             return Ok(None);
         };
-        if admitted.is_some_and(|(owner, _)| owner != project) {
+        if admitted.is_some_and(|admitted| admitted.owner != Some(&project)) {
             return Err(ProjectError::needs_choice());
         }
         let (removed, available) = self.conn.query_row(
@@ -416,17 +417,27 @@ impl Store {
             "SELECT path,identity FROM project_folders WHERE project=?1 AND (NOT missing OR ?2) ORDER BY length(path) DESC",
         )?;
         let mut rows = folders.query(params![project, admitted.is_some()])?;
+        let unavailable = || ProjectError::Invalid("The project’s folder is unavailable.".into());
+        let root = admitted.and_then(|admitted| admitted.root);
+        let mut selected = None;
         while let Some(row) = rows.next()?.filter(|_| available) {
             let path: String = row.get(0)?;
-            if Path::new(cwd).starts_with(&path) {
-                let identity: String = row.get(1)?;
-                if admitted.is_some_and(|(_, checked)| !checked.iter().any(|folder| folder.is(&path, &identity))) {
-                    break;
-                }
-                return Ok(Some((project, CopyFolder { path, identity })));
+            if !Path::new(cwd).starts_with(&path) || root.is_some_and(|root| root.project.path != path) {
+                continue;
+            }
+            let source = CopyFolder {
+                path,
+                identity: row.get(1)?,
+            };
+            if selected.is_some() || admitted.is_some_and(|admitted| !admitted.verifies(&source, None)) {
+                return Err(unavailable());
+            }
+            selected = Some(source);
+            if admitted.is_none() || root.is_some() {
+                break;
             }
         }
-        Err(ProjectError::Invalid("The project’s folder is unavailable.".into()))
+        Ok(Some((project, selected.ok_or_else(unavailable)?)))
     }
 
     pub(crate) fn projectless_assignment(&self, thread: &str, folders: &[Folder]) -> Result<bool, String> {

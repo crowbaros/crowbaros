@@ -197,6 +197,12 @@ fn a_named_copy_that_loses_its_place_during_preparation_queues_once_and_releases
     let same = receipt(&working.pair.response(&again));
     assert_eq!(same["tasks"][0]["task"], task);
     assert_eq!(same["tasks"][0]["copy"]["copy_id"], id);
+    let top = working.parent.clone();
+    let conflict = working.passes_on(&top, "different", &copying(&json!({"branch":"draft"})));
+    refused(
+        &conflict,
+        "A copy could not be made. Another copy already uses this branch.",
+    );
     assert_eq!(working.pair.count("tasks"), 2);
     assert_eq!(working.pair.copies().len(), 1);
 }
@@ -330,13 +336,20 @@ fn a_queued_copy_shows_the_project_wait_again_if_it_loses_its_place() {
     plan.wake();
     assert_eq!(plan.row(2)["copy"]["preparing"], true);
     settings(&mut plan.working, json!({"per_project":1}));
-    plan.working.pair.service.hold_copies_for_test(false);
     plan.until("the task waits for a project place again", |plan| {
         let row = plan.row(2);
         row["project_limit"] == 1 && row["copy"] == json!({})
     });
     assert!(plan.child(2).is_none());
+    plan.working.pair.service.hold_copies_for_test(false);
+    plan.working.pair.nothing_left();
+    std::fs::write(plan.working.pair.project.join("text"), "After the wait.").unwrap();
     plan.ends(1, "Done.", TurnOutcome::Done);
     plan.open(2);
+    let (_, path) = plan.working.copy_of(&plan.child(2).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(path).join("text")).unwrap(),
+        "After the wait."
+    );
     assert_eq!(plan.working.pair.copies().len(), 1);
 }

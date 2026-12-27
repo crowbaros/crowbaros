@@ -10,10 +10,9 @@ use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
 use crate::observation::Observation;
-use crate::project::Folder;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
-use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
+use crate::store::{CheckedFolder, CopyAdmission, DelegateGroup, PlacesTaken, TakenCopy};
 use crowbar_protocol::lever::{
     Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, LaunchWorkspace,
     ProjectCopy,
@@ -87,19 +86,26 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         mode: &str,
-        admitted: Option<(&str, &[Folder])>,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Copied, Refusal> {
         let record = self.recorded();
         let unavailable = |error: ProjectError| match error {
             ProjectError::Storage(error) => Refusal::Request(storage(error)),
             _ => denied(DelegateStatus::ProjectUnavailable.label()),
         };
+        let owner = admitted.and_then(|admitted| admitted.owner);
         let copied = match record.copy_for_thread(thread).map_err(unavailable)? {
             Some((copy, _))
-                if admitted.is_some_and(|(owner, _)| owner != copy.project)
+                if owner.is_some_and(|owner| owner != copy.project)
                     || record.in_another_project(thread, &copy).map_err(unavailable)? =>
             {
                 return Err(denied(ANOTHER_PROJECT));
+            }
+            Some((copy, _)) if owner.is_none() && !record.copy_source_visible(&copy).map_err(unavailable)? => {
+                return Err(denied(DelegateStatus::ProjectUnavailable.label()));
+            }
+            Some((copy, _)) if admitted.is_some_and(|admitted| !admitted.verifies(&copy.source, Some(&copy))) => {
+                return Err(denied(COPY_CHANGED));
             }
             Some((copy, _)) => Copied {
                 project: copy.project.clone(),
@@ -133,7 +139,7 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         (choice, options): (&Assignment, &LaunchCopy),
-        admitted: Option<(&str, &[Folder])>,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Ready<'_>, ProjectError> {
         let changed = || ProjectError::Invalid("The project or its folders changed.".into());
         let mode = self.access_now(thread, &parent.mode);
@@ -184,7 +190,7 @@ impl Service {
         folder: &CheckedFolder,
         chosen: (&Assignment, &LaunchCopy),
         until: Option<Instant>,
-        admitted: Option<(&str, &[Folder])>,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Box<CopyOrder>, ProjectError> {
         let Ready {
             copied,

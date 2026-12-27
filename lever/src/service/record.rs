@@ -23,13 +23,13 @@ use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
-    CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope, DiscussionSeat,
-    FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
-    NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
-    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
-    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
-    ViewedFiles, WaitRecord, WaitingTask,
+    CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
+    DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
+    NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
+    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage,
+    TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask,
+    VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -315,7 +315,7 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         cwd: &str,
-        admitted: Option<(&str, &[Folder])>,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
         self.store.project_folder_around(thread, cwd, admitted)
     }
@@ -326,6 +326,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_for_thread(thread)
+    }
+
+    pub(super) fn copy_source_visible(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.copy_source_visible(copy)
     }
 
     pub(super) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
@@ -2283,12 +2287,11 @@ impl<'a> Recorder<'a> {
         Ok(self.tasks_ended(ended))
     }
 
-    pub(super) fn set_start_needs(
-        &mut self,
-        needs: &BTreeMap<String, StartNeed>,
-        preparing: &BTreeSet<String>,
-    ) -> Result<(), String> {
-        self.store.set_start_needs(needs)?;
+    pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
+        self.store.set_start_needs(needs)
+    }
+
+    pub(super) fn set_preparing_copies(&mut self, preparing: &BTreeSet<String>) -> Result<(), String> {
         self.store.set_preparing_copies(preparing)
     }
 

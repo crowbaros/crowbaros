@@ -132,11 +132,16 @@ can be explored separately.
 To check the project queue after preparing GPUI, run these from the repository
 root. The store tests check saved order and identity. The in-process tests use
 scripted harnesses to fill one project, start another, then free a place, retry,
-withdraw work, change access and restart. They need no account.
+withdraw work, change access and restart. The copy tests register a new
+subfolder during the wait and check the files each delegate receives. The
+terminal check repeats a key and reads a scripted reply about a copy in
+progress. These checks need no account.
 
 ```sh
 python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --lib project_queue
 python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --test in_process project_queue
+python3 base/capacity.py run -- cargo build --locked --all-features -p crowbar-lever --examples
+python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --test terminal_client repeating_a_delegate_key
 ```
 
 What only the tests use of Lever's library is behind its `test-support`
@@ -3445,10 +3450,11 @@ link.
 A task whose child has [its own copy](#where-a-delegate-works) carries `copy`. It
 has `copy_id`, `copy_path`, `copy_source`, the `copy_branch` of a Git copy, and
 `why` when Lever chose the copy. A waiting task has no copy path yet.
-While Lever makes the copy, `copy` includes `"preparing":true` and both clients
-say **Preparing its copy**. The task keeps its `project_limit` if it had to wait
-for a place. At launch both clients say whether the child works in the
-project folder, its parent's copy or its own copy. When a task ends and every
+While Lever makes and checks the copy, `copy` includes `"preparing":true`
+and both clients say **Preparing its copy**. The task keeps its
+`project_limit` if it had to wait for a place. At launch both clients say
+whether the child works in the project folder, its parent's copy or its
+own copy. When a task ends and every
 change Lever knows of is in its own copy, they add **Its changes are in its own copy, not in the
 project.**
 
@@ -4262,9 +4268,13 @@ ends the request. No task is saved, nothing is sent and unused copies are
 removed.
 
 For a task that waits for [earlier results](#starting-after-other-tasks) or a
-[project place](#waiting-for-a-project-place), Lever saves the choice of copy
-with the task. It makes the copy when the task can start. A copy of current
-work includes the files in the source folder at that time. You can still
+[project place](#waiting-for-a-project-place), Lever saves the source folder
+with the task. It checks the same folder again when the task can start,
+even after a restart. Adding a subfolder to the project leaves the source
+and the paths you excluded unchanged. If a place fills while Lever is making
+the copy, Lever releases the unused copy and its branch name. It makes a
+fresh copy when a place opens. A copy of current work includes the files in
+the source folder at that time. You can still
 [withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
 the unused copy. If the copy can't be made,
 the task and those that depend on it can't start. **Lever never starts a
@@ -4409,10 +4419,11 @@ folder belongs to several projects, choose one or **No project** in the
 parent before giving work. The folder's delegation rules still apply in
 either case. Removing a project from the list keeps its existing threads,
 limits and waiting work together. A copy approved before removal can still
-be made from the same verified folder. A new thread in that folder stays
-outside the removed project. When a missing folder returns, Lever can verify
-it even before the project list refreshes. Lowering the project limit leaves
-work in progress alone.
+be made from the same verified folder. Existing threads, even those in a
+copy, cannot request new copies of a removed project. A new thread in
+that folder stays outside the removed project. When a missing folder
+returns, Lever can verify it even before the project list refreshes.
+Lowering the project limit leaves work in progress alone.
 
 A delegate waiting only for its own delegates frees its project place so
 they can start. It needs a place again to answer with their results. Lever
