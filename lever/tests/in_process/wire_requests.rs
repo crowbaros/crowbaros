@@ -83,6 +83,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::IntegrateCopies(_)
         | ClientRequest::ReviewCopies(_)
         | ClientRequest::Versions(_)
         | ClientRequest::RemoveCopies(_)
@@ -484,6 +485,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             group: "g-book".into(),
             review: None,
             selected: None,
+        }),
+        ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
+            project: "project".into(),
+            action: crowbar_protocol::lever::IntegrationAction::History { before: None },
         }),
         ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
             confirmation: "check".into(),

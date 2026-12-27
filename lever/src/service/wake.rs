@@ -77,6 +77,7 @@ impl Service {
         fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
+        fds.extend(self.integration_fds());
         fds.extend(self.removal_fds());
         if !self.checking_instances() {
             fds.extend(self.catalog_search_fds());
@@ -247,6 +248,9 @@ impl Service {
                 }
                 CopyCompletion::Task(key, result) => self.task_copy_ended(&key, result, log),
             }
+        }
+        for (peer, outcome) in self.advance_integrations() {
+            effects.push_outcome(Some(peer), outcome);
         }
         for (peer, outcome) in self.advance_removals(log) {
             effects.push_outcome(peer, outcome);
@@ -609,6 +613,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.stop_integrations();
         self.stop_review_updates();
         self.secret_files().stop(None);
         self.pending_actions.shutdown_capabilities();

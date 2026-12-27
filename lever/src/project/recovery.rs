@@ -2,6 +2,7 @@
 //! left, kept so that the person can put the turn's files back without losing
 //! what anyone did since.
 
+pub(crate) mod integration;
 mod keep;
 mod keeper;
 mod merge;
@@ -77,6 +78,7 @@ enum Then {
 struct Planned {
     shown: RecoveryFile,
     now: Option<Entry>,
+    group: Option<u32>,
     then: Then,
 }
 
@@ -207,10 +209,14 @@ impl RecoveryJob {
             ..before
         });
         let mut then = Then::Kept(before);
-        let (outcome, conflict) = if matches!(now, Now::Unusable) {
-            (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
-        } else if now.holds(file.before) {
+        let (outcome, conflict) = if now.holds(file.before) {
             (RecoveryOutcome::Unchanged, None)
+        } else if matches!(now, Now::Unusable)
+            || now
+                .group()
+                .is_some_and(|group| places.inherited_group(&file.path) != Some(group))
+        {
+            (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
         } else if !kept {
             (RecoveryOutcome::Conflict, Some(RecoveryConflict::NotKept))
         } else {
@@ -264,13 +270,15 @@ impl RecoveryJob {
                     .collect(),
             },
             now: now.entry(),
+            group: now.group(),
             then,
         })
     }
 
     fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
         let base = point.base()?;
-        let (candidates, incomplete, missing) = self.candidates(book, point)?;
+        let (candidates, incomplete, mut missing) = self.candidates(book, point)?;
+        missing.extend(book.kept_beside(&self.point).map_err(|error| storage(&error))?);
         let reported = if self.restore.is_some() {
             Reported::default()
         } else {
@@ -298,7 +306,7 @@ impl RecoveryJob {
                 Then::Kept(entry) => entry.map(|entry| entry.digest),
                 Then::Joined(text, _) => Some(Sha256::digest(text).into()),
             };
-            hash.update(format!("{:?}", (&file.shown, file.now, then)));
+            hash.update(format!("{:?}", (&file.shown, file.now, file.group, then)));
         }
         let preview = RecoveryPreview {
             thread: self.thread.clone(),
@@ -356,7 +364,7 @@ impl RecoveryJob {
             .filter(chosen)
             .map(|file| {
                 let now = match places.look(&file.shown.path) {
-                    Now::File(found) if Some(found.entry) == file.now => Some(found),
+                    Now::File(found) if Some(found.entry) == file.now && found.group == file.group => Some(found),
                     Now::Absent if file.now.is_none() => None,
                     _ => return Err(changed()),
                 };
@@ -367,9 +375,14 @@ impl RecoveryJob {
                             .contents(&entry.digest)
                             .map_err(|error| storage(&error))?
                             .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?;
-                        Some(Found { bytes, entry })
+                        Some(Found {
+                            bytes,
+                            entry,
+                            group: None,
+                        })
                     }
                     Then::Joined(text, mode) => Some(Found {
+                        group: None,
                         entry: Entry {
                             digest: Sha256::digest(&text).into(),
                             mode,
@@ -393,7 +406,7 @@ impl RecoveryJob {
         let restoring = self.keeper.restoring.clone();
         let _restoring = restoring.lock();
         let mut book = self.keeper.open()?;
-        restore::settle(&mut book, &self.point, &self.scope, &self.registered)?;
+        restore::settle(&mut book, &self.point, &self.scope, &self.registered, None)?;
         let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
         let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
         let point = book.point(wanted_point)?.ok_or_else(missing)?;

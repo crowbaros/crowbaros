@@ -23,12 +23,51 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+pub(in crate::project) use unique::read_start;
 pub(super) use unique::{CHECK_GIT, GitWork, OTHER_GIT_WORK, Tracked, Version};
 
 const NO_SPACE_LEFT: &str = "No space left on device";
 pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;
 const MAX_TREES: u64 = 32 * 1024 * 1024;
 const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+pub(in crate::project) fn head(root: &Path) -> Result<Option<String>> {
+    use sha2::{Digest, Sha256};
+    let Some((admin, common)) = source::directories(root)? else {
+        return Ok(None);
+    };
+    let (branch, revision) = source::selection(&admin, &common, &CopyStart::Current)?;
+    if source::file_at(&admin.join("index.lock"), source::MAX_INDEX)?.is_some()
+        || source::file_at(&admin.join("HEAD.lock"), source::MAX_REFS)?.is_some()
+    {
+        return Err(failure(
+            "Git is updating this folder. Wait for it to finish and compare again.",
+        ));
+    }
+    let mut hash = Sha256::new();
+    hash.update(format!("{branch:?} {revision:?}"));
+    if let Some(file) = source::file_at(&admin.join("index"), source::MAX_INDEX)? {
+        let index = Index::open(&pinned(&file))?;
+        if index.has_conflicts() {
+            return Err(failure(
+                "Resolve the Git conflicts before bringing changes into this folder.",
+            ));
+        }
+        for entry in index.iter() {
+            hash.update(entry.path.len().to_le_bytes());
+            hash.update(&entry.path);
+            hash.update(entry.id.as_bytes());
+            hash.update(entry.mode.to_le_bytes());
+            hash.update(entry.flags.to_le_bytes());
+            hash.update(entry.flags_extended.to_le_bytes());
+        }
+    } else if revision.is_some() {
+        return Err(failure(
+            "The current Git index is missing. Check this folder and compare again.",
+        ));
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
 
 impl From<git2::Error> for ProjectError {
     fn from(error: git2::Error) -> Self {

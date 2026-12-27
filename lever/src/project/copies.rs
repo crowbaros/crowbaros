@@ -21,12 +21,13 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
 pub(crate) use git::review::{Review, update};
-pub(super) use git::{info_exclude, starts};
+pub(super) use git::{head, info_exclude, read_start, starts};
 use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
+pub(super) use stage::present;
 pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
@@ -309,6 +310,14 @@ fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
     }
     verify(&copy.source)?;
     stage.publish()
+}
+
+pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
+    let stage = stage::Stage::reopen(copy)?;
+    Ok(CopyFolder {
+        path: stage.staging_path().to_string_lossy().into_owned(),
+        identity: copy.working.identity.clone(),
+    })
 }
 
 pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {

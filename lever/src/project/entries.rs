@@ -203,11 +203,19 @@ pub(super) fn unchanged(file: &File, before: &Metadata) -> Result<()> {
 }
 
 pub(super) fn git_metadata(dir: &File) -> Result<bool> {
+    git_metadata_after(Some(dir), |_, _| false)
+}
+
+pub(super) fn git_metadata_after(dir: Option<&File>, added: impl Fn(&str, FileType) -> bool) -> Result<bool> {
     for (name, expected) in [
         ("HEAD", FileType::RegularFile),
         ("objects", FileType::Directory),
         ("refs", FileType::Directory),
     ] {
+        if added(name, expected) {
+            continue;
+        }
+        let Some(dir) = dir else { return Ok(false) };
         match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) if FileType::from_raw_mode(stat.st_mode) == expected => {}
             Ok(_) | Err(Errno::NOENT) => return Ok(false),
@@ -277,5 +285,36 @@ pub(super) fn excluded_name(path: &Path) -> Option<CopyExclusion> {
         Some(CopyExclusion::Generated)
     } else {
         None
+    }
+}
+
+pub(super) fn group_id(meta: &Metadata) -> u32 {
+    let id = meta.gid();
+    #[cfg(test)]
+    let id = group_fixture::reported(meta, id);
+    id
+}
+
+#[cfg(test)]
+pub(super) mod group_fixture {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CHANGED: RefCell<Option<File>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::project) fn change(path: &Path) {
+        CHANGED.replace(Some(File::open(path).unwrap()));
+    }
+
+    pub(super) fn reported(meta: &Metadata, id: u32) -> u32 {
+        let changed = CHANGED.with_borrow(|file| {
+            file.as_ref().is_some_and(|file| {
+                let saved = file.metadata().unwrap();
+                (saved.dev(), saved.ino()) == (meta.dev(), meta.ino())
+            })
+        });
+        id ^ u32::from(changed)
     }
 }

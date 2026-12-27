@@ -168,15 +168,31 @@ impl Service {
         if agent.is_some_and(|agent| !agent.current(self)) {
             return Err(refused(true, PERSON));
         }
+        let plan = self.available_copies(target, agent.map(|a| a.thread.as_str()))?;
+        if plan
+            .review
+            .copies
+            .iter()
+            .any(|row| self.mcp.integrations.uses(&row.copy.id))
+        {
+            return Err(refused(
+                agent.is_some(),
+                "Lever is applying changes from this copy. Review it again shortly.",
+            ));
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn available_copies(&self, target: ReviewCopies, owner: Option<&str>) -> Result<Plan, RequestOutcome> {
         let record = self.recorded();
         let mut plan = record
-            .removal_plan(target, agent.map(|a| a.thread.as_str()))
-            .map_err(|e| failure(agent.is_some(), &e))?;
+            .removal_plan(target, owner)
+            .map_err(|e| failure(owner.is_some(), &e))?;
         self.check_copy_users(&mut plan);
         if !matches!(plan.review.target, ReviewCopies::Project { .. })
             && let Some(reason) = plan.review.copies.iter().find_map(|row| row.blocked.as_deref())
         {
-            return Err(refused(agent.is_some(), reason));
+            return Err(refused(owner.is_some(), reason));
         }
         Ok(plan)
     }
@@ -486,6 +502,7 @@ impl Service {
             let _ = log.write(Event::Error, RETRY);
             return refused(agent, RETRY);
         };
+        self.prune_recovery_points(log);
         let mut result = if outcomes.iter().any(|x| matches!(x, Outcome::Interrupted)) {
             let _ = log.write(Event::Error, RETRY);
             refused(agent, RETRY)

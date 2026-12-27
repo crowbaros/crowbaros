@@ -365,6 +365,48 @@ impl Repository {
     }
 }
 
+pub(in crate::project) fn read_start(
+    copy: &ProjectCopy,
+    revision: &str,
+    until: Instant,
+    mut record: impl FnMut(PathBuf, bool, &[u8]),
+) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let own = Repository::open(Path::new(&copy.working.path), temp.path().join("copy"), true, until)?;
+    let files = own.files(Some(source::oid(revision)?))?;
+    let mut remaining = 48 * 1024 * 1024usize;
+    if files.len() > 16_384 {
+        return Err(invalid());
+    }
+    for (path, file) in files {
+        check(until)?;
+        if !matches!(file.mode, 0o100644 | 0o100755)
+            || path
+                .components()
+                .any(|part| super::excluded_name(Path::new(part.as_os_str())).is_some())
+            || copy
+                .requested_exclusions
+                .iter()
+                .any(|excluded| path.starts_with(excluded))
+        {
+            continue;
+        }
+        let _pin = own.objects.pin(file.id)?;
+        let repo = &own.objects.repository;
+        let (size, kind) = repo.odb()?.read_header(file.id)?;
+        if kind != ObjectType::Blob || size > 16 * 1024 * 1024 {
+            return Err(invalid());
+        }
+        remaining = remaining.checked_sub(size).ok_or_else(invalid)?;
+        let blob = repo.find_blob(file.id)?;
+        if blob.content().len() != size {
+            return Err(invalid());
+        }
+        record(path, file.mode == 0o100755, blob.content());
+    }
+    Ok(())
+}
+
 impl GitWork {
     pub(in super::super) fn read(
         copy: &ProjectCopy,

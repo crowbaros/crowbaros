@@ -100,6 +100,8 @@ impl Operation {
         match self {
             Self::List(query) => list(service, caller, query),
             Self::Run(run) => super::execution::prepare_run(service, caller, run),
+            Self::Check(run, point) => super::execution::prepare_check(service, caller, run, point),
+            Self::Integrate(request, task) => super::integration::prepare(service, caller, request, task.as_deref()),
             Self::Update(change) => {
                 validate(change)?;
                 let current = selected_project(service, caller, &change.project)?;
@@ -140,6 +142,16 @@ impl PendingProjectAction {
                         job.targets.extend(project.folders);
                     }
                     job.rules = Some(rules);
+                }
+            }
+            Plan::Integrate(plan) => {
+                if let Some(first) = plan.sources.first() {
+                    job.targets.push(first.copy.source.clone());
+                    if plan.parent.is_some() {
+                        job.rules = Some(service.folder_rules(first.copy.source.path.clone()));
+                        job.targets.push(first.copy.working.clone());
+                        job.copy = Some(Box::new(first.copy.clone()));
+                    }
                 }
             }
             Plan::Run(run) => {
@@ -227,6 +239,9 @@ impl PendingProjectAction {
         service: &mut Service,
         checked: &CheckedActions,
     ) -> Result<RequestOutcome, RequestOutcome> {
+        if matches!(self.plan, Plan::Integrate(_)) {
+            return service.start_integration(peer, self, checked);
+        }
         if let Plan::Run(run) = self.plan {
             return run.start(service, peer, self.caller, checked, self.revision);
         }

@@ -349,6 +349,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::DelegateTargets { .. }
         | WireReply::Delegated(_)
+        | WireReply::CopyIntegration(_)
         | WireReply::CopyReview(_)
         | WireReply::Versions(_)
         | WireReply::CopiesRemoved { .. }

@@ -1,4 +1,4 @@
-use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
+use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, group_id, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
 use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
@@ -16,6 +16,11 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static NEXT_LIMITS: std::cell::Cell<Option<TimeLimits>> = const { std::cell::Cell::new(None) };
+}
 
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 48;
@@ -106,9 +111,12 @@ pub(crate) struct Snapshot {
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
+    pub(super) groups: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
+    excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
+    stopped_in: Option<PathBuf>,
     large: Large,
 }
 
@@ -124,12 +132,27 @@ impl Snapshot {
         self.incomplete || self.stopped
     }
 
+    pub(super) fn covers_project(&self) -> bool {
+        !self.is_partial() && !self.excluded_inputs && self.skipped.is_empty()
+    }
+
     pub(crate) fn is_stopped(&self) -> bool {
         self.stopped
     }
 
     pub(crate) fn covers(&self, path: &Path) -> bool {
         !path.ancestors().any(|part| self.skipped.contains(part))
+    }
+
+    pub(super) fn observed(&self, path: &Path) -> bool {
+        self.covers(path)
+            && (!self.stopped
+                || self.groups.contains_key(path)
+                || self.stopped_in.as_ref().is_some_and(|stopped| {
+                    path.ancestors()
+                        .find(|parent| self.folders.contains_key(*parent))
+                        .is_some_and(|parent| !stopped.starts_with(parent))
+                }))
     }
 }
 
@@ -209,6 +232,8 @@ pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    #[cfg(test)]
+    let limits = NEXT_LIMITS.take().unwrap_or(limits);
     let deadline = Instant::now() + limits.capture;
     let ancestors = std::env::home_dir()
         .and_then(|home| Folder::for_match(&scope.cwd, &home))
@@ -333,6 +358,7 @@ impl Scan<'_> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
         self.snapshot.folders.insert(self.relative(path), before.mode() & 0o777);
+        self.snapshot.groups.insert(self.relative(path), group_id(&before));
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());
@@ -345,12 +371,14 @@ impl Scan<'_> {
             self.paths += relative.as_os_str().len();
             if self.entries > MAX_ENTRIES || self.paths > MAX_PATH_BYTES || Instant::now() >= self.deadline {
                 self.snapshot.stopped = true;
+                self.snapshot.stopped_in = Some(self.relative(path));
                 break;
             }
             if excluded_name(&full).is_some()
                 || self.scope.excluded.contains(&full)
                 || self.scope.folders.iter().any(|f| Path::new(&f.path) == full)
             {
+                self.snapshot.excluded_inputs |= name != ".git" || depth != 0;
                 continue;
             }
             let levels = self.ignores.stack.len();
@@ -412,6 +440,7 @@ impl Scan<'_> {
                 unchanged(&file, &meta)?;
                 let relative = self.relative(full);
                 self.snapshot.modes.insert(relative.clone(), meta.mode() & 0o777);
+                self.snapshot.groups.insert(relative.clone(), group_id(&meta));
                 self.snapshot.files.insert(relative, contents);
             }
             _ => return Ok(false),

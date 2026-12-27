@@ -668,7 +668,7 @@ impl TaskSummary {
             && all_named
             && changed.peek().is_some()
             && changed.all(|file| !file.starts_with('/'));
-        in_its_copy.then_some("Its changes are in its own copy, not in the project.")
+        in_its_copy.then_some("This task changed its copy. See Saved results for the project.")
     }
 
     pub fn dispatch_warning(&self) -> Option<&'static str> {

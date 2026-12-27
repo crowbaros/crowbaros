@@ -915,10 +915,10 @@ covers the visits, revision, choice, restart and removal.
 
 [#1082](https://github.com/crowbaros/crowbaros/issues/1082) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-A parent brings work over by hand today. A delegate's Git copy holds the
-files it began with as `refs/lever-start`, so [what the child
-changed](../../lever/README.md#where-a-delegate-works) can be told from what
-it was given. A copy of a plain folder has no such record.
+The [shared operation](../../lever/README.md#integrate-copies) compares
+managed copies of Git projects and ordinary folders against the files they
+started with. [Review delegates in copies](../../lab/void/README.md#review-delegates-in-copies)
+exercises selection, cancellation, a separate project check and recovery.
 
 Apply only authorized, reversible, conflict-free changes within the
 assignment. Save the state about to change so this integration can be

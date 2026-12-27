@@ -1,3 +1,5 @@
+pub(super) mod staging;
+
 use super::keep::{Book, Change, insert_file, keep};
 use super::restore::{Swapped, put_back};
 use super::*;
@@ -11,6 +13,44 @@ use std::sync::Arc;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration::from_secs(600));
+
+#[test]
+fn concurrent_copies_can_all_open_the_first_recovery_database() {
+    let kit = Kit::new();
+    kit.write("page", "original");
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for index in 0..4 {
+            let kit = &kit;
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let mut book = kit.keeper.open().unwrap();
+                let point = format!("c-{index}:snapshot");
+                assert!(book.point(&point).unwrap().is_none());
+                let mut snapshot = history::capture(&kit.scope, &[], UNHURRIED);
+                book.save_start(&Start {
+                    point,
+                    project: "p".into(),
+                    at: 1,
+                    scope: kit.scope.clone(),
+                    large: snapshot.take_large(),
+                    snapshot: Arc::new(snapshot),
+                })
+                .unwrap();
+                let mode: String = book
+                    .conn
+                    .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(mode, "wal");
+            });
+        }
+    });
+    let book = kit.book();
+    for index in 0..4 {
+        assert!(book.point(&format!("c-{index}:snapshot")).unwrap().is_some());
+    }
+}
 
 struct Kit {
     outer: PathBuf,
@@ -158,6 +198,13 @@ impl Kit {
 
     fn book(&self) -> Book {
         self.keeper.open().unwrap()
+    }
+
+    fn interrupted_step(&self, book: &Book, path: &str, temporary: &str, swapped: bool) {
+        let places = Places::open(&self.root, &self.scope, &self.scope, &[]).unwrap();
+        let mut place = places.place(path, None).ok().flatten().unwrap();
+        place.identify_swap(temporary, swapped);
+        place.save_step(book, "stopped", path);
     }
 
     fn holds_no_temporary_file(&self) -> bool {
@@ -429,6 +476,7 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
                 fs::set_permissions(kit.root.join(&name), fs::Permissions::from_mode(0o600)).unwrap();
             }
         }
+        kit.interrupted_step(&book, path, &temporary, !matches!(path, "waiting" | "staged"));
     }
     let displaced = kit.root.join(".crowbar-restore-swapped-restricted");
     fs::set_permissions(displaced, fs::Permissions::from_mode(0o400)).unwrap();
@@ -496,10 +544,32 @@ fn a_restore_that_stopped_while_staging_never_touches_the_files() {
     let after = Some(found("before\n").entry);
     insert_file(&book.conn, "stopped", false, "a", Some(found("after\n").entry), None).unwrap();
     insert_file(&book.conn, "stopped", true, "a", after, Some(".crowbar-restore-a")).unwrap();
+    insert_file(
+        &book.conn,
+        "stopped",
+        true,
+        "nested/b",
+        after,
+        Some(".crowbar-restore-b"),
+    )
+    .unwrap();
     kit.write("a", "before\n");
     kit.write(".crowbar-restore-a", "bef");
-    assert!(kit.preview().restores.is_empty());
+    keep(&book.conn, &found("before\n").entry.digest, b"before\n").unwrap();
+    kit.interrupted_step(&book, "a", ".crowbar-restore-a", false);
+    kit.write("nested/b", "before\n");
+    kit.write("nested/.crowbar-restore-b", "mine");
+    let preview = kit.preview();
+    assert!(preview.restores.is_empty());
+    assert!(
+        preview
+            .not_covered
+            .iter()
+            .any(|path| path == "nested/.crowbar-restore-b")
+    );
     assert_eq!(kit.text("a"), "before\n");
+    assert_eq!(kit.text("nested/b"), "before\n");
+    assert_eq!(kit.text("nested/.crowbar-restore-b"), "mine");
     assert!(kit.holds_no_temporary_file());
 }
 
@@ -706,6 +776,7 @@ fn clean_up_stays_inside_the_project_as_it_is_now() {
         kit.write(path, text);
         fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
     }
+    kit.interrupted_step(&book, "nested/a", ".crowbar-restore-a", true);
     let nested = folder(&kit.root.join("nested")).identity;
     kit.registered.push(nested);
     kit.restart();
@@ -820,6 +891,7 @@ fn points_go_with_their_turns_and_only_the_newest_are_kept_within_the_limits() {
 
 fn found(text: &str) -> Found {
     Found {
+        group: None,
         bytes: text.into(),
         entry: Entry {
             digest: Sha256::digest(text).into(),
@@ -851,11 +923,13 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
         }],
     };
     let mut staged = Vec::new();
-    assert!(restore.stage(&places, &mut Vec::new(), &mut staged).is_ok());
+    let mut book = kit.book();
+    restore.record(&mut book).unwrap();
+    assert!(restore.stage(&book, &places, &mut Vec::new(), &mut staged).is_ok());
     let outside = kit.outer.join("outside");
     fs::rename(kit.root.join("part"), &outside).unwrap();
     kit.write("part/a", "after\n");
-    assert_eq!(restore.swap(&places, 0, &staged[0]), Swapped::Left);
+    assert_eq!(restore.swap(&book, &places, 0, &staged[0]).ok(), Some(Swapped::Left));
     assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
     assert_eq!(kit.text("part/a"), "after\n");
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
@@ -879,7 +953,11 @@ fn a_folder_swapped_for_a_link_does_not_pass_its_permissions_on() {
         }],
     };
     let mut made = Vec::new();
-    assert!(restore.stage(&places, &mut made, &mut Vec::new()).is_ok());
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let mut book = kit.book();
+    restore.record(&mut book).unwrap();
+    assert!(restore.stage(&book, &places, &mut made, &mut Vec::new()).is_ok());
     let private = kit.outer.join("private");
     fs::write(&private, "mine").unwrap();
     fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
@@ -918,7 +996,8 @@ fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
         for path in ["a", "beside"] {
             fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let place = places.place("a", None).ok().flatten().unwrap();
+        let mut place = places.place("a", None).ok().flatten().unwrap();
+        place.identify_swap("beside", true);
         let (swapped, text, beside) = expected;
         assert_eq!(put_back(&place, "beside".as_ref(), written), swapped);
         assert_eq!(kit.text("a"), text);

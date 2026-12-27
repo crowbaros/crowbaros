@@ -68,7 +68,7 @@ def finish_under_pointer(stub, start):
     session.check('ending the last work leaves the drawer down', not session.agent_view()['drawer_up'])
 
 
-def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
+def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, dialog_control=None):
     name = 'drawer-' + stage
     candidate = None
 
@@ -81,9 +81,9 @@ def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, choo
         right = [row[853 * 3:] for row in rows[24:]]
         canvas = canvas_fraction(right, 'dark')
         visible = min_canvas < canvas < 0.99 if terminal is None else canvas < 0.01
-        if chooser:
-            visible = StubModelSession.control(session.agent_view(), 'close-waiting') is not None
-        channels = 300 if chooser else 1500
+        if dialog_control:
+            visible = StubModelSession.control(session.agent_view(), dialog_control) is not None
+        channels = 300 if dialog_control else 1500
         if not visible or (previous is not None and not frames_differ(previous, right, channels=channels)):
             candidate = None
             return None
@@ -806,7 +806,7 @@ def exercise_project_requests(stub, terminal):
     folded = frame(session, '20-folded-requests', min_canvas=0.28)
     click('waiting')
     choices(first, second)
-    frame(session, '21-choose-request', previous=folded, chooser=True)
+    frame(session, '21-choose-request', previous=folded, dialog_control='close-waiting')
     click(waiting_control(second))
     at_request(second)
     frame(session, '22-selected-request', min_canvas=0.24)
@@ -834,14 +834,14 @@ def exercise_project_requests(stub, terminal):
     picker = choices(first, withdrawn)
     target = stub.control(picker, waiting_control(withdrawn))
     session.key('home' if target['y'] < stub.control(picker, waiting_control(first))['y'] else 'end')
-    selected = frame(session, '24-before-withdrawal', chooser=True)
+    selected = frame(session, '24-before-withdrawal', dialog_control='close-waiting')
     stopped = stub.lever_surface({'op': 'stop', 'thread': withdrawn['thread'], 'turn': withdrawn['turn']})
     session.check('Lever accepted Stop for the selected request', stopped.get('reply') == 'ok')
     session.wait('withdrawal leaves the same chooser open and the other request waiting',
                  lambda: (v := session.agent_view()) and waiting_links(v) == [first]
                  and stub.control(v, waiting_control(withdrawn)) and stub.control(v, 'close-waiting'))
     session.key('ret')
-    frame(session, '25-withdrawn', previous=selected, chooser=True)
+    frame(session, '25-withdrawn', previous=selected, dialog_control='close-waiting')
     choices(first, withdrawn)
     session.key('esc')
     in_draft(text)

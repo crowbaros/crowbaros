@@ -39,6 +39,7 @@ pub const TOOL_TASK_MESSAGE: &str = "task_message";
 pub const TOOL_TASK_MESSAGES: &str = "task_messages";
 pub const TOOL_TASK_WORKSPACE: &str = "task_workspace";
 pub const TOOL_CANCEL_TASK: &str = "cancel_task";
+pub const TOOL_INTEGRATE_TASK: &str = "integrate_task";
 pub const TOOL_REMOVE_TASK_COPIES: &str = "remove_task_copies";
 pub const TOOL_SEND_THREAD: &str = "send_thread";
 pub const TOOL_STOP_THREAD: &str = "stop_thread";
@@ -191,6 +192,7 @@ mod tests {
             (TOOL_TASK_MESSAGES, "task_messages"),
             (TOOL_TASK_WORKSPACE, "task_workspace"),
             (TOOL_CANCEL_TASK, "cancel_task"),
+            (TOOL_INTEGRATE_TASK, "integrate_task"),
             (TOOL_REMOVE_TASK_COPIES, "remove_task_copies"),
             (TOOL_SEND_THREAD, "send_thread"),
             (TOOL_STOP_THREAD, "stop_thread"),

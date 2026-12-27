@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import desktop_check
-from scenarios import delegate_copies
+from scenarios import copy_integration, delegate_copies
 
 
 def view(turns, **changes):
@@ -70,6 +70,27 @@ class DelegateCopies(unittest.TestCase):
             repaired_less, beside_less = ({key: kept for key, kept in copy.items() if key != name} for copy in (repaired, beside))
             self.assertFalse(delegate_copies.repaired_alone(original, repaired_less, beside))
             self.assertFalse(delegate_copies.repaired_alone(original, repaired, beside_less))
+
+    def test_the_two_ferry_times_stay_separate_and_only_the_selected_edits_count_as_applied(self):
+        first = dict(copy='first', path='chapter.txt', line=1)
+        second = dict(copy='second', path='chapter.txt', line=3)
+        alternate = dict(second, line=1)
+        for edits, wanted in (([first, alternate, second], [True, False, True]),
+                              ([alternate, second, first], [False, True, True])):
+            self.assertEqual(copy_integration.selection(edits, 'first', 'second'), wanted)
+        for wrong in ([], [first, second, first], [first, alternate, dict(second, blocked='hold')]):
+            with self.assertRaises(AssertionError):
+                copy_integration.selection(wrong, 'first', 'second')
+
+        def saved(**changes):
+            result = dict(state='applied', project='p', destination=dict(path='/Guide'), written=['chapter.txt'],
+                          left=[], sources=[dict(copy='first'), dict(copy='second')], selected=[first, second])
+            return copy_integration.combined(dict(result, **changes), 'p', '/Guide', 'first', 'second')
+
+        self.assertTrue(saved())
+        for wrong in [dict(state='interrupted'), dict(destination=dict(path='/Copy')), dict(left=['file']),
+                      dict(selected=[first, alternate]), dict(selected=[first, second, alternate]), dict(sources=[])]:
+            self.assertFalse(saved(**wrong))
 
     def test_a_new_file_or_folder_shows_among_the_files(self):
         with tempfile.TemporaryDirectory() as folder:

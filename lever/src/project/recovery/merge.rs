@@ -49,6 +49,34 @@ fn apply<'a>(lines: &[&str], edits: impl IntoIterator<Item = &'a Edit<'a>>) -> O
     Some(text)
 }
 
+pub(super) struct Hunk {
+    pub(super) bytes: Range<usize>,
+    pub(super) line: u32,
+    pub(super) replacement: String,
+}
+
+pub(super) fn split(base: &str, changed: &str) -> Option<Vec<Hunk>> {
+    let diff = TextDiff::configure().timeout(MERGE_TIME).diff_lines(base, changed);
+    let edits = edits(&diff);
+    if apply(diff.old_slices(), &edits)? != changed {
+        return None;
+    }
+    let mut offsets = vec![0];
+    for line in diff.old_slices() {
+        offsets.push(offsets.last()? + line.len());
+    }
+    edits
+        .into_iter()
+        .map(|edit| {
+            Some(Hunk {
+                bytes: *offsets.get(edit.replaces.start)?..*offsets.get(edit.replaces.end)?,
+                line: edit.replaces.start as u32 + 1,
+                replacement: edit.with.concat(),
+            })
+        })
+        .collect()
+}
+
 /// Joins two edits of one text, or returns none when they meet: when they
 /// change the same line or lines next to each other.
 pub(super) fn merge(base: &str, one: &str, other: &str) -> Option<String> {
