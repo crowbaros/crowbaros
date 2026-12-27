@@ -463,7 +463,7 @@ fn revise_after_interruption(continued: bool) {
             "DELETE FROM acts WHERE id='a-version'",
         ),
     ] {
-        work.pair.db.execute(start, (child, turn)).unwrap();
+        work.pair.db.execute(start, (child, turn as i64)).unwrap();
         let active = inspect(&mut work, &group);
         assert!(active["versions"][2]["blocked"].is_string(), "{active}");
         assert_eq!(by_person(&mut work.pair, &decision(&active, &[2]))["reply"], "error");
