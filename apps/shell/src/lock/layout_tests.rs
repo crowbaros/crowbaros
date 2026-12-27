@@ -294,7 +294,7 @@ fn progress_an_error_and_caps_lock_move_nothing() {
 }
 
 #[test]
-fn caps_lock_shows_from_the_first_frame_and_goes_with_the_key() {
+fn caps_lock_shows_while_the_key_is_on_and_stays_beside_an_error() {
     let mut cx = desktop();
     let mut screen = screen(true, &mut cx);
     let tells = |screen: &mut Screen| {
