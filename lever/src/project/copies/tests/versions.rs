@@ -1,0 +1,87 @@
+use super::repository::{at, delegate, git, put};
+use super::*;
+use proptest::prelude::*;
+use std::os::unix::fs::PermissionsExt;
+
+fn made(fixture: &Fixture, key: &str) -> ProjectCopy {
+    let mut spec = request();
+    spec.key = key.to_owned();
+    fixture.made(&spec, delegate(&fixture.source)).unwrap()
+}
+
+fn revision(copy: &ProjectCopy) -> String {
+    version::revision(copy, Instant::now() + TIME_LIMIT, false).unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn revisions_depend_on_the_bytes_and_mode_independently_of_the_copy_name(
+        contents in prop::collection::vec(any::<u8>(), 1..2048),
+        index in any::<usize>(),
+    ) {
+        let fixture = Fixture::new();
+        put(&fixture.source, "a/b", &contents);
+        let first = made(&fixture, "first");
+        let next = made(&fixture, "next");
+        let before = revision(&first);
+        prop_assert_eq!(&revision(&next), &before);
+        let mut edited = contents.clone();
+        edited[index % contents.len()] ^= 1;
+        let path = at(&next).join("a/b");
+        fs::write(&path, edited).unwrap();
+        prop_assert_ne!(&revision(&next), &before);
+        fs::write(&path, &contents).unwrap();
+        prop_assert_eq!(&revision(&next), &before);
+        let permissions = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(permissions.mode() ^ 0o100)).unwrap();
+        prop_assert_ne!(&revision(&next), &before);
+        prop_assert_eq!(revision(&first), before);
+        prop_assert_eq!(fs::read(fixture.source.join("a/b")).unwrap(), contents);
+    }
+}
+
+#[test]
+fn a_git_start_compares_the_staged_version_even_when_the_working_files_are_the_same() {
+    let fixture = Fixture::repository();
+    fixture.commit("first");
+    put(&fixture.source, "page", "staged");
+    git(&fixture.source, &["add", "page"]);
+    put(&fixture.source, "page", "working");
+    put(&fixture.source, "idea", "untracked");
+    let first = made(&fixture, "one");
+    let second = made(&fixture, "two");
+    let basis = |copy| version::revision(copy, Instant::now() + TIME_LIMIT, true).unwrap();
+    assert_ne!(first.git.as_ref().unwrap().branch, second.git.as_ref().unwrap().branch);
+    assert_eq!(basis(&first), basis(&second));
+    assert_eq!(basis(&first), revision(&second));
+    git(at(&second), &["add", "page"]);
+    assert_ne!(basis(&first), basis(&second));
+    assert_eq!(
+        fs::read(at(&first).join("page")).unwrap(),
+        fs::read(at(&second).join("page")).unwrap()
+    );
+    assert_eq!(git(&fixture.source, &["show", ":page"]), "staged");
+    git(at(&first), &["update-ref", "refs/lever-start", "HEAD"]);
+    assert!(version::revision(&first, Instant::now() + TIME_LIMIT, false).is_err());
+}
+
+#[test]
+fn checking_a_version_never_follows_a_link_or_accepts_a_replaced_folder_or_an_expired_scan() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture, "one");
+    let check = || version::revision(&copy, Instant::now() + TIME_LIMIT, false);
+    assert!(version::revision(&copy, Instant::now(), false).is_err());
+    let link = at(&copy).join("external");
+    symlink(&fixture.source, &link).unwrap();
+    assert!(check().is_err());
+    fs::remove_file(&link).unwrap();
+    fs::hard_link(fixture.source.join("page"), &link).unwrap();
+    assert!(check().is_err());
+    fs::remove_file(&link).unwrap();
+    assert!(check().is_ok());
+    fs::rename(at(&copy), fixture.root.join("aside")).unwrap();
+    fs::create_dir(at(&copy)).unwrap();
+    assert!(check().is_err());
+    assert_eq!(fs::read(fixture.source.join("page")).unwrap(), b"original");
+}

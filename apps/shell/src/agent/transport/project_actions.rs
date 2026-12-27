@@ -221,6 +221,18 @@ impl ProjectActions {
         }
     }
 
+    pub(super) fn versions(&self, query: crowbar_protocol::lever::VersionsRequest) -> Result<CopyResponse, String> {
+        let deadline = Instant::now() + COPY_DEADLINE;
+        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
+        match exchange(&mut stream, &ClientRequest::Versions(query.clone()), deadline) {
+            Some(Reply::Versions(review)) if review.thread == query.thread && review.group == query.group => {
+                Ok(CopyResponse::Versions(review))
+            }
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Lever didn’t confirm the result. Compare the versions again.".into()),
+        }
+    }
+
     pub(super) fn manage_copies(
         &self,
         target: ReviewCopies,

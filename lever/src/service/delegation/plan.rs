@@ -99,7 +99,7 @@ fn starting(
             Proposed::Refused { .. } => {}
         }
     }
-    if count > 0 {
+    if count > 0 && (!request.alternatives || count == request.assignments.len()) {
         return Ok(count);
     }
     let denials = denials.join("\n");
@@ -268,6 +268,11 @@ impl Service {
             (Some((child, _)), _) => {
                 let place = self.own_place(child)?;
                 if choice.workspace.is_some() {
+                    if self.recorded().has_alternative(child).map_err(storage)? {
+                        return Err(denied(
+                            "This version keeps its starting files for comparison. Omit workspace to revise it or start a new copy.",
+                        ));
+                    }
                     if !writes {
                         return Err(denied(ONLY_READS));
                     }
@@ -281,6 +286,11 @@ impl Service {
                 place
             }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
+            (None, None) if request.alternatives && choice.workspace.is_none() => chosen_place(
+                Some(&crowbar_protocol::lever::LaunchWorkspace::Copy(Box::default())),
+                writes,
+                copied,
+            )?,
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
         let gets = given.access();
@@ -413,6 +423,11 @@ impl Service {
         }
         if !orders.is_empty() {
             return Ok(DelegatePlans::Copies(orders, count));
+        }
+        if !request.matching_alternatives(&plans) {
+            return Err(refused(
+                "The versions didn’t start alike. No brief was sent. Check the starting point and exclusions, then try again when the project is still.",
+            ));
         }
         Ok(DelegatePlans::Ready(plans, catalog))
     }

@@ -3414,6 +3414,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     let mut request = DelegateGroup {
         messages: false,
         earlier_turns: false,
+        alternatives: false,
         history: None,
         report: crowbar_protocol::lever::TaskReport::Each,
         thread: "parent".into(),

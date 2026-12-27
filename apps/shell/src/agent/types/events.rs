@@ -104,6 +104,7 @@ pub(crate) struct SendWorkspace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CopyResponse {
     Review(Box<crowbar_protocol::lever::CopyReview>),
+    Versions(Box<crowbar_protocol::lever::VersionReview>),
     Removed(Vec<String>),
 }
 
@@ -584,6 +585,10 @@ pub(crate) enum AgentCommand {
         key: String,
         target: crowbar_protocol::lever::ReviewCopies,
         confirmation: Option<String>,
+    },
+    Versions {
+        key: String,
+        request: crowbar_protocol::lever::VersionsRequest,
     },
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     FindCopy {

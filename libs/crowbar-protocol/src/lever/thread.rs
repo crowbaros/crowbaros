@@ -363,6 +363,8 @@ pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCopy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative: Option<Box<super::copies::Alternative>>,
     /// Where the copy is, or none while it is chosen and not made yet.
     #[serde(flatten)]
     pub made: Option<ThreadCopy>,
@@ -526,6 +528,10 @@ pub fn task_result_heading(message: &str) -> String {
 }
 
 impl TaskSummary {
+    pub fn alternative(&self) -> Option<&super::copies::Alternative> {
+        self.copy.as_ref()?.alternative.as_deref()
+    }
+
     /// Whether this assignment still connects its parent to the thread that owns the window.
     pub fn matches_workspace_owner(&self, parent: &str, owner: &str, current: &TaskParent) -> bool {
         !self.independent
@@ -741,6 +747,8 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let decision = self.alternative().map(|version| version.decision);
+        let prior_decision = previous.alternative().map(|version| version.decision);
         let removed = self.made_copy().is_some_and(|copy| copy.copy_removed);
         let was_removed = previous.made_copy().is_some_and(|copy| copy.copy_removed);
         let messages = self.discussion.as_ref().map(|d| d.revision);
@@ -765,6 +773,7 @@ impl TaskSummary {
             && !previous.independent
             && next_turn;
         self.id == previous.id
+            && decision >= prior_decision
             && revision >= before
             && (revision > before || arrival >= prior_arrival)
             && messages >= prior_messages
@@ -792,6 +801,7 @@ impl TaskSummary {
                     || self.state == previous.state
                         && (revision > before
                             || removed != was_removed
+                            || decision > prior_decision
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
@@ -2353,6 +2363,7 @@ mod proofs {
     fn removal_is_visible_and_a_stale_update_never_restores_the_copy() {
         let copy = |copy_removed| {
             Box::new(TaskCopy {
+                alternative: None,
                 made: Some(ThreadCopy {
                     copy_id: String::new(),
                     copy_path: String::new(),
@@ -2373,6 +2384,44 @@ mod proofs {
         let mut late = member(kani::any(), kani::any(), kani::any());
         late.copy = kani::any::<bool>().then(|| copy(false));
         assert!(!late.supersedes(&removed));
+    }
+
+    /// For one assignment in any task state, a decision alone updates the
+    /// row exactly when its revision increases. A stale decision never
+    /// replaces a later one, even with a new discussion revision. Other
+    /// metadata is fixed. Unwind 3 covers empty strings and lists.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn a_late_task_event_never_reverses_the_choice_of_versions() {
+        let state = kani::any();
+        let row = |decision, messages| {
+            let mut row = member(state, messages, false);
+            row.copy = Some(Box::new(TaskCopy {
+                alternative: Some(Box::new(crate::lever::Alternative {
+                    project: String::new(),
+                    source_identity: String::new(),
+                    working_identity: String::new(),
+                    basis: String::new(),
+                    observed: 0,
+                    source_revision: None,
+                    start_revision: None,
+                    decision,
+                    chosen: None,
+                })),
+                made: None,
+                why: None,
+                left_out: Vec::new(),
+            }));
+            row
+        };
+        let before = kani::any();
+        let after = kani::any();
+        let old = row(before, 0);
+        let new = row(after, 0);
+        assert!(new.supersedes(&old) == (after > before));
+        if after < before {
+            assert!(!row(after, kani::any()).supersedes(&old));
+        }
     }
 
     /// For the same task and outcome, an update advances the discussion or

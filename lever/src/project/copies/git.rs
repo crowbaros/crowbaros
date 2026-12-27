@@ -16,6 +16,7 @@ use git2::{
 use objects::{LooseObject, Objects};
 use source::GitSource;
 pub(super) use source::verify_branch;
+pub(super) use source::version;
 pub(in crate::project) use source::{info_exclude, starts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;

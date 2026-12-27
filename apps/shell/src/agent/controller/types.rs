@@ -181,6 +181,10 @@ pub(crate) enum TaskPlace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
     Manage,
+    Compare { thread: String, group: String },
+    ToggleVersion { review: String, task: String },
+    OpenVersion { review: String, task: String },
+    SaveVersions { review: String },
     Review(crowbar_protocol::lever::ReviewCopies),
     ConfirmRemoval { confirmation: String, discard: bool },
     Show,

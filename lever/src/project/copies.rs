@@ -10,6 +10,7 @@ mod settings;
 mod stage;
 #[cfg(test)]
 mod tests;
+pub(crate) mod version;
 
 use super::ProjectError;
 use super::entries::{Ignores, excluded_name};

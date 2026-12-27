@@ -64,6 +64,9 @@ pub struct DelegateRequest {
     /// Whether the delegates get the parent's earlier turns.
     #[serde(default, skip_serializing_if = "is_false")]
     pub earlier_turns: bool,
+    /// Start fresh, writable copies together only after checking that they agree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alternatives: bool,
     /// When the parent hears of the results once its turn has ended.
     #[serde(default = "each_result", skip_serializing_if = "is_each_result")]
     pub report: TaskReport,
@@ -493,6 +496,7 @@ pub enum ClientRequest {
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
     ReviewCopies(super::ReviewCopies),
+    Versions(super::VersionsRequest),
     RemoveCopies(super::RemoveCopies),
     CheckWorkFolder(super::CheckWorkFolder),
     CancelProjectCopy(CancelProjectCopy),
@@ -947,6 +951,7 @@ pub enum Reply {
         before: Option<String>,
     },
     CopyReview(Box<super::CopyReview>),
+    Versions(Box<super::VersionReview>),
     CopiesRemoved {
         copies: Vec<String>,
     },

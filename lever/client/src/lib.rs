@@ -147,6 +147,7 @@ pub fn run() -> ExitCode {
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
         Command::Retry { thread } => talk::retry(&mut lever, thread, &mut Default::default()),
         Command::Tasks { thread } => commands::tasks(&mut lever, thread),
+        Command::Versions(request) => commands::versions(&mut lever, request),
         Command::Recover { thread, group, action } => commands::recover(&mut lever, thread, group.as_deref(), action),
         Command::Promote { thread } => commands::promote(&mut lever, thread),
         Command::Delegate(request) => commands::delegate(&mut lever, request.clone()),

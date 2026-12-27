@@ -1,5 +1,5 @@
 use super::serde_helpers::is_false;
-use super::words::on_one_line;
+use super::words::{TurnState, on_one_line};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +83,32 @@ pub struct ProjectCopy {
 pub struct CopyFolder {
     pub path: String,
     pub identity: String,
+}
+
+/// The common starting files and the person's decision about this copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alternative {
+    pub project: String,
+    pub source_identity: String,
+    pub working_identity: String,
+    pub basis: String,
+    pub observed: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_revision: Option<String>,
+    pub decision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<ChosenVersion>,
+}
+
+/// A selection for later integration. No files change when it is recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenVersion {
+    pub turn: u64,
+    pub outcome: TurnState,
+    pub revision: String,
+    pub at: i64,
 }
 
 impl CopyFolder {

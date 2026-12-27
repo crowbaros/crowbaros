@@ -631,6 +631,7 @@ fn check_task_copy(
     home: &Path,
     reserved: &[Folder],
     rules: &[PathBuf],
+    compare_by: Option<Instant>,
 ) -> Result<CheckedTaskCopy, &'static str> {
     let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None).ok_or(COPY_CHANGED)?;
     let folders = check.verified_folders(home, reserved).ok_or(COPY_CHANGED)?;
@@ -641,6 +642,10 @@ fn check_task_copy(
         },
     )?;
     Ok(CheckedTaskCopy {
+        basis: compare_by
+            .map(|until| crate::project::copies::version::revision(copy, until, true))
+            .transpose()
+            .map_err(|_| crate::project::copies::version::UNVERIFIED)?,
         folders,
         matches: check.matches,
     })
@@ -744,6 +749,7 @@ pub(in super::super) struct ProjectResult {
 }
 
 pub(in super::super) struct CheckedTaskCopy {
+    pub(in super::super) basis: Option<String>,
     pub(in super::super) folders: Vec<Folder>,
     pub(in super::super) matches: Vec<bool>,
 }
@@ -1673,6 +1679,8 @@ impl Service {
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
+        let compare_by = matches!(&check, ProjectCheck::Assign(check) if check.request.alternatives)
+            .then(|| Instant::now() + FOLDER_CHECK_TIME);
         let task_copies = match &check {
             ProjectCheck::Assign(AssignmentCheck { copies, .. }) => copies.clone(),
             ProjectCheck::StartTask(StartCheck { copy, .. }) => copy.iter().map(|copy| (**copy).clone()).collect(),
@@ -1757,7 +1765,7 @@ impl Service {
                     .unwrap_or_default();
                 let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {
                     let checked = |copy: ProjectCopy| {
-                        let folders = check_task_copy(&copy, &home, &roots, &folders);
+                        let folders = check_task_copy(&copy, &home, &roots, &folders, compare_by);
                         (copy.id, folders)
                     };
                     copies.into_iter().map(checked).collect()

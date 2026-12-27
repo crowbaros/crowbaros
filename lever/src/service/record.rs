@@ -1192,6 +1192,14 @@ impl<'a> Recorded<'a> {
         self.store.untold_tasks(parent)
     }
 
+    pub(super) fn has_alternative(&self, child: &str) -> Result<bool, String> {
+        self.store.has_alternative(child)
+    }
+
+    pub(super) fn version_turn(&self, child: &str) -> Result<crowbar_protocol::lever::VersionTurn, String> {
+        self.store.version_turn(child)
+    }
+
     pub(super) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
         self.store.group_tasks(parent, group)
     }
@@ -1944,6 +1952,18 @@ impl<'a> Recorder<'a> {
         seals: &[String],
     ) -> Result<Vec<Approved>, ProjectError> {
         self.store.begin_removal(plan, caller, seals)
+    }
+
+    pub(super) fn save_versions(
+        &self,
+        review: &crowbar_protocol::lever::VersionReview,
+    ) -> Result<Vec<Broadcast>, String> {
+        Ok(self
+            .store
+            .save_versions(review)?
+            .into_iter()
+            .map(|task| task_event(review.thread.clone(), task))
+            .collect())
     }
 
     pub(super) fn settle_removals(

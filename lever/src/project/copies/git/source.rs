@@ -341,6 +341,38 @@ fn entries(index: Option<&Index>) -> Vec<SameEntry> {
     index.into_iter().flat_map(|index| index.iter().map(same)).collect()
 }
 
+pub(in super::super) fn version(root: &Path, git: &super::CopyGit, starting: bool) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let admin = root.join(".git");
+    let head = reference(&admin, &format!("refs/heads/{}", git.branch))?;
+    let start = reference(&admin, "refs/lever-start")?;
+    if start.map(|id| id.to_string()).as_ref() != git.start_revision.as_ref().or(git.base_revision.as_ref())
+        || starting && head.map(|id| id.to_string()) != git.base_revision
+        || file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
+    {
+        return Err(changed());
+    }
+    let mut digest = Sha256::new();
+    digest.update([u8::from(head.is_some())]);
+    if let Some(head) = head {
+        digest.update(head.as_bytes());
+    }
+    let file = file_at(&admin.join("index"), MAX_INDEX)?.ok_or_else(bad_git)?;
+    let index = Index::open(&pinned(&file))?;
+    if index.has_conflicts() || index.len() > super::super::MAX_ENTRIES {
+        return Err(bad_git());
+    }
+    for (path, id, mode, flags, extended) in entries(Some(&index)) {
+        digest.update(path);
+        digest.update([0]);
+        digest.update(id.as_bytes());
+        digest.update(mode.to_le_bytes());
+        digest.update(flags.to_le_bytes());
+        digest.update(extended.to_le_bytes());
+    }
+    Ok(digest.finalize().into())
+}
+
 impl GitSource {
     pub(super) fn open(root: &Path, start: &CopyStart, branch: &str, progress: &Progress<'_>) -> Result<Option<Self>> {
         let Some((admin, common)) = directories(root)? else {

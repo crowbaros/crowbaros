@@ -152,6 +152,8 @@ pub(crate) struct DelegateGroup {
     pub purpose: Option<String>,
     pub messages: bool,
     pub earlier_turns: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alternatives: bool,
     #[serde(skip)]
     pub history: Option<String>,
     pub report: TaskReport,
@@ -169,6 +171,7 @@ impl From<DelegateRequest> for DelegateGroup {
             purpose: request.purpose,
             messages: request.messages,
             earlier_turns: request.earlier_turns,
+            alternatives: request.alternatives,
             history: None,
             report: request.report,
             assignments: request.assignments,
@@ -178,6 +181,48 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
+    pub(crate) fn matching_alternatives(&self, plans: &[DelegatePlan]) -> bool {
+        if !self.alternatives {
+            return true;
+        }
+        let Some(first) = plans.first().and_then(DelegatePlan::copy) else {
+            return false;
+        };
+        let mut folders = std::collections::BTreeSet::new();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut children = std::collections::BTreeSet::new();
+        (2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&plans.len())
+            && plans.len() == self.assignments.len()
+            && plans.iter().all(|plan| {
+                let DelegatePlan::Parent {
+                    child,
+                    mode,
+                    session_id: None,
+                    copy: Some(taken),
+                    ..
+                } = plan
+                else {
+                    return false;
+                };
+                let copy = &taken.copy;
+                crowbar_protocol::lever::mode_can_write(mode)
+                    && children.insert(child)
+                    && ids.insert(&copy.id)
+                    && folders.insert(&copy.working.identity)
+                    && copy.working.identity != copy.source.identity
+                    && copy.source == first.copy.source
+                    && copy.project == first.copy.project
+                    && copy.from == first.copy.from
+                    && copy.start == first.copy.start
+                    && copy.requested_exclusions == first.copy.requested_exclusions
+                    && taken
+                        .alternative
+                        .as_ref()
+                        .zip(first.alternative.as_ref())
+                        .is_some_and(|(a, b)| a.basis == b.basis && a.source_revision == b.source_revision)
+            })
+    }
+
     pub(crate) fn prompt<'a>(&self, choice: &'a Assignment) -> Cow<'a, str> {
         assignment_prompt(choice, self.history.as_deref())
     }
@@ -217,6 +262,7 @@ pub(super) fn assignment_prompt<'a>(choice: &'a Assignment, history: Option<&str
 }
 
 pub(crate) struct TakenCopy {
+    pub alternative: Option<Box<crowbar_protocol::lever::Alternative>>,
     pub copy: ProjectCopy,
     pub folder: FolderFingerprint,
     pub read: Option<Observation>,
@@ -231,6 +277,7 @@ pub(crate) struct ChosenCopy {
 impl ChosenCopy {
     pub(super) fn saved(&self) -> serde_json::Result<String> {
         serde_json::to_string(&TaskCopy {
+            alternative: None,
             made: None,
             why: self.why.clone(),
             left_out: Vec::new(),
@@ -249,6 +296,7 @@ impl TakenCopy {
     pub(super) fn saved(&self) -> serde_json::Result<String> {
         serde_json::to_string(&SavedTaskCopy {
             task: TaskCopy {
+                alternative: self.alternative.clone(),
                 made: Some((&self.copy).into()),
                 why: self.why.clone(),
                 left_out: Vec::new(),

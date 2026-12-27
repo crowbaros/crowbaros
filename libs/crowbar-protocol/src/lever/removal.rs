@@ -45,6 +45,8 @@ pub struct CopyReview {
 pub struct ReviewedCopy {
     pub copy: ProjectCopy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<super::copies::ChosenVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<CopyUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -126,7 +128,12 @@ impl ReviewedCopy {
     }
 
     pub fn heading(&self) -> String {
-        format!("{} · {}", self.owner(), self.size())
+        let chosen = if self.chosen.is_some() {
+            "Chosen version · "
+        } else {
+            ""
+        };
+        format!("{chosen}{} · {}", self.owner(), self.size())
     }
 }
 

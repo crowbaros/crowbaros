@@ -195,7 +195,7 @@ impl Store {
             let threads = self.copy_threads(&copy)?;
             let ids = threads.iter().map(|user| user.thread.clone()).collect::<Vec<_>>();
             let mut groups = self.conn.prepare_cached(
-                "SELECT DISTINCT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                "SELECT DISTINCT g.parent_thread,g.id,t.copy->>'$.alternative.chosen' FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  WHERE t.copy->>'$.copy_id'=?1 ORDER BY g.seq",
             )?;
             let mut groups = groups.query([&copy.id])?;
@@ -203,8 +203,12 @@ impl Store {
                 ReviewCopies::Group { group } => Some(group.clone()),
                 _ => None,
             };
+            let mut chosen = None;
             while let Some(row) = groups.next()? {
                 parents.insert(row.get::<_, String>(0)?);
+                if let Some(saved) = row.get::<_, Option<String>>(2)? {
+                    chosen = Some(serde_json::from_str(&saved).map_err(|_| invalid(UNAVAILABLE))?);
+                }
                 if group.is_none() {
                     group = Some(row.get(1)?);
                 }
@@ -226,6 +230,7 @@ impl Store {
             };
             rows.push(ReviewedCopy {
                 copy,
+                chosen,
                 used_by: threads.into_iter().next(),
                 group,
                 bytes: None,

@@ -41,6 +41,7 @@ fn folders(copy: &ProjectCopy) -> [Folder; 1] {
 
 fn taken(copy: &ProjectCopy, why: &str, at: i64) -> TakenCopy {
     TakenCopy {
+        alternative: None,
         copy: copy.clone(),
         folder: FolderFingerprint::checked(&folders(copy)),
         read: Some(Observation::take(std::path::Path::new("/"), None, at)),
@@ -424,6 +425,7 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let plans = [plan("a", None, None), later(Some(chosen))];
     let begun = copies.begin(&request, &folder(), &plans).unwrap().remove(1);
     let decided = TaskCopy {
+        alternative: None,
         made: None,
         why: Some("Because.".into()),
         left_out: Vec::new(),

@@ -353,6 +353,7 @@ impl Service {
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
                 | ClientRequest::ReviewCopies(_)
+                | ClientRequest::Versions(_)
                 | ClientRequest::RemoveCopies(_)
                 | ClientRequest::CheckWorkFolder(_)
                 | ClientRequest::PreviewRecoveryPoint(_)
@@ -641,6 +642,7 @@ impl Service {
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::ReviewCopies(request) => self.review_copies(peer_id, request, None),
+            ClientRequest::Versions(request) => self.versions(peer_id, request),
             ClientRequest::RemoveCopies(request) => self.confirm_copy_removal(peer_id, &request.confirmation, log),
             ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),
             ClientRequest::PreviewRecoveryPoint(request) => self.preview_recovery_point(peer_id, request),

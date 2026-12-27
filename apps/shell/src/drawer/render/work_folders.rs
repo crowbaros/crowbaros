@@ -1,3 +1,5 @@
+mod versions;
+
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
 use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
@@ -375,6 +377,9 @@ impl AgentSurface {
                     .child(error.clone()),
             );
         }
+        if picker.versions.is_some() {
+            return list.child(self.version_choices(picker, connected, p, window, cx));
+        }
         if picker.managing {
             return list.child(self.copy_review(picker, connected, p, window, cx));
         }
@@ -520,6 +525,8 @@ impl AgentSurface {
             .filter(|review| review.confirmation.is_some() && !picker.busy());
         let title = if let Some(review) = confirmation {
             review.question()
+        } else if picker.versions.is_some() {
+            "Compare versions"
         } else if picker.managing {
             "Project copies"
         } else {
@@ -527,6 +534,10 @@ impl AgentSurface {
         };
         let status = if picker.removing() {
             "Checking your decision…"
+        } else if picker.saving_versions() {
+            "Checking and saving your choice…"
+        } else if picker.versions.is_some() && picker.busy() {
+            "Checking versions…"
         } else if picker.managing && picker.busy() {
             "Checking disk use and unique work…"
         } else if picker.copying() {
@@ -550,7 +561,7 @@ impl AgentSurface {
                 "work-folder-close",
                 if confirmation.is_some() { "Keep" } else { "Close" },
                 ThreadAction::WorkFolder(FolderAction::Close),
-                !picker.busy() || picker.managing && !picker.removing(),
+                !picker.busy() || picker.managing && !picker.removing() && !picker.saving_versions(),
                 p,
                 cx,
             )
@@ -565,6 +576,28 @@ impl AgentSurface {
                 let id = if discard { "discard-copy-work" } else { "remove-copies" };
                 Some(self.danger_button(id, review.action(), action, connected, p, cx))
             }
+        });
+        let save = picker.versions.as_ref().and_then(|versions| {
+            let review = versions.review.as_ref()?;
+            if !versions.changed() || picker.busy() {
+                return None;
+            }
+            let action = FolderAction::SaveVersions {
+                review: review.review.clone(),
+            };
+            let label = if versions.selected.is_empty() {
+                "Clear choice"
+            } else {
+                "Save choice"
+            };
+            Some(self.primary_button(
+                "save-versions",
+                label,
+                ThreadAction::WorkFolder(action),
+                connected,
+                p,
+                cx,
+            ))
         });
         let panel = div()
             .id("work-folder-panel")
@@ -618,6 +651,7 @@ impl AgentSurface {
                     .flex_none()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .justify_between()
                     .gap(px(8.))
                     .child(
@@ -631,6 +665,7 @@ impl AgentSurface {
                             .child(status),
                     )
                     .child(end)
+                    .children(save)
                     .children(confirm),
             );
         div().size_full().flex().items_center().justify_center().child(panel)
