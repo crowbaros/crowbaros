@@ -1074,7 +1074,7 @@ fn a_picture_stays_with_the_answer_after_the_file_is_replaced_and_removed() {
     assert_eq!(picture["state"], "kept");
     assert_eq!(picture["name"], "plot 1.png");
     assert!(!picture["thumbnail_base64"].as_str().unwrap().is_empty());
-    assert_eq!(showing.videos_of_turn(1), [video.clone()]);
+    assert_eq!(showing.videos_of_turn(1), std::slice::from_ref(video));
     assert_eq!(showing.open(&video["id"]), "missing");
     assert!(showing.asked_viewer().is_empty());
     let read = json!({"op":"read-viewed-image","thread":showing.thread,"id":picture["id"]});
@@ -1090,7 +1090,7 @@ fn a_picture_stays_with_the_answer_after_the_file_is_replaced_and_removed() {
     fs::remove_file(path).unwrap();
     let mut showing = showing.reopen();
     assert_eq!(showing.recorded()["turns"][0]["answer"], answer);
-    assert_eq!(showing.videos_of_turn(1), [video.clone()]);
+    assert_eq!(showing.videos_of_turn(1), std::slice::from_ref(video));
     assert_eq!(showing.ask(&read), kept);
 }
 
