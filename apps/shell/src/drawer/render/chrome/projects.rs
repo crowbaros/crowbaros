@@ -804,7 +804,13 @@ impl AgentSurface {
         let busy = state.is_busy() || proj.saving || proj.opening_folder;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
-        let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
+        let stop = state.can_stop().then(|| {
+            if step == ProjectStep::Goals {
+                self.stop_button(state, Some("Stop thread"), "Stop thread", AgentIntent::StopTurn, p, cx)
+            } else {
+                self.stop_control(state, true, p, cx)
+            }
+        });
         let card_width = (column - 2. * style::GUTTER).min(520.);
         let link_notice = matches!(proj.panel, ProjectPanel::ArchivedThread { .. })
             .then(|| self.link_notice(card_width, p, cx))

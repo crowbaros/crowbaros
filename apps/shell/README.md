@@ -2019,6 +2019,8 @@ exercise the choices and verify which prompts reach the harness.
   progress. Its queued messages drop out, its waits and reports stay
   held and attached work is asked to stop. Other goals, Side work and
   independent threads continue. Check what already took effect.
+  **Stop thread** at the top covers the conversation, including queued
+  messages for other goals and work still attached to the thread.
   Press `R` for **Resume goal** to allow new work. Nothing restarts.
   A new message for the goal uses the usual access checks.
 - When the conversation and its attached work are idle, `F` finishes the
