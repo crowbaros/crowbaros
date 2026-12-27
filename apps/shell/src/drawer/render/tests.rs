@@ -39,6 +39,7 @@ mod videos;
 mod viewed_images;
 mod visible_turns;
 mod work_folders;
+mod workspace;
 
 #[test]
 fn a_scheduled_turn_has_its_own_heading() {
@@ -2138,16 +2139,18 @@ fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut
 }
 
 fn focus_button(win: &mut gpui::VisualTestContext, name: &str) -> usize {
+    focus_button_matching(win, name, |label| label == name)
+}
+
+fn focus_button_matching(win: &mut gpui::VisualTestContext, name: &str, matches: impl Fn(&str) -> bool) -> usize {
     for step in 1..=32 {
         win.simulate_keystrokes("shift-tab");
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        if tree
-            .nodes
-            .iter()
-            .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Button && node.label() == Some(name))
-        {
+        if tree.nodes.iter().any(|(id, node)| {
+            *id == tree.focus && node.role() == gpui::Role::Button && node.label().is_some_and(&matches)
+        }) {
             return step;
         }
     }

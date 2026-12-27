@@ -790,15 +790,25 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let target = self.workspace_target(thread, cx)?;
+        let target = self.workspace_target(thread, window, cx)?;
+        let visiting = self.desktop(cx).visiting.clone();
         let thread = thread.to_owned();
         let label = match target {
             WorkspaceTarget::Agent => "Go to the Agent's workspace".to_owned(),
             WorkspaceTarget::Personal(id) => format!("Return to workspace {id}"),
         };
-        let tip = style::Tip::new(format!("{label} · Ctrl+Shift+W"), p).live("workspace-tip", window, cx);
+        let mut tip = format!("{label} · Ctrl+Shift+W");
+        let label = if target == WorkspaceTarget::Agent
+            && let Some(hint) = self.workspace_return_hint(self.desktop(cx).workspace)
+        {
+            let _ = write!(tip, " · {hint}");
+            format!("{label}. {hint}")
+        } else {
+            label
+        };
+        let tip = style::Tip::new(tip, p).live("workspace-tip", window, cx);
         let button = style::icon_control(
-            ("agent-workspace", gpui::hash(&(&thread, target))),
+            ("agent-workspace", gpui::hash(&(&thread, target, &visiting))),
             label.into(),
             true,
             p,
@@ -822,9 +832,11 @@ impl AgentSurface {
         };
         Some(activate_once(
             button,
-            move |this, _, cx| {
-                if this.workspace_target(&thread, cx) == Some(target) {
-                    this.switch_workspace(&thread, target, cx);
+            move |this, window, cx| {
+                if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, window, cx) == Some(target) {
+                    this.switch_workspace(thread.clone(), target, cx);
+                } else {
+                    this.workspace_result(None, cx);
                 }
             },
             cx,

@@ -588,9 +588,9 @@ exercise the choices and verify which prompts reach the harness.
   view. Each row shows whether the window is minimized and which of the
   person's workspaces it is on, if any. It offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
-  offers **Bring here** (for a window in the Agent's workspace, via
-  `move_window`, also showing the person's workspace if they are visiting the
-  Agent's) or **Send back** (for a window on a person workspace, via
+  offers **Bring here** (via `arrange_agent_workspace`, which checks the
+  owner, moves the window to the person's workspace, restores it and ends
+  any visit) or **Send back** (for a window on a person workspace, via
   `return_window`). **Close** asks the window to close (`close_window`), and
   the app may ask first. **Close all**, after the windows when there are
   several, asks first how many to close, with those on the person's
@@ -1571,6 +1571,15 @@ exercise the choices and verify which prompts reach the harness.
   its parent has now is named by its own, such as **Access: Ask first.** When a
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
+  When the attached child has windows in its Agent’s workspace, the current
+  assignment offers **Visit** and a separate **Bring here** for each named
+  window. A hidden window is marked **Minimized**. **Visit** prefers an
+  unminimized window. Both actions restore the chosen window if necessary.
+  **Back to 4**, for example, returns to workspace 4. The drawer
+  keeps the parent open at the same passage, with its draft and keyboard
+  focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
+  it. The assignment itself still opens the conversation, even when there
+  is no window or Fulcrum is unavailable. No preview or share is needed.
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
   tasks left that wait for others, it says **Waiting for 1 task to start**. The badge
@@ -1829,7 +1838,8 @@ exercise the choices and verify which prompts reach the harness.
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -2777,6 +2787,19 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
+You can also visit an assigned child’s workspace from its row. The same
+shortcut and the header button return you to your workspace even if
+the child’s last window closes or you have a sibling open beside the parent.
+If you popped the Agent out into a window, a visit can hide it. Each row
+shows the shortcut back before you leave. From workspace 4, for example,
+press **Super+4** or choose **4** in the bar to return. **Super+L** brings
+a hidden Agent window back with the keyboard.
+**Bring here** moves the selected window and its attached dialogs to your
+workspace and returns you there. The child still owns the window. The parent
+needs its own share to see or use what’s inside. A brief notice tells you if
+the window changes hands or closes. If the desktop takes too long to confirm
+the move, check where the window is before trying again. Your draft and
+reading position stay in place.
 After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,

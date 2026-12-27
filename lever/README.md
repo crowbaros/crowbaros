@@ -4553,7 +4553,10 @@ What follows is about a delegate with its parent's access:
   opens apps there and uses its own windows as any thread with its access can.
   For the parent's or the person's windows it needs a share of its own.
   Stopping the child or lowering the parent's access ends its waits and
-  withdraws a request to open an app.
+  withdraws a request to open an app. The person can choose **Visit** or
+  **Bring here** on the assignment in the drawer or ask the parent to do
+  it with [`task_workspace`](#the-agents-task-tools). The window stays the
+  child’s wherever it goes. The parent needs a share to see or use it.
 - **Its own grants.** The parent's shares and root allowances stay with the
   parent. The child asks the person for its own.
 - **Project notes.** The child can look up its [project's notes](#project-notes)
@@ -5164,7 +5167,7 @@ Lever offers task tools and two [message tools](#task-messages)
 on eligible parent threads, and on delegates that have [a level
 left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
-given. A main session responding to the person can also propose
+given. An ordinary parent also keeps `task_workspace` for that work. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
 `remove_task_copies`. The authenticated
 harness, session and active turn must agree with the thread record.
@@ -5310,7 +5313,29 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    works goes on and hears of the work it gave. A person's Stop on that
    child also clears its queue.
 
-Cancelling work follows the harness’s rules for changes. For giving work,
+5. When the person asks to see an assigned child’s app, match the child
+   from the latest receipt to a window on workspace 0 in `desktop_context`.
+   Pass the task ID, the window ID and the person’s numbered workspace to
+   `task_workspace`, for example
+   `{"task":"task-a","window":"0x2","workspace":4,"action":"visit"}`.
+   A visit restores that window and gives it the keyboard. To return, match
+   `desktop_context.visiting` to the child and use
+   `{"task":"task-a","workspace":4,"action":"return"}`. This works even
+   after the last window closes. Use `bring_here` with a window ID to move
+   that window to workspace 4, restore it and end any visit.
+
+   Lever checks the live main caller, its mode, the current attached
+   assignment and Fulcrum’s window owner before acting, including after
+   confirmation. A closed or already moved window, an independent child,
+   a read-only assignment, a locked session or a lost connection cannot
+   redirect the request. Fulcrum checks the owner, placement, numbered
+   workspace and current visit again when it acts. It protects the person’s
+   keyboard while they type. If Fulcrum reconnects while Lever gets the
+   desktop, the old session cannot act. Try again from a fresh turn.
+   A confirmation cannot carry over to a new connection. These actions
+   give the parent no input or capture rights.
+
+Cancelling work and arranging a child’s windows follow the harness’s rules for changes. For giving work,
 Lever's own card is the only question, on every harness. One card covers the
 whole request. Lever shows it when any of these is true:
 

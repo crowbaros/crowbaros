@@ -247,25 +247,26 @@ fn escape_returns_the_keyboard_to_the_row_opened_at_every_level(cx: &mut TestApp
                 win.update(gpui::Window::simulate_next_frame);
                 win.run_until_parked();
             };
-            let row_of = |win: &mut gpui::VisualTestContext, at: usize| {
-                let start = format!("Work {} · ", records[at]["thread"].as_str().unwrap());
+            let row_name = |at: usize| format!("Work {} · ", records[at]["thread"].as_str().unwrap());
+            let row_focused = |win: &mut gpui::VisualTestContext, at: usize| {
+                let start = row_name(at);
                 let tree = crowbar_ui::capture_window_tree(win).unwrap();
-                let (id, node) = tree
+                let (id, _) = tree
                     .nodes
                     .iter()
                     .find(|(_, node)| {
                         node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(&start))
                     })
                     .unwrap();
-                (*id == tree.focus, node.label().unwrap().to_owned())
+                *id == tree.focus
             };
             show(win, 0);
             for (at, below) in records.iter().enumerate().skip(1) {
                 if by_pointer == below["thread"].as_str() {
                     super::click_drawer_control(&view, win, "task:disk");
                 } else {
-                    let (_, label) = row_of(win, at);
-                    super::focus_button(win, &label);
+                    let name = row_name(at);
+                    super::focus_button_matching(win, &name, |label| label.starts_with(&name));
                     win.simulate_keystrokes("enter");
                     win.run_until_parked();
                 }
@@ -276,7 +277,7 @@ fn escape_returns_the_keyboard_to_the_row_opened_at_every_level(cx: &mut TestApp
                 win.run_until_parked();
                 show(win, at);
                 let opened = records[at + 1]["thread"].as_str();
-                assert_eq!(row_of(win, at + 1).0, by_pointer != opened, "{width} {opened:?}");
+                assert_eq!(row_focused(win, at + 1), by_pointer != opened, "{width} {opened:?}");
             }
         }
     }

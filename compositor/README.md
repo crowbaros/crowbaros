@@ -701,6 +701,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
+| `{"op":"arrange_agent_workspace","action":"visit","thread":"one","window":"0x2","workspace":3,"visiting":null}` | Checks the numbered workspace, visit and window owner at execution. A drawer visit restores the window and keeps the drawer keyboard. `bring_here` restores it on the numbered workspace and ends any visit. `return` takes a null window and the visited thread, even on an empty workspace |
 | `{"op":"close_window","id":"0x2"}` | Asks an app's window to close, as its own close button would; the app may ask first or refuse. Refused for the Agent's surface, and while locked |
 | `{"op":"return_window","id":"0x2"}` | Sends a thread's window back to its Agent's workspace. Refused for a window no thread opened, and while locked |
 | `{"op":"focus_agent"}` | Gives the Agent's surface the keyboard. The shell asks as it makes the surface, so one not shown yet takes the keyboard when it shows. Where the surface is a window, its workspace is shown and it is raised. Refused while the desktop is locked |
@@ -1144,12 +1145,14 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   as it does from its own close button. Disconnecting
   Lever's manager socket clears all Shares, Allowances, thread sockets,
   and Agent input state in memory.
-- **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that
-  shows, the window with the keyboard or the one that had it when the Agent's
+- **`crowbar_agent_context_v1`** (version 3): delivers desktop context (the numbered workspace,
+  the window with the keyboard or the one that had it when the Agent's
   surface took it, lock state, `pointer_display`, every display, and every
   window by workspace with `display`, `mode`, `rect`, `attention`, and
   `thread`, plus version-2 `window_minimized` events, excluding the Agent's
   surface; never window contents), pushed on change and on explicit `refresh`.
+  Version 3 adds `visiting`, the thread whose workspace the person is
+  visiting even when empty, or null when the numbered workspace shows.
 
 - **`crowbar_agent_tree_bridge_v1`** (`src/trees/bridge.rs`, #530): Lever's bridge
   from the accessibility bus. At most one is bound. For a window whose app
@@ -1429,7 +1432,7 @@ A caller that is not the shell has the actions on windows and workspaces:
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
 `windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 8. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 9. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 
@@ -1497,6 +1500,7 @@ or `invalid_request`. From version 3, a close that is not refused answers
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
 | `move_window(window, workspace)` | Moves a window to a workspace, keeping its minimized state. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard, as the shell's `focus_window` does |
+| `arrange_agent_workspace(action, thread, window, workspace, visiting)` (version 9) | Checks the numbered workspace and current visit, including no visit. `visit` focuses a window still in its owner’s Agent workspace. `bring_here` checks the same owner and placement, restores the window on the numbered workspace and ends any visit. `return` takes a null window and requires the named visit. A refusal changes nothing |
 | `activate_window(window, token)` (version 8) | Answers the person's launch with a window, as xdg-activation does, for an app whose running copy cannot present the token itself. The token is spent. One that names no launch, was spent or has expired is refused `invalid_request` and changes nothing |
 | `minimize_window(window)` (version 4) | Minimizes a window (and its parent/child family) in place on its workspace. Refused `typing` for a thread when the target window or its family holds the person's keyboard or is the focus-return target behind the Agent's surface, launcher, or an ask |
 | `unminimize_window(window)` (version 4) | Clears minimized on the window's workspace without switching workspaces or moving the person's keyboard (never refused for `typing`) |

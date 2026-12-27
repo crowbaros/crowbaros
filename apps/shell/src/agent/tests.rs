@@ -50,6 +50,7 @@ fn sample_context() -> DesktopContext {
     };
     DesktopContext {
         workspace: 2,
+        visiting: None,
         active: Some(active.clone()),
         locked: false,
         pointer_display: None,

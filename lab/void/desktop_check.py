@@ -24,7 +24,7 @@ import desktop_session
 import guest
 from scenarios import project_search, visual_work
 from scenarios import agent_recordings, agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
-from scenarios import archive_windows, assignment_recovery, delegate_copies, task_messages
+from scenarios import archive_windows, assignment_recovery, delegate_copies, task_messages, task_workspace
 from scenarios import drafts, file_links, forks, group_stop, launcher_agent, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
@@ -128,6 +128,14 @@ def run_group_stop(session, built):
 
 def run_task_messages(session, built):
     run_drawer(session, built, task_messages)
+
+
+def run_task_workspace(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent',
+                                    'crowbar-launcher', 'crowbar', 'crowbaros-files', 'crowbaros-editor'),
+                   'Shell, Fulcrum, Lever, the terminal client, launcher, actions, Files and Editor match the build')
+    task_workspace.run(session)
 
 
 def run_project_history(session, built):
@@ -324,6 +332,7 @@ ONLY = {'appearance': run_appearance, 'archive-windows': run_archive_windows,
         'date-time': run_date_time, 'default-apps': run_default_apps, 'delegate-copies': run_delegate_copies,
         'drawer': run_drawer,
         'assignment-recovery': run_assignment_recovery, 'task-messages': run_task_messages,
+        'task-workspace': run_task_workspace,
         'drafts': run_drafts, 'editor': run_editor, 'file-links': run_file_links, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-archive': run_project_archive, 'project-desktop': run_project_desktop, 'project-history': run_project_history,

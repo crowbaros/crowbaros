@@ -68,6 +68,7 @@ impl ContextWindowSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContextSnapshot {
     pub(crate) state: ContextStateSnapshot,
+    pub(crate) visiting: Option<String>,
     pub(crate) displays: BTreeMap<String, ContextDisplaySnapshot>,
     pub(crate) windows: BTreeMap<String, ContextWindowSnapshot>,
 }

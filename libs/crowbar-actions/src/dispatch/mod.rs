@@ -78,8 +78,8 @@ use crate::windows::placement::{
     self, PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs, WindowsPaths,
 };
 use crate::windows::{
-    self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
-    WindowsUnminimizeArgs, WorkspacesShowArgs,
+    self, WindowsCloseArgs, WindowsFocusRequest, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveRequest, WindowsPort,
+    WindowsUnminimizeArgs, WorkspacesShowRequest,
 };
 use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
@@ -1215,21 +1215,21 @@ pub fn run_json_streaming_in(
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WorkspacesShow => {
-            let parsed: WorkspacesShowArgs = serde_json::from_value(args)
+            let parsed: WorkspacesShowRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for workspaces show: {e}")))?;
-            let result = windows::show_workspace(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsMove => {
-            let parsed: WindowsMoveArgs = serde_json::from_value(args)
+            let parsed: WindowsMoveRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows move: {e}")))?;
-            let result = windows::move_window(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsFocus => {
-            let parsed: WindowsFocusArgs = serde_json::from_value(args)
+            let parsed: WindowsFocusRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows focus: {e}")))?;
-            let result = windows::focus_window(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsClose => {

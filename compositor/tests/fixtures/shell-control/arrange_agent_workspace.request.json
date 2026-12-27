@@ -1,0 +1,8 @@
+{
+  "op": "arrange_agent_workspace",
+  "action": "bring_here",
+  "thread": "t-0123456789ab",
+  "window": "0x4",
+  "workspace": 3,
+  "visiting": "t-0123456789ab"
+}
