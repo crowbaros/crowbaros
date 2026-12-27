@@ -5,12 +5,12 @@ use crate::observation::Observation;
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint};
 use crate::store::{
-    CheckedFolder, ChosenCopy, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage, PostResult, TakenCopy,
-    TaskEvidence,
+    CheckedFolder, ChosenCopy, CopyAdmission, CopyRoot, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage,
+    PostResult, TakenCopy, TaskEvidence,
 };
 use crowbar_protocol::lever::{
-    CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopies, ProjectCopy,
-    TaskChild, TaskCopy, TaskReport, TaskSummary,
+    CopyFolder, CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopies,
+    ProjectCopy, TaskChild, TaskCopy, TaskReport, TaskSummary,
 };
 
 struct Copies {
@@ -26,6 +26,16 @@ fn place(path: &str, identity: &str) -> CheckedFolder {
 
 fn folder() -> CheckedFolder {
     place("/work", "folder")
+}
+
+fn copy_root() -> CopyRoot {
+    CopyRoot {
+        project: CopyFolder {
+            path: "/work".into(),
+            identity: "folder".into(),
+        },
+        managed: None,
+    }
 }
 
 fn working(copy: &ProjectCopy) -> CheckedFolder {
@@ -151,6 +161,118 @@ impl Copies {
         );
         let (found, whole) = store.copy_for_thread(thread).unwrap().unwrap();
         assert_eq!((&*found, whole), (copy, true), "{thread}");
+    }
+}
+
+#[test]
+fn only_an_admitted_copy_can_use_a_hidden_source_and_it_still_needs_its_owner_and_folder() {
+    let copies = Copies::new("admitted-copy");
+    let store = &copies.tree.store;
+    let available = |admitted| match store.project_folder_around("top", "/work", admitted) {
+        Ok(Some((project, source))) => {
+            assert_eq!(project, "p");
+            assert!(source.is("/work", "folder"));
+            true
+        }
+        Ok(None) | Err(crate::project::ProjectError::Invalid(_)) => false,
+        Err(error) => panic!("{}", error.message()),
+    };
+    let checked = [Folder {
+        path: "/work".into(),
+        identity: "folder".into(),
+    }];
+    let replaced = [Folder {
+        path: "/work".into(),
+        identity: "other".into(),
+    }];
+    let root = copy_root();
+    let admitted = CopyAdmission {
+        owner: Some("p"),
+        checked: &checked,
+        root: Some(&root),
+    };
+    let (_, managed) = copies.unheld("copy");
+    for visibility in ["visible", "missing", "removed"] {
+        for missing in [false, true] {
+            store
+                .conn
+                .execute("UPDATE project_folders SET missing=?1", [missing])
+                .unwrap();
+            for archive in [None, Some("archive")] {
+                store
+                    .conn
+                    .execute("UPDATE projects SET visibility=?1,archive_id=?2", (visibility, archive))
+                    .unwrap();
+                let open = archive.is_none();
+                assert_eq!(store.delegation_project("top").unwrap().as_deref(), open.then_some("p"));
+                let visible = open && !missing && visibility == "visible";
+                assert_eq!(available(None), visible);
+                assert_eq!(store.copy_source_visible(&managed).unwrap(), visible);
+                assert_eq!(available(Some(admitted)), open);
+                assert_eq!(available(Some(CopyAdmission { root: None, ..admitted })), open);
+                assert!(!available(Some(CopyAdmission {
+                    owner: Some("another"),
+                    ..admitted
+                })));
+                assert!(!available(Some(CopyAdmission {
+                    checked: &replaced,
+                    ..admitted
+                })));
+                assert!(!available(Some(CopyAdmission {
+                    checked: &[],
+                    ..admitted
+                })));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_admitted_copy_requires_the_saved_path_and_identity_among_all_enclosing_folders() {
+    let copies = Copies::new("admitted-root");
+    let store = &copies.tree.store;
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES ('p','/work/part','part',0);
+         UPDATE threads SET cwd='/work/part' WHERE id='top';",
+        )
+        .unwrap();
+    let checked = [
+        Folder {
+            path: "/work/part".into(),
+            identity: "part".into(),
+        },
+        Folder {
+            path: "/work".into(),
+            identity: "folder".into(),
+        },
+    ];
+    let around = |admitted: Option<CopyAdmission<'_>>| store.project_folder_around("top", "/work/part", admitted);
+    assert!(around(None).unwrap().unwrap().1.is("/work/part", "part"));
+    let root = copy_root();
+    let admitted = CopyAdmission {
+        owner: Some("p"),
+        checked: &checked,
+        root: Some(&root),
+    };
+    assert_eq!(around(Some(admitted)).unwrap().unwrap().1, root.project);
+    assert!(around(Some(CopyAdmission { root: None, ..admitted })).is_err());
+    for (path, identity) in [("/work", "part"), ("/work/part", "folder"), ("/gone", "folder")] {
+        let wrong = CopyRoot {
+            project: CopyFolder {
+                path: path.into(),
+                identity: identity.into(),
+            },
+            managed: None,
+        };
+        assert!(
+            around(Some(CopyAdmission {
+                root: Some(&wrong),
+                ..admitted
+            }))
+            .is_err()
+        );
     }
 }
 
@@ -412,13 +534,19 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let due = store.due_task(&moved.id).unwrap().unwrap();
     assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Root { folder: None }));
     let unasked = plan("f", None, Some(taken(&copies.made("copy-0", "top"), "", 7)));
-    assert!(store.begin_waiting(&moved.id, &unasked, 19).is_err());
+    assert!(store.begin_waiting(&moved.id, &unasked, 19, PROJECT_LIMIT).is_err());
     let shares = plan("f", None, None);
-    assert!(store.begin_waiting(&moved.id, &shares, 19).unwrap().is_some());
+    assert!(
+        store
+            .begin_waiting(&moved.id, &shares, 19, PROJECT_LIMIT)
+            .unwrap()
+            .is_some()
+    );
     copies.tree.end("f", &TurnState::Done);
     request.assignments[1].workspace = None;
     "waits".clone_into(&mut request.key);
     let chosen = ChosenCopy {
+        root: copy_root(),
         options: options.clone(),
         why: Some("Because.".into()),
     };
@@ -426,6 +554,7 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let begun = copies.begin(&request, &folder(), &plans).unwrap().remove(1);
     let decided = TaskCopy {
         alternative: None,
+        preparing: false,
         made: None,
         why: Some("Because.".into()),
         left_out: Vec::new(),
@@ -439,18 +568,57 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     copies.tree.end("a", &TurnState::Done);
     let due = store.due_task(&waiting).unwrap().unwrap();
     assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Copy(Box::new(options))));
-    assert!(store.begin_waiting(&waiting, &plan("b", None, None), 20).is_err());
+    assert_eq!(due.copy_root, Some(copy_root()));
+    let before = copies.saved(&due.task);
+    store.take_changed_waits().unwrap();
+    let preparing = [waiting.clone()].into();
+    let none = Default::default();
+    let queued = || store.project_capacity("p", 1).unwrap().queued;
+    store.set_preparing_copies(&preparing, &none).unwrap();
+    let changed = store.take_changed_waits().unwrap();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].1.copy.as_ref().unwrap().preparing);
+    assert_eq!(copies.saved(&changed[0].1), before);
+    assert_eq!(queued(), 1);
+    store.set_preparing_copies(&preparing, &preparing).unwrap();
+    assert_eq!(queued(), 0);
+    store.set_preparing_copies(&preparing, &none).unwrap();
+    assert_eq!(queued(), 1);
+    assert!(store.take_changed_waits().unwrap().is_empty());
+    assert!(
+        store
+            .begin_waiting(&waiting, &plan("b", None, None), 20, PROJECT_LIMIT)
+            .is_err()
+    );
     let another = copies.made("copy-1", "a");
     let begin = |copy: &ProjectCopy| {
         let plan = plan("b", None, Some(taken(copy, "Because.", 7)));
-        store.begin_waiting(&waiting, &plan, 21)
+        store.begin_waiting(&waiting, &plan, 21, PROJECT_LIMIT)
     };
     assert!(begin(&another).is_err());
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES ('p','/other','other',0)",
+            [],
+        )
+        .unwrap();
+    let (mut request, mut wrong) = copies.unheld("wrong-source");
+    request.folder = Some("/other".into());
+    wrong.source = CopyFolder {
+        path: "/other".into(),
+        identity: "other".into(),
+    };
+    store.save_task_copy(&request, &wrong, "top").unwrap();
+    assert!(begin(&wrong).is_err());
     assert!(copies.tree.summary(&waiting).waits_to_start());
     assert_eq!(copies.count("threads WHERE id='b'"), 0);
     let copy = copies.made("copy-2", "top");
     let (_, task) = begin(&copy).unwrap().unwrap();
-    assert_eq!(task.copy.unwrap().made.unwrap(), (&copy).into());
+    let claimed = task.copy.unwrap();
+    assert!(!claimed.preparing);
+    assert_eq!(claimed.made.unwrap(), (&copy).into());
+    assert_eq!(copies.count("preparing_task_copies"), 0);
     copies.at_home("b", &copy, "b");
     let mut shares = copies.tree.request("top", 2, &TaskReport::Each);
     shares.assignments[1].after = vec![1];
@@ -458,10 +626,10 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let shares = shares.unwrap().remove(1).id;
     copies.tree.end("c", &TurnState::Done);
     let unasked = plan("d", None, Some(taken(&copies.made("copy-3", "top"), "Because.", 7)));
-    assert!(store.begin_waiting(&shares, &unasked, 22).is_err());
+    assert!(store.begin_waiting(&shares, &unasked, 22, PROJECT_LIMIT).is_err());
     assert!(
         store
-            .begin_waiting(&shares, &plan("d", None, None), 22)
+            .begin_waiting(&shares, &plan("d", None, None), 22, PROJECT_LIMIT)
             .unwrap()
             .is_some()
     );
@@ -1044,7 +1212,7 @@ mod removal {
         assert!(held.review.copies[0].blocked.as_ref().unwrap().contains("waiting"));
         assert!(store.begin_removal(&held, None, &["seal".into()]).is_err());
         store
-            .begin_waiting(&tasks[1].id, &plan("b", None, None), 21)
+            .begin_waiting(&tasks[1].id, &plan("b", None, None), 21, PROJECT_LIMIT)
             .unwrap()
             .unwrap();
         copies.tree.end("b", &TurnState::Done);

@@ -859,6 +859,12 @@ pub struct DelegationSettings {
     /// thread, counting every level.
     #[serde(skip_serializing_if = "default_active")]
     pub active: u8,
+    /// How many assignments can run at once across a project's parents.
+    #[serde(skip_serializing_if = "default_project_limit")]
+    pub per_project: u8,
+    /// Choices for individual projects, keyed by Lever project ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_limits: BTreeMap<String, u8>,
 }
 
 impl Default for DelegationSettings {
@@ -868,12 +874,18 @@ impl Default for DelegationSettings {
             disabled: BTreeSet::new(),
             levels: Self::DEFAULT_LEVELS,
             active: Self::DEFAULT_ACTIVE,
+            per_project: Self::DEFAULT_PER_PROJECT,
+            project_limits: BTreeMap::new(),
         }
     }
 }
 
 fn default_levels(levels: &u8) -> bool {
     *levels == DelegationSettings::DEFAULT_LEVELS
+}
+
+fn default_project_limit(limit: &u8) -> bool {
+    *limit == DelegationSettings::DEFAULT_PER_PROJECT
 }
 
 fn default_active(active: &u8) -> bool {
@@ -889,6 +901,8 @@ impl<'de> Deserialize<'de> for DelegationSettings {
             disabled: BTreeSet<String>,
             levels: u8,
             active: u8,
+            per_project: u8,
+            project_limits: BTreeMap<String, u8>,
         }
 
         struct Object;
@@ -915,14 +929,22 @@ impl DelegationSettings {
     /// The choices for `active`.
     pub const ACTIVE: RangeInclusive<u8> = 1..=16;
     pub const DEFAULT_ACTIVE: u8 = 8;
+    pub const DEFAULT_PER_PROJECT: u8 = 8;
+
+    pub fn project_limit(&self, project: &str) -> u8 {
+        self.project_limits.get(project).copied().unwrap_or(self.per_project)
+    }
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    /// Whether both limits are the ones Lever starts with.
+    /// Whether all limits are the ones Lever starts with.
     pub fn default_limits(&self) -> bool {
-        default_levels(&self.levels) && default_active(&self.active)
+        default_levels(&self.levels)
+            && default_active(&self.active)
+            && default_project_limit(&self.per_project)
+            && self.project_limits.is_empty()
     }
 }
 
@@ -1149,14 +1171,52 @@ pub struct DelegateCapacity {
     /// The parent's own places.
     pub limit: usize,
     pub active: usize,
-    /// How many delegates can start now, within the parent's places and the
+    /// How many assignments the parent can give, within its places and the
     /// room under its originating thread. Zero at the last level.
     pub available: usize,
     /// The delegates at work or waiting to start under the originating thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchCapacity>,
+    /// Project places are needed to start work, after admission by the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectCapacity>,
     #[serde(flatten)]
     pub depth: Option<DelegateDepth>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCapacity {
+    pub limit: u8,
+    pub active: usize,
+    pub queued: usize,
+}
+
+impl ProjectCapacity {
+    pub fn available(&self) -> usize {
+        usize::from(self.limit)
+            .saturating_sub(self.active)
+            .saturating_sub(self.queued)
+    }
+}
+
+/// For every limit and all possible counts, admission can use exactly the
+/// places left after running and already queued assignments, down to zero.
+#[cfg(kani)]
+#[kani::proof]
+fn project_places_never_wrap_or_skip_the_queue() {
+    let project = ProjectCapacity {
+        limit: kani::any(),
+        active: kani::any(),
+        queued: kani::any(),
+    };
+    let used = project.active as u128 + project.queued as u128;
+    let limit = u128::from(project.limit);
+    let available = project.available() as u128;
+    if used >= limit {
+        assert_eq!(available, 0);
+    } else {
+        assert_eq!(available + used, limit);
+    }
 }
 
 /// Delegates under an originating thread, at every level.

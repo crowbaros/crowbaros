@@ -184,8 +184,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   delegate can pass on part of its work. At 1 a delegate can’t give work to
   others. **Delegates at once** (1 to 16, 8 by default) is the most that can work
   under one thread, counting every level and each task that has yet to start.
-  A lower limit stops nothing that
-  already works. Under **Titles**, choose which harness and
+  **Delegates per project** (1 to 16, 8 by default) is how many can work
+  across all threads in one project. Extra
+  [tasks wait for a place](../../lever/README.md#waiting-for-a-project-place).
+  Lowering a limit stops nothing already working. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
 - **Projects** shows the folder and where each starting choice comes from.
@@ -208,6 +210,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,
   allow delegation or grant a Share or root allowance.
+  Under **Delegation**, set **Delegates at once** for this project alone.
+  This choice belongs to the project, including its other folders. Choose
+  **Use Lever Settings** in that menu to follow the default again.
 - **Instructions** under **Projects** holds what you want every thread in
   the project to follow. It starts empty, and threads work without it. Write
   plain text or Markdown and choose **Save** or press `Ctrl+S`. **Remove**

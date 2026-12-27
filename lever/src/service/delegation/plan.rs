@@ -10,7 +10,7 @@ use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
     Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
-use crate::store::{ChosenCopy, DelegateGroup};
+use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
     same_access,
@@ -31,7 +31,7 @@ const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges mes
 pub(in crate::service) enum DelegatePlans {
     CheckBindings,
     Copies(CopyOrders, usize),
-    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
+    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -125,6 +125,22 @@ impl Service {
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        let needed = request.assignments.len();
+        if request.alternatives
+            && let Some(budget) = self.project_budget(&request.thread)?
+            && budget.available() < needed
+        {
+            let next = if usize::from(budget.limit) < needed {
+                "Choose fewer versions or check this project’s limit."
+            } else {
+                "Try again when enough places are free."
+            };
+            return Err(refused(&format!(
+                "This project has {} of {} places free. The {needed} versions need to start together. Nothing was sent. {next}",
+                budget.available(),
+                budget.limit
+            )));
+        }
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
             DelegateRequester::Person => Vec::new(),
@@ -261,7 +277,7 @@ impl Service {
         };
         let writes = given.writes();
         let copied = || {
-            let copied = self.copied_folder(&request.thread, parent, &giving.mode)?;
+            let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;
             Ok(copied.root().to_owned())
         };
         let place = match (earlier, shown) {
@@ -348,6 +364,8 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
+        let budget = self.checked_project_budget(&request.thread, planning.directory)?;
+        let mut places = budget.map_or(usize::MAX, |capacity| capacity.available());
         let until = self.time_for_copies(check);
         let mut orders = Vec::new();
         let mut plans = Vec::new();
@@ -359,14 +377,19 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
-                    if !choice.after.is_empty() {
+                    if places == 0 && (request.messages || choice.continue_child.is_some()) {
+                        return Err(Refusal::Request(refused(
+                            "This project has too few places to start this group. Wait for a place or give fresh tasks without messages.",
+                        )));
+                    }
+                    if places == 0 || !choice.after.is_empty() {
                         return Ok(DelegatePlan::Waits {
                             access: plan.access(),
                             mode: plan.mode(),
                             carries_tools: plan.carries_tools(),
                             allowed: check.allowed,
                             why,
-                            copy: self.later_copy((&request.thread, parent, folder), choice, place, &plan)?,
+                            copy: self.later_copy(check, index, parent, place, &plan, result)?,
                         });
                     }
                     match (self.taken(check, index, place, result)?, &mut plan) {
@@ -374,7 +397,7 @@ impl Service {
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
                         (Taken::ToMake(options, update), DelegatePlan::Parent { .. }) => {
                             let order = self
-                                .copy_order(&request.thread, parent, folder, (choice, &options), until)
+                                .copy_order(&request.thread, parent, folder, (choice, &options), until, None)
                                 .map(|mut order| {
                                     order.update = update;
                                     order
@@ -391,6 +414,7 @@ impl Service {
                         continue;
                     }
                     Ok(mut plan) => {
+                        places -= 1;
                         plan.explain(why);
                         if self.binding_needed(choice, &plan) {
                             targets.insert(choice.instance.clone());
@@ -413,8 +437,12 @@ impl Service {
         let count = starting(requester, request, &proposed)?;
         self.require_room(&request.thread, Some(request), count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
-        if let Some((original, expected)) = &check.targets {
-            if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
+        if let Some((original, expected)) = &mut check.targets {
+            if original == folder && !targets.is_subset(expected) {
+                expected.extend(targets);
+                return Ok(DelegatePlans::CheckBindings);
+            }
+            if original != folder || !result.bindings_current(self, &targets) {
                 return Err(requester.unavailable(UNVERIFIED));
             }
         } else if !targets.is_empty() {
@@ -429,24 +457,38 @@ impl Service {
                 "The versions didn’t start alike. No brief was sent. Check the starting point and exclusions, then try again when the project is still.",
             ));
         }
-        Ok(DelegatePlans::Ready(plans, catalog))
+        let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
+        Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 
     fn later_copy(
         &self,
-        (thread, parent, folder): (&str, &ThreadMeta, &CheckedFolder),
-        choice: &Assignment,
+        check: &AssignmentCheck,
+        index: usize,
+        parent: &ThreadMeta,
         place: &Place,
         plan: &DelegatePlan,
+        result: &ProjectResult,
     ) -> Result<Option<Box<ChosenCopy>>, Refusal> {
         match (place, plan) {
             (Place::Folder, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
-                self.copy_order(thread, parent, folder, (choice, options), None)
-                    .map_err(|error| not_made(error.message(), why.is_some()))?;
+                let choice = &check.request.assignments[index];
+                let project = match self.taken(check, index, place, result)? {
+                    Taken::Copy(taken) => taken.copy.source,
+                    Taken::ToMake(_, None) => {
+                        self.copy_ready(&check.request.thread, parent, (choice, options), None)
+                            .map_err(|error| not_made(error.message(), why.is_some()))?
+                            .copied
+                            .source
+                    }
+                    _ => return Err(denied(UNVERIFIED)),
+                };
+                let managed = result.checked_copy.as_ref().map(|(copy, _)| copy.working.clone());
                 Ok(Some(Box::new(ChosenCopy {
                     options: (**options).clone(),
                     why: why.clone(),
+                    root: CopyRoot { project, managed },
                 })))
             }
             _ => Err(denied(ONLY_READS)),

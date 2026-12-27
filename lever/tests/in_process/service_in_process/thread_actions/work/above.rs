@@ -217,7 +217,11 @@ fn a_result_wakes_its_parent_though_every_place_is_taken_and_nothing_else_starts
 fn an_event_makes_no_more_queries_for_a_branch_of_any_size_and_depth() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     let top = working.parent.clone();
-    working.limits(5, 16);
+    let project = working.text("SELECT project_id FROM threads WHERE id=?1", &top);
+    let set = json!({"op":"set-delegation","expected":{},
+        "delegation":{"levels":5,"active":16,"project_limits":{(project):16}}});
+    let reply = by_person(&mut working.pair, &set);
+    assert_eq!(reply["reply"], "ok", "{reply}");
     let mut read = Vec::new();
     let mut count = |working: &mut Working, thread: &str| {
         working.rows_until(|_| true);

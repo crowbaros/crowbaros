@@ -280,7 +280,7 @@ fn work_that_never_began_names_the_access_it_was_approved_for_and_refused_work_n
     }
 }
 
-fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
+pub(super) fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
     plan.until("a task ends", |plan| plan.row(index).get("ended").is_some());
     plan.rest();
     let row = plan.row(index);
@@ -289,7 +289,7 @@ fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
     row
 }
 
-fn until_checked(plan: &mut Plan) {
+pub(super) fn until_checked(plan: &mut Plan) {
     let idle = plan.working.pair.service.wait_poll_fds().len();
     plan.working.pair.harness.set_session_mode("main", FULL);
     plan.until("a folder check", |plan| {
@@ -575,7 +575,7 @@ fn a_target_the_person_chose_stays_theirs_when_the_work_never_starts() {
     );
 }
 
-fn again(plan: Plan) -> Plan {
+pub(super) fn again(plan: Plan) -> Plan {
     plan.restart(|store, harness, fulcrum, dir, log| {
         serve_fleet(HarnessKind::OpenCode, store, harness, fulcrum, dir, log)
     })
@@ -708,10 +708,10 @@ fn serve_two(
     )
 }
 
-fn on_two_harnesses(
+fn working_on_two_harnesses(
     keyring: &std::sync::Arc<MemoryKeyring>,
     settings: impl FnOnce(&std::path::Path) -> SettingsManager,
-) -> Plan {
+) -> Working {
     keyring.seed("secret", "API_KEY", "example");
     let mut pair = Pair::build(FULL, None, |store, harness, fulcrum, dir, log| {
         let settings = settings(&dir.0);
@@ -722,11 +722,18 @@ fn on_two_harnesses(
     pair.harness.send_models_to_the_asker();
     offer_model(&mut pair, "fake", MODEL);
     offer_model(&mut pair, "secret", MODEL);
-    let working = Working {
+    Working {
         parent: pair.caller.clone(),
         child: pair.caller.clone(),
         pair,
-    };
+    }
+}
+
+fn on_two_harnesses(
+    keyring: &std::sync::Arc<MemoryKeyring>,
+    settings: impl FnOnce(&std::path::Path) -> SettingsManager,
+) -> Plan {
+    let working = working_on_two_harnesses(keyring, settings);
     let steps = [step("fake", "Check the API", &[]), step("secret", "Write it", &[1])];
     let mut plan = Plan::on(working, "each", &steps);
     plan.open(0);
@@ -760,6 +767,80 @@ fn work_due_after_a_restart_starts_once_its_harness_is_checked_and_unlocked() {
     let pair = &mut plan.working.pair;
     pair.service.on_keyring_changed(&mut pair.log);
     assert!(plan.open(1).contains("Twelve calls."));
+}
+
+fn one_project_place(dir: &std::path::Path) -> SettingsManager {
+    let mut value = two_harnesses(dir);
+    value["delegation"] = json!({"per_project":1});
+    SettingsManager::in_memory(serde_json::from_value(value).unwrap())
+}
+
+#[test]
+fn repeating_a_project_queue_key_shows_the_same_unlock_need_as_the_task() {
+    let keyring = MemoryKeyring::unlocked();
+    let working = working_on_two_harnesses(&keyring, one_project_place);
+    let steps = [assign("fake"), assign("secret")];
+    let mut plan = Plan::on(working, "group", &steps);
+    plan.open(0);
+    let give = request("group", &steps);
+    let before = plan.give(&give);
+    assert_eq!(before["tasks"][1]["project_limit"], 1);
+    assert!(before["tasks"][1].get("needs").is_none());
+    keyring.set_locked(true);
+    let pair = &mut plan.working.pair;
+    pair.service.on_keyring_changed(&mut pair.log);
+    plan.until("the harness locks", |plan| plan.row(1)["needs"] == "unlock");
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.waits(1);
+    let row = plan.row(1);
+    assert_eq!(row["needs"], "unlock");
+    let again = plan.give(&give);
+    assert_eq!(again["tasks"][1]["task"], row["id"]);
+    assert_eq!(again["tasks"][1]["project_limit"], 1);
+    assert_eq!(again["tasks"][1]["needs"], row["needs"], "{again}");
+    keyring.set_locked(false);
+    let pair = &mut plan.working.pair;
+    pair.service.on_keyring_changed(&mut pair.log);
+    plan.open(1);
+    let started = plan.give(&give);
+    assert!(started["tasks"][1].get("needs").is_none());
+    assert_eq!(started["tasks"][1]["child"], plan.child(1).unwrap());
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+}
+
+#[test]
+fn a_locked_order_leaves_the_project_place_available_to_a_group_that_needs_it_now() {
+    let keyring = MemoryKeyring::unlocked();
+    let plan = on_two_harnesses(&keyring, one_project_place);
+    keyring.set_locked(true);
+    let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
+        let mut service = serve_two(store, harness, fulcrum, dir, one_project_place(dir), &keyring);
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    plan.until("the order needs an unlock", |plan| plan.row(1)["needs"] == "unlock");
+    let pair = &mut plan.working.pair;
+    pair.harness.take_calls();
+    pair.harness.send_models_to_the_asker();
+    refresh(pair, "fake");
+    answer_models(pair, MODEL);
+    let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+    assert_eq!(offered["reply"], "models", "{offered}");
+    let query = json!({"op":"delegate-targets","thread":pair.target});
+    let listed = by_person(pair, &query);
+    assert_eq!(
+        listed["capacity"]["project"],
+        json!({"limit":1,"active":0,"queued":0}),
+        "{listed}"
+    );
+    let send = json!({"op":"delegate","thread":pair.target,"turn":1,"key":"together","messages":true,
+        "assignments":[assign("fake")]});
+    let given = by_person(pair, &send);
+    let child = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+    let prompt = plan.working.opens(child, 1, MODEL);
+    assert!(prompt.contains("Check with fake."), "{prompt}");
+    assert_eq!(plan.row(1)["needs"], "unlock");
+    assert!(plan.child(1).is_none());
 }
 
 #[test]

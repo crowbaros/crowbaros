@@ -4,6 +4,7 @@ use super::widgets::{
     select_trigger, settings_group, settings_row, subtle_button,
 };
 use super::{Dropdown, LeverSettingsView};
+use crate::state::DelegateLimit;
 use crate::state::projects::{Field, defaults, limits, permits_mode, resolved};
 use crowbar_protocol::lever::{InstanceState, ProjectSummary, STARTING_MODES, StartSource, SwitchInfo, mode_name};
 use gpui::{Context, Window, div, prelude::*, px};
@@ -311,6 +312,71 @@ pub(super) fn render(view: &LeverSettingsView, window: &mut Window, cx: &mut Con
         })
 }
 
+fn project_limit(
+    view: &LeverSettingsView,
+    project: &ProjectSummary,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let palette = view.palette;
+    let menu = Dropdown::ProjectLimit;
+    let key = menu.trigger();
+    let focus = view.focus_for(&key, cx);
+    let snapshot = view.state.snapshot();
+    let enabled = view.state.connected && snapshot.settings_error.is_none();
+    let open = enabled && view.open_dropdown == Some(menu);
+    let current = snapshot.delegation.project_limits.get(&project.id).copied();
+    let limit = snapshot.delegation.project_limit(&project.id);
+    let caption = if current.is_some() {
+        "This project · Reset in the menu"
+    } else {
+        "Lever Settings · Shared across threads in this project"
+    };
+    let choices = open.then(|| {
+        let values = DelegateLimit::PerProject.choices(limit).into_iter().map(Some);
+        std::iter::once(None).chain(values).fold(dropdown_box(), |list, value| {
+            let id = project.id.clone();
+            let option = format!("{key}-{}", value.map_or_else(|| "inherit".into(), |n| n.to_string()));
+            let focus = view.focus_for(&option, cx);
+            list.child(select_option(
+                option,
+                value.map_or_else(
+                    || format!("Use Lever Settings ({})", snapshot.delegation.per_project),
+                    |n| n.to_string(),
+                ),
+                current == value,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
+                    if this.projects.current().is_some_and(|project| project.id == id) {
+                        this.state.set_project_limit(&id, value, this.backend.as_ref());
+                    }
+                    cx.notify();
+                }),
+            ))
+        })
+    });
+    let trigger = select_trigger(
+        key,
+        "Delegates at once in this project",
+        limit.to_string(),
+        open,
+        enabled,
+        WidgetCtx::new(&focus, focus.is_focused(window), palette),
+        view.action_cb(cx, move |this, _, cx| {
+            this.toggle_dropdown(menu);
+            cx.notify();
+        }),
+    )
+    .aria_description(caption);
+    settings_row(
+        "Delegates at once",
+        Some(caption),
+        dropdown_wrap(trigger, choices, view, window, cx),
+        palette,
+    )
+}
+
 fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) -> gpui::Div {
     let projects = &view.projects;
     let palette = view.palette;
@@ -407,5 +473,7 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
     body.when(!note.is_empty(), |d| {
         d.child(message("project-limits-note", note, palette.muted, palette))
     })
+    .child(section_title("Delegation", palette))
+    .child(settings_group(palette).child(project_limit(view, project, window, cx)))
     .child(super::project_actions::render(view, &id, window, cx))
 }

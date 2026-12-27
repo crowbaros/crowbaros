@@ -377,6 +377,49 @@ fn a_copy_that_fails_refuses_its_assignment_and_what_comes_after_it_and_the_othe
 }
 
 #[test]
+fn a_place_opening_while_the_first_copy_is_made_keeps_the_second_assignment() {
+    let mut pair = project(FULL);
+    repository(&pair.project);
+    let set = json!({"op":"set-delegation","expected":{},"delegation":{"per_project":2}});
+    assert_eq!(by_person(&mut pair, &set)["reply"], "ok");
+    let started = receipt(&pair.response(&tool(&pair, "main", "delegate", request("before", &[assign("fake")]))));
+    let child = started["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let mut working = working(pair);
+    working.child.clone_from(&child);
+    working.open(1, FULL).unwrap();
+    held_open(&mut working.pair, "main", "both", 2);
+    assert_eq!(working.pair.copies().len(), 1);
+    working.end(&child, 1);
+    let pair = &mut working.pair;
+    pair.service.hold_copies_for_test(false);
+    let given = receipt(&pair.next());
+    let tasks = given["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| task["task"].is_string() && task.get("refusal").is_none()),
+        "{given}"
+    );
+    let second = tasks[1]["task"].as_str().unwrap();
+    pair.until("the deferred copy also starts", |pair| {
+        pair.count("tasks WHERE child_thread IS NOT NULL") == 3
+    });
+    let same = tool(
+        pair,
+        "main",
+        "delegate",
+        request("both", &[copying(&json!({})), copying(&json!({}))]),
+    );
+    let again = receipt(&pair.response(&same));
+    assert_eq!(again["tasks"][1]["task"], second);
+    let ids = [0, 1].map(|n| again["tasks"][n]["copy"]["copy_id"].as_str().unwrap());
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(pair.count("project_copies"), 2);
+    assert_eq!(pair.count("tasks"), 3);
+}
+
+#[test]
 fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
     type Change = fn(&mut Pair);
     let changes: [(&str, Change); 4] = [

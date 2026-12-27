@@ -2,10 +2,11 @@ use super::{
     CheckedFolder, ChosenCopy, DelegatePlan, FinishedTask, Store, TASK_COLUMNS, TaskReturn, assignment_prompt,
     from_json, task_summary,
 };
+use crate::store::CopyRoot;
 use crowbar_protocol::lever::{Assignment, LaunchWorkspace, StartNeed, TaskPrerequisite, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
     WHEN p.state IN ('starting','working') THEN 'pending'
@@ -14,12 +15,20 @@ const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
            SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.ended_at IS NULL)) THEN 'pending'
     ELSE 'lost' END";
 
-const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
+pub(super) const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
     WHEN g.delivery='held' AND g.needs_decision
          AND EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
     ELSE 'free' END";
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
+
+pub(super) fn ready_to_start() -> String {
+    format!(
+        "{WAITING} AND g.delivery IN ('collecting','held') AND NOT parent.archived
+         AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
+                         WHERE d.task=t.id AND {STANDING}<>'met')"
+    )
+}
 
 pub(in crate::store) const ANY_WAITING: &str =
     "SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1";
@@ -28,8 +37,10 @@ const PREREQUISITE_ANSWER_BYTES: usize = 16 * 1024;
 
 pub(crate) struct WaitingTask {
     pub parent: String,
+    pub project: Option<String>,
     pub task: TaskSummary,
     pub assignment: Assignment,
+    pub copy_root: Option<CopyRoot>,
     pub allowed: bool,
     pub folder: CheckedFolder,
 }
@@ -88,7 +99,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE tasks SET copy=?2 WHERE id=?1",
-                    params![task, copy.saved().map_err(|e| e.to_string())?],
+                    params![task, serde_json::to_string(copy).map_err(|e| e.to_string())?],
                 )
                 .map_err(failed)?;
         } else if works_in_a_copy(choice) {
@@ -101,9 +112,6 @@ impl Store {
                 params![task, assignment, allowed],
             )
             .map_err(failed)?;
-        if choice.after.is_empty() {
-            return Err("A task without an order cannot wait.".into());
-        }
         for position in &choice.after {
             let prerequisite = (*position as usize)
                 .checked_sub(1)
@@ -145,23 +153,29 @@ impl Store {
 
     fn due(&self, task: Option<&str>, held_back: &str) -> Result<Vec<WaitingTask>, String> {
         let failed = |e| format!("could not read the tasks that can start: {e}");
-        self.conn
+        let ready = ready_to_start();
+        let mut due = self
+            .conn
             .prepare_cached(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed
+                "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed,
+                       json_extract(t.copy,'$.root') AS copy_root,
+                       (SELECT value FROM meta WHERE key='task_project:'||g.id) AS admitted_project
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
-                 WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
-                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND {HELD_BACK}=?2
-                   AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
-                                   WHERE d.task=t.id AND {STANDING}<>'met')
+                 WHERE {ready} AND (?1 IS NULL OR t.id=?1) AND {HELD_BACK}=?2
                  ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
             .query_map(params![task, held_back], |row| {
                 Ok(WaitingTask {
                     parent: row.get(0)?,
+                    project: row.get("admitted_project")?,
                     task: task_summary(row)?,
                     assignment: from_json(row, "assignment", &row.get::<_, String>("assignment")?)?,
+                    copy_root: row
+                        .get::<_, Option<String>>("copy_root")?
+                        .map(|root| from_json(row, "copy_root", &root))
+                        .transpose()?,
                     allowed: row.get("allowed")?,
                     folder: CheckedFolder {
                         cwd: row.get("work_folder")?,
@@ -170,8 +184,14 @@ impl Store {
                 })
             })
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        for waiting in &mut due {
+            if waiting.project.is_none() && !waiting.task.after.is_empty() {
+                waiting.project = self.delegation_project(&waiting.parent)?;
+            }
+        }
+        Ok(due)
     }
 
     fn lost_prerequisites(&self) -> Result<Vec<LostPrerequisite>, String> {
@@ -338,17 +358,41 @@ impl Store {
         task: &str,
         plan: &DelegatePlan,
         now: i64,
+        project_limit: u8,
     ) -> Result<Option<(String, TaskSummary)>, String> {
         self.all_or_none("start the waiting task", || {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            if let Some(project) = &waiting.project {
+                if self.delegation_project(&waiting.parent)?.as_ref() != Some(project)
+                    || self.project_capacity(project, project_limit)?.active >= usize::from(project_limit)
+                {
+                    return Ok(None);
+                }
+                self.bind_group_project(&waiting.task.group, project)?;
+            } else if waiting.assignment.after.is_empty() {
+                return Err("This task has no project admission.".into());
+            }
             let choice = &waiting.assignment;
             if plan.access() != waiting.task.access || plan.mode() != waiting.task.mode {
                 return Err("A waiting task starts only with the access it was given.".into());
             }
             if plan.copy().is_some() != works_in_a_copy(choice) {
                 return Err("A waiting task starts only in the place it was given.".into());
+            }
+            if let (Some(root), Some(taken)) = (&waiting.copy_root, plan.copy()) {
+                let managed = self
+                    .copy_for_thread(&waiting.parent)
+                    .map_err(|error| error.message().to_owned())?;
+                if !root.matches(&taken.copy.source, managed.as_ref().map(|(copy, _)| copy.as_ref()))
+                    || waiting
+                        .project
+                        .as_ref()
+                        .is_some_and(|project| *project != taken.copy.project)
+                {
+                    return Err("A waiting task needs a copy of the folder it was given.".into());
+                }
             }
             let (child, turn) = self
                 .begin_child(
@@ -408,6 +452,47 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn set_preparing_copies(
+        &self,
+        preparing: &BTreeSet<String>,
+        resting: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let failed = |e| format!("could not note which copies are being made: {e}");
+        let saved = |sql: &str| -> Result<BTreeSet<String>, String> {
+            self.conn
+                .prepare_cached(sql)
+                .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+                .map_err(failed)
+        };
+        let current = saved("SELECT task FROM preparing_task_copies")?;
+        let paused = saved("SELECT task FROM resting_task_copies")?;
+        if current == *preparing && paused == *resting {
+            return Ok(());
+        }
+        self.all_or_none("note which copies are being made", || {
+            for task in paused.symmetric_difference(resting) {
+                let sql = if resting.contains(task) {
+                    "INSERT INTO resting_task_copies VALUES (?1)"
+                } else {
+                    "DELETE FROM resting_task_copies WHERE task=?1"
+                };
+                self.conn.execute(sql, [task]).map_err(failed)?;
+            }
+            for task in current.symmetric_difference(preparing) {
+                let sql = if preparing.contains(task) {
+                    "INSERT INTO preparing_task_copies VALUES (?1)"
+                } else {
+                    "DELETE FROM preparing_task_copies WHERE task=?1"
+                };
+                self.conn.execute(sql, [task]).map_err(failed)?;
+                self.conn
+                    .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                    .map_err(failed)?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn set_start_needs(&self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
