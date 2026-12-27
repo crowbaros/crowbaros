@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_actions::{ActionError, git::CloneField};
-use crowbar_protocol::lever::{CONTINUE_MESSAGE, RequestLink, SendRetry, TaskSummary};
+use crowbar_protocol::lever::{CONTINUE_MESSAGE, LaunchWorkspace, RequestLink, SendRetry, TaskSummary};
 
-use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
+use super::super::types::{AgentCommand, RequestView, SendWorkspace, ThreadSource, request_view};
 use super::composer::work_folders::Desk;
 use super::*;
 
@@ -27,6 +27,38 @@ impl AgentController {
             self.in_hand.child.begin_launch(&self.state, thread, id, started)
         };
         accepted.then_some(started)
+    }
+
+    pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
+        self.composer.said_of = Some(self.composer.current_draft.clone());
+        self.state.show_error(why);
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    pub(super) fn conversation_workspace(&mut self, effects: &mut Vec<AgentEffect>) -> Option<Box<SendWorkspace>> {
+        let folder = self.state.cwd().filter(|cwd| !cwd.is_empty());
+        let row = self.state.open_thread_summary();
+        let Some(folder) = folder.filter(|cwd| row.is_none_or(|row| row.cwd == *cwd)) else {
+            self.refuse(
+                "Open the project again to check the working folder before sending.".into(),
+                effects,
+            );
+            return None;
+        };
+        let workspace = match row.and_then(|row| row.copy.as_deref()) {
+            Some(copy) => LaunchWorkspace::ExistingCopy {
+                id: Some(copy.copy_id.clone()),
+                path: Some(folder.to_owned()),
+            },
+            None => LaunchWorkspace::Root {
+                folder: Some(folder.to_owned()),
+            },
+        };
+        Some(Box::new(SendWorkspace {
+            folder: folder.to_owned(),
+            workspace,
+        }))
     }
 
     pub(super) fn move_draft(&mut self, change: impl FnOnce(&mut AgentState), effects: &mut Vec<AgentEffect>) {
@@ -118,6 +150,8 @@ impl AgentController {
                     action,
                     ThreadAction::List
                         | ThreadAction::New
+                        | ThreadAction::ProjectConversation(_)
+                        | ThreadAction::OpenConversation { .. }
                         | ThreadAction::NewInProject(_)
                         | ThreadAction::Open(_)
                         | ThreadAction::OpenDraft(_)
@@ -171,6 +205,9 @@ impl AgentController {
                     .last
                     .get(&id)
                     .filter(|selection| match selection {
+                        Selection::Conversation { thread, project } => {
+                            project == &id && self.matches_conversation(project, thread)
+                        }
                         Selection::Thread(key) => self
                             .state
                             .threads()
@@ -564,6 +601,46 @@ impl AgentController {
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::OpenConversation { project, thread } => {
+                if self.project.saving || !self.state.connected() {
+                    return false;
+                }
+                if !self.matches_conversation(&project, &thread) {
+                    self.state
+                        .show_error("The project conversation changed. Open the project again.");
+                    effects.push(AgentEffect::NotifyDrawer);
+                    return false;
+                }
+                self.open_source(ThreadSource::Project { thread, project }, None, effects);
+            }
+            ThreadAction::ProjectConversation(id) => {
+                if self.project.saving {
+                    return false;
+                }
+                let Some(project) = self.project.get(&id) else {
+                    return false;
+                };
+                self.in_hand.history.visit(&id);
+                if let Some(row) = project.conversation(self.state.threads()) {
+                    if row.archived {
+                        return self.apply_action(ThreadAction::ArchivedThread(row.thread.clone()), effects);
+                    }
+                    if !self.state.connected() {
+                        return false;
+                    }
+                    self.open_source(
+                        ThreadSource::Project {
+                            thread: row.thread.clone(),
+                            project: id,
+                        },
+                        None,
+                        effects,
+                    );
+                } else {
+                    let draft = self.composer.conversation_draft(project);
+                    self.open_draft(draft, effects);
+                }
+            }
             ThreadAction::New | ThreadAction::NewInProject(_) => {
                 if self.project.saving {
                     return false;
@@ -677,8 +754,14 @@ impl AgentController {
                         self.in_hand.before_list = None;
                         return listed;
                     };
-                    if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
-                        self.in_hand.remember(thread.clone(), place);
+                    let thread = match &previous {
+                        ThreadAction::Open(thread) | ThreadAction::OpenConversation { thread, .. } => {
+                            Some(thread.clone())
+                        }
+                        _ => None,
+                    };
+                    if let (Some(thread), Some(place)) = (thread, place) {
+                        self.in_hand.remember(thread, place);
                     }
                     let returned = self.apply_action(previous, effects);
                     if returned
@@ -1830,9 +1913,17 @@ impl AgentController {
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
         self.state.select_thread(Some(source.thread().to_owned()));
+        if let ThreadSource::Project { thread, project } = &source {
+            self.fetches.reading_history = true;
+            self.in_hand.conversation = Some((thread.clone(), project.clone()));
+        }
         self.in_hand.wait_until_opened();
         if self.state.configured() {
             let command = match source {
+                ThreadSource::Project { thread, project } if !resumed => {
+                    self.state.asked_to_open(&thread);
+                    AgentCommand::SelectConversation { thread, project }
+                }
                 ThreadSource::Conversation(thread) if !resumed => {
                     self.state.asked_to_open(&thread);
                     AgentCommand::Select { thread: Some(thread) }
@@ -1891,16 +1982,18 @@ impl AgentController {
         let thread = match previous {
             ThreadAction::Open(id) => id.as_str(),
             ThreadAction::OpenDraft(id) => {
-                if let Some(thread) = self.composer.thread_for_sent_draft(id) {
-                    thread
-                } else {
-                    return self
-                        .composer
-                        .unsent_threads
-                        .iter()
-                        .any(|d| d.id == *id && !self.project.draft_in_archive(d))
-                        .then(|| previous.clone());
+                if let Some(sent) = self.composer.sent_destination(id) {
+                    return self.previous_destination(&sent.open());
                 }
+                return self
+                    .composer
+                    .unsent_threads
+                    .iter()
+                    .any(|d| d.id == *id && !self.project.draft_in_archive(d))
+                    .then(|| previous.clone());
+            }
+            ThreadAction::OpenConversation { project, thread } => {
+                return self.matches_conversation(project, thread).then(|| previous.clone());
             }
             ThreadAction::NewInProject(id) => return self.project.get(id).map(|_| previous.clone()),
             ThreadAction::New => return Some(ThreadAction::New),
@@ -1924,7 +2017,10 @@ impl AgentController {
             return None;
         }
         self.previous_destination(self.in_hand.before_list.as_ref()?)
-            .filter(|action| !matches!(action, ThreadAction::Open(_)) || self.state.connected())
+            .filter(|action| {
+                !matches!(action, ThreadAction::Open(_) | ThreadAction::OpenConversation { .. })
+                    || self.state.connected()
+            })
     }
 
     fn current_destination(&self) -> ThreadAction {
@@ -1932,7 +2028,13 @@ impl AgentController {
             return self.in_hand.before_list.clone().unwrap_or(ThreadAction::List);
         }
         if let Some(thread) = self.state.thread() {
-            return ThreadAction::Open(thread.to_owned());
+            return self.in_hand.conversation_for(thread).map_or_else(
+                || ThreadAction::Open(thread.to_owned()),
+                |project| ThreadAction::OpenConversation {
+                    thread: thread.to_owned(),
+                    project,
+                },
+            );
         }
         if let Some(id) = &self.composer.active_unsent
             && self.composer.unsent_threads.iter().any(|draft| draft.id == *id)
@@ -2010,9 +2112,18 @@ impl AgentController {
         request: Option<crowbar_protocol::lever::RequestLink>,
         effects: &mut Vec<AgentEffect>,
     ) {
+        self.open_source(ThreadSource::Conversation(thread), request, effects);
+    }
+
+    pub(super) fn open_source(
+        &mut self,
+        source: ThreadSource,
+        request: Option<crowbar_protocol::lever::RequestLink>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         let previous = request.as_ref().map(|_| self.visit_origin());
         self.project.close();
-        self.show_thread(ThreadSource::Conversation(thread), request.is_some(), effects);
+        self.show_thread(source, request.is_some(), effects);
         self.in_hand.before_visit = previous.map(Visit::Activity);
         let focus = if request.is_some() {
             if self.menu().is_some() {
@@ -2047,7 +2158,19 @@ impl AgentController {
             newest.message.clone()
         };
         self.unfolded.asking_retry = None;
+        let conversation = self.in_hand.conversation_for(&thread);
+        let workspace = if conversation.is_some() {
+            let Some(place) = self.conversation_workspace(effects) else {
+                return false;
+            };
+            Some(place)
+        } else {
+            None
+        };
         let command = AgentCommand::Retry {
+            expected_mode: conversation.as_ref().and_then(|_| self.state.shown_mode()),
+            conversation,
+            workspace,
             request: Some(self.state.begin_sending(&message, None)),
             thread,
             retry: SendRetry { turn, repeat },
@@ -2070,6 +2193,22 @@ impl AgentController {
         }
         self.in_hand.stop(&self.state, &thread, turn);
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
+    }
+
+    pub(super) fn withdraw_task(&mut self, thread: String, task: String, effects: &mut Vec<AgentEffect>) {
+        let beside = self.in_hand.child.parent(&self.state);
+        if [Some(&self.state), beside.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|record| {
+                record.thread() == Some(thread.as_str())
+                    && record
+                        .tasks()
+                        .any(|member| member.id == task && member.waits_to_start() && !member.group_stopped)
+            })
+        {
+            self.send_stop(AgentCommand::WithdrawTask { thread, task }, effects);
+        }
     }
 
     pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {

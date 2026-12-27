@@ -15,6 +15,8 @@ use crowbar_protocol::transfer::TransferItem;
 use serde_json::{Map, Value, json};
 use std::io::Read;
 
+const LOCK: &str = "--lock";
+
 fn parse_bool(flag: &str, value: &str) -> Result<bool, ActionError> {
     match value {
         "true" => Ok(true),
@@ -65,7 +67,6 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
-        | ActionId::WallpaperFollow
         | ActionId::WallpaperList
         | ActionId::AppsList
         | ActionId::DefaultAppsGet
@@ -75,6 +76,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::NetworkGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
+        | ActionId::PowerLock
         | ActionId::IdleArtGet
         | ActionId::IdleArtDisable
         | ActionId::PowerRestart
@@ -218,20 +220,32 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             _ => Err(ActionError::invalid_input("Usage: crowbar theme cancel <trial-id>")),
         },
         ActionId::WallpaperPin => {
-            let usage = || ActionError::invalid_input("Usage: crowbar wallpaper pin <image>");
-            let path = match flags {
-                [value] if !value.starts_with('-') && !value.is_empty() => value,
-                [separator, value] if separator == "--" && !value.is_empty() => value,
+            let usage = || ActionError::invalid_input("Usage: crowbar wallpaper pin <image> [--lock]");
+            let (path, is_lock) = match flags {
+                [value] if !value.starts_with('-') && !value.is_empty() => (value, false),
+                [value, lock] | [lock, value] if lock == LOCK && !value.starts_with('-') && !value.is_empty() => {
+                    (value, true)
+                }
+                [separator, value] if separator == "--" && !value.is_empty() => (value, false),
+                [lock, separator, value] if lock == LOCK && separator == "--" && !value.is_empty() => (value, true),
                 _ => return Err(usage()),
             };
             let path = std::path::absolute(path).map_err(|_| usage())?;
-            Ok(json!({"path":path.to_str().ok_or_else(usage)?}))
+            Ok(targeted(json!({"path":path.to_str().ok_or_else(usage)?}), is_lock))
         }
         ActionId::WallpaperSet => match flags {
             [background] if !background.starts_with('-') => Ok(json!({"background": background})),
+            [background, lock] | [lock, background] if lock == LOCK && !background.starts_with('-') => {
+                Ok(targeted(json!({"background": background}), true))
+            }
             _ => Err(ActionError::invalid_input(
-                "Usage: crowbar wallpaper set <background|id|@solid|@gradient>",
+                "Usage: crowbar wallpaper set <background|id|@solid|@gradient> [--lock]",
             )),
+        },
+        ActionId::WallpaperFollow => match flags {
+            [] => Ok(json!({})),
+            [lock] if lock == LOCK => Ok(targeted(json!({}), true)),
+            _ => Err(ActionError::invalid_input("Usage: crowbar wallpaper follow [--lock]")),
         },
         ActionId::WallpaperRemove => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"wallpaper": id})),
@@ -374,6 +388,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             let mut typography = Map::new();
             let mut icons = Map::new();
             let mut cursor = Map::new();
+            let mut lock_adjustments = Map::new();
             let mut i = 0;
             while i < flags.len() {
                 let (flag, inline_val) = split_flag(&flags[i]);
@@ -389,8 +404,20 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 };
                 match flag {
-                    "--theme" | "--wallpaper" => {
-                        if map.insert(flag[2..].into(), Value::from(take_val(&mut i)?)).is_some() {
+                    "--theme" | "--wallpaper" | "--lock-layout" | "--lock-wallpaper" => {
+                        let key = flag[2..].replace('-', "_");
+                        if map.insert(key, Value::from(take_val(&mut i)?)).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
+                    }
+                    "--lock-fit" | "--lock-dim" | "--lock-tint" => {
+                        let choice = flag.trim_start_matches("--lock-");
+                        let value = adjustment(choice, &take_val(&mut i)?).ok_or_else(|| {
+                            ActionError::invalid_input(
+                                "Use --lock-fit fill|fit|center, --lock-dim <0-80> or --lock-tint on|off.",
+                            )
+                        })?;
+                        if lock_adjustments.insert(choice.into(), value).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
@@ -458,6 +485,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !lock_adjustments.is_empty() {
+                map.insert("lock_adjustments".into(), Value::Object(lock_adjustments));
             }
             if !cursor.is_empty() {
                 map.insert("cursor".into(), Value::Object(cursor));
@@ -907,31 +937,45 @@ fn expected_revision(value: &str) -> Result<u64, ActionError> {
         .map_err(|_| ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'."))
 }
 
+fn targeted(mut args: Value, is_lock: bool) -> Value {
+    if is_lock {
+        args["target"] = json!("lock");
+    }
+    args
+}
+
+fn adjustment(choice: &str, value: &str) -> Option<Value> {
+    match (choice, value) {
+        ("fit", fit) => Some(Value::from(fit)),
+        ("dim", percent) => percent.trim_end_matches('%').parse::<u8>().ok().map(Value::from),
+        ("tint" | "keep", "on") => Some(Value::Bool(true)),
+        ("tint" | "keep", "off") => Some(Value::Bool(false)),
+        _ => None,
+    }
+}
+
 fn parse_wallpaper_adjust_flags(flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(ActionId::WallpaperAdjust).trim_end());
     let mut args = Map::new();
     let mut words = flags.iter().map(String::as_str);
+    let mut is_lock = false;
     while let Some(word) = words.next() {
+        if word == LOCK && !is_lock {
+            is_lock = true;
+            continue;
+        }
         let (flag, inline) = split_flag(word);
+        let choice = flag.strip_prefix("--").ok_or_else(usage)?;
         let value = inline.or_else(|| words.next()).ok_or_else(usage)?;
-        let value = match flag {
-            "--fit" => Value::from(value),
-            "--dim" => Value::from(value.trim_end_matches('%').parse::<u8>().map_err(|_| usage())?),
-            "--tint" | "--keep" => match value {
-                "on" => Value::Bool(true),
-                "off" => Value::Bool(false),
-                _ => return Err(usage()),
-            },
-            _ => return Err(usage()),
-        };
-        if args.insert(flag[2..].to_owned(), value).is_some() {
+        let value = adjustment(choice, value).ok_or_else(usage)?;
+        if args.insert(choice.to_owned(), value).is_some() {
             return Err(usage());
         }
     }
     if args.is_empty() {
         Err(usage())
     } else {
-        Ok(Value::Object(args))
+        Ok(targeted(Value::Object(args), is_lock))
     }
 }
 

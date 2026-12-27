@@ -222,8 +222,6 @@ impl AssetSource for Assets {
             "display" => include_bytes!("../assets/display.svg"),
             "search" => include_bytes!("../assets/search.svg"),
             "close" => include_bytes!("../assets/close.svg"),
-            "arrow" => include_bytes!("../assets/arrow.svg"),
-            "user" => include_bytes!("../assets/user.svg"),
             "copy" => include_bytes!("../assets/copy.svg"),
             "clipboard" => include_bytes!("../assets/clipboard.svg"),
             "paperclip" => include_bytes!("../assets/paperclip.svg"),
@@ -268,7 +266,6 @@ impl AssetSource for Assets {
             "wrench" => include_bytes!("../assets/wrench.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
-            "logo-horizontal-primary" => include_bytes!("../assets/logo-horizontal-primary.png"),
             _ => return Ok(crowbar_ui::harness_marks::load(path).map(Cow::Borrowed)),
         })))
     }

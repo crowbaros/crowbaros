@@ -672,6 +672,31 @@ class Changes(unittest.TestCase):
         self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
 
+    def test_the_patched_zbus_requires_the_reviewed_advisory_and_no_others(self):
+        step = 'Check RustSec advisories for the zbus 5 backport'
+        guardrails = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
+        self.assertIn(step, guardrails)
+        self.assertLess(guardrails.index('cargo deny check'), guardrails.index(step))
+        digest = hashlib.sha256(b'reviewed').hexdigest()
+        script = re.sub(r'[0-9a-f]{64}', digest, step_script(step))
+        cargo = self.repo / 'cargo home'
+        package = cargo / 'advisory-dbs/advisory-db-0123456789abcdef/crates/zbus'
+        package.mkdir(parents=True)
+        advisory = package / 'RUSTSEC-2026-0724.md'
+
+        def passes():
+            return subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, capture_output=True,
+                                  env=dict(self.env, CARGO_HOME=str(cargo))).returncode == 0
+
+        self.assertFalse(passes())
+        advisory.write_bytes(b'reviewed')
+        self.assertTrue(passes())
+        advisory.write_bytes(b'revised')
+        self.assertFalse(passes())
+        advisory.write_bytes(b'reviewed')
+        (package / 'RUSTSEC-2099-0001.md').write_bytes(b'new')
+        self.assertFalse(passes())
+
     def test_rust_refreshes_sources_on_full_builds_without_widening_a_focused_run(self):
         full = 'crowbar-fs crowbar-lever xtask'
 
@@ -938,6 +963,19 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['lab_scripts'], 'true')
                 self.assertEqual(needs['rust_packages'], '')
                 self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
+
+    def test_zbus_inputs_also_test_the_services_and_their_callers(self):
+        for path in ('third_party/gpui/patches/zbus-5.19.0-header-extensions.patch',
+                     'third_party/gpui/packaging/prepare-gpui.py'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                needs = self.needs(base=before, head=self.commit({path: 'changed\n'}))
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+                rust = needs['rust_packages'].split()
+                self.assertTrue({'crowbar-notify', 'crowbar-lever', 'crowbar-actions', 'crowbar-cli'} <= set(rust))
+                self.assertNotIn('crowbar-calc', rust)
 
     def test_base_scripts_run_lab_scripts_and_boot_only(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
@@ -1240,7 +1278,8 @@ class Changes(unittest.TestCase):
         self.assertEqual(job.count('AFFECTED: ${{ steps.selection.outputs.packages }}'), 2)
         lock = "${{ hashFiles('Cargo.lock') }}"
         self.assertIn(f'LOCK: {lock}', job)
-        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
+        self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml', "
+                      "'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/zbus-*.patch') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
                    "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
@@ -2084,6 +2123,25 @@ class CachedBuildTimes(unittest.TestCase):
         self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('third_party/gpui/patches/still.patch'), OLD)
         self.assertEqual(self.mtime('compositor/src/main.rs'), OLD)
+
+    def rust_prepared_time(self, path, contents):
+        self.commit({path: contents})
+        self.checkout()
+        subprocess.run([sys.executable, 'third_party/gpui/packaging/prepare-gpui.py'], cwd=self.repo, check=True)
+        (self.repo / 'target').mkdir()
+        (self.repo / 'target/.ci-built-sha').write_text(self.built)
+        subprocess.run(['bash', '-e', '-c', step_script('Align file times with cached build')],
+                       cwd=self.repo, env=self.env, check=True, capture_output=True)
+        self.assertEqual(self.mtime('Cargo.lock'), OLD)
+        return self.mtime('third_party/gpui/gpui-source/lib.rs')
+
+    def test_rust_reuses_zbus_across_unrelated_gpui_patch_changes(self):
+        self.assertEqual(self.rust_prepared_time('third_party/gpui/patches/still.patch', 'new patch\n'), OLD)
+        self.assertGreater(self.rust_prepared_time('third_party/gpui/patches/zbus-5.19.0-header-extensions.patch',
+                                                   'a patch\n'), OLD)
+
+    def test_rust_rebuilds_zbus_when_the_preparation_script_changes(self):
+        self.assertGreater(self.rust_prepared_time('third_party/gpui/packaging/prepare-gpui.py', PREPARE + '\n'), OLD)
 
     def test_no_cache_or_an_unusable_revision_leaves_every_file_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})

@@ -4,7 +4,7 @@ use crowbar_protocol::launcher::ActivationToken;
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use crowbar_protocol::lever::{
     SHARE_KIND_CLIPBOARD, SHARE_KIND_DESKTOP_SOUND, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW,
+    SHARE_KIND_WINDOW, WorkspaceAction, WorkspaceExpectation,
 };
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use serde::{Deserialize, Serialize};
@@ -552,17 +552,50 @@ pub(super) struct ClipboardHistory {
 /// A request to the compositor for an Agent's workspace or window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
-    Show { thread: String },
-    Move { window: String, workspace: i32 },
-    Return { window: String },
+    Arrange {
+        action: WorkspaceAction,
+        window: Option<String>,
+        expected: WorkspaceExpectation,
+    },
+    Show {
+        thread: String,
+    },
+    Move {
+        window: String,
+        workspace: i32,
+    },
+    Return {
+        window: String,
+    },
     FocusWorkspace(i32),
-    Focus { window: String },
-    Minimize { window: String },
+    Focus {
+        window: String,
+    },
+    Minimize {
+        window: String,
+    },
 }
 
 impl Request {
+    pub(crate) fn arrange(action: WorkspaceAction, thread: &str, window: Option<String>, snapshot: &Snapshot) -> Self {
+        Self::Arrange {
+            action,
+            window,
+            expected: WorkspaceExpectation {
+                thread: thread.into(),
+                workspace: snapshot.workspace.cast_unsigned(),
+                visiting: snapshot.visiting.clone(),
+            },
+        }
+    }
+
     pub(crate) fn send(&self, adapter: &dyn Adapter) -> anyhow::Result<()> {
         match self {
+            Request::Arrange {
+                action,
+                window,
+                expected,
+            } => adapter.arrange_agent_workspace(*action, window.as_deref(), expected),
             Request::Show { thread } => adapter.show_agent_workspace(thread),
             Request::Move { window, workspace } => adapter.move_window(window, *workspace),
             Request::Return { window } => adapter.return_window(window),
@@ -1023,6 +1056,13 @@ pub(super) enum ControlRequest<'a> {
     CloseWindow {
         id: &'a str,
     },
+    ArrangeAgentWorkspace {
+        action: WorkspaceAction,
+        thread: &'a str,
+        window: Option<&'a str>,
+        workspace: u32,
+        visiting: Option<&'a str>,
+    },
     ShowAgentWorkspace {
         thread: &'a str,
     },
@@ -1129,6 +1169,12 @@ pub(crate) trait Adapter: Send + Sync {
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;
+    fn arrange_agent_workspace(
+        &self,
+        action: WorkspaceAction,
+        window: Option<&str>,
+        expected: &WorkspaceExpectation,
+    ) -> Result<()>;
     /// Moves a window to one of the person's workspaces, 1 to 9, without
     /// giving it the keyboard or changing the workspace that shows.
     fn move_window(&self, address: &str, workspace: i32) -> Result<()>;

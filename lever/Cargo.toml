@@ -44,7 +44,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
 shlex = "2.0"
 similar = "2.7"
-snow = { version = "0.10.3", default-features = false, features = ["ring-accelerated"] }
+snow = { version = "0.10.3", default-features = false, features = ["use-curve25519", "use-chacha20poly1305", "use-getrandom", "use-sha2"] }
 tempfile = { workspace = true }
 unicase = { workspace = true }
 ureq = { workspace = true }

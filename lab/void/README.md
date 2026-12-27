@@ -25,11 +25,12 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 32 `projects-*.png` frames, project conversations in both clients, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | Ten `drawer-copies-*.png` frames, the card's second answer by keyboard, rows, the header's tooltip, review and removal of a group, a refused copy, and Stop while a copy is made |
+| [Visiting an assigned child](#visit-a-childs-workspace) | `lab/void/desktop_check.py --only task-workspace` | Five `drawer-workspace-*.png` frames, two children, a workspace visit, a return and **Bring here** |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -270,7 +271,7 @@ Open `drawer-*.png` in order in the printed run directory.
 | Recover folder, Escape, Recover folder, restore the folder, confirm recovery, Enter | 13a → 13c | The review names the missing folder. Escape returns to the warning. Recovery keeps the draft unsent at the original destination. The unavailable Model warning can appear before Enter and stay in view. |
 | Choose CrowbarOS again and send | 14 | The original turn is working. Its first request uses Spare One at High effort. |
 | Ctrl+L, Down to **1 working**, Enter. Return to the list, Down to **+**, Enter, then repeat by pointer twice | 15 | The count opens the original thread. Three more threads finish while the first still works. Each runs `pwd` as its first task. The folded heading shows activity and Stop all stays visible. |
-| Click the CrowbarOS heading and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
+| Click the arrow beside CrowbarOS and the original row's chevron | 15a | Four rows appear. Check the project path and the original thread's full title, state, Model and effort. The details show a folder when it differs from the project path. Stop and details are separate controls. |
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
@@ -371,15 +372,17 @@ them with `results.json`.
 
 | Input | Frames | What to look for |
 | --- | --- | --- |
-| Leave a Beacon draft unsent. Press Super, type Atlas and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
-| Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose a new Atlas thread with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
-| Search for Field Maps, click Atlas, open the additional folder and start a terminal in each folder. | 05–07 | Atlas names Field Maps in the result. Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
-| Quote a PDF in Viewer and selected words in Editor. Choose a new thread each time. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
+| Leave a Beacon draft unsent. Press Super, type Atlas, press Tab, type details and press Enter. | 01–02 | Both Atlas folders have Files and terminal actions. The draft still belongs to Beacon. |
+| Use Down and Enter to open Files. Select both files with Home and Shift+Down. Press Ctrl+Shift+A, choose **Project conversation in Atlas** with Ctrl+P and review it with Ctrl+Enter. | 03–04c | Check **From**, **To** and both paths. Open the staged quote and check the two spaces in `A  B.txt`. Press Escape before clicking Send. Ctrl+Shift+J returns to Files. |
+| Search for Field Maps, choose **Project details**, open the additional folder and start a terminal in each folder. | 05–07 | Atlas names Field Maps in the result. Files shows the selected path. Compare the two `pwd` results. The map terminal has a unique line of unshared text. |
+| Quote a PDF in Viewer to the Atlas conversation, then to a fresh Atlas thread. Quote selected words in Editor to the Beacon conversation. | 08a–09b | The PDF belongs to Atlas and refers to page one. The words belong to Beacon. Check both spaces in the Editor filename `field  notes.txt`. Each quote has a destination screen and a separate review before Send. |
 | Select a second line in Beacon's Editor and choose River crossing review. | 10a–10b | Check the existing Atlas thread and its earlier message. The source and destination belong to different projects. |
 | Ask the Agent to open Atlas and move Editor. Click **Show window** on the terminal request. Return with Super+L and choose **Not now**. | 11–13 | The Agent has its own Files window. Check the scope of the request, the Field Maps terminal and the same unanswered request on return. The answer reports a refusal. |
 | Type a note. Click the thread's workspace button twice. Press Ctrl+Shift+W twice and keep typing. | 14–14b | Check the Agent's Files window and the number on the return button. Both trips end on the original workspace with the same unsent draft. |
 | Visit the thread's workspace again, return to the source, expand Beacon and reopen the saved draft. | 15–16 | Check the same Editor on workspace two and the original Beacon draft with no added quotes. |
 | Close the drawer and search for `@field maps`. Press Tab, Down twice and Enter. | 17–18 | **Open Field Maps in Files** has focus. The primary folder has a separate action. Check the path in Files. |
+| Search for `@atlas` and press Enter. In the drawer press Ctrl+L, click Beacon, type a note, close and summon. | 19–20 | Atlas has the original Files and Viewer messages. Beacon keeps the separate unsent note. Opening either project sends nothing. |
+| Run `crowbar-agent project Atlas --key check-map "Continue the map review"` twice. Search for `@atlas` and click the result. | 21 | The terminal names the same folder, access and thread. Its first answer streams and its retry finds the same message. Only one new turn appears in Atlas. Reopen Beacon to check its note. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the
@@ -461,7 +464,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 Run `lab/void/project_gallery.py --delegates` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Inspect the 144 numbered captures in order. Each set of eighteen uses fixed
+Inspect the 152 numbered captures in order. Each set of nineteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
 large text, then the 760 px split view and 1024 px window at large text.
 
@@ -494,8 +497,12 @@ large text, then the 760 px split view and 1024 px window at large text.
    should say **Trying again, attempt 2 of 3**.
 8. In the next frame, one task waits for two delegates, one works beside a
    delegate and one waits for you. The strip above names the asking thread and
-   the task it belongs to. In the last frame a delegate of a delegate is in
-   front. Beside it in the split view is the thread that gave it the work.
+   the task it belongs to. In the eighteenth frame a delegate of a delegate
+   is in front. Beside it in the split view is the thread that gave it the work.
+9. In the last frame, **Tide** has two delegates working. **Write the
+   summary** waits for a project place. Check that the limit of two and
+   the task’s **Stop** control fit, that **Stop group** remains separate
+   and that the waiting task has no child link.
 
 The gallery uses no provider and does not switch between real threads.
 
@@ -720,6 +727,29 @@ question with `crowbar-agent --resume CHILD`. Open
 | Ctrl+Shift+L | 02 | Draft asks which text it may quote. The parent has made no choice. |
 | Alt+1 | 03 | **Published draft** answers the request in Draft. Check that the answer is readable. |
 | Alt+Left | 04 | The parent opens again with the discussion, both completed tasks and no pending decision. |
+
+### Visit a child's workspace
+
+Run `lab/void/desktop_check.py --only task-workspace` on its own. The
+[scenario](scenarios/task_workspace.py) uses a [scripted Codex
+session](scenarios/task_workspace_turn.py) to give two tasks in the disposable
+guest. The children start Editor and Files through the installed actions.
+It needs no account or live Model. Open `drawer-workspace-*.png` in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Type **Keep the notes** and scroll up one step. | 01 | Draft and Sources each have their own app, **Visit** and **Bring here**. The draft is unsent. |
+| Choose **Visit** under Sources. | 02 | Files appears beside the parent. The row offers a way back to the numbered workspace. Editor stays out of sight. |
+| Choose **Back** with the workspace number. | 03 | The same rows are at the same heights. The message box still holds the draft. |
+| Type ** here**, visit Sources again and choose **Bring here** beside Files. | 04 | Files arrives on the personal workspace. Draft still offers **Visit**. Both rows still open their conversations. |
+| Open the Sources row. | 05 | The child shows the result of opening Files. Escape takes you back to the parent and the continued draft. |
+
+The check compares live window IDs, owners and workspace numbers with the
+assignment receipts. The parent and child read `desktop_context` after the
+move. The parent’s attempt to send a key to Files needs its own share,
+which the check declines. The scripted Agent visits Editor, returns and
+brings it over. It also tries a mismatched task, an already moved window
+and a closed window. None may redirect input.
 
 ### Review delegates in copies
 

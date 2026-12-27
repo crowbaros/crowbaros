@@ -144,9 +144,11 @@ pub fn run() -> ExitCode {
         Command::RemoveCopy(target) => commands::remove_copy(&mut lever, target),
         Command::FilesBefore(request) => files_before::preview(&mut lever, request),
         Command::RestoreFiles(request) => files_before::restore(&mut lever, request),
+        Command::Project(request) => talk::project::open(&mut lever, request.clone()),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),
+        Command::WithdrawTask { thread, task } => commands::withdraw_task(&mut lever, thread, task),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
@@ -177,7 +179,7 @@ pub fn run() -> ExitCode {
     }
     match ended {
         Ok(Ended::Done) => ExitCode::SUCCESS,
-        Ok(Ended::Failed | Ended::Refused) => ExitCode::FAILURE,
+        Ok(Ended::Failed | Ended::Refused | Ended::ProjectChanged) => ExitCode::FAILURE,
         // 128 + SIGINT: conventional exit status for Ctrl-C interruption.
         Ok(Ended::Stopped) => ExitCode::from(130),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => ExitCode::from(130),

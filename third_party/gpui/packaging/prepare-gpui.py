@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make our copy of GPUI from its verified crates.io source and our patches.
+"""Make our copies of GPUI and zbus from verified crates.io sources and our patches.
 
 Each crate is downloaded once, checked against its SHA-256, unpacked
 side by side under `gpui-source`, and the patches are applied in order with
@@ -22,12 +22,14 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.3.15"
 COMPONENT_VERSION = "0.12.0"
+ZBUS_VERSION = "5.19.0"
 CRATES = [
     ("gpui-pre", VERSION, "gpui", "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"),
     ("gpui-pre-linux", VERSION, "gpui_linux", "e91cb845a791ee8ce6b8b150eb2214eda5ccbf23b84367cc366422e2269754cb"),
     ("gpui-pre-wgpu", VERSION, "gpui_wgpu", "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"),
     ("gpui-base", COMPONENT_VERSION, "gpui_base", "0296d93e971b951da67b429d718f38aee2779e14d0dd400fe40ee52e69475d90"),
     ("gpui-component", COMPONENT_VERSION, "gpui_component", "c69c8be4a5f947c555bbd89867529d54166f644831898c27bfe561207633a5c7"),
+    ("zbus", ZBUS_VERSION, "zbus", "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"),
 ]
 # Applied in order from `gpui-source`; see patches/README.md.
 PATCHES = [
@@ -50,7 +52,9 @@ PATCHES = [
     "gpui-pre-0.3.15-presentations.patch",
     "gpui-pre-0.3.15-protocol-error.patch",
     "gpui-pre-0.3.15-fonts-again.patch",
+    "gpui-pre-0.3.15-portal-keyring.patch",
     "gpui-component-0.12.0-named-inputs.patch",
+    "zbus-5.19.0-header-extensions.patch",
 ]
 MARKER = ".crowbaros-generated"
 
@@ -159,7 +163,6 @@ def prepare(root=ROOT, crates=CRATES, patches=PATCHES):
 
 if __name__ == "__main__":
     if prepare():
-        print(f"Prepared GPUI {VERSION} ({', '.join(name for name, _, _, _ in CRATES)}) "
-              f"with our {len(PATCHES)} patches")
+        print(f"Prepared GPUI {VERSION} and zbus {ZBUS_VERSION} with our {len(PATCHES)} patches")
     else:
-        print(f"GPUI {VERSION} is already prepared from these patches")
+        print(f"GPUI {VERSION} and zbus {ZBUS_VERSION} are already prepared from these patches")

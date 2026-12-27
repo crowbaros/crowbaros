@@ -4,16 +4,11 @@ use crate::{
     ActionError,
     appearance::{
         AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change, revision,
-        selection::{Picture, Selection},
+        selection::{Edits, Picture, Selection},
     },
 };
 use crowbar_protocol::launcher::EditPreview;
-use crowbar_theme::{
-    ActiveTheme, Theme,
-    preferences::PreferenceEdits,
-    store::SavedAppearance,
-    wallpaper::{self, SetupEdits},
-};
+use crowbar_theme::{ActiveTheme, Theme, store::SavedAppearance, wallpaper};
 use std::sync::Arc;
 
 struct Edit {
@@ -251,11 +246,11 @@ impl ThemeTrial {
         if !current() {
             return Err(ActionError::conflict("This preview is no longer current."));
         }
-        if !selection.is_current(&paths.theme_store(), &lock) {
+        if !selection.is_current(paths, &lock) {
             return Err(ActionError::conflict(
                 "The theme or the desktop changed during the preview. Choose the theme again.",
             ));
         }
-        selection.publish(paths, lock, &PreferenceEdits::default(), SetupEdits::default())
+        selection.publish(paths, lock, Edits::default())
     }
 }

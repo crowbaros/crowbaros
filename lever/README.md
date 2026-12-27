@@ -129,6 +129,22 @@ show how queued messages, Stop, independent children and restarts affect
 the parent's reply. The Rust checks run in the test suite. The TLA+ model
 can be explored separately.
 
+To check the project queue after preparing GPUI, run these from the repository
+root. The store tests check saved order and identity. The in-process tests use
+scripted harnesses to fill one project, start another, then free a place, retry,
+withdraw work, change access and restart. The copy tests register a new
+subfolder, take away a place during preparation and check the files each
+delegate receives. The terminal check repeats a key and reads scripted
+replies as the task waits for a place, a copy or an unlock. These checks
+need no account.
+
+```sh
+python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --lib project_queue
+python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --test in_process project_queue
+python3 base/capacity.py run -- cargo build --locked --all-features -p crowbar-lever --examples
+python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --test terminal_client repeating_a_delegate_key
+```
+
 What only the tests use of Lever's library is behind its `test-support`
 feature. The tests turn it on through the package's dev-dependency on itself,
 and Base builds Lever without it.
@@ -570,8 +586,13 @@ Harness instances are never passed on Lever's command line.
   stays even if the instance is removed and added again. Ordinary threads
   and native subagents are unaffected. The default settings omit `delegation`.
   `delegation.levels` (1 to 5, 3 by default) and `delegation.active` (1 to 16, 8
-  by default) [limit a branch](#passing-work-on). Each is left out at its
-  default. Other values are refused.
+  by default) [limit a branch](#passing-work-on). `delegation.per_project`
+  (1 to 16, 8 by default) sets the [places shared by all parents in a
+  project](#waiting-for-a-project-place). `delegation.project_limits` maps
+  project IDs to their own limits in the same range. Choose **Delegates per
+  project** under **Threads**, or **Delegates at once** under **Projects**
+  for one project. Reset it there with **Use Lever Settings**. Lever omits
+  defaults and the empty map. It refuses values outside these ranges.
   The [list of targets](#delegate-targets) shows these choices. It starts no work.
 - **Project limits.** A folder and its subfolders can be limited to named
   harness instances. Every matching limit applies, including a folder entered
@@ -3388,13 +3409,15 @@ Each page holds up to 16 groups, newest group first. Pass the reply's `before`
 in the next request for older groups. The terminal follows the pages. Within a
 group, tasks appear in the order requested, starting at position zero. Each
 names the parent turn, requested harness instance, Model and optional effort.
-A task that [comes after others](#starting-after-other-tasks) is `starting` and
-has no child until they have succeeded. Its `after` lists each one's `task`,
-`position`, `purpose` and `state`. A task that ended before it started keeps
-that list, and one that starts loses it. Both clients name only what still holds
-it, such as **Waits for “Check the API”**, and show one that can never start as
-**Not started**. Once all of `after` are `done`, `needs` is present while only the
-person can let the task start:
+A task that waits to start is `starting` without a child. For one that
+[comes after others](#starting-after-other-tasks), `after` lists each one's
+`task`, `position`, `purpose` and `state`. A task that waits for a
+[project place](#waiting-for-a-project-place) carries `project_limit`.
+A task that ends before it starts keeps those fields. Starting clears them.
+Both clients name what holds it, such as **Waits for “Check the API”** or
+**Waiting for a place in this project**, and show a failed start as
+**Not started**. When no prerequisite remains and only the person can
+let the task start, `needs` says how.
 
 | `needs` | What lets it start | What both clients add to **Ready to start** |
 | --- | --- | --- |
@@ -3409,10 +3432,9 @@ The task and its child’s `parent` link include the child's
 [`access`](#access-of-a-delegate): `parent` for the parent's access, or the
 read-only limit it was given. This describes the assignment even if the harness
 fails its launch check. `mode` in either is the child's mode now, or the one the
-task was given once the child is gone. A task that waits for others, or ended
-before it started, has the `access` and `mode` it was approved for. Its `after`
-shows that no child ever had them, so once such a task has ended both clients
-leave them out. A refused task has no `mode`. The terminal
+task was given once the child is gone. A task that waits to start has the
+`access` and `mode` it was approved for. If it ends with `after` or
+`project_limit`, no child ever had them, so both clients leave them out. A refused task has no `mode`. The terminal
 shows the mode of a child whose `access` is `parent` and the limit of any other.
 That mode can be less than the parent has now, after either was changed. The
 drawer says that a child has its parent's access only while the two are the
@@ -3433,10 +3455,13 @@ link.
 
 A task whose child has [its own copy](#where-a-delegate-works) carries `copy`. It
 has `copy_id`, `copy_path`, `copy_source`, the `copy_branch` of a Git copy, and
-`why` when Lever chose the copy. Until the copy is made it has no path. Both
-clients say where a child that can write works: the project folder, its parent's
-copy or its own copy. Once a task has ended and every change that Lever knows of
-is in its own copy, they add **Its changes are in its own copy, not in the
+`why` when Lever chose the copy. A waiting task has no copy path yet.
+While Lever makes and checks the copy, `copy` includes `"preparing":true`
+and both clients say **Preparing its copy**. The task keeps its
+`project_limit` if it had to wait for a place. At launch both clients say
+whether the child works in the project folder, its parent's copy or its
+own copy. When a task ends and every
+change Lever knows of is in its own copy, they add **Its changes are in its own copy, not in the
 project.**
 
 For a [collaborating group](#task-messages), the first task carries
@@ -3463,7 +3488,7 @@ automatic return Stop suppressed, even after the parent resumes work.
 A child that [gave work to others](#passing-work-on) keeps its task `working`
 until their results are back. The summary then has `delegates`. `working` counts
 the tasks under this one that are at work, at every level. `starting` counts those
-that [wait for others](#starting-after-other-tasks) and is left out when there are
+that wait for others or a project place and is left out when there are
 none. `awaited` is true once the child has ended its turn and waits for their
 results:
 
@@ -3473,7 +3498,9 @@ results:
 
 Both clients say **2 delegates working**, or **Waiting for 2 delegates** once the
 child has ended its turn. When only tasks that wait are left, they say **1 task
-waits to start** or **Waiting for 1 task to start**.
+waits to start** or **Waiting for 1 task to start**. When results are ready
+and the child needs a project place to answer, `delegates.project_limit`
+gives the limit. The child has already started and keeps its link.
 
 Each result that comes back starts a turn in the child, and `child.turn` moves on
 to it. It never moves back. The answer of the last such turn is the one that goes
@@ -4036,7 +4063,7 @@ belongs to one assignment:
 | `workspace` | `root` for the parent's folder or `copy` for [a copy of its own](#where-a-delegate-works) | The parent's folder, unless Lever chooses a copy |
 | `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder, also when it gets a copy | None named |
 | `done_when`, `stop_when` | [Conditions](#assignment-conditions) | None |
-| `after` | [To start after others](#starting-after-other-tasks) of this request, by their positions | It starts at once |
+| `after` | [To start after others](#starting-after-other-tasks) of this request, by their positions | It needs no other result to start |
 | `purpose` | A label for the task in both clients | The task's ID |
 
 These belong to the whole request:
@@ -4056,7 +4083,7 @@ control characters. Any other field is refused.
 anything.
 
 The reply lists `tasks` in the order they were given. Each has its ID and
-either the child with the `access` and `mode` it got, or the `refusal`:
+the child with the `access` and `mode` it got, what it waits for or the `refusal`.
 
 ```json
 {"reply":"delegated","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
@@ -4072,6 +4099,13 @@ names those tasks:
 {"task":"task-c","after":["task-a","task-b"],"access":"parent","mode":"ask-first"}
 ```
 
+One that [waits for a project place](#waiting-for-a-project-place) includes
+the limit, for example `"project_limit":2`. Without other tasks to wait for,
+the receipt has `"after":[]`. Both kinds of waiting keep the same task ID
+through launch or withdrawal. If only the person can let the task start,
+repeating the key returns the same [`needs` field](#tasks) as the task.
+The terminal shows that action first.
+
 `why` appears when a delegate has less access than its parent and nobody asked
 for that, when a continued child has less access than this thread, and when the
 Agent asked for less than the person chose for the target. `overlaps` names files the child may
@@ -4082,8 +4116,8 @@ as on a [task](#tasks), and `left_out` in it says what the copy doesn't have:
 {"copy":{"copy_id":"c-review","copy_path":"/state/copies/c-review","copy_source":"/work/Book","copy_branch":"lever/c-review","left_out":["2 ignored items (target, dist)"]}}
 ```
 
-The receipt confirms that Lever saved the assignments and each child's first
-turn together. Follow [tasks](#tasks) to see how they end. A failed launch ends
+The receipt confirms that Lever saved the assignments together with the
+first turn of each child starting right away. Follow [tasks](#tasks) to see how they end. A failed launch ends
 only its own task. Repeat the same request with the same key on that turn to
 get the same tasks, even after a restart. A task whose child has been deleted
 then has a `refusal` that says so. One that waited shows its child once it has
@@ -4092,9 +4126,8 @@ in any field or in its order gives `invalid-request`.
 
 **Limits.** A parent can have three attached children at work, across all its
 groups. A child with a running or queued follow-up counts once. So does one that
-waits for its own delegates. A task that
-[waits for others](#starting-after-other-tasks) counts too, from the request
-until it ends. Its child takes the same place.
+waits for its own delegates. A task that waits for other tasks or a
+project place counts too, from the request until it ends. Its child takes the same place.
 [A whole branch](#passing-work-on) has a limit too. The folder
 needs no Git repository or registered project. Use its real path without
 symbolic links. The whole message to a child, with conditions, context and
@@ -4123,6 +4156,7 @@ when
 - `after` comes with `messages`, or in an assignment with `continue_child`
 - `messages` is on and a delegate can't exchange them
 - too few places are free, for this parent or in the branch
+- a group with `messages` or a child to continue would have to wait for a project place
 - the thread is at the last level of delegates
 - nothing is left to start
 
@@ -4228,19 +4262,32 @@ Otherwise the delegate shares the folder. So do several delegates whose `files`
 nobody named. Lever doesn't read briefs to find out. It decides once, before a
 card shows, and a thread that begins to edit later changes nothing.
 
-**Making the copies.** Lever makes every copy before it saves a task, so the
-request takes as long as they do. The places of the delegates are taken
-meanwhile, and the same request again gives `working`. Lever then checks the
-folders, limits and settings once more and starts the delegates together. Up to
-three copies for delegates are made at once and the others wait. A note in the
-parent's turn says that they are being made. An Agent's call has about 200
-seconds for all of it, the card included. A copy that isn't ready by then is
-refused.
+**Making the copies.** Lever makes the copies for delegates that can start
+right away before saving the group. The request holds their parent and branch
+places meanwhile. The same request again gives `working`. Lever checks the
+folders, limits and settings again, including any harness that can take work
+because another project place opened. Up to three copies are made at once.
+A note in the parent's turn says that they are being made. An Agent's call has
+about 200 seconds for all of it, the card included. If a copy fails or takes
+too long, Lever refuses that assignment and those that depend on it.
 
-Stop, a lost connection or the end of the turn before that ends the request. No
-task is saved, nothing is sent and the copies are removed. A copy that can't be
-made refuses its own assignment and those that come after it. **Lever never
-starts a delegate in the folder in place of a copy.**
+Stop, a lost connection or the end of the turn before Lever saves the group
+ends the request. No task is saved, nothing is sent and unused copies are
+removed.
+
+For a task that waits for [earlier results](#starting-after-other-tasks) or a
+[project place](#waiting-for-a-project-place), Lever saves the source folder
+with the task. It checks the same folder again when the task can start,
+even after a restart. Adding a subfolder to the project leaves the source
+and the paths you excluded unchanged. If a place fills while Lever is making
+or checking the copy, Lever releases the unused copy and its branch name.
+It makes a fresh copy even if the place reopens before that work ends.
+A copy of current work includes the files in the source folder at that
+time. You can still
+[withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
+the unused copy. If the copy can't be made,
+the task and those that depend on it can't start. **Lever never starts a
+delegate in the folder in place of a copy.**
 
 **What the child has.** It starts at the root of the copy and is told which
 folder the parent works in below that. It is also told what the copy was made
@@ -4372,6 +4419,52 @@ always helps. The last column says what else does.
   for one project. This follows the CLI's documentation and its program, and was
   not tried with an account.
 
+##### Waiting for a project place
+
+Parents in the same registered project share one limit, including children that
+give work from their own copies. A different project has its own places. A
+thread outside a project still has its parent and branch limits. If the
+folder belongs to several projects, choose one or **No project** in the
+parent before giving work. The folder's delegation rules still apply in
+either case. Removing a project from the list keeps its existing threads,
+limits and waiting work together. A copy approved before removal can still
+be made from the same verified folder. Existing threads, even those in a
+copy, cannot request new copies of a removed project. A new thread in
+that folder stays outside the removed project. When a missing folder
+returns, Lever can verify it even before the project list refreshes.
+Lowering the project limit leaves work in progress alone.
+
+A delegate waiting only for its own delegates frees its project place so
+they can start. It needs a place again to answer with their results. Lever
+considers waiting starts first, then checks that a place is free before
+starting the answer. Both clients show the limit while the delegate waits.
+
+Lever checks the request and gets any required approval before it records
+work. A fresh assignment that fits its parent and branch can wait for a
+project place. It has a task ID and no child yet. It never enters the queue
+of messages to a thread. A group that exchanges messages needs places for
+all its members together. A request to continue a child needs a place for
+that child right away.
+
+As places open, Lever considers ready tasks in the order it saved the groups,
+then in request order. An unmet prerequisite or a task that needs the person
+doesn't hold up the next eligible task. A task held for a decision leaves
+room to resume the work it depends on. To resume or send an assignment
+again, the parent must still be in the project that accepted it. The
+order survives restart. Even an older saved order needs a place when
+it comes due. A change of settings or parent access can end a waiting
+task even while the project is full. At launch Lever checks the project,
+folder, parent, delegation rules, access, harness, Model and effort again.
+Lever makes any approved copy when the task can start. Just before sending
+the first prompt, even on an automatic retry, Lever checks that the parent
+still belongs to the project that accepted the work. If the work no longer
+fits, it ends without sending a prompt and the next task can take the place.
+
+Use [tasks](#tasks) to read the reason. [Stop the waiting task](#withdraw-task)
+or [stop its group](#stop-group) before it starts. A late check can't launch
+work that has been stopped. Repeating the same request with its original key
+shows the same task, including its child if it has since started.
+
 ##### Starting after other tasks
 
 An assignment can wait for others of the same request. `after` names them by
@@ -4389,15 +4482,16 @@ a circle. The Agent can give two checks and a summary of both like this:
 Lever checks that assignment with the others. If the person has to approve the
 request, one card shows all of it, with the order. Lever saves the task as
 `starting`, without a child. The [task](#tasks) lists what it waits for in
-`after`. Once each of those is `done`, Lever starts it. No Model has to stay at
-work for this, so the parent can finish its turn.
+`after`. Once each of those is `done`, Lever starts it as soon as it has a
+[project place](#waiting-for-a-project-place). No Model has to stay at work
+for this, so the parent can finish its turn.
 
 `done` means that the task's turn ended well. Lever can't tell whether an answer
 is right or complete. A brief should say what to do if it isn't.
 
 | A task it waits for | The task that waits |
 | --- | --- |
-| Is done, like all the others | Starts, once |
+| Is done, like all the others | Starts once a place is free |
 | Failed, was stopped or never started | Ends at once as `failed`. `error` names that task |
 | Was interrupted, and the person can [resume it or send it again](#recover-tasks) | Waits for that decision |
 | Was interrupted for good, such as a child with its parent's access | Ends at once as `failed` |
@@ -4444,12 +4538,16 @@ It never asks the person at this point. The parent can give the work again.
 
 - a turn of the parent begins, or its Model, mode or session is changing
 - Lever still compares the folder after a task it waited for
-- Lever makes its copy. The clients then say **Preparing its copy**.
 - Lever checks the harnesses or reads the harness's Models or efforts. It reads
   them by itself when a change of settings made it forget them.
 
-Those pass by themselves. In these cases only the person can let it go on, and
-the task [`needs`](#tasks) that:
+While Lever makes the task's copy, both clients say **Preparing its copy**.
+If files keep changing, Lever pauses between attempts. Other work can take
+the place during a pause and keep it when Lever tries again. Both clients
+show **Preparing its copy** through the folder check while a place is free
+and show the project limit when the project fills.
+Those waits pass by themselves. In the following cases only the person can
+let the task go on. The [`needs` field](#tasks) says how.
 
 - The parent has a [move to another harness](#moving-a-parent) that is neither
   finished nor cancelled.
@@ -4558,7 +4656,10 @@ What follows is about a delegate with its parent's access:
   opens apps there and uses its own windows as any thread with its access can.
   For the parent's or the person's windows it needs a share of its own.
   Stopping the child or lowering the parent's access ends its waits and
-  withdraws a request to open an app.
+  withdraws a request to open an app. The person can choose **Visit** or
+  **Bring here** on the assignment in the drawer or ask the parent to do
+  it with [`task_workspace`](#the-agents-task-tools). The window stays the
+  child’s wherever it goes. The parent needs a share to see or use it.
 - **Its own grants.** The parent's shares and root allowances stay with the
   parent. The child asks the person for its own.
 - **Project notes.** The child can look up its [project's notes](#project-notes)
@@ -4622,10 +4723,11 @@ delegates count under it. Lever counts when it saves the work, so of two request
 place only the first gets it, and the other is refused with the numbers. Lowering
 a limit stops nothing. New work waits for the count to fall below it. Follow-ups
 and resumed work need a place too, whatever the level. Returning a held group starts
-nothing, so it needs none and frees the places of its tasks that wait. A result that
-comes back needs none either. It wakes the child that waits for it even when other
-work has taken every place, so a count can pass its limit until that turn ends. Until
-then new work and messages to idle children are refused.
+nothing, so it needs none and frees the places of its tasks that wait.
+A result that comes back needs no new parent or branch place. It can wake
+the child even when both limits are full. A delegate that yielded its
+[project place](#waiting-for-a-project-place) needs one again to answer.
+Both clients show when the project limit holds up that turn.
 
 - **Access.** A delegate never has more than any thread above it. If one of them
   gets less, Lever stops the work below that no longer fits and lowers what is
@@ -4652,8 +4754,14 @@ then new work and messages to idle children are refused.
   when the answer waits and name the tasks to read. A child whose turn has ended then
   shows **Waiting for you** in the thread list too. If Lever restarts before work
   that was brought back later has reached the child, that work is on hold in the
-  child's thread until the person decides again. The thread list doesn't show this,
-  because the child's task is over.
+  child's thread until the person decides again. The thread list shows
+  **Result on hold** even after the child's task ends. The same mark appears on
+  a thread you started. In the drawer, use the **on hold** count to reach the
+  thread that gave the work. Reading an interrupted task lets the child
+  answer its parent, but the decision to resume that task or return what it
+  saved is still yours. If another task must finish before either choice
+  is available, the mark waits for it. The mark clears when nothing else
+  waits for your decision.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.
@@ -5163,7 +5271,7 @@ Lever offers task tools and two [message tools](#task-messages)
 on eligible parent threads, and on delegates that have [a level
 left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
-given. A main session responding to the person can also propose
+given. An ordinary parent also keeps `task_workspace` for that work. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
 `remove_task_copies`. The authenticated
 harness, session and active turn must agree with the thread record.
@@ -5246,6 +5354,11 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    only narrows the list of targets. Finishing the work or making the
    child independent frees its place.
 
+   `capacity.project` gives the separate limit shared across this project.
+   If those places are taken, a fresh task can still be given within
+   `capacity.available`. Its receipt names the `project_limit`. Keep the
+   task ID for `task_result` or `cancel_task`. Lever starts it when it can.
+
    This snapshot reserves nothing and cannot guarantee that a target
    will start. Lever checks the live count before recording a new group.
    An identical retry returns the original receipt even at the limit.
@@ -5309,7 +5422,29 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    works goes on and hears of the work it gave. A person's Stop on that
    child also clears its queue.
 
-Cancelling work follows the harness’s rules for changes. For giving work,
+5. When the person asks to see an assigned child’s app, match the child
+   from the latest receipt to a window on workspace 0 in `desktop_context`.
+   Pass the task ID, the window ID and the person’s numbered workspace to
+   `task_workspace`, for example
+   `{"task":"task-a","window":"0x2","workspace":4,"action":"visit"}`.
+   A visit restores that window and gives it the keyboard. To return, match
+   `desktop_context.visiting` to the child and use
+   `{"task":"task-a","workspace":4,"action":"return"}`. This works even
+   after the last window closes. Use `bring_here` with a window ID to move
+   that window to workspace 4, restore it and end any visit.
+
+   Lever checks the live main caller, its mode, the current attached
+   assignment and Fulcrum’s window owner before acting, including after
+   confirmation. A closed or already moved window, an independent child,
+   a read-only assignment, a locked session or a lost connection cannot
+   redirect the request. Fulcrum checks the owner, placement, numbered
+   workspace and current visit again when it acts. It protects the person’s
+   keyboard while they type. If Fulcrum reconnects while Lever gets the
+   desktop, the old session cannot act. Try again from a fresh turn.
+   A confirmation cannot carry over to a new connection. These actions
+   give the parent no input or capture rights.
+
+Cancelling work and arranging a child’s windows follow the harness’s rules for changes. For giving work,
 Lever's own card is the only question, on every harness. One card covers the
 whole request. Lever shows it when any of these is true:
 
@@ -5497,9 +5632,13 @@ With an available target and a parent thread, `capacity` gives the
 current `limit` and `active` count of this parent. `branch` has the same for
 [all delegates](#passing-work-on) under the originating thread. Both counts include
 tasks that [wait to start](#starting-after-other-tasks). `level` is 0 for
-an originating thread, and `levels` is the setting. `available` is what can start
-now: the smaller room of the two, or 0 at the last level. The list
-reserves no place. Lever checks again on assignment.
+an originating thread, and `levels` is the setting. `available` is how many
+tasks the parent can give, the smaller room of the two, or 0 at the last
+level. For a registered project, `project` has its own `limit`, `active`
+delegates and `queued` tasks ready for a place. Tasks that need the person
+or an earlier result keep their parent and branch places only. A full project
+can [hold a fresh task](#waiting-for-a-project-place) until a place opens.
+The list reserves no place. Lever checks again on assignment.
 
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the
@@ -6005,6 +6144,13 @@ Lists unarchived threads in Lever's database, newest activity first. Pass
 `archived: true` to include archived records. Archive hides a thread and ends
 its processes, while keeping the contents of the record.
 
+A thread with `conversation: true` is its project's conversation. Match
+the row's `project` to the stable ID from [`projects`](#projects-open-project-add-project-folder-choose-project).
+List updates carry the same marker. Include archived rows when looking up
+the conversation. An archived conversation keeps its place until restored
+or deleted. With no marked row, offer a draft. The first
+[project message](#send) establishes the association.
+
 Request:
 
 ```json
@@ -6026,6 +6172,12 @@ Reply:
   waits for the person, while a delegate that has ended its turn can't answer until
   the person decides about [interrupted work below it](#passing-work-on), or while a
   task this thread gave [`needs`](#tasks) the person to start.
+- `result_on_hold` is true when the person can resume work or return results
+  on the owning thread and its own assignment has ended or it had none.
+  It is omitted while a move to another harness is pending and for results
+  that still come automatically. An open assignment that waits for your
+  decision goes on showing `waiting`. The drawer counts each owner once
+  and can take you to it even when its row is folded into another thread.
 - `pending` on the surface socket lists the requests waiting for a person,
   including Share cards. Each entry has a short `title` and a `link` for
   [`open-request`](#open-request). The title is the first line, up to 80
@@ -7607,6 +7759,47 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- `conversation` is the project ID when the person sends from the project
+  name in the drawer or launcher, or uses `crowbar-agent project`.
+  Both person and surface sockets accept it. A first send omits `thread`
+  and includes the same ID in `project`, the working folder in `cwd` and
+  a fresh `draft_key`. Later sends name the marked `thread` and keep
+  `conversation` so Lever can reject a moved or deleted destination.
+  An ordinary send, a Side thread and [`launch-thread`](#launch-thread)
+  leave this association alone.
+- On a conversation send, `expected_mode` names the access the person saw.
+  For a new thread using harness settings, read the concrete mode from
+  the folder's Models before sending. Lever also checks the access a
+  harness change would apply, including the access restored by cancelling
+  a pending move. A mismatch returns `invalid-mode` before the move,
+  turn or queue entry. This expectation grants no access. An explicit
+  `mode` still chooses access.
+  An accepted key returns its receipt even if the mode has since changed.
+  To check a receipt while a thread needs a new access choice or after
+  its folder changed within the project, repeat the original message
+  and options with its `thread`, `conversation` and `draft_key`. Set
+  `expected_mode` to `choose-access`. This cannot start or queue work,
+  even with an explicit `mode`. The terminal omits the old location
+  when checking a receipt after a move.
+- Lever records the binding and receipt with the first turn. A competing
+  first send can join the same thread when the place, access and starting
+  choices agree. Check the destination again if Lever refuses a conflict.
+  Keyed messages arriving during a turn queue in acceptance order. The
+  queue entry and receipt commit together. The terminal receives `sent`
+  or `queued` and follows the answer. The drawer receives `draft-resolved`
+  when joining a thread started elsewhere, so it opens the saved history.
+- The terminal can use a nonblank key of up to 128 bytes without control
+  characters on a conversation send. Repeating an accepted key with the
+  same project, message, attachments and explicit choices returns
+  `draft-resolved` with the saved thread. While that message still waits
+  in the queue, the terminal receives the same `queued` ID and follows it
+  through to its answer. Taking the message back or stopping it in the
+  queue marks the receipt withdrawn. Repeating that key returns an error.
+  Use a fresh key to send it again or to send a different message.
+  A project rename, archive or restore keeps the association.
+  A missing folder blocks new work there. Deleting the thread or moving
+  it out of the project releases the binding and retires its keys. Even
+  moving it back leaves the thread independent.
 - The drawer can include a fresh `draft_key` of 32 hexadecimal digits on
   a first message. Lever commits that key with the thread and its first
   turn. A key already settled cannot start another turn. A refusal
@@ -7639,6 +7832,18 @@ Request:
   first, so its exclusions are known before the message goes. A project that
   starts work in copies refuses a first message without `workspace`. As with a
   [fork's copy](#fork-thread-and-choose-fork-copy), no setup runs.
+- For an existing project conversation, include the displayed place in
+  `workspace` on each send and retry. Use
+  `{"type":"root","folder":"/work/Book"}` for the thread's working folder
+  or `{"type":"existing_copy","id":"c-ending","path":"/work/copies/c-ending"}`
+  for a managed copy. Both paths must be absolute. A copy requires both its
+  ID and its working path. Leave out `cwd` and `project`. Lever checks the
+  place again after deferred work, including when a competing first send
+  joins the conversation. A mismatch returns `project-changed` before sending
+  or queuing anything. A move within the project keeps the conversation
+  and its receipts. An accepted key still resolves after the move.
+  Clients that omit `workspace` on an existing conversation rely on the
+  current location of the bound thread.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
@@ -7655,7 +7860,10 @@ Request:
 - `text`: message text (may be empty when `images` is non-empty).
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
-  empty. Any other field gets `invalid-request`, and the message names it.
+  empty. The client can include `request`. On a project conversation,
+  include `conversation`, `workspace` and `expected_mode` to check the
+  destination and access.
+  A change to the original message gets `invalid-request` naming the field.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -7891,8 +8099,9 @@ take how the thread's last turn ended.
 
 #### `resolve-draft`
 
-Only the drawer can settle a first send. It asks about the key saved
-before the attempt, even if Lever or the drawer restarted.
+Only the drawer can use this lookup. It asks about the key saved
+before the attempt, even if Lever or the drawer restarted. The terminal
+can repeat a [conversation send](#send) with its original key.
 
 ```json
 {"op":"resolve-draft","key":"0123456789abcdef0123456789abcdef"}
@@ -7904,11 +8113,15 @@ Lever returns the same key and the result of the attempt.
 {"reply":"draft-resolved","key":"0123456789abcdef0123456789abcdef","thread":"t-01a2b3c4d5e6"}
 ```
 
-The thread ID means Lever saved the message. A `null` thread means
-Lever recorded that the attempt did not commit. It does not look in [another
-database](#which-databases-lever-opens). Either answer closes the key against
-late delivery, including a pending folder check.
-Repeating the lookup returns the same answer. A storage error leaves
+The thread ID means Lever saved the message. A `null` thread on its own
+means the attempt did not commit or the queued message was withdrawn.
+Keep the draft for review. When Lever
+accepted the message and the project conversation was then deleted or
+moved, it returns a `null` thread and `"retired":true`. Clear the accepted
+message, keep later edits and leave the old thread closed. The lookup
+never checks [another database](#which-databases-lever-opens). Every
+answer closes the key against late delivery, including a pending folder
+check. A storage error leaves
 the outcome unknown. Retry the lookup before allowing a fresh send.
 The lookup starts no harness, sends no prompt and grants no access.
 
@@ -8033,6 +8246,12 @@ A stale link adds no subscription and returns a null `source`.
 ```
 
 #### `resume`
+
+For a project conversation include the project ID in `conversation` along
+with the thread ID. Lever checks that the project is visible, the thread
+is available and the binding still matches. It reads only the saved
+record and starts no harness. A stale binding returns `no-thread` without
+history. Reopen the project to see its current destination.
 
 Reads a thread's record, newest turns first, and subscribes this
 connection to future events for that thread. If a discovered session
@@ -8325,6 +8544,17 @@ Reply:
 
 Errors: `no-thread`, `invalid-request` (no such turn or text, or an `offset`
 past the text's end or within a character), `storage-error`.
+
+#### `withdraw-task`
+
+Choose **Stop** beside a waiting task in the drawer or run
+`crowbar-agent withdraw-task THREAD TASK` with the parent thread and task
+ID from [tasks](#tasks). Both the surface and person sockets take
+`{"op":"withdraw-task","thread":"t-01a2b3c4d5e6","task":"task-b"}`.
+Lever replies `ok` when it stops the waiting task, including on a retry.
+The other tasks keep going unless they needed its result. A different
+parent or a task that already started gives `refused`. The parent's
+`cancel_task` tool can also stop a waiting task.
 
 #### `stop-group`
 
@@ -9162,9 +9392,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode.
-  `draft_sends` keeps only the drawer's first-send key and the resulting
-  thread ID or `NULL`. The receipt survives thread deletion so that a
-  delayed send cannot recreate the thread. Unsent drafts stay with the shell.
+  `project_conversations` pairs a local project ID with a single thread.
+  `draft_sends` keeps each draft key with its thread ID or `NULL`. A keyed
+  project message also records its project, a digest of the message and
+  explicit choices, its queue ID if it waited and whether it was withdrawn.
+  A receipt survives thread deletion so that a delayed send cannot recreate
+  the thread. Unsent drafts stay with the client.
   SQLite indexes waiting requests by thread so the thread list can skip
   answered and withdrawn requests. It indexes each subagent's messages
   in sequence so Lever can append text or reopen a thread without scanning

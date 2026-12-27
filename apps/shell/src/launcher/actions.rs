@@ -20,6 +20,7 @@ pub(super) enum Action {
     Draft,
     About(String),
     ProjectThread(String),
+    ProjectDetails,
     ProjectSettings,
     Detail(String),
     Run,
@@ -61,6 +62,7 @@ impl Action {
             Self::CopyUri(_) => "Copy URI",
             Self::Draft => "Draft in Agent…",
             Self::About(label) | Self::ProjectThread(label) | Self::Detail(label) => label,
+            Self::ProjectDetails => "Project details",
             Self::ProjectSettings => "Project settings",
             Self::Run => "Run action",
             Self::New => "Open new window",
@@ -151,7 +153,7 @@ impl Action {
             }
             ItemKind::Project { primary, identity, .. } => {
                 let mut actions = vec![
-                    Self::Primary("Open project in Agent"),
+                    Self::Primary("Open project conversation"),
                     Self::ProjectThread(format!("New thread in {}", item.title)),
                 ];
                 let folders = item.matched_folders(m, super::Query::parse(&launcher.query).text);
@@ -164,6 +166,7 @@ impl Action {
                     Self::folder(format!("Open {} in Files", folder.name), folder.path, folder.identity)
                 }));
                 actions.push(Self::folder(primary_label.into(), primary, identity.as_ref()));
+                actions.push(Self::ProjectDetails);
                 actions.push(Self::ProjectSettings);
                 actions
             }
@@ -419,7 +422,7 @@ impl Sheet {
                 self.review_rows_shown == self.actions.len()
                     && self.review().is_some_and(|action| super::scripts::can_run(m, action))
             }
-            Action::ProjectSettings | Action::ProjectThread(_) => {
+            Action::ProjectDetails | Action::ProjectSettings | Action::ProjectThread(_) => {
                 matches!(&item.kind, ItemKind::Project {id,primary,..}
                 if m.agent.project().get(id).is_some_and(|p| p.primary == *primary))
             }
@@ -682,6 +685,11 @@ impl Launcher {
                     return;
                 };
                 self.open_agent_action(crate::agent::ThreadAction::NewInProject(id.clone()), w, cx);
+            }
+            Action::ProjectDetails => {
+                if let Some(ItemKind::Project { id, .. }) = self.selected_item().map(|i| &i.kind) {
+                    self.open_agent_action(crate::agent::ThreadAction::InspectProject(id.clone()), w, cx);
+                }
             }
             Action::ProjectSettings => {
                 if let Some(ItemKind::Project { id, .. }) = self.selected_item().map(|i| &i.kind) {

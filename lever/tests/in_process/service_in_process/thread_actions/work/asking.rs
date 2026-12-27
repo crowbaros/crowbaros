@@ -98,9 +98,15 @@ pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&
 }
 
 fn models_answered(pair: &mut Pair, model: &str, forbidden: &[&str]) -> Effects {
-    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
-    pair.selected(HarnessEvent::Initialized);
-    let RecordedCall::ProbeModels { cwd, .. } = pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. })) else {
+    let first = pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. } | RecordedCall::ProbeModels { .. }));
+    let probe = match first {
+        RecordedCall::Spawn { .. } => {
+            pair.selected(HarnessEvent::Initialized);
+            pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }))
+        }
+        other => other,
+    };
+    let RecordedCall::ProbeModels { cwd, .. } = probe else {
         unreachable!()
     };
     let mut catalog = one_model_catalog(model);

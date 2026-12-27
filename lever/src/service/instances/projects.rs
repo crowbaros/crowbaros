@@ -246,6 +246,7 @@ pub(in super::super) struct AssignmentCheck {
 }
 
 pub(in super::super) struct StartCheck {
+    pub(in super::super) policy_only: bool,
     pub(in super::super) task: String,
     pub(in super::super) parent: String,
     pub(in super::super) folders: FolderRules,
@@ -414,7 +415,7 @@ impl ProjectCheck {
         match self {
             Self::Destination { request, .. } => match request.as_ref() {
                 DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                    ClientRequest::Resume { thread }
+                    ClientRequest::Resume { thread, .. }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
                     | ClientRequest::SetEffort { thread, .. }
@@ -1002,14 +1003,11 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn checking_task_start(&self, task: &str) -> bool {
-        self.instances
-            .projects
-            .iter()
-            .any(|job| matches!(&job.request, Some((_, ProjectCheck::StartTask(check))) if check.task == task))
-            || self
-                .start_copy_of(task)
-                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
+    pub(in super::super) fn task_start_check(&self, task: &str) -> Option<&StartCheck> {
+        self.instances.projects.iter().find_map(|job| match &job.request {
+            Some((_, ProjectCheck::StartTask(check))) if check.task == task => Some(check),
+            _ => None,
+        })
     }
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {

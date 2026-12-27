@@ -12,6 +12,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
        crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
+                     [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]...
+                     [--mode MODE] [--key KEY] [MESSAGE]
+                                              talk in the project conversation by name or ID
        crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                               print a project's notes as Markdown
        crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -74,6 +78,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent retry THREAD             send an unanswered message again
        crowbar-agent stop-command THREAD ACT  stop one background command or server
+       crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -194,6 +199,7 @@ pub(crate) enum Command {
     Projects,
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
+    Project(LaunchThread),
     Copies(CheckWorkFolder),
     RemoveCopy(ReviewCopies),
     FilesBefore(PreviewRecoveryPoint),
@@ -208,6 +214,10 @@ pub(crate) enum Command {
     StopRunning {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -608,8 +618,12 @@ fn parse_files_before(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn parse_launch(args: &[String]) -> Result<Command, String> {
-    let usage = "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+fn parse_launch(args: &[String], conversation: bool) -> Result<Command, String> {
+    let usage = if conversation {
+        "Use project PROJECT [--folder DIR] [--copy FROM | --use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]."
+    } else {
+        "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]."
+    };
     let Some((destination, mut rest)) = args.split_first() else {
         return Err(usage.into());
     };
@@ -618,7 +632,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     let mut launch = LaunchThread::default();
     let mut place = PlaceOptions::default();
     match destination.as_str() {
-        "--no-project" => launch.plain_talk = true,
+        "--no-project" if !conversation => launch.plain_talk = true,
         name if valid(name) => launch.project = Some(name.to_owned()),
         _ => return Err(usage.into()),
     }
@@ -648,7 +662,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
             "--model" => &mut launch.model,
             "--effort" => &mut launch.effort,
             "--mode" => &mut launch.mode,
-            "--title" => &mut launch.title,
+            "--title" if !conversation => &mut launch.title,
             "--key" if value.len() <= 128 => &mut launch.request_id,
             _ => return Err(usage.into()),
         };
@@ -672,7 +686,11 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         [end, message] if end == "--" && !message.trim().is_empty() => Some(message.clone()),
         _ => return Err(usage.into()),
     };
-    Ok(Command::Launch(launch))
+    Ok(if conversation {
+        Command::Project(launch)
+    } else {
+        Command::Launch(launch)
+    })
 }
 
 fn parse_delegate(args: &[String]) -> Result<Command, String> {
@@ -955,8 +973,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "copies" {
             return parse_copies(&args[1..]);
         }
-        if first == "launch" {
-            return parse_launch(&args[1..]);
+        if first == "launch" || first == "project" {
+            return parse_launch(&args[1..], first == "project");
         }
         if matches!(first, "capabilities" | "capability-status") {
             return match &args[1..] {
@@ -1012,7 +1030,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 action,
             });
         }
-        if matches!(first, "stop-command" | "stop-group") {
+        if matches!(first, "stop-command" | "stop-group" | "withdraw-task") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
                 [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopRunning {
@@ -1021,6 +1039,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 }),
                 _ if first == "stop-command" => {
                     Err("Use stop-command THREAD ACT with the IDs beside the command.".into())
+                }
+                [thread, task] if first == "withdraw-task" && id(thread) && id(task) => Ok(Command::WithdrawTask {
+                    thread: thread.clone(),
+                    task: task.clone(),
+                }),
+                _ if first == "withdraw-task" => {
+                    Err("Use withdraw-task THREAD TASK with a waiting task from tasks THREAD.".into())
                 }
                 [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
                     thread: thread.clone(),
@@ -1977,6 +2002,49 @@ mod tests {
     }
 
     #[test]
+    fn a_project_conversation_takes_launch_choices_and_keeps_independent_launches_distinct() {
+        for args in [
+            &["Book"][..],
+            &[
+                "p-book",
+                "--key",
+                "chapter",
+                "--folder",
+                "/work/book",
+                "--mode",
+                "ask-first",
+                "Read",
+            ],
+            &[
+                "Book",
+                "--harness",
+                "work",
+                "--model",
+                "writer",
+                "--effort",
+                "high",
+                "--switch",
+                "fast=on",
+                "Go",
+            ],
+            &["p-book", "--use-copy", "c-one", "Continue"],
+            &["Book", "--copy", "current", "--exclude", "large", "--", "--help"],
+        ] {
+            let Ok(Command::Launch(expected)) = read(&[&["launch"][..], args].concat()) else {
+                panic!()
+            };
+            assert_eq!(read(&[&["project"][..], args].concat()), Ok(Command::Project(expected)));
+        }
+        for args in [
+            &["project"][..],
+            &["project", "--no-project"],
+            &["project", "Book", "--title", "New"],
+        ] {
+            assert!(read(args).is_err());
+        }
+    }
+
+    #[test]
     fn the_command_line_is_read_as_the_usage_has_it() {
         let id = || Some("t-k3f9q2xz".to_string());
         assert_eq!(
@@ -2149,6 +2217,13 @@ mod tests {
             })
         );
         assert_eq!(
+            read(&["withdraw-task", "parent", "task-1"]),
+            Ok(Command::WithdrawTask {
+                thread: "parent".into(),
+                task: "task-1".into(),
+            })
+        );
+        assert_eq!(
             read(&["stop-group", "parent", "g-1"]),
             Ok(Command::StopGroup {
                 thread: "parent".into(),
@@ -2161,6 +2236,9 @@ mod tests {
             &["stop-command", "parent", ""],
             &["stop-command", "parent", "--stop"],
             &["stop-command", "parent", "one", "two"],
+            &["withdraw-task", "parent"],
+            &["withdraw-task", "parent", "--stop"],
+            &["withdraw-task", "parent", "task-1", "task-2"],
             &["stop-group"][..],
             &["stop-group", "parent"],
             &["stop-group", "parent", ""],

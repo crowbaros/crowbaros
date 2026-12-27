@@ -26,6 +26,7 @@ fn open_switcher(
             themes: vec![design],
             shipped_backgrounds: vec![],
             original_family: None,
+            lock_original_family: None,
         },
         wallpaper: pin.map(|origin| crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),
@@ -37,7 +38,15 @@ fn open_switcher(
         lock_wallpaper: None,
     };
     cx.update(|cx| {
-        crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);
+        crate::apply_appearance(
+            &model,
+            theme_catalog::Update {
+                saved,
+                image: None,
+                lock_image: None,
+            },
+            cx,
+        );
         toggle(model.clone(), cx);
     });
     cx.run_until_parked();

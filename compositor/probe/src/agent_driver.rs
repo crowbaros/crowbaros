@@ -191,7 +191,7 @@ impl ManagerClient {
 
     fn apply_context_event(&mut self, ev: crowbar_agent_context_v1::Event) -> bool {
         match ev {
-            crowbar_agent_context_v1::Event::State { .. } => false,
+            crowbar_agent_context_v1::Event::State { .. } | crowbar_agent_context_v1::Event::Visiting { .. } => false,
             crowbar_agent_context_v1::Event::Display {
                 name,
                 width,

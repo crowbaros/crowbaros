@@ -80,9 +80,12 @@ fn deleting_two_held_children_before_a_refresh_publishes_the_latest_group_once()
          UPDATE task_groups SET delivery='held';"
     ).unwrap();
     store.take_recovery_changes().unwrap();
+    store.take_list_changes().unwrap();
     for child in ["one", "two"] {
         store.delete_thread(child, 14).unwrap();
     }
+    assert!(store.take_list_changes().unwrap().contains("parent"));
+    assert!(store.take_list_changes().unwrap().is_empty());
     let changed = store.take_recovery_changes().unwrap();
     assert_eq!(changed.len(), 3);
     assert!(changed[..2].iter().all(|(_, task)| task.child.is_none()));

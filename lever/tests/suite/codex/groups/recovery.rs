@@ -52,6 +52,23 @@ pub(super) fn before_dispatch(dir: &Path) -> (RunningLever, UnixStream, String, 
 fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once() {
     let dir = TempDir::new();
     let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let mut watcher = handshake(&lever.surface);
+    let list = call(&mut watcher, json!({"op":"list","watch":true}));
+    let owners: Vec<_> = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|thread| thread["result_on_hold"] == true)
+        .map(|thread| &thread["thread"])
+        .collect();
+    assert_eq!(owners, [&json!(parent)], "{list}");
+    let listed = terminal(&dir.0, &lever, &["--list"], "", true);
+    let marked: Vec<_> = listed
+        .lines()
+        .filter(|line| line.contains("(result on hold)"))
+        .collect();
+    assert_eq!(marked.len(), 1, "{listed}");
+    assert_eq!(marked[0].split_whitespace().next(), Some(parent.as_str()));
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
     let db = store(&lever);
@@ -65,6 +82,7 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
     assert_eq!(event["task"]["child"]["turn"], 2, "{event}");
     wait_until("the second prompt", || dir.0.join("ready-2").exists());
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 2\n");
+    assert!(terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     let stale = call(&mut peer, one);
     assert_eq!(stale["code"], "refused");
     assert_eq!(stale["request"], held[1]["group"]);
@@ -73,6 +91,7 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
     wait_until("the saved answer", || tasks(&mut peer, &parent)[1]["state"] == "done");
     expect_delivery(&db, "held");
     let current = tasks(&mut peer, &parent);
+    assert!(terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     let second = current[1]["child"]["thread"].as_str().unwrap();
     let original = resume(&mut peer, second)["turns"].clone();
     assert_eq!(original[0]["state"], "interrupted");
@@ -80,6 +99,15 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
     let rest = decision(&parent, &current[0], json!({"kind":"resume-remaining"}));
     let reply = call(&mut drawer, rest.clone());
     assert_eq!(reply["reply"], "ok", "{reply}");
+    read_until(&mut watcher, |event| {
+        event["event"] == "thread-changes"
+            && event["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["thread"] == parent && t.get("result_on_hold").is_none())
+    });
+    assert!(!terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     wait_until("the remaining prompts", || {
         dir.0.join("ready-1").exists() && dir.0.join("ready-3").exists()
     });
@@ -1113,6 +1141,7 @@ fn deleting_an_interrupted_child_publishes_only_the_current_choices_for_the_rema
     wait_until("both remaining prompts", || {
         dir.0.join("ready-2").exists() && dir.0.join("ready-3").exists()
     });
+    assert!(!terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     assert!(!dir.0.join("ready-1").exists());
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }

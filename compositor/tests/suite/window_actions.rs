@@ -1081,3 +1081,5 @@ fn every_way_a_window_frees_a_slot_lets_the_next_window_backfill_it() {
         .unwrap();
     assert_eq!(window(&mut actions, "Last").geometry.unwrap().rect, (46, 16, 244, 174));
 }
+
+mod agent_workspace;

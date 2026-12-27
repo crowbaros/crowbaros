@@ -150,9 +150,13 @@ pub enum DelegateOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<Box<super::TaskCopy>>,
     },
-    /// Starts once the tasks named here have succeeded.
+    /// Admitted and waiting for prerequisites or a project place.
     Waits {
         after: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_limit: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<super::StartNeed>,
         access: DelegateAccess,
         mode: String,
         /// Why the delegate gets less access than its parent although nobody
@@ -241,6 +245,8 @@ pub enum ClientRequest {
     },
     Resume {
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     SearchHistory(HistoryQuery),
     OpenHistory {
@@ -318,12 +324,17 @@ pub enum ClientRequest {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_start: Option<Box<ProjectStart>>,
+        /// The access shown for this project message. Reject a change before accepting it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_mode: Option<String>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<super::SendRetry>,
@@ -374,6 +385,10 @@ pub enum ClientRequest {
     StopCommand {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -824,6 +839,8 @@ pub enum Reply {
     DraftResolved {
         key: String,
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        retired: bool,
     },
     /// `switches` is what a thread this message began starts with.
     Sent {

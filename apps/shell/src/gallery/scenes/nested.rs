@@ -118,6 +118,7 @@ impl Given {
             } else {
                 Vec::new()
             },
+            project_limit: None,
             needs: None,
         }
     }
@@ -148,11 +149,13 @@ fn given() -> [Given; 7] {
         working,
         starting: 0,
         awaited: true,
+        project_limit: None,
     };
     let works = TaskDelegates {
         working: 1,
         starting: 0,
         awaited: false,
+        project_limit: None,
     };
     let crash = "Recovery after a crash";
     [
@@ -202,6 +205,7 @@ fn in_order() -> Vec<Given> {
         working: 1,
         starting: 1,
         awaited: true,
+        project_limit: None,
     });
     given[3].stands = "ended";
     given[3].activity = None;
@@ -298,8 +302,52 @@ fn opened(thread: &str, given: &[Given]) -> ResumedThread {
     opened
 }
 
+fn held_result() -> Scene {
+    let [owner, _, _, source, ..] = given();
+    let work = [owner, source].map(|part| Given {
+        stands: "ended",
+        activity: None,
+        delegates: None,
+        ..part
+    });
+    let parent = opened("top", &work);
+    let mut child = opened("restart", &work);
+    child.turns[0].tasks[0].recovery = Some(TaskRecovery {
+        revision: 1,
+        state: RecoveryState::Held,
+    });
+    let mut listed = work[0].listed();
+    listed.result_on_hold = true;
+    let threads = vec![
+        summary("top", "Fix the retry limit", FOLDER, "done", 308, 0),
+        listed,
+        work[1].listed(),
+    ];
+    Scene {
+        events: vec![
+            connected(Some(parent.clone())),
+            home(),
+            instances(),
+            AgentEvent::Threads {
+                threads,
+                finished: true,
+            },
+            offer(),
+            efforts(),
+        ],
+        then: vec![
+            Then::ChildHistory {
+                parent: Box::new(parent),
+                child: Box::new(child),
+            },
+            Then::Intent(AgentIntent::Action(ThreadAction::List)),
+        ],
+    }
+}
+
 pub(super) fn scene(name: &str) -> Option<Scene> {
     let (front, parent) = match name {
+        "delegate-result-held" => return Some(held_result()),
         "delegates-nested" | "delegates-nested-list" => ("top", None),
         "delegate-waiting" | "delegate-order" | "delegate-order-held" => ("restart", Some("top")),
         "delegate-grandchild" => ("store", Some("restart")),

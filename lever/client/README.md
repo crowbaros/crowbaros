@@ -15,6 +15,9 @@ crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
 crowbar-agent projects                 # list project IDs, names and primary folders
+crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
+              [--exclude PATH]... [--branch NAME] [--harness ID] [--model M]
+              [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]
 crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                        # print a project's notes as Markdown
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -109,6 +112,73 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the current path, choose an available folder and try again.
   `--resume ID` continues in the thread's saved folder. The `--project`
   and `--path` options with `--resume` move an existing thread.
+- **The project conversation.** Run `crowbar-agent project "My book"`
+  from any directory. It shows the conversation you open by name in the
+  drawer or launcher and takes a line at a time. For one streamed answer,
+  run `crowbar-agent project "My book" "Check the index"`. Pass `--`
+  before a message beginning with a dash. If names match more than one
+  project, compare the printed folders and use the intended ID. The ID
+  also works after a rename.
+
+  Before the first message, leaving with Ctrl+D creates no thread and
+  runs no Model. Check the working folder or separate copy and access
+  on standard error. If you see **Harness settings** in the line editor,
+  type your message and press Enter to check access in this folder.
+  Review the access shown. The message stays unsent until you enter
+  `/resend` or write a replacement. If access changes in the drawer, the
+  terminal shows the change and holds your next message for review.
+  If Lever refuses the first message because starting choices changed,
+  the terminal checks the project and Lever Settings again. Review the
+  access and enter `/resend` to try the same message in the same folder
+  or copy.
+  With a message on the command line, the terminal checks and prints
+  the access before sending in one step. Use `--mode` to choose it.
+  The first send accepts the folder, copy and harness
+  choices below and uses the project's starting preferences and Lever
+  Settings for the rest. Preparing a copy for a conversation runs no
+  setup actions. Later messages keep the thread's location and choices
+  unless you choose another harness, Model, effort, switch or mode.
+  If switching harnesses would change the access shown, reopen the
+  project with the printed key and choose access with `--mode`. When
+  the terminal shows a new access level and offers `/resend`, review
+  the new level before using it.
+  To work elsewhere, use `launch` for an independent thread.
+
+  Each send prints a retry key. If the reply is lost, use the printed
+  project ID and `--key KEY` with that same message. Include the original
+  options only for the first message of the session. When the terminal
+  prints `--use-copy ID`, use it in place of `--folder`, `--copy`, `--branch`
+  and `--exclude`. This returns to the prepared copy even if you replaced
+  the message while reviewing access. For a later line in the project
+  folder, use `crowbar-agent project ID --key KEY "the later line"`.
+  In a copy, include the printed `--use-copy ID` as well. The project ID keeps
+  the destination clear even if the name changes. Lever returns the saved
+  thread when it already accepted that message. If the conversation
+  moved within the project, include the message on the command line
+  with the printed key and copy ID. This only checks for the receipt.
+  A new key cannot send the message to the other folder.
+  If a different harness
+  needs an access choice, the same key and message still recover the
+  receipt. New work waits for your choice. Use a fresh key for a
+  different message or to send one you took back or stopped while queued.
+  In the line editor, `/resend` tries the last unsent message again.
+  `/retry` is for a turn that started and went unanswered. It uses the
+  conversation's current access. If that differs from `--mode`, review
+  the access shown and enter `/retry` again. Your next new message still
+  uses the access you chose with `--mode`.
+
+  Concurrent first messages with compatible choices go to one thread
+  in the order Lever accepts them. If another client chose a different
+  folder or access, reopen the project to check the destination. Restore
+  archived work in the drawer first. If the conversation is archived or
+  its working folder changes, the open terminal leaves the conversation.
+  Lever checks the folder or copy you saw on each send and retry, even
+  when the conversation moves within the project. Open the project
+  again to check its destination. A temporary folder check error leaves
+  the terminal open. Use `/resend` for an unsent message or repeat
+  `/retry` for an unanswered turn. Deleting the thread or moving it to
+  another project leaves the next conversation empty.
+  A fresh key starts it on the next send.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
   [notes](../README.md#project-notes) of a project as Markdown, newest
   first, with each note's ID and revision. `--search` finds notes that have
@@ -139,7 +209,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [work there now](../README.md#check-work-folder), with the files Lever
   knows of. Lever can't tell which files a command will change. Use
   `--folder DIR` for another of the project's folders. A project that starts
-  work in copies then copies that folder. A message without `launch` always
+  work in copies then copies that folder. The same choices apply to the
+  first message in `project`. A plain `crowbar-agent "List the files"`
   works in the folder you are in.
 
   ```sh
@@ -245,7 +316,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [comes after others](../README.md#starting-after-other-tasks) says
   `waiting to start · Waits for “Check the API”`. When only you can let it go on,
   it says how, such as `Ready to start. Unlock the keyring to go on.` If it can never start, it says
-  `not started` with the reason below. Use `--resume ID` on the
+  `not started` with the reason below. When all project places are taken,
+  `tasks` shows **Waiting for a place in this project** and the limit.
+  Use the printed `crowbar-agent withdraw-task THREAD TASK` command to stop
+  just that task before it starts. This also works for one that waits for
+  other tasks. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
@@ -271,7 +346,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The Models and efforts follow, and what to pass to `--access` for less. Add
   `--harness ID` to check one instance. In a child, or while delegates work or wait
   to start, a line says how many places are taken under the originating thread and
-  which level this is. If a child could change files, a line says whether it can have
+  which level this is. The project line shows how many delegates are working
+  out of its limit and how many tasks are waiting across its threads. If a
+  child could change files, a line says whether it can have
   [its own copy](#a-task-in-its-own-copy), and why not. In a thread that works in a
   copy, the next line names the project folder that holds the commits for
   `--compare-with`.
@@ -353,7 +430,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   task on that turn, even after a restart. Use a new key for a new task.
   Exit status 0 means Lever saved the assignment. The reply names the task,
   the access its child has and any file that
-  [another thread may change too](../README.md#overlapping-edits).
+  [another thread may change too](../README.md#overlapping-edits). If the
+  [project is full](../README.md#waiting-for-a-project-place), a new task
+  gets an ID and waits without a child. It still takes a place under its
+  parent. While Lever makes and checks its copy, repeating the command
+  with the same key shows **Preparing its copy**. If the place fills again,
+  the reply shows the project limit. Check `crowbar-agent tasks THREAD` for
+  the child once it starts. Continuing an existing child needs a project
+  place right away.
 
   Open the child with the printed `--resume` command to follow it, answer it
   or read the whole answer. Its first message is marked `[Brief]`. The parent
@@ -362,7 +446,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   free and your queued messages are done, it gets a turn with the result.
   `--resume` shows `[Results for turn 2]` above its answer. The parent gets up
   to 4,096 bytes of a successful answer. A parent Stop or archive cancels a
-  pending return. A restart holds any result still waiting.
+  pending return. A restart holds any result still waiting. Look for
+  `(result on hold)` in `--list`, even on a delegate whose own task ended.
+  Run `crowbar-agent tasks THREAD` on that thread for the commands to resume
+  the work or return the results.
 
   To continue the same conversation, use `--child ID` with the same folder,
   harness, Model and effort. The child remembers its own earlier messages,

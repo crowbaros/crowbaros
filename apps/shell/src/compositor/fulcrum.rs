@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::launcher::ActivationToken;
+use crowbar_protocol::lever::{WorkspaceAction, WorkspaceExpectation};
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -137,6 +138,8 @@ impl Compositor {
     /// that far behind is stuck.
     const MAX_OWED: usize = 8;
 
+    const LOCK_REPLY_WITHIN: Duration = Duration::from_secs(3);
+
     fn lock_channel(&self) -> Result<MutexGuard<'_, Option<Channel>>> {
         self.channel
             .lock()
@@ -169,6 +172,20 @@ impl Compositor {
                 *guard = None;
                 Err(error)
             }
+        }
+    }
+
+    fn lock_and_wait(&self) -> Result<()> {
+        let mut guard = self.lock_channel()?;
+        let channel = guard.as_ref().context("The compositor channel is closed")?;
+        let socket = channel.writer.try_clone()?;
+        let usual = socket.read_timeout()?;
+        socket.set_read_timeout(usual.map(|usual| usual.max(Self::LOCK_REPLY_WITHIN)))?;
+        let reply = self.exchange(&mut guard, &ControlRequest::Lock);
+        socket.set_read_timeout(usual)?;
+        match reply? {
+            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
+            IncomingReply::Taken(_) => Ok(()),
         }
     }
 }
@@ -295,6 +312,22 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
     }
 
+    fn arrange_agent_workspace(
+        &self,
+        action: WorkspaceAction,
+        window: Option<&str>,
+        expected: &WorkspaceExpectation,
+    ) -> Result<()> {
+        self.request(&ControlRequest::ArrangeAgentWorkspace {
+            action,
+            thread: &expected.thread,
+            window,
+            workspace: expected.workspace,
+            visiting: expected.visiting.as_deref(),
+        })
+        .map(drop)
+    }
+
     fn move_window(&self, address: &str, workspace: i32) -> Result<()> {
         self.request(&ControlRequest::MoveWindow { id: address, workspace })
             .map(drop)
@@ -321,12 +354,11 @@ impl Adapter for Compositor {
     }
 
     fn lock(&self, locked: bool) -> Result<()> {
-        let request = if locked {
-            ControlRequest::Lock
+        if locked {
+            self.lock_and_wait()
         } else {
-            ControlRequest::Unlock
-        };
-        self.request(&request).map(drop)
+            self.request(&ControlRequest::Unlock).map(drop)
+        }
     }
 
     fn agent_keyboard(&self, to_surface: bool) -> Result<()> {

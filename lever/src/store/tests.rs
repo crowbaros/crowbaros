@@ -1387,10 +1387,13 @@ fn store_in_temp(name: &str) -> Store {
     Store::open(&dir.join("lever.sqlite"), 1).unwrap()
 }
 
+const PROJECT_LIMIT: u8 = crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT;
+
 fn admission(by_person: bool, now: i64) -> Admission {
     Admission {
         by_person,
         limits: BranchLimits::default(),
+        project_limit: PROJECT_LIMIT,
         now,
     }
 }

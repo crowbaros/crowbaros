@@ -100,7 +100,10 @@ fn save_draft_receipts(store: &Store, folder: &Folder, project: &str) {
             1,
         )
         .unwrap();
-    assert_eq!(store.resolve_draft("closed").unwrap(), None);
+    assert_eq!(
+        store.resolve_draft("closed").unwrap(),
+        crate::store::DraftReceipt::Unsent
+    );
 }
 
 fn save_copy(store: &Store, folder: &Folder, project: &str) {
@@ -154,8 +157,14 @@ fn a_restart_keeps_projects_copies_catalogs_changes_and_draft_receipts_apart_fro
             .unwrap();
         assert_eq!(diff, "+Chapter");
         assert!(store.draft_settled("closed").unwrap());
-        assert_eq!(store.resolve_draft("closed").unwrap(), None);
-        assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
+        assert_eq!(
+            store.resolve_draft("closed").unwrap(),
+            crate::store::DraftReceipt::Unsent
+        );
+        assert_eq!(
+            store.resolve_draft("one").unwrap(),
+            crate::store::DraftReceipt::Sent("t-sent".into())
+        );
         assert_eq!(store.get_thread("t-sent").unwrap().unwrap().turns.len(), 1);
         assert_eq!(branch, "chapter");
         let mut catalogs = Vec::new();
@@ -463,8 +472,14 @@ fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
     for now in [3, 4] {
         let store = Store::open(&db, now).unwrap();
         assert!(store.draft_settled("closed").unwrap());
-        assert_eq!(store.resolve_draft("closed").unwrap(), None);
-        assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
+        assert_eq!(
+            store.resolve_draft("closed").unwrap(),
+            crate::store::DraftReceipt::Unsent
+        );
+        assert_eq!(
+            store.resolve_draft("one").unwrap(),
+            crate::store::DraftReceipt::Sent("t-sent".into())
+        );
         let copy: String = store
             .conn
             .query_row(

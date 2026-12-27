@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Save a normalized image that the shell can read through Base's launcher.
+mod tools;
+
 use crate::{app::Raster, image_document::LoadedImage, large_image};
-use crowbar_actions::appearance::{self, AppearancePaths};
+use crowbar_actions::appearance::{self, AppearancePaths, WallpaperTarget};
 use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS, Status};
 use std::sync::{Arc, atomic::AtomicBool};
+pub(crate) use tools::{follow_tools, pin_tools};
 
 pub(crate) enum Photo<'a> {
     Image(&'a LoadedImage, usize, u8),
@@ -71,13 +74,26 @@ impl Photo<'_> {
     }
 }
 
-pub(crate) fn change(shown: Status, photo: Option<Photo<'_>>, cancelled: &Arc<AtomicBool>) -> Result<(), String> {
+pub(crate) fn is_followable(target: WallpaperTarget, shown: Status) -> bool {
+    match target {
+        WallpaperTarget::Desktop => shown.pinned(),
+        WallpaperTarget::Lock => shown.lock_is_personal(),
+    }
+}
+
+pub(crate) fn change(
+    target: WallpaperTarget,
+    shown: Status,
+    photo: Option<Photo<'_>>,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<(), String> {
     let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-    change_in(&paths, shown, photo, cancelled)
+    change_in(&paths, target, shown, photo, cancelled)
 }
 
 fn change_in(
     paths: &AppearancePaths,
+    target: WallpaperTarget,
     shown: Status,
     photo: Option<Photo<'_>>,
     cancelled: &Arc<AtomicBool>,
@@ -86,13 +102,23 @@ fn change_in(
     if let Some(photo) = photo {
         let own = photo.own_size();
         let pixels = photo.normalized(cancelled)?;
-        appearance::set_personal_wallpaper(paths, &expected, own, pixels.width(), pixels.height(), pixels.as_raw())
-            .map_err(|e| e.to_string())
+        let (width, height) = pixels.dimensions();
+        match target {
+            WallpaperTarget::Desktop => {
+                appearance::set_personal_wallpaper(paths, &expected, own, width, height, pixels.as_raw())
+            }
+            WallpaperTarget::Lock => {
+                appearance::set_personal_lock_wallpaper(paths, &expected, own, width, height, pixels.as_raw())
+            }
+        }
     } else {
-        appearance::follow_theme_wallpaper(paths, &expected)
-            .map(drop)
-            .map_err(|e| e.to_string())
+        match target {
+            WallpaperTarget::Desktop => appearance::follow_theme_wallpaper(paths, &expected),
+            WallpaperTarget::Lock => appearance::follow_desktop_wallpaper(paths, &expected),
+        }
+        .map(drop)
     }
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -106,13 +132,35 @@ mod tests {
         AppearancePaths::in_dir(dir.into(), dir.join("system-themes"))
     }
 
-    fn save_in(paths: &AppearancePaths, image: &LoadedImage, turns: u8) -> Result<(), String> {
+    const DESKTOP: WallpaperTarget = WallpaperTarget::Desktop;
+    const LOCK: WallpaperTarget = WallpaperTarget::Lock;
+
+    fn pin_in(
+        paths: &AppearancePaths,
+        target: WallpaperTarget,
+        image: &LoadedImage,
+        frame: usize,
+        turns: u8,
+    ) -> Result<(), String> {
         let shown = paths
             .theme_store()
             .display_appearance()
             .map_err(|e| e.to_string())?
             .wallpaper_status();
-        change_in(paths, shown, Some(Photo::Image(image, 0, turns)), &Arc::default())
+        let photo = Photo::Image(image, frame, turns);
+        change_in(paths, target, shown, Some(photo), &Arc::default())
+    }
+
+    fn save_in(paths: &AppearancePaths, image: &LoadedImage, turns: u8) -> Result<(), String> {
+        pin_in(paths, DESKTOP, image, 0, turns)
+    }
+
+    fn lock_pixels(paths: &AppearancePaths) -> (wallpaper::Info, Vec<u8>) {
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        let bytes = saved.lock_wallpaper_bytes(&store).unwrap().unwrap();
+        let (info, pixels) = wallpaper::decode(&bytes).unwrap();
+        (info, pixels.to_vec())
     }
 
     fn example() -> LoadedImage {
@@ -144,7 +192,14 @@ mod tests {
                     let (image, frame, turns) = view.displayed_photo().unwrap();
                     assert_eq!(frame, visible);
                     assert!(image.frame(visible)[visible * 2] > 200);
-                    change_in(&paths, shown, Some(Photo::Image(&image, frame, turns)), &Arc::default()).unwrap();
+                    change_in(
+                        &paths,
+                        DESKTOP,
+                        shown,
+                        Some(Photo::Image(&image, frame, turns)),
+                        &Arc::default(),
+                    )
+                    .unwrap();
                     view.copy(cx);
                     image.frame(visible).to_vec()
                 })
@@ -233,7 +288,7 @@ mod tests {
         save_in(&paths, &example(), 1).unwrap();
         let pinned = store.display_appearance().unwrap();
         assert!(pinned.wallpaper_pinned());
-        change_in(&paths, pinned.wallpaper_status(), None, &Arc::default()).unwrap();
+        change_in(&paths, DESKTOP, pinned.wallpaper_status(), None, &Arc::default()).unwrap();
         let saved = store.display_appearance().unwrap();
         assert_eq!(saved.theme_id(), "harbor");
         assert_eq!(saved.identity(&store).selected_background(), Some("second.png"));
@@ -250,8 +305,69 @@ mod tests {
         let shown = store.display_appearance().unwrap().wallpaper_status();
         save_in(&paths, &example(), 1).unwrap();
         let saved = store.display_appearance().unwrap();
-        assert!(change_in(&paths, shown, None, &Arc::default()).is_err());
+        assert!(change_in(&paths, DESKTOP, shown, None, &Arc::default()).is_err());
         assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[test]
+    fn a_lock_screen_pin_keeps_the_frame_the_turn_and_the_size_and_leaves_the_desktop_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        save_in(&paths, &example(), 0).unwrap();
+        let desktop = |saved: &crowbar_theme::store::SavedAppearance| {
+            (saved.wallpaper_bytes(&store).unwrap(), saved.wallpaper().clone())
+        };
+        let before = desktop(&store.display_appearance().unwrap());
+
+        pin_in(&paths, LOCK, &example(), 0, 2).unwrap();
+        let (info, pixels) = lock_pixels(&paths);
+        assert_eq!(info.origin, wallpaper::Origin::Personal);
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(pixels, [&example().rgba[4..], &example().rgba[..4]].concat());
+
+        let mut wide = example();
+        (wide.width, wide.height) = (5000, 2);
+        wide.rgba = [9, 80, 120, 255].repeat(10_000);
+        pin_in(&paths, LOCK, &wide, 0, 1).unwrap();
+        let (info, _) = lock_pixels(&paths);
+        assert_eq!((info.own_size(), info.height), ((2, 5000), MAX_EDGE));
+
+        let input = tmp.path().join("spinner.webp");
+        fs::write(&input, include_bytes!("testdata/two-frames.webp")).unwrap();
+        let first = Arc::new(crate::image_document::load_image(&input).unwrap());
+        let second = first.at_frame(1, Default::default()).unwrap();
+        pin_in(&paths, LOCK, &second, 1, 0).unwrap();
+        assert_eq!(lock_pixels(&paths).1, second.frame(1));
+
+        let frame = image::RgbaImage::from_pixel(3, 2, image::Rgba([4, 90, 200, 255]));
+        let shown = store.display_appearance().unwrap().wallpaper_status();
+        change_in(&paths, LOCK, shown, Some(Photo::Frame(&frame)), &Arc::default()).unwrap();
+        assert_eq!(lock_pixels(&paths).1, frame.into_raw());
+
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(desktop(&saved), before);
+        assert!(saved.wallpaper_status().lock_is_personal());
+        change_in(&paths, LOCK, saved.wallpaper_status(), None, &Arc::default()).unwrap();
+        let followed = store.display_appearance().unwrap();
+        assert!(followed.lock_wallpaper().is_none() && !followed.wallpaper_status().lock_is_personal());
+        assert_eq!(desktop(&followed), before);
+    }
+
+    #[test]
+    fn a_stale_viewer_can_neither_replace_nor_release_a_newer_lock_screen_picture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        pin_in(&paths, LOCK, &example(), 0, 0).unwrap();
+        let shown = store.display_appearance().unwrap().wallpaper_status();
+        pin_in(&paths, LOCK, &example(), 0, 1).unwrap();
+        let saved = store.display_appearance().unwrap();
+        let image = example();
+        for photo in [Some(Photo::Image(&image, 0, 2)), None] {
+            assert!(change_in(&paths, LOCK, shown, photo, &Arc::default()).is_err());
+            assert_eq!(store.display_appearance().unwrap(), saved);
+        }
     }
 
     #[test]

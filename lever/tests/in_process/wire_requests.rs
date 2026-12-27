@@ -51,6 +51,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
         | ClientRequest::StopCommand { .. }
+        | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -188,7 +189,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             watch: false,
             archived: false,
         },
-        ClientRequest::Resume { thread: thread() },
+        ClientRequest::Resume {
+            thread: thread(),
+            conversation: None,
+        },
         ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
             request: 1,
             text: "summer".into(),
@@ -299,8 +303,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            conversation: None,
             request: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread()),
@@ -346,6 +352,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::StopCommand {
             thread: thread(),
             act: "a-1".into(),
+        },
+        ClientRequest::WithdrawTask {
+            thread: thread(),
+            task: "task-missing".into(),
         },
         ClientRequest::StopGroup {
             thread: thread(),

@@ -22,8 +22,10 @@ impl Picker {
             .enumerate()
             .filter_map(|(index, choice)| {
                 let mut text = format!("{} {}", choice.title, choice.detail).to_lowercase();
-                if let super::QuoteTarget::NewInProject(project) = &choice.target {
-                    for folder in &project.folders {
+                if let super::QuoteTarget::NewInProject(project) | super::QuoteTarget::Conversation { project, .. } =
+                    &choice.target
+                {
+                    for folder in [&project.id, &project.primary].into_iter().chain(&project.folders) {
                         text.push(' ');
                         text.push_str(&folder.to_lowercase());
                     }

@@ -1,4 +1,9 @@
-# GPUI patches
+# GPUI and zbus patches
+
+Before running Cargo in the root workspace, run
+`python3 third_party/gpui/packaging/prepare-gpui.py` from the repository root.
+Base and CI run the same command. It prepares GPUI and the [zbus 5
+backport](#zbus-5) together, including for programs that use only one of them.
 
 ## Our copy of GPUI
 
@@ -10,7 +15,7 @@ built on. It has AccessKit, so GPUI can give a window's tree.
 It needs Rust 1.100, which is why Base builds the desktop with a pinned Rust
 ([Base's README](../../../base/README.md)).
 
-The workspace's `[patch.crates-io]` takes five crates from the prepared copy.
+The workspace's `[patch.crates-io]` takes five GPUI crates from the prepared copy.
 
 | Crate | Directory | What it is |
 | --- | --- | --- |
@@ -336,6 +341,14 @@ drawn as it was before until the program started again. A face of the same
 family, style, weight and stretch now replaces the earlier one. The test in
 `libs/crowbar-ui/src/typography/tests.rs` gives a font twice and measures it.
 
+### portal-keyring
+
+`gpui-base` and `gpui-pre-linux` share the `ashpd` 0.14 portal client with
+the `oo7` 0.7 keyring client. Both use `zbus` 6. This keeps `cipher` 0.4
+and `inout` 0.1 out of the dependency tree. GPUI passes
+`InhibitFlags::SUSPEND` directly to prevent sleep. The power profile
+proxies report invalid names and paths through `build()`.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node
@@ -349,3 +362,36 @@ The Find panel belongs to `gpui-component`. It supplies the names of its
 fields, buttons and match count at the point where it builds them.
 [Editor](../../../apps/editor/src/tree_tests.rs) exercises the panel with
 keyboard and pointer input, including replacement and no matches.
+
+## zbus 5
+
+AccessKit's Unix adapter and AT-SPI still require zbus 5. The workspace
+uses the MIT-licensed [zbus 5.19.0](https://crates.io/crates/zbus/5.19.0)
+archive, checked against the SHA-256 in the preparation script, with
+[`zbus-5.19.0-header-extensions.patch`](zbus-5.19.0-header-extensions.patch)
+applied under `gpui-source/zbus`. The archive keeps its upstream license.
+The separate zbus 6 dependency uses the crates.io release 6.9.0.
+
+The patch backports the header handling in
+[zbus#2251](https://github.com/z-galaxy/zbus/pull/2251) for
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+In 5.19.0 both incoming messages and standalone headers go through Serde.
+The field visitor consumes unknown values with `IgnoredAny`, rejects field
+code zero and keeps the existing conversions for known fields. As in
+[zbus 6](https://github.com/z-galaxy/zbus/blob/zbus-6.0.0/zbus/src/message/header.rs),
+the primary header keeps the raw flag byte. The zbus 5 getter exposes
+only the bits its `BitFlags` type can represent.
+
+[Cargo-deny matches advisories by source](https://github.com/EmbarkStudios/cargo-deny/blob/0.22.3/src/advisories/helpers/db.rs#L203-L211).
+It skips local path crates. Guardrails also checks the zbus files in
+cargo-deny's copy of the RustSec database against the name and SHA-256
+of the advisory this backport covers. A missing, changed or new entry
+stops CI. Review [zbus advisories](https://rustsec.org/packages/zbus.html)
+against the pinned source and patch before updating the check.
+
+The [notification service tests](../../../base/notify/tests/zbus_headers.rs)
+adapt upstream's header and flag tests to the workspace dependency. Run
+`cargo test --locked -p crowbar-notify --test zbus_headers`. When a fixed
+5.x release is available or the last user moves to 6, remove the path
+override, archive pin, patch and extra advisory check together. Update the lockfile and run
+the tests and `cargo deny check` against the published release.

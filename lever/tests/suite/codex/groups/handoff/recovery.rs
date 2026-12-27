@@ -755,11 +755,28 @@ fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_
     let held = tasks(&mut peer, &parent);
     let action = json!({"kind":"resume","task":accepted["tasks"][0]["task"]});
     let before = decision(&parent, &held[0], action.clone());
+    let marked = |peer: &mut UnixStream| {
+        let list = call(peer, json!({"op":"list"}));
+        let owner = list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["thread"] == parent)
+            .unwrap();
+        owner["result_on_hold"] == true
+    };
+    assert!(marked(&mut peer));
     select(&mut peer, &parent, "other", "fixture");
+    assert!(!marked(&mut peer));
+    select(&mut peer, &parent, "fixture", "fixture");
+    assert!(marked(&mut peer));
+    select(&mut peer, &parent, "other", "fixture");
+    assert!(!marked(&mut peer));
     assert_eq!(call(&mut peer, before.clone())["code"], "refused");
     assert!(!dir.0.join("reviews").exists());
     let n = open(&mut peer, &parent);
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    assert!(marked(&mut peer));
     let current = tasks(&mut peer, &parent);
     assert_eq!(call(&mut peer, before)["code"], "refused");
     let resume = decision(&parent, &current[0], action);

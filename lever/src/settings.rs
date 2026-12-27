@@ -416,6 +416,17 @@ pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), S
             levels.end()
         ));
     }
+    if !active.contains(&settings.per_project) || settings.project_limits.values().any(|limit| !active.contains(limit))
+    {
+        return Err(format!(
+            "Choose {} to {} delegates at once per project.",
+            active.start(),
+            active.end()
+        ));
+    }
+    if settings.project_limits.keys().any(|id| !is_valid_instance_id(id)) {
+        return Err("Choose a valid project for each limit.".into());
+    }
     if !active.contains(&settings.active) {
         return Err(format!(
             "Choose {} to {} delegates at once.",
@@ -1508,6 +1519,38 @@ mod tests {
                 manager.save(cleared).unwrap();
                 assert_eq!(SettingsManager::from_file(path.clone()).settings(), &saved);
             }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_places_round_trip_and_a_bad_override_keeps_the_last_good_settings() {
+        let dir = temp_dir("project-places");
+        let path = dir.join("lever.json");
+        let mut manager = SettingsManager::from_file(path.clone());
+        let mut settings = LeverSettings::default();
+        settings.delegation.per_project = 4;
+        settings.delegation.project_limits.insert("p-book".into(), 1);
+        manager.save(settings).unwrap();
+        let loaded = SettingsManager::from_file(path.clone());
+        assert_eq!(loaded.settings(), manager.settings());
+        assert_eq!(loaded.settings().version, SETTINGS_VERSION);
+        assert_eq!(loaded.settings().delegation.project_limit("p-book"), 1);
+        assert_eq!(loaded.settings().delegation.project_limit("p-other"), 4);
+        for (part, value) in [
+            ("per_project", serde_json::json!(0)),
+            ("per_project", serde_json::json!(17)),
+            ("project_limits", serde_json::json!({"p-book":0})),
+            ("project_limits", serde_json::json!({"p-book":17})),
+            ("project_limits", serde_json::json!({"":2})),
+        ] {
+            let mut bad = serde_json::to_value(manager.settings()).unwrap();
+            bad["delegation"][part] = value;
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(matches!(manager.reload_now(), ReloadOutcome::Error(_)));
+            assert_eq!(manager.settings(), loaded.settings());
+            write_settings_file(&path, loaded.settings()).unwrap();
+            manager.reload_now();
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

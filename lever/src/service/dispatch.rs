@@ -280,6 +280,7 @@ impl Service {
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
             | ClientRequest::StopCommand { .. }
+            | ClientRequest::WithdrawTask { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
@@ -308,7 +309,11 @@ impl Service {
         if (is_person || from_thread)
             && matches!(
                 request,
-                ClientRequest::Send { draft_key: Some(_), .. } | ClientRequest::ResolveDraft { .. }
+                ClientRequest::Send {
+                    conversation: None,
+                    draft_key: Some(_),
+                    ..
+                } | ClientRequest::ResolveDraft { .. }
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
@@ -331,6 +336,10 @@ impl Service {
         if matches!(
             request,
             ClientRequest::ListProjects(_)
+                | ClientRequest::Send {
+                    conversation: Some(_),
+                    ..
+                }
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::ProjectNotes(_)
                 | ClientRequest::KeepNote(_)
@@ -404,7 +413,14 @@ impl Service {
         if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
             return refusal;
         }
-        if let ClientRequest::Resume { thread } = &request
+        if let ClientRequest::Resume {
+            thread,
+            conversation: Some(project),
+        } = &request
+        {
+            return self.resume_conversation(project, thread);
+        }
+        if let ClientRequest::Resume { thread, .. } = &request
             && let Err(error) = self.recorded().check_kept_copy(thread)
         {
             if error.code() == ErrorCode::StorageError {
@@ -454,7 +470,9 @@ impl Service {
         }
         if !from_thread
             && let ClientRequest::Send {
-                thread: Some(thread), ..
+                thread: Some(thread),
+                conversation: None,
+                ..
             }
             | ClientRequest::Recheck { thread, .. } = &request
         {
@@ -748,6 +766,7 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
+            ClientRequest::WithdrawTask { thread, task } => self.withdraw_task(&thread, task),
             ClientRequest::StopGroup { thread, group } => {
                 match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),

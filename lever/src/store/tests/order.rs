@@ -9,6 +9,8 @@ use rusqlite::{params_from_iter, types::Value};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
+mod project_queue;
+
 const LIMITED: DelegateAccess = DelegateAccess::Commands;
 const PARENT: DelegateAccess = DelegateAccess::Parent;
 
@@ -83,7 +85,7 @@ fn recover(store: &Store, request: Option<RecoverTasks>, now: i64) -> bool {
         return false;
     };
     store
-        .recover_assignments(&request, &folder(), &plan, BranchLimits::default(), now)
+        .recover_assignments(&request, &folder(), &plan, admission(true, now))
         .unwrap();
     true
 }
@@ -370,7 +372,7 @@ impl Life {
                 let plan = started("step-3", self.access);
                 let due = self.store.due_tasks().unwrap();
                 assert!(due.is_empty() || !self.broke_off() || !self.past.undecided);
-                let begun = self.store.begin_waiting(&last.id, &plan, now).unwrap();
+                let begun = self.store.begin_waiting(&last.id, &plan, now, PROJECT_LIMIT).unwrap();
                 assert_eq!(due.len(), usize::from(begun.is_some()));
                 if let Some((_, task)) = begun {
                     assert!(last.waits_to_start() && !self.past.stopped);
@@ -696,7 +698,10 @@ fn run_all(store: &Store, parent: &str, group: &str, only: impl Fn(usize) -> boo
         for due in store.due_tasks().unwrap() {
             if only(due.task.position as usize) {
                 let plan = started(&format!("late-{}", due.task.id), PARENT);
-                store.begin_waiting(&due.task.id, &plan, 25).unwrap().unwrap();
+                store
+                    .begin_waiting(&due.task.id, &plan, 25, PROJECT_LIMIT)
+                    .unwrap()
+                    .unwrap();
             }
         }
         let tasks = store.group_tasks(parent, group).unwrap();
@@ -750,7 +755,7 @@ fn a_task_that_did_not_succeed_ends_all_that_come_after_it_and_nothing_else() {
                     _ => {
                         if !orders[lost].is_empty() {
                             let plan = started(&format!("late-{id}"), PARENT);
-                            store.begin_waiting(id, &plan, 27).unwrap().unwrap();
+                            store.begin_waiting(id, &plan, 27, PROJECT_LIMIT).unwrap().unwrap();
                         }
                         let task = &store.group_tasks(&parent, group).unwrap()[lost];
                         if how == "stopped" {
@@ -884,7 +889,10 @@ impl Places {
         self.store.end_held_out(now).unwrap();
         for due in self.store.due_tasks().unwrap() {
             let plan = started(&format!("late-{}", due.task.id), LIMITED);
-            self.store.begin_waiting(&due.task.id, &plan, now).unwrap().unwrap();
+            self.store
+                .begin_waiting(&due.task.id, &plan, now, PROJECT_LIMIT)
+                .unwrap()
+                .unwrap();
         }
         let live = self.live();
         let waiting = live.iter().filter(|task| task.waits_to_start()).count();
@@ -1020,7 +1028,10 @@ fn the_receipt_says_what_became_of_a_waiting_task_each_time_it_is_asked_for() {
             "starts" => {
                 end(&store, &tasks[0], &TurnState::Done, 20).unwrap();
                 let plan = started("late", PARENT);
-                store.begin_waiting(&tasks[1].id, &plan, 21).unwrap().unwrap();
+                store
+                    .begin_waiting(&tasks[1].id, &plan, 21, PROJECT_LIMIT)
+                    .unwrap()
+                    .unwrap();
                 assert!(matches!(second(), DelegateOutcome::Started { child, .. } if child == "late"));
                 let running = store.tasks_still_running("parent", None).unwrap();
                 assert_eq!((running.working, running.waiting), (1, 0));
@@ -1084,7 +1095,7 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
             copy: None,
         },
     ] {
-        assert!(store.begin_waiting(id, &other, 31).is_err());
+        assert!(store.begin_waiting(id, &other, 31, PROJECT_LIMIT).is_err());
         assert!(store.thread_meta("late").unwrap().is_none());
         assert!(store.due_task(id).unwrap().is_some());
     }
@@ -1092,7 +1103,12 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
         .conn
         .execute("UPDATE threads SET waits_stopped=1 WHERE id='parent'", [])
         .unwrap();
-    assert!(store.begin_waiting(id, &started("late", PARENT), 32).unwrap().is_none());
+    assert!(
+        store
+            .begin_waiting(id, &started("late", PARENT), 32, PROJECT_LIMIT)
+            .unwrap()
+            .is_none()
+    );
     store
         .conn
         .execute(
@@ -1100,7 +1116,10 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
             [&waiting.assignment.instance],
         )
         .unwrap();
-    let (parent, task) = store.begin_waiting(id, &started("late", PARENT), 33).unwrap().unwrap();
+    let (parent, task) = store
+        .begin_waiting(id, &started("late", PARENT), 33, PROJECT_LIMIT)
+        .unwrap()
+        .unwrap();
     assert_eq!((parent.as_str(), task.id.as_str(), task.started), ("parent", id, 33));
     assert_eq!((task.at, task.seq, task.position), (tasks[1].at, tasks[1].seq, 1));
     assert_eq!((tasks[1].why.as_deref(), task.why.as_deref()), (Some(LESS), Some(LESS)));
@@ -1120,7 +1139,12 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
         .query_row("SELECT files FROM tasks WHERE id=?1", [id], |row| row.get(0))
         .unwrap();
     assert_eq!(files, r#"["/tmp/summary.md"]"#);
-    assert!(store.begin_waiting(id, &started("late", PARENT), 34).unwrap().is_none());
+    assert!(
+        store
+            .begin_waiting(id, &started("late", PARENT), 34, PROJECT_LIMIT)
+            .unwrap()
+            .is_none()
+    );
     discard(store);
 }
 
@@ -1183,7 +1207,10 @@ fn the_next_task_gets_the_answers_in_order_cut_at_a_whole_character_and_knows_wh
         end(&store, task, &TurnState::Done, 20).unwrap();
     }
     let started = started("late", LIMITED);
-    store.begin_waiting(&tasks[2].id, &started, 21).unwrap().unwrap();
+    store
+        .begin_waiting(&tasks[2].id, &started, 21, PROJECT_LIMIT)
+        .unwrap()
+        .unwrap();
     let results = store.prerequisite_results(&tasks[2].id).unwrap();
     let ids: Vec<_> = results.iter().map(|result| result.task.id.as_str()).collect();
     assert_eq!(ids, [tasks[0].id.as_str(), tasks[1].id.as_str()]);

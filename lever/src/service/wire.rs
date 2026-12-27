@@ -572,6 +572,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        conversation: t.conversation,
         copy: t.copy.clone(),
         order: Some(t.order),
         last_reply: t.last_reply,
@@ -595,6 +596,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wi
         state: t.state.clone(),
         working: t.working,
         waiting: t.waiting,
+        result_on_hold: t.result_on_hold,
         pending: Vec::new(),
         queued: t.queued,
         subagents: t.subagents,

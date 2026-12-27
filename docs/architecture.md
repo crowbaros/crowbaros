@@ -566,7 +566,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, the zone suggestions, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
-| `/run/crowbar-displays/socket` | The shell, for the person's account. It relays settings requests to Fulcrum and shares the negotiated frame capabilities | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
+| `/run/crowbar-displays/socket` | The shell, for the person's account. It relays settings requests and `lock` to Fulcrum and shares the negotiated frame capabilities | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
@@ -1270,6 +1270,14 @@ outside service where the machine is, with nobody asking it to.
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The
   shell's word does not unlock the desktop.
+- **The person's programs may lock and never unlock.** `crowbar power lock`
+  and **Lock Now** in Studio Settings send `lock` over the settings bridge,
+  which carries no `unlock`. The shell goes by the caller's control group and
+  refuses `lock` to an Agent's thread, to Lever, to a program that a bus
+  started and to a caller it cannot identify. A thread that could lock the
+  desktop over and over would keep the person from stopping it, since
+  Super+Escape does nothing while the desktop is locked. The catalog names
+  `power lock` in `person_only`, so Lever makes no tool of it.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 
@@ -1591,7 +1599,8 @@ generated app settings share these decisions. The [Settings portal](../base/port
 reads the color scheme and contrast from the same record.
 
 Every change is one call of the [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits),
-which takes a theme, a wallpaper, preferences or any of them and merges it
+which takes a theme, a wallpaper, preferences, the lock screen's wallpaper or any
+of them and merges it
 with the latest desktop under one per-person lock. A caller that must not
 act on a desktop the person has not seen passes the revision it read. Reads
 take no lock. The record also holds the desktop before the last change, so
@@ -2241,6 +2250,44 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **One project conversation per local project.** The drawer and launcher
+  open it by project ID. The terminal resolves an exact name or ID and
+  requires an ID for namesakes. Only the ordinary main thread that Lever
+  marked in [`list`](../lever/README.md#list) and its updates can be the
+  conversation. A [resume](../lever/README.md#resume) from a project
+  carries both IDs, including after reconnect. Lever checks the binding
+  before reading the saved record and starts no harness for this read.
+  Keep both IDs in the drawer's saved selection and return paths.
+  Open a catalog only to check a choice or send a message.
+  Neither reading the project nor staging an app selection
+  creates a thread. **+**, **New thread**, independent launches, links,
+  requests and search results keep their own destinations.
+- **The first accepted message binds the conversation.** Only the person
+  can name the project in [`send`](../lever/README.md#send) on either
+  client socket. Lever checks the destination, folder or managed copy,
+  access and starting choices, then rechecks the binding after deferred
+  work. Save the project and thread IDs, first turn and draft receipt
+  together. Each ID is unique in the binding table. A competing first
+  send with compatible choices joins the same thread. When it is busy,
+  store the message and its receipt together in the ordinary queue,
+  preserving acceptance order. A mismatch leaves the draft with its
+  sender. Both clients include the access shown in `expected_mode`.
+  On an existing conversation they also send the displayed working
+  folder or copy ID and path in `workspace`, including on retry.
+  A move within the project keeps the association. Check the displayed
+  place and access before starting or queuing work and again after
+  deferred checks. Each key identifies one project message across
+  restarts. Replaying it returns its saved destination without another
+  prompt, even after a move within the project or a change of access.
+  Taking back or dropping a queued message closes its key as unsent.
+- **The association follows project identity.** A rename, missing folder,
+  archive or restore keeps it. Restore sends nothing. A message that names
+  a thread must still match the association at commit. Deleting the thread
+  or changing its project drops the association and retires its keys
+  atomically. A [retired receipt](../lever/README.md#resolve-draft)
+  confirms acceptance without a destination, so the drawer keeps only
+  later edits. Moving the thread back leaves it independent. Keep goal
+  tracking separate from conversation identity, turn state and access.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit
@@ -2822,6 +2869,18 @@ from what [Lever supports today](../lever/README.md#delegate).
   the parent's shares and root allowances. The child asks for its own. The
   answer returns even if the parent has less access by then, since the work
   used the parent's own.
+- **Fulcrum owns window placement.** The drawer and Lever match the current
+  attached assignment to the owning thread in a fresh Fulcrum snapshot.
+  Only that child’s windows on workspace 0 qualify. Fulcrum reports the
+  visited thread even after its last window closes. Visit and return leave
+  the conversation in place. The Agent uses the calling thread’s socket and
+  the ordinary window and workspace actions with the expected owner, home
+  workspace and visit. The drawer sends the same expectations over shell
+  control. Fulcrum checks them and the window’s placement when it acts.
+  Bringing a window over restores it and ends the visit in one operation,
+  preserving its owner and granting no share. Lock and typing checks apply
+  before the move. A confirmation stays bound to the original caller,
+  mode, assignment, visit and connection. Its details stay out of history.
 - **A child never stops asking because its parent changed.** A mode the person
   picks in a child or a Side holds beside the parent's limit. Two modes can
   differ in when they ask the person, so that no mode keeps to both. Keep that
@@ -2861,21 +2920,28 @@ from what [Lever supports today](../lever/README.md#delegate).
   the access and the work it showed and nothing else. The person's choice of
   when the Agent may delegate still applies. Tell the delegate its own limits
   with the brief, so that it doesn't take a blocked network for a broken one.
-- **A copy is ready before the task exists.** A delegate shares the parent's
+- **A copy is ready before its child starts.** A delegate shares the parent's
   folder or works in [its own copy](../lever/README.md#where-a-delegate-works)
   of the project. [One rule](../lever/src/service/delegation/place.rs) decides
   which, once and before the person sees a card. Later checks ask only whether
-  that place is still possible. The card comes first, then a check of the
-  folder, the copies, a second check of folders, limits and settings, and one
-  transaction that saves the task and gives the child its copy. Before that
-  transaction no new child or task has started. A failure, Stop or restart
-  can leave unused new copies to remove. A task that waits for others has its place
-  decided with its request, and takes the other steps when it is due. [One
-  entry](../lever/src/service/instances/projects/preparing.rs) for each request
-  holds its copies and its places until then, and one way of giving it up
-  answers the caller and hands the copies over for removal. The child's folder
-  comes from the copy it was given. No path leads from a chosen copy to the
-  shared folder: one that can't be made or verified refuses its assignment.
+  that place is still possible. For immediate starts, the card comes first,
+  then a check of the folder, the copies, a second check of folders, limits
+  and settings, and one transaction that saves the tasks and gives each
+  starting child its copy. [One entry](../lever/src/service/instances/projects/preparing.rs)
+  for each request holds its copies and places through these checks, including
+  those for any reader that gets a place during preparation. A task waiting
+  for others or for a project place keeps the path and identity of the
+  registered source and any managed copy it reads from. Verify them again
+  when the task is due, including after restart. Exclusions stay relative to
+  the chosen folder even if another folder is registered. An older order
+  without a saved source needs an unambiguous folder. Show preparation
+  through the final folder check and keep the task withdrawable until it
+  starts. If it loses its place, release its unused copy and make a fresh one
+  when the place opens. A failure, Stop or restart can also leave unused
+  copies to remove. Giving up a request answers the caller and hands those
+  copies over for removal. The child's folder comes from the copy it was
+  given. If that copy can't be made or verified, refuse
+  the assignment. Never fall back to the shared folder.
 - **Only an explicit revision updates a returning child's copy.** Use the
   same copy worker and folder checks as for new work. Verify the saved branch
   and commit, the index and the working files. Keep ignored output, the
@@ -2904,6 +2970,29 @@ from what [Lever supports today](../lever/README.md#delegate).
   changed within its copy, and overlaps by full path, so two copies never
   collide. Evidence compares the folder the work was given in, seen right before
   the copy was read, since that is what moves on.
+- **Project places are shared by parents.** Count attached assignments under
+  the originating thread's project, including work in copies. A delegate
+  waiting only for its own delegates yields its project place. Keep parent
+  and branch places for the whole assignment. A fresh task can
+  [wait for a project place](../lever/README.md#waiting-for-a-project-place)
+  only after the ordinary checks and approval. Bind the group to its
+  project and save the limit that held the task back alongside the
+  assignment. The request and its retry key keep their meaning. No queued
+  message can turn into an assignment. Consider eligible tasks in saved
+  group and member order within each project. Recheck the project, policy
+  and approved access at launch, including for orders saved without a
+  project binding. Work held for a decision, message or unlock reserves no
+  project place. [The store](../lever/src/store/threads/project_queue.rs)
+  checks the binding and room in the transaction that starts or resumes
+  work. Check the originating parent's project again just before sending
+  the first prompt, including on an automatic retry. Returning saved results
+  starts no assignment. Withdrawing a pending start ends the task, so no late
+  check can create its child. Removing a project from the list keeps its
+  assignments and limits. An admitted copy can use its original unarchived
+  project only after a fresh check of the source folder, even if the list
+  still marks that folder missing. An explicit **No project** choice leaves
+  the parent and branch limits in force, along with every applicable folder
+  rule.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
@@ -2979,8 +3068,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   result for the assignment, since the answer of any other turn stays in the
   child. An interrupted result keeps the task open until the assigned turn has read
   it. In a group that reports together it holds the other results until then too.
-  A result that comes back starts its turn whatever the limits on delegates,
-  so it is never stuck behind new work. A target the person chose
+  A result coming back needs no new parent or branch place. A delegate
+  that yielded its project place needs one again to answer. Lever
+  considers waiting starts first and checks that a place is free before
+  starting the answer. The task shows the project limit while it waits.
+  A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin
@@ -3667,6 +3759,10 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   at that point).
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
+  Cargo-deny skips local paths when matching advisories. While the desktop
+  needs the [zbus 5 backport](../third_party/gpui/patches/README.md#zbus-5),
+  Guardrails also checks the zbus entries in the RustSec database that
+  cargo-deny fetched. A new or changed entry requires review.
 - **Unused dependencies**: `cargo machete` runs on both workspaces.
 - **One pin for each outside crate**: a crate from outside that two members
   of a workspace use is named once, in that workspace's
