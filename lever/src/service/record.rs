@@ -853,6 +853,14 @@ impl<'a> Recorded<'a> {
             .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
     }
 
+    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
+        self.turns.stop_held(thread)
+            || self
+                .turns
+                .working_turn(thread)
+                .is_some_and(|active| active.stop_asked.is_some() && !self.goal_closed(thread, active.turn))
+    }
+
     pub(super) fn stop_holds_results(&self, thread: &str) -> bool {
         self.stop_stands(thread) && !self.turns.stop_held_for_assignment(thread)
     }
@@ -998,12 +1006,18 @@ impl<'a> Recorded<'a> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
             return Some(Instant::now());
         }
-        if let Some(active) = self.turns.working_turn(thread_id)
-            && active.turn == turn
-        {
-            return active.stop_asked;
+        if let Some(active) = self.turns.working_turn(thread_id) {
+            return active.stop_asked.filter(|_| active.turn == turn);
         }
-        matches!(self.turn_state(thread_id, turn), Ok(Some(TurnState::Stopped))).then(Instant::now)
+        match self.latest_turn(thread_id) {
+            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn stopped_launch(&self, thread_id: &str, child: &str, turn: u64) -> bool {
+        !self.turns.may_resume_subagent(thread_id, child)
+            && matches!(self.turn_state(thread_id, turn), Ok(Some(TurnState::Stopped)))
     }
 
     pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {

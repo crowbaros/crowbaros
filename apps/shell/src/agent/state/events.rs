@@ -155,7 +155,18 @@ impl AgentState {
     fn turn_ended(&mut self, number: u64, drawer_up: bool, done: bool) {
         if self.active_turn == Some(number) {
             self.active_turn = self.working_turn().map(|turn| turn.turn);
-            self.thread_instance.current_turn = self.active_turn.or(Some(number));
+            let interrupted_report = self.turns.last().filter(|report| {
+                report.turn > number
+                    && report.from_harness
+                    && report.state == TurnState::Interrupted
+                    && self
+                        .current_record()
+                        .is_some_and(|prompt| prompt.turn == number && prompt.state == TurnState::Stopped)
+            });
+            self.thread_instance.current_turn = self
+                .active_turn
+                .or_else(|| interrupted_report.map(|report| report.turn))
+                .or(Some(number));
         }
         self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
     }

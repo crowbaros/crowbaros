@@ -30,7 +30,7 @@ impl Work {
 struct Launch {
     origin: Origin,
     work: Work,
-    interrupted: bool,
+    interrupted_in: Option<Origin>,
 }
 
 struct Task {
@@ -76,6 +76,7 @@ pub(super) struct Reports {
 pub(super) struct Origins {
     current: Option<Origin>,
     retiring: Option<Origin>,
+    own_turn: Option<u64>,
     launches: HashMap<String, Launch>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
@@ -89,10 +90,14 @@ fn identifier(field: &Value) -> Option<&str> {
 }
 
 impl Origins {
+    pub(super) fn clear_interruption(&mut self) {
+        self.retiring = None;
+        self.own_turn = None;
+    }
+
     pub(super) fn end_prompt(&mut self) {
         self.current = None;
-        self.retiring = None;
-        self.launches.retain(|_, launch| launch.interrupted);
+        self.launches.retain(|_, launch| launch.interrupted_in.is_some());
         self.tasks.retain(|_, task| task.background);
     }
 
@@ -113,7 +118,7 @@ impl Origins {
             Launch {
                 origin,
                 work,
-                interrupted: self.current.is_none(),
+                interrupted_in: self.retiring.map(|source| self.own_turn.map_or(source, Origin::Turn)),
             },
         );
     }
@@ -133,11 +138,11 @@ impl Origins {
         let Launch {
             origin,
             work,
-            interrupted,
+            interrupted_in,
         } = self.launches.remove(call)?;
         let run = identifier(&value["run_id"])?;
         let background = value["is_backgrounded"].as_bool()?;
-        if (interrupted && !background)
+        if (interrupted_in.is_some() && !background)
             || !super::unowned(value)
             || !value["parent_tool_use_id"].is_null()
             || value.get("origin").is_some()
@@ -160,7 +165,7 @@ impl Origins {
                 background,
             },
         );
-        Some((origin, interrupted))
+        Some((interrupted_in.unwrap_or(origin), interrupted_in.is_some()))
     }
 
     fn notified(&mut self, id: &str, value: &Value) -> bool {
@@ -330,7 +335,7 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn init(&mut self, value: &Value, prompt: Option<(u64, &str)>) {
-        self.origins.retiring = None;
+        self.origins.clear_interruption();
         self.origins.announced = None;
         if main_event(value) && self.session.as_deref() == value["session_id"].as_str() {
             match (&self.prompt, prompt) {
@@ -376,6 +381,7 @@ impl ParentCalls {
 
     pub(in crate::claude) fn scheduled(&mut self) {
         self.end();
+        self.origins.clear_interruption();
         self.origins.current = Some(Origin::Scheduled);
     }
 
@@ -416,13 +422,18 @@ impl ParentCalls {
         }
     }
 
+    pub(in crate::claude) fn own_turn_recorded(&mut self, turn: u64) {
+        self.origins.own_turn = Some(turn);
+    }
+
     pub(in crate::claude) fn interrupt(&mut self) {
-        let retiring = self.origins.current.or(self.origins.retiring);
+        self.origins.retiring = self.origins.current.or(self.origins.retiring);
         for launch in self.origins.launches.values_mut() {
-            launch.interrupted = true;
+            launch
+                .interrupted_in
+                .get_or_insert(self.origins.own_turn.map_or(launch.origin, Origin::Turn));
         }
         self.end();
-        self.origins.retiring = retiring;
     }
 
     pub(in crate::claude) fn task_started(&mut self, value: &Value) -> Option<u64> {
@@ -491,6 +502,7 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn result(&mut self, value: &Value) {
+        self.origins.clear_interruption();
         self.origins.announced = None;
         if let Some(reports) = &mut self.reports
             && (self.session.as_deref() != value["session_id"].as_str()

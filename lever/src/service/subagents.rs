@@ -61,6 +61,16 @@ impl Service {
         harness_subagent_id: &str,
         recorded_turn: u64,
     ) -> Option<Instant> {
+        if self
+            .thread_harness(thread_id)
+            .and_then(|h| h.retired_turn_of(harness_subagent_id))
+            == Some(recorded_turn)
+            && self
+                .recorded()
+                .stopped_launch(thread_id, harness_subagent_id, recorded_turn)
+        {
+            return Some(Instant::now());
+        }
         match self.launcher_session(thread_id, harness_subagent_id) {
             Some(session) => self
                 .recorded()

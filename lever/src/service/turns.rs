@@ -2463,17 +2463,23 @@ impl Service {
         state: &ActState,
     ) -> bool {
         let changed = self.turns.note_moved_command(thread, turn, helper, call, state);
+        let held = self.turns.stop_held(thread);
         if changed
             && *state == ActState::Background
-            && !self.turns.stop_held(thread)
-            && self.recorded().goal_closed(thread, turn)
+            && (self.recorded().stop_caught(thread, turn)
+                || helper.is_none() && matches!(self.recorded().turn_state(thread, turn), Ok(Some(TurnState::Stopped))))
             && let Some(command) = self
                 .turns
                 .moved_commands
                 .get_mut(thread)
                 .and_then(|commands| commands.get_mut(call))
         {
-            command.stop_asked = Some(CommandStop::Scoped(Instant::now()));
+            let now = Instant::now();
+            command.stop_asked = Some(if held {
+                CommandStop::Thread(now)
+            } else {
+                CommandStop::Scoped(now)
+            });
             self.stop_command(thread, call);
         }
         changed
@@ -3898,8 +3904,11 @@ impl Service {
         if let Some(slot) = self.turns.session_reset_mut(thread_id) {
             *slot = Some(turn);
         }
-        if held && let Some(harness) = self.thread_harness_mut(thread_id) {
-            cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped, None);
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.own_turn_recorded(turn);
+            if held {
+                cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped, None);
+            }
         }
         let report_from = if let Some((source, reference)) = report
             && source < turn

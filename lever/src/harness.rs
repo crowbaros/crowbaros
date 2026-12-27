@@ -1372,6 +1372,9 @@ pub trait Harness {
         false
     }
 
+    /// Supplies the recorded turn number for work launched in a report or scheduled run.
+    fn own_turn_recorded(&mut self, _turn: u64) {}
+
     /// Whether a session report or scheduled run is arriving before the harness begins its turn.
     fn starting_own_turn(&self) -> bool {
         false

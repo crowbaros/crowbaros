@@ -1,24 +1,63 @@
 use super::*;
 
+enum StoppedRun {
+    Goal,
+    Thread,
+    Report,
+}
+
 #[test]
 fn goal_shutdown_a_late_helper_stays_with_its_stopped_turn_during_a_new_message() {
-    for whole_thread in [false, true] {
-        let dir = TempDir::new();
-        let launch = json!({"step":"session_event","message":{
-            "type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{
-                "type":"tool_use","id":"start-review","name":"Agent",
-                "input":{"prompt":"Review the ending","subagent_type":"general-purpose","run_in_background":true}
-            }]}
-        }});
-        let started = json!({"step":"session_event","message":{
-            "type":"system","subtype":"task_started","task_id":"review","tool_use_id":"start-review",
-            "run_id":"run-review","task_type":"local_agent","subagent_type":"general-purpose",
-            "spawn_depth":1,"is_backgrounded":true,"description":"Review the ending"
-        }});
+    for run in [StoppedRun::Goal, StoppedRun::Thread, StoppedRun::Report] {
+        late_registration(run, true);
+    }
+}
+
+#[test]
+fn goal_shutdown_a_late_command_stays_with_its_stopped_turn_during_a_new_message() {
+    for run in [StoppedRun::Goal, StoppedRun::Thread, StoppedRun::Report] {
+        late_registration(run, false);
+    }
+}
+
+fn late_registration(run: StoppedRun, agent: bool) {
+    let whole_thread = !matches!(run, StoppedRun::Goal);
+    let dir = TempDir::new();
+    let (name, input, kind) = if agent {
+        (
+            "Agent",
+            json!({"prompt":"Review the ending","subagent_type":"general-purpose","run_in_background":true}),
+            "local_agent",
+        )
+    } else {
+        (
+            "Bash",
+            json!({"command":"cat draft.txt","run_in_background":true}),
+            "local_bash",
+        )
+    };
+    let launch = json!({"step":"session_event","message":{
+        "type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{
+            "type":"tool_use","id":"start-review","name":name, "input":input
+        }]}
+    }});
+    let mut started = json!({"step":"session_event","message":{
+        "type":"system","subtype":"task_started","task_id":"review","tool_use_id":"start-review",
+        "run_id":"run-review","task_type":kind,"is_backgrounded":true,"description":"Review the ending"
+    }});
+    if agent {
+        started["message"]["spawn_depth"] = json!(1);
+        started["message"]["subagent_type"] = json!("general-purpose");
+    }
+    let next = json!([launch,{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
+    let options = json!({"rules":[{"contains":"Check dates","steps":[started,{"step":"text","text":"Checking."}]}]});
+    let mut book = if matches!(run, StoppedRun::Report) {
+        let mut book = Conversation::scripted(&dir.0, json!([]), command("draft", next), &[], options);
+        release(&dir.0, "ready");
+        assert_eq!(own_turn(&mut book.peer), 3);
+        book
+    } else {
         let draft = command("draft", json!([]));
-        let next = json!([launch,{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
-        let options =
-            json!({"rules":[{"contains":"Check dates","steps":[started,{"step":"text","text":"Checking."}]}]});
         let mut book = if whole_thread {
             let mut book = Conversation::prepared(&dir.0, next, draft, &[], options);
             book.send(0, "Plan the index");
@@ -28,34 +67,50 @@ fn goal_shutdown_a_late_helper_stays_with_its_stopped_turn_during_a_new_message(
             Conversation::scripted(&dir.0, next, draft, &[], options)
         };
         book.send(1, "Compare endings");
-        read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 3);
-        if whole_thread {
-            let reply = call(&mut book.person, json!({"op":"stop","thread":book.thread}));
-            assert_eq!(reply["reply"], "ok", "{reply}");
-        } else {
-            book.change(1, "stop", 1);
-        }
-        assert_eq!(
-            turn_events(&mut book.peer, &book.thread, 3).last().unwrap()["event"],
-            "stopped"
-        );
-        let prompt = json!({"op":"send","thread":book.thread,"conversation":book.project,
+        book
+    };
+    read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 3);
+    if whole_thread {
+        let reply = call(&mut book.person, json!({"op":"stop","thread":book.thread}));
+        assert_eq!(reply["reply"], "ok", "{reply}");
+    } else {
+        book.change(1, "stop", 1);
+    }
+    assert_eq!(
+        turn_events(&mut book.peer, &book.thread, 3).last().unwrap()["event"],
+        "stopped"
+    );
+    let prompt = json!({"op":"send","thread":book.thread,"conversation":book.project,
         "draft_key":"dates","workspace":{"type":"root","folder":book.folder},
         "expected_mode":"ask-first","text":"Check dates","goal":{"goal":book.goals[0],"expected_revision":1}});
-        let reply = call(&mut book.peer, prompt);
-        assert_eq!(reply["turn"], 4, "{reply}");
+    let reply = call(&mut book.peer, prompt);
+    assert_eq!(reply["turn"], 4, "{reply}");
+    if agent {
         let registered = read_until(&mut book.peer, |event| event["event"] == "subagent");
         assert_eq!(registered["turn"], 3, "{registered}");
-        let result = turn_events(&mut book.peer, &book.thread, 4);
-        assert_eq!(text_of(&result), "Checking.");
-        logged(&dir.0, "stop_task");
-        assert_eq!(stop_requests(&dir.0), ["review"]);
-        let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
-        assert_eq!(history["turns"][2]["subagents"][0]["title"], "Review the ending");
+    }
+    let result = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(text_of(&result), "Checking.");
+    logged(&dir.0, "stop_task");
+    assert_eq!(stop_requests(&dir.0), ["review"]);
+    let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+    if agent {
+        assert_eq!(
+            history["turns"][2]["subagents"][0]["title"], "Review the ending",
+            "{history}"
+        );
         assert!(history["turns"][3]["subagents"].as_array().is_none_or(Vec::is_empty));
-        if !whole_thread {
-            assert_eq!(book.page()["goals"][0]["scope"]["background"], 1);
-        }
+    } else {
+        assert!(
+            history["turns"][2]["acts"]
+                .as_array()
+                .is_some_and(|acts| !acts.is_empty()),
+            "{history}"
+        );
+        assert!(history["turns"][3]["acts"].as_array().is_none_or(Vec::is_empty));
+    }
+    if !whole_thread {
+        assert_eq!(book.page()["goals"][0]["scope"]["background"], 1);
     }
 }
 

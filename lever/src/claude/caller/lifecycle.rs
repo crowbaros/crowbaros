@@ -32,6 +32,7 @@ impl ParentCalls {
 
     pub(in crate::claude) fn begin(&mut self, uuid: &str) {
         self.end();
+        self.origins.clear_interruption();
         self.turn_digests.clear();
         self.prompt = Prompt::Sent(uuid.into());
     }

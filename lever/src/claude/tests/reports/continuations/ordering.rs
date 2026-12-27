@@ -127,8 +127,12 @@ fn goal_shutdown_a_tool_observed_during_cancellation_keeps_only_its_original_own
     for agent in [false, true] {
         let (mut h, command) = person();
         let [tool, start] = launch(agent, "draft", "run", "bash");
+        let [call, callback] = calling("read", "first");
+        heard(&mut h, call);
         h.revoke_background_request(Some(7));
         h.cancel_prompt("s", Some(7));
+        heard(&mut h, callback);
+        assert!(!claim(&mut h, "read"));
         heard(&mut h, tool);
         heard(&mut h, finish(&command, json!([]))[1].clone());
         let [stray, unowned] = launch(true, "stray", "unknown", "outside");

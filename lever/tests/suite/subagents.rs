@@ -1953,6 +1953,9 @@ fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_ne
 #[derive(Clone, Copy, Debug)]
 enum FirstRun {
     Direct,
+    Stopped,
+    NestedStopped,
+    Restarted,
     Nested,
     NestedEndingLate,
 }
@@ -1960,7 +1963,14 @@ enum FirstRun {
 #[test]
 fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
     for finished in [false, true] {
-        for first in [FirstRun::Direct, FirstRun::Nested, FirstRun::NestedEndingLate] {
+        for first in [
+            FirstRun::Direct,
+            FirstRun::Stopped,
+            FirstRun::NestedStopped,
+            FirstRun::Restarted,
+            FirstRun::Nested,
+            FirstRun::NestedEndingLate,
+        ] {
             check_resumed_launcher(first, finished);
         }
     }
@@ -1980,7 +1990,11 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     } else {
         ends.push(json!({"kind":"subagent_stall","subagent":"ses_outer"}));
     }
-    if !matches!(first, FirstRun::Direct) {
+    let stopped = matches!(first, FirstRun::Stopped | FirstRun::NestedStopped | FirstRun::Restarted);
+    if matches!(
+        first,
+        FirstRun::Nested | FirstRun::NestedStopped | FirstRun::NestedEndingLate
+    ) {
         initial[0]["launched_by"] = json!("ses_first");
         initial.insert(
             0,
@@ -2005,7 +2019,7 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     let script = write_script(
         &dir.0,
         &json!({"turns":[
-            {"match":"Start", "steps":initial, "after":ends},
+            {"match":"Start", "steps":initial, "after":ends, "stall": stopped},
             {"match":"Resume", "steps":steps}
         ]}),
     );
@@ -2014,13 +2028,37 @@ fn check_resumed_launcher(first: FirstRun, finished: bool) {
     let mut peer = handshake(&lever.person);
     let mut control = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Start");
-    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    if stopped {
+        read_until(&mut peer, |f| {
+            f["event"] == "subagent" && f["state"] == "working" && f["title"] == "Outer"
+        });
+    } else {
+        assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    }
     assert_eq!(
         ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":turn}))["reply"],
         "ok"
     );
-    for _ in &ends {
-        read_until(&mut peer, |f| f["event"] == "subagent" && f["state"] == "stopped");
+    let mut parent_done = !stopped;
+    let mut children = ends.len();
+    if !parent_done || children != 0 {
+        read_until(&mut peer, |f| {
+            parent_done |= f["event"] == "stopped" && f["turn"] == turn;
+            if f["event"] == "subagent" && f["state"] == "stopped" {
+                children -= 1;
+            }
+            parent_done && children == 0
+        });
+    }
+    if matches!(first, FirstRun::Restarted) {
+        drop(peer);
+        drop(control);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+        lever = stub.start(&dir.0, my_uid());
+        peer = handshake(&lever.person);
+        control = handshake(&lever.person);
+        assert_eq!(resume(&mut peer, &thread)["turns"][0]["state"], "stopped");
     }
     send(&mut peer, Some(&thread), "Resume");
     if matches!(first, FirstRun::NestedEndingLate) {

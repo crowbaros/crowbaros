@@ -707,11 +707,7 @@ impl Service {
 
     pub(super) fn allows_paired_work(&self, thread: &str) -> bool {
         !self.later.stopped.contains(thread)
-            && !self.turns.stop_held(thread)
-            && self
-                .turns
-                .working_turn(thread)
-                .is_none_or(|active| active.stop_asked.is_none() || self.recorded().goal_closed(thread, active.turn))
+            && !self.recorded().stop_holds_paired_work(thread)
             && self.store.waits_allowed(thread).unwrap_or(false)
     }
 

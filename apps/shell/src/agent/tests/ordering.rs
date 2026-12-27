@@ -62,6 +62,23 @@ fn goal_ordering_drawer_resume_keeps_the_lower_working_turn_and_its_mode_lock() 
 }
 
 #[test]
+fn goal_ordering_drawer_keeps_an_interrupted_reports_queue_hold_after_its_prompt_stops() {
+    let mut state = overlap();
+    state.apply(
+        lever_event(json!({"event":"interrupted","thread":"t-1","turn":4})),
+        true,
+    );
+    assert_eq!(state.current_turn(), Some(3));
+    state.apply(lever_event(json!({"event":"stopped","thread":"t-1","turn":3})), true);
+    assert!(state.queue_waits_for_person());
+    state.apply(
+        lever_event(json!({"event":"message","thread":"t-1","turn":5,"text":"Continue."})),
+        true,
+    );
+    assert!(!state.queue_waits_for_person());
+}
+
+#[test]
 fn goal_ordering_drawer_canceling_the_message_first_leaves_the_report_working() {
     let mut state = overlap();
     state.apply(lever_event(json!({"event":"stopped","thread":"t-1","turn":3})), true);
