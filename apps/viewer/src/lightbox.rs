@@ -7,6 +7,7 @@ mod view;
 
 use super::*;
 use crate::app::{Document, Raster};
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_ui::quote::{self, QuoteDestination, QuoteOffer, QuoteRequest};
 use source::{Input, Position};
 pub(crate) use source::{Item, Launch};
@@ -251,6 +252,7 @@ impl Lightbox {
                         Ok(Some("Opened in Theme Studio."))
                     } else {
                         wallpaper::change(
+                            WallpaperTarget::Desktop,
                             shown.ok_or("Wallpaper settings unavailable.")?,
                             Some(wallpaper::Photo::Winner(&item.raster)),
                             &cancelled,

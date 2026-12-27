@@ -4,6 +4,7 @@ mod menu;
 use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crate::image_document::{TAKEN, taken};
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_ui::{ButtonLabel, Icon};
 use std::{cell::Cell, rc::Rc};
 
@@ -1055,16 +1056,7 @@ impl Render for Viewer {
                             .gap(px(4.))
                             .child(self.button("actual", "Actual size", Actual, true, w))
                             .child(self.button("copy", "Copy image", CopyImage, !self.busy, w))
-                            .child(
-                                self.button(
-                                    "wallpaper",
-                                    "Pin as wallpaper",
-                                    SetWallpaper,
-                                    !self.busy && self.wallpaper_source.is_some(),
-                                    w,
-                                )
-                                .aria_keyshortcuts("Control+Shift+W"),
-                            )
+                            .children(wallpaper::pin_tools(self, w))
                             .child(
                                 self.button(
                                     "create-theme",
@@ -1075,19 +1067,7 @@ impl Render for Viewer {
                                 )
                                 .aria_keyshortcuts("Control+Shift+P"),
                             )
-                            .when(
-                                self.wallpaper_source
-                                    .is_some_and(crowbar_theme::wallpaper::Status::pinned),
-                                |d| {
-                                    d.child(self.button(
-                                        "follow-theme-wallpaper",
-                                        "Follow theme wallpaper",
-                                        FollowThemeWallpaper,
-                                        !self.busy,
-                                        w,
-                                    ))
-                                },
-                            ),
+                            .children(wallpaper::follow_tools(self, w)),
                     )
                     .child(self.button("save-copy", "Save copy…", SaveCopy, !self.busy, w))
                     .child(
@@ -1244,8 +1224,14 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &SelectRight, _, cx| s.extend_page_selection(1, 0, cx)))
             .on_action(cx.listener(|s, _: &SelectUp, _, cx| s.extend_page_selection(0, -1, cx)))
             .on_action(cx.listener(|s, _: &SelectDown, _, cx| s.extend_page_selection(0, 1, cx)))
-            .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
-            .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
+            .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(WallpaperTarget::Desktop, false, cx)))
+            .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| {
+                s.wallpaper(WallpaperTarget::Desktop, true, cx);
+            }))
+            .on_action(cx.listener(|s, _: &PinLockScreen, _, cx| s.wallpaper(WallpaperTarget::Lock, false, cx)))
+            .on_action(cx.listener(|s, _: &FollowDesktopWallpaper, _, cx| {
+                s.wallpaper(WallpaperTarget::Lock, true, cx);
+            }))
             .on_action(cx.listener(|s, _: &CreateTheme, w, cx| {
                 if matches!(s.document, Some(Document::Media(_))) {
                     s.save_picture(true, w, cx);
@@ -1410,6 +1396,7 @@ impl Render for Viewer {
         } else {
             String::new()
         };
+        let has_room_for_source = footer_status.is_empty() || w.viewport_size().width >= p.grow(900.);
         let hud = self.hud.text().map(str::to_owned);
         let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
         let content = root
@@ -1542,7 +1529,8 @@ impl Render for Viewer {
                                 )
                         })
                         .when(
-                            matches!(self.document, Some(Document::Image(..))) || frame_available,
+                            has_room_for_source
+                                && (matches!(self.document, Some(Document::Image(..))) || frame_available),
                             |footer| {
                                 footer.child(
                                     div()

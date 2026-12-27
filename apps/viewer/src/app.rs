@@ -7,6 +7,7 @@ mod watch;
 
 use super::*;
 use browser::{Collection, grid, trash};
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_fs::FileTarget;
 use session::{Loaded, Outcome, Request};
 
@@ -2263,17 +2264,17 @@ impl Viewer {
         }
         self.image_scroll.set_offset(Point::default());
     }
-    pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
+    pub(crate) fn wallpaper(&mut self, target: WallpaperTarget, restore: bool, cx: &mut Context<Self>) {
         if matches!(self.document, Some(Document::Media(_))) && !restore {
             if let Some(shown) = self.wallpaper_source {
-                media_view::capture(self, Some(shown), cx);
+                media_view::capture(self, Some((target, shown)), cx);
             }
             return;
         }
         let Some(shown) = self.wallpaper_source else {
             return;
         };
-        if self.busy || self.prompt.is_some() || (restore && !shown.pinned()) {
+        if self.busy || self.prompt.is_some() || (restore && !wallpaper::is_followable(target, shown)) {
             return;
         }
         let photo = match &self.document {
@@ -2282,18 +2283,19 @@ impl Viewer {
             _ => return,
         };
         self.busy = true;
-        self.status = if restore {
-            "Following theme wallpaper…"
-        } else {
-            "Saving wallpaper…"
-        }
-        .into();
+        let (working, done) = match (target, restore) {
+            (WallpaperTarget::Desktop, true) => ("Following theme wallpaper…", "Following theme wallpaper."),
+            (WallpaperTarget::Desktop, false) => ("Saving wallpaper…", "Picture pinned across themes."),
+            (WallpaperTarget::Lock, true) => ("Following desktop wallpaper…", "Following desktop wallpaper."),
+            (WallpaperTarget::Lock, false) => ("Saving lock screen…", "Pinned to the lock screen."),
+        };
+        self.status = working.into();
         let cancelled = self.output_job.token();
         let task = cx.background_executor().spawn(async move {
             let pixels = photo
                 .as_ref()
                 .map(|(image, frame, turns)| wallpaper::Photo::Image(image, *frame, *turns));
-            wallpaper::change(shown, pixels, &cancelled)
+            wallpaper::change(target, shown, pixels, &cancelled)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -2301,13 +2303,12 @@ impl Viewer {
                 s.busy = false;
                 let message = match result {
                     Ok(()) => {
-                        eprintln!("VIEWER wallpaper={}", if restore { "restored" } else { "saved" });
-                        if restore {
-                            "Following theme wallpaper."
-                        } else {
-                            "Picture pinned across themes."
-                        }
-                        .into()
+                        let place = match target {
+                            WallpaperTarget::Desktop => "wallpaper",
+                            WallpaperTarget::Lock => "lock-screen",
+                        };
+                        eprintln!("VIEWER {place}={}", if restore { "restored" } else { "saved" });
+                        done.into()
                     }
                     Err(error) => error,
                 };

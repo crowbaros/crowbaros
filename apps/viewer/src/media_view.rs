@@ -7,7 +7,9 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
-use crowbar_actions::{ActionError, ffmpeg::trim::Frame as VideoFrame, viewer::JumpRequest};
+use crowbar_actions::{
+    ActionError, appearance::WallpaperTarget, ffmpeg::trim::Frame as VideoFrame, viewer::JumpRequest,
+};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -854,7 +856,11 @@ pub(crate) fn toggle(view: &mut Viewer, cx: &mut Context<Viewer>) {
     }
 }
 
-pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::Status>, cx: &mut Context<Viewer>) {
+pub(crate) fn capture(
+    view: &mut Viewer,
+    pin: Option<(WallpaperTarget, crowbar_theme::wallpaper::Status)>,
+    cx: &mut Context<Viewer>,
+) {
     if view.busy || view.prompt.is_some() {
         return;
     }
@@ -867,9 +873,9 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
     cx.notify();
     let cancelled = view.output_job.token();
     let task = cx.background_executor().spawn(async move {
-        if let Some(status) = pin {
+        if let Some((target, status)) = pin {
             let pixels = frame.pixels()?;
-            wallpaper::change(status, Some(wallpaper::Photo::Frame(&pixels)), &cancelled)?;
+            wallpaper::change(target, status, Some(wallpaper::Photo::Frame(&pixels)), &cancelled)?;
             Ok::<_, String>(None)
         } else {
             frame.png().map(Some)
@@ -884,7 +890,10 @@ pub(crate) fn capture(view: &mut Viewer, pin: Option<crowbar_theme::wallpaper::S
                     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
                     "Frame copied.".into()
                 }
-                Ok(None) => "Frame pinned across themes.".into(),
+                Ok(None) => match pin {
+                    Some((WallpaperTarget::Lock, _)) => "Pinned to the lock screen.".into(),
+                    _ => "Frame pinned across themes.".into(),
+                },
                 Err(error) => error,
             };
             s.report(message, cx);
@@ -1208,29 +1217,31 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 panel = panel
                     .child(div().font_weight(p.interface.emphasis()).child("Frame tools"))
                     .child(
-                        view.button("save-frame", "Save frame…", SaveCopy, !view.busy, w)
-                            .aria_keyshortcuts("Control+S"),
-                    )
-                    .child(
-                        view.button("copy-frame", "Copy frame", CopyImage, !view.busy, w)
-                            .aria_keyshortcuts("Control+C"),
-                    )
-                    .child(view.button(
-                        "pin-frame",
-                        "Pin as wallpaper",
-                        SetWallpaper,
-                        !view.busy && view.wallpaper_source.is_some(),
-                        w,
-                    ))
-                    .child(
-                        view.button(
-                            "frame-theme",
-                            "Create theme in Theme Studio",
-                            CreateTheme,
-                            !view.busy,
-                            w,
-                        )
-                        .aria_keyshortcuts("Control+Shift+P"),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(4.))
+                            .child(
+                                view.button("save-frame", "Save frame…", SaveCopy, !view.busy, w)
+                                    .aria_keyshortcuts("Control+S"),
+                            )
+                            .child(
+                                view.button("copy-frame", "Copy frame", CopyImage, !view.busy, w)
+                                    .aria_keyshortcuts("Control+C"),
+                            )
+                            .children(wallpaper::pin_tools(view, w))
+                            .child(
+                                view.button(
+                                    "frame-theme",
+                                    "Create theme in Theme Studio",
+                                    CreateTheme,
+                                    !view.busy,
+                                    w,
+                                )
+                                .aria_keyshortcuts("Control+Shift+P"),
+                            )
+                            .children(wallpaper::follow_tools(view, w)),
                     );
                 if let Some(strip) = &media.strip {
                     panel = panel.children(strip.iter().enumerate().map(|(i, (at, image))| {
