@@ -761,6 +761,27 @@ fn work_due_after_a_restart_starts_once_its_harness_is_checked_and_unlocked() {
 }
 
 #[test]
+fn a_locked_order_leaves_the_project_place_available_to_a_group_that_needs_it_now() {
+    let keyring = MemoryKeyring::unlocked();
+    let settings = |dir: &std::path::Path| {
+        let mut value = two_harnesses(dir);
+        value["delegation"] = json!({"per_project":1});
+        SettingsManager::in_memory(serde_json::from_value(value).unwrap())
+    };
+    let plan = on_two_harnesses(&keyring, settings);
+    keyring.set_locked(true);
+    let mut plan = plan
+        .restart(|store, harness, fulcrum, dir, _| serve_two(store, harness, fulcrum, dir, settings(dir), &keyring));
+    plan.until("the order needs an unlock", |plan| plan.row(1)["needs"] == "unlock");
+    let pair = &mut plan.working.pair;
+    let send = json!({"op":"delegate","thread":pair.target,"turn":1,"key":"together","messages":true,
+        "assignments":[assign("fake")]});
+    let given = by_person(pair, &send);
+    assert!(given["tasks"][0]["child"].is_string(), "{given}");
+    assert!(plan.child(1).is_none());
+}
+
+#[test]
 fn a_start_waits_until_lever_has_read_changed_settings_and_ends_when_it_cannot_read_them() {
     for readable in [true, false] {
         let mut file = PathBuf::new();

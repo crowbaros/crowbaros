@@ -1,5 +1,7 @@
 use super::*;
 
+mod recovery;
+
 fn settings(working: &mut Working, delegation: Value) {
     let pair = &mut working.pair;
     let snapshot = by_person(pair, &json!({"op":"instances"}));
@@ -362,15 +364,27 @@ fn a_delegate_needs_a_place_again_when_answering_its_parent() {
     let child = child_of(&working, task);
     working.opens(&child, 1, MODEL);
     settings(&mut working, json!({"per_project":1}));
-    working.finishes(&bottom, 1);
-    working.rows_until(|working| working.task_of(&bottom) == "done");
+    let mut rows = working.finishes(&bottom, 1);
+    rows.extend(working.rows_until(|working| working.task_of(&bottom) == "done"));
     assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
+    let held = working.row_of(&top, &middle);
+    assert_eq!(held["delegates"]["project_limit"], 1, "{held}");
+    assert!(
+        rows.iter()
+            .any(|row| row["id"] == held["id"] && row["delegates"]["project_limit"] == 1),
+        "{rows:?}"
+    );
     assert_eq!(
         working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &middle),
         "1"
     );
     working.finishes(&child, 1);
     let answer = working.prompt_in(&middle, 2).unwrap();
+    assert!(
+        working.row_of(&top, &middle)["delegates"]
+            .get("project_limit")
+            .is_none()
+    );
     assert!(answer.contains(&format!("Answer 1 of {bottom}.")), "{answer}");
     assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
     working.finishes(&middle, 2);
