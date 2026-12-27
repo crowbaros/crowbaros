@@ -1,0 +1,241 @@
+use super::super::requests::public_fields;
+use super::super::turns::{RequestTarget, Waiting};
+use super::{RequestSender, Service, wire};
+use crate::fleet::{Failure, Route, Update};
+use crate::log::Log;
+use crowbar_protocol::lever::{
+    ErrorCode, FleetAnswer, FleetCall, FleetChoice, FleetDecision, FleetQuestion, FleetReply, FleetReport,
+    FleetRequest, FleetTicket, Reply, RequestState,
+};
+use std::collections::{BTreeMap, HashSet};
+
+fn reply(peer_id: u64, result: Result<FleetReply, Failure>) -> wire::PeerReply {
+    let message = match result {
+        Ok(answer) => Reply::Fleet(Box::new(answer)).into(),
+        Err(reason) => {
+            let (code, text) = reason.explanation();
+            wire::error_reply(code, text)
+        }
+    };
+    wire::PeerReply {
+        peer_id,
+        message,
+        subscribe: None,
+    }
+}
+
+fn decision(route: &Route, waiting: &Waiting) -> Option<FleetDecision> {
+    let record = &waiting.record;
+    if waiting.thread_id != route.thread
+        || !matches!(waiting.target, RequestTarget::Harness(_))
+        || record.state != RequestState::Waiting
+        || record.kind != "question"
+        || record.act.is_some()
+        || record.path.is_some()
+        || record.secret.is_some()
+        || record.choice.is_some()
+        || record.note.is_some()
+        || record.answer.is_some()
+        || !(1..=32).contains(&record.questions.len())
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let mut questions = Vec::new();
+    for q in &record.questions {
+        if q.id.is_empty()
+            || !ids.insert(&q.id)
+            || q.prompt.trim().is_empty()
+            || q.answer.is_some()
+            || q.options.iter().any(|option| option.preview.is_some())
+        {
+            return None;
+        }
+        let choices = q
+            .options
+            .iter()
+            .map(|option| FleetChoice {
+                label: option.label.clone(),
+                description: option.description.clone(),
+            })
+            .collect();
+        questions.push(FleetQuestion {
+            prompt: q.prompt.clone(),
+            header: q.header.clone(),
+            multi_select: q.multi_select,
+            choices,
+        });
+    }
+    Some(FleetDecision {
+        ticket: FleetTicket {
+            origin: route.pair.local.id.clone(),
+            destination: route.pair.peer.id.clone(),
+            pairing: route.pair.pairing.clone(),
+            route: route.id.clone(),
+            thread: route.thread.clone(),
+            turn: waiting.turn,
+            request: record.id.clone(),
+            subagent: record.subagent.clone(),
+        },
+        title: record.title.clone(),
+        questions,
+        can_decline: record.answers.iter().any(|(key, _)| key == "no"),
+    })
+}
+
+impl Service {
+    pub(super) fn handle_fleet(&mut self, peer: u64, request: FleetRequest) -> wire::RequestOutcome {
+        if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
+            return wire::error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can pair machines or route requests.",
+            );
+        }
+        if let FleetRequest::Route { thread, .. } = &request
+            && !self.can_route(thread)
+        {
+            return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
+        }
+        if let FleetRequest::Contact { operation, .. } = &request
+            && !self.can_send_to_peer(operation)
+        {
+            return wire::error_outcome(ErrorCode::Refused, "Keep private or oversized answers on this machine.");
+        }
+        let Some(state) = self.store_dir() else {
+            return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
+        };
+        match self.peers.fleet.submit(peer, state, request) {
+            Ok(stopped) => {
+                for peer in stopped {
+                    self.peers.keep_reply(reply(peer, Err(Failure::Unpaired)));
+                }
+                wire::RequestOutcome::default()
+            }
+            Err(reason) => {
+                let (code, text) = reason.explanation();
+                wire::error_outcome(code, text)
+            }
+        }
+    }
+
+    pub(in super::super) fn fleet_updates(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = wire::Effects::default();
+        for update in self.peers.fleet.collect() {
+            match update {
+                Update::Reply { peer, result } => effects.replies.push(reply(peer, result)),
+                Update::Incoming { route, call, reply } => {
+                    let response = match call {
+                        FleetCall::Pending {} => self.pending_for_peer(&route),
+                        FleetCall::Answer { ticket, answer } => {
+                            self.answer_from_peer(&route, ticket, answer, log, &mut effects)
+                        }
+                        FleetCall::Verify {} => FleetReport::Verified {},
+                    };
+                    let _ = reply.send(response);
+                }
+            }
+        }
+        effects
+    }
+
+    fn can_route(&self, thread: &str) -> bool {
+        let record = self.recorded();
+        !record.being_deleted(thread)
+            && record
+                .meta(thread)
+                .is_ok_and(|meta| meta.is_some_and(|m| !m.has_pending_move()))
+            && record
+                .side_origin(thread)
+                .is_ok_and(|side| side.is_none_or(|s| s.independent))
+    }
+
+    fn can_send_to_peer(&mut self, value: &impl serde::Serialize) -> bool {
+        let secrets = self.secret_files();
+        serde_json::to_value(value).is_ok_and(|fields| {
+            serde_json::to_vec(&fields).is_ok_and(|body| body.len() <= 40 * 1024)
+                && public_fields(&fields, &|text| !secrets.private_on_this_machine(text))
+        })
+    }
+
+    fn live_decision(&mut self, route: &Route, id: &str) -> Option<FleetDecision> {
+        if !self.can_route(&route.thread) {
+            return None;
+        }
+        let record = self.recorded();
+        let waiting = record.waiting_request(id)?;
+        if record.stop_caught(&route.thread, waiting.turn) {
+            return None;
+        }
+        if let Some(subagent) = &waiting.record.subagent {
+            let working = record.working_subagent(subagent)?;
+            if working.turn != waiting.turn || working.thread_id != route.thread || working.stop_asked.is_some() {
+                return None;
+            }
+        } else {
+            record.working_mode(&route.thread, waiting.turn)?;
+        }
+        let projected = decision(route, waiting)?;
+        self.can_send_to_peer(&projected).then_some(projected)
+    }
+
+    fn pending_for_peer(&mut self, route: &Route) -> FleetReport {
+        let pending = self.recorded().pending_requests(&route.thread);
+        if pending.is_empty() && !self.has_root_ask(&route.thread) {
+            return FleetReport::Idle {};
+        }
+        for request in pending {
+            if !request.link.share
+                && let Some(decision) = self.live_decision(route, &request.link.request)
+            {
+                return FleetReport::Question(decision);
+            }
+        }
+        FleetReport::LocalOnly {}
+    }
+
+    fn answer_from_peer(
+        &mut self,
+        route: &Route,
+        ticket: FleetTicket,
+        answer: FleetAnswer,
+        log: &mut Log,
+        effects: &mut wire::Effects,
+    ) -> FleetReport {
+        let Some(current) = self
+            .live_decision(route, &ticket.request)
+            .filter(|item| item.ticket == ticket)
+        else {
+            return FleetReport::Stale {};
+        };
+        let (choice, responses) = match answer {
+            FleetAnswer::Decline {} if current.can_decline => ("no", None),
+            FleetAnswer::Reply { answers } if answers.len() == current.questions.len() => {
+                if answers.iter().any(|a| a.trim().is_empty() || a.len() > 8192) || !self.can_send_to_peer(&answers) {
+                    return FleetReport::Invalid {};
+                }
+                let Some(waiting) = self.recorded().waiting_request(&ticket.request) else {
+                    return FleetReport::Stale {};
+                };
+                let mapped: BTreeMap<_, _> = waiting
+                    .record
+                    .questions
+                    .iter()
+                    .map(|q| q.id.clone())
+                    .zip(answers)
+                    .collect();
+                ("reply", Some(mapped))
+            }
+            _ => return FleetReport::Invalid {},
+        };
+        let outcome = self.handle_answer(&ticket.thread, &ticket.request, choice, responses, log);
+        effects.broadcasts.extend(outcome.broadcasts);
+        if matches!(
+            outcome.reply.as_ref().and_then(wire::ReplyFrame::as_reply),
+            Some(Reply::Ok)
+        ) {
+            FleetReport::Answered { ticket }
+        } else {
+            FleetReport::Stale {}
+        }
+    }
+}

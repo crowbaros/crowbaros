@@ -28,6 +28,7 @@ crowbar-fs = { path = "../libs/crowbar-fs" }
 crowbar-ipc = { path = "../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../libs/crowbar-protocol" }
 fulcrum-wire = { path = "../compositor/wire" }
+getrandom = { workspace = true }
 git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
 ignore = "0.4"
 image = { workspace = true, features = ["png", "jpeg", "webp"] }
@@ -43,11 +44,13 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }
 shlex = "2.0"
 similar = "2.7"
+snow = { version = "0.10.3", default-features = false, features = ["ring-accelerated"] }
 tempfile = { workspace = true }
 unicase = { workspace = true }
 ureq = { workspace = true }
 # Accessibility bus for tree bridge (#530): async-io runs the bus thread, blocking-api matches Base.
 zbus = { workspace = true, features = ["async-io"] }
+zeroize = "1"
 
 [dev-dependencies]
 proptest = { workspace = true }

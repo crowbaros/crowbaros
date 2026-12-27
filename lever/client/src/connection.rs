@@ -108,9 +108,10 @@ impl std::error::Error for FellBehind {}
 
 /// A message from Lever, unless it is the last frame of a connection Lever
 /// closes, which is given as the error it is.
-fn decoded(frame: &[u8]) -> Result<ServerMessage> {
-    let message: ServerMessage =
-        serde_json::from_slice(frame).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+fn decoded(mut frame: Vec<u8>) -> Result<ServerMessage> {
+    let parsed = serde_json::from_slice(&frame);
+    crowbar_ipc::secret::wipe(&mut frame);
+    let message: ServerMessage = parsed.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
     match message {
         ServerMessage::Event(Event::Closed {
             why: ClosedWhy::FellBehind,
@@ -167,7 +168,7 @@ impl Connection {
     fn over(stream: UnixStream, interrupts: RawFd) -> Connection {
         Connection {
             stream,
-            decoder: FrameDecoder::new(LARGE_MAX_FRAME),
+            decoder: FrameDecoder::new_private(LARGE_MAX_FRAME),
             events: VecDeque::new(),
             interrupts,
             input: 0,
@@ -196,7 +197,7 @@ impl Connection {
         loop {
             match self.next_raw_frame() {
                 Ok(frame) => {
-                    if let Err(why) = decoded(&frame) {
+                    if let Err(why) = decoded(frame) {
                         return why;
                     }
                 }
@@ -213,6 +214,7 @@ impl Connection {
             return Err(Error::new(ErrorKind::UnexpectedEof, "Lever closed the connection"));
         }
         self.decoder.push(&bytes[..count]);
+        crowbar_ipc::secret::wipe(&mut bytes[..count]);
         Ok(())
     }
 
@@ -240,7 +242,7 @@ impl Connection {
         else {
             return Ok(None);
         };
-        decoded(&frame).map(Some)
+        decoded(frame).map(Some)
     }
 
     /// The next message from Lever, waited for. Ctrl-C ends the wait, with an
@@ -248,7 +250,7 @@ impl Connection {
     /// does not, is still one the person can leave.
     fn message(&mut self) -> Result<ServerMessage> {
         let frame = self.next_raw_frame()?;
-        decoded(&frame)
+        decoded(frame)
     }
 
     /// Sends a request, and gives its reply. Events that come first are kept
