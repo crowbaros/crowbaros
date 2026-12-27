@@ -1,7 +1,9 @@
+use crate::root_helper::is_beside;
 use crowbar_ipc::frames;
 use crowbar_ipc::identity_check::Action;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -36,7 +38,7 @@ enum File {
 }
 
 #[derive(Debug)]
-struct Runs {
+pub(crate) struct Runs {
     file: File,
     link: Option<PathBuf>,
 }
@@ -51,12 +53,12 @@ impl Runs {
         Self { file, link: link.ok() }
     }
 
-    fn of(pid: u32) -> Self {
+    pub(crate) fn of(pid: u32) -> Self {
         let exe = PathBuf::from(format!("/proc/{pid}/exe"));
         Self::told_by(file_at(&exe), std::fs::read_link(&exe))
     }
 
-    fn may_be_one_of<'a>(&self, mut programs: impl Iterator<Item = &'a Path>) -> bool {
+    pub(crate) fn may_be_one_of<'a>(&self, mut programs: impl Iterator<Item = &'a Path>) -> bool {
         let is_named = |program| self.link.as_deref().is_some_and(|link| names(link, program));
         match self.file {
             File::Is(device, inode) => {
@@ -70,7 +72,8 @@ impl Runs {
 
 fn names(link: &Path, program: &Path) -> bool {
     let link = link.as_os_str().as_bytes();
-    link.strip_suffix(REPLACED).unwrap_or(link) == program.as_os_str().as_bytes()
+    let ran = Path::new(OsStr::from_bytes(link.strip_suffix(REPLACED).unwrap_or(link)));
+    ran == program || is_beside(ran, program)
 }
 
 fn file_at(path: &Path) -> io::Result<(u64, u64)> {
@@ -121,7 +124,7 @@ pub(crate) fn start(compositor: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
@@ -211,10 +214,10 @@ mod tests {
         assert!(tell(Path::new("/nonexistent/compositor"), |_| false).is_err());
     }
 
-    struct Running(Child);
+    pub(crate) struct Running(Child);
 
     impl Running {
-        fn start(program: &Path) -> Self {
+        pub(crate) fn start(program: &Path) -> Self {
             loop {
                 match Command::new(program)
                     .stdin(Stdio::piped())
@@ -225,6 +228,10 @@ mod tests {
                     started => return Self(started.unwrap()).once_it_answers(),
                 }
             }
+        }
+
+        pub(crate) fn runs(&self) -> Runs {
+            Runs::of(self.0.id())
         }
 
         fn once_it_answers(mut self) -> Self {
@@ -258,7 +265,7 @@ mod tests {
             let running = Running::start(started);
             let listed: Vec<&Path> = listed.into_iter().map(std::path::PathBuf::as_path).collect();
             assert_eq!(
-                Runs::of(running.0.id()).may_be_one_of(listed.into_iter()),
+                running.runs().may_be_one_of(listed.into_iter()),
                 expected,
                 "{started:?}"
             );
@@ -283,13 +290,37 @@ mod tests {
             std::fs::copy("/bin/cat", program).unwrap();
         }
         let old = Running::start(&keeper);
-        let is_keeper = |running: &Running| Runs::of(running.0.id()).may_be_one_of([keeper.as_path()].into_iter());
+        let is_keeper = |running: &Running| running.runs().may_be_one_of([keeper.as_path()].into_iter());
         std::fs::rename(&newer, &keeper).unwrap();
         assert!(is_keeper(&old));
         assert!(is_keeper(&Running::start(&keeper)));
         assert!(!is_keeper(&Running::start(&other)));
         std::fs::remove_file(&keeper).unwrap();
         assert!(is_keeper(&old));
+    }
+
+    #[test]
+    fn a_program_in_the_folder_an_update_puts_beside_its_own_is_that_program_and_no_other_is() {
+        let refused = || Err(io::Error::from(ErrorKind::PermissionDenied));
+        for (link, expected) in [
+            ("/opt/App/bin/app", true),
+            ("/opt/.crowbar-any/bin/app", true),
+            ("/opt/.crowbar-any/bin/app (deleted)", true),
+            ("/opt/.crowbar-any/bin/helper", false),
+            ("/opt/.crowbar-any/app", false),
+            ("/opt/.crowbar-any/bin/app/app", false),
+            ("/opt/.crowbar-any", false),
+            ("/opt/Other/bin/app", false),
+            ("/home/.crowbar-any/bin/app", false),
+            ("/home/opt/.crowbar-any/bin/app", false),
+        ] {
+            let runs = Runs::told_by(refused(), Ok(PathBuf::from(link)));
+            assert_eq!(
+                runs.may_be_one_of([Path::new("/opt/App/bin/app")].into_iter()),
+                expected,
+                "{link}"
+            );
+        }
     }
 
     #[test]

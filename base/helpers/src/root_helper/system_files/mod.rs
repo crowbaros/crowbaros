@@ -16,6 +16,7 @@ use crowbar_ipc::root_helper::{
 use deadline::Deadline;
 use groups::{AllGroups, GroupTools, SystemGroupTools};
 use place::Identity;
+pub(crate) use place::is_beside;
 use records::{Kept, Records, Release, UnderWay};
 use serde_json::Value;
 use staged::Staged;

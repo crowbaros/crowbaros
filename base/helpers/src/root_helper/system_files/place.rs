@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
+const ASIDE: &str = ".crowbar-";
 const ROOM_TO_SPARE: u64 = 64 << 20;
 const BETWEEN_LOOKS: Duration = Duration::from_millis(10);
 
@@ -21,7 +23,14 @@ pub(super) struct Identity {
 }
 
 pub(super) fn aside(target: &Path, name: &str) -> PathBuf {
-    target.with_file_name(format!(".crowbar-{name}"))
+    target.with_file_name(format!("{ASIDE}{name}"))
+}
+
+pub(crate) fn is_beside(ran: &Path, program: &Path) -> bool {
+    let (mut ran, mut program) = (ran.components(), program.components());
+    let differs = ran.by_ref().zip(program.by_ref()).find(|(ran, program)| ran != program);
+    differs.is_some_and(|(folder, _)| folder.as_os_str().as_bytes().starts_with(ASIDE.as_bytes()))
+        && ran.as_path() == program.as_path()
 }
 
 pub(super) fn is_there(target: &Path) -> io::Result<bool> {
