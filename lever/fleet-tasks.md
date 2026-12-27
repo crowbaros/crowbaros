@@ -42,6 +42,11 @@ Keep private information out of free text, including briefs and answers.
 The result is text from the assigned turn, limited to 16 KiB plus a notice
 for longer answers. Read the complete record on its own machine.
 
+The machine is part of your choice. If the work fails and the Agent
+proposes a local replacement, Lever asks even when the instance, Model
+and effort have the same names. Check the proposed access on the card.
+Declining leaves your choice and other assignments in place.
+
 ## Reconnect, answer or stop
 
 Closing a route leaves accepted work running. Open `fleet accept` again

@@ -3,8 +3,8 @@ mod fleet;
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
-    IN_OWN_COPY, NewThread, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress, TaskResult,
-    TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, limited_to, task_summary,
+    IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress,
+    TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
@@ -345,27 +345,40 @@ impl Store {
     /// with that target. A choice stands until a report or
     /// the parent's own reading has told the parent, or no report will come,
     /// and the person has written since or approved work that replaces it.
-    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(String, TurnDelegate)>, String> {
+    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         let mut chosen = self
             .conn
             .prepare(&standing_choices_of(
-                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
+                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
+                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote",
             ))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| Ok((row.get(0)?, task_target(row)?)))
+            .query_map(params![thread, turn as i64], |row| {
+                Ok(StandingChoice {
+                    task: row.get(0)?,
+                    target: task_target(row)?,
+                    remote: row
+                        .get::<_, Option<String>>("remote")?
+                        .map(|value| from_json(row, "remote", &value))
+                        .transpose()?,
+                })
+            })
             .map_err(failed)?
-            .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        let all: Vec<_> = chosen.iter().map(|(_, target)| target.clone()).collect();
-        for (_, target) in &mut chosen {
-            for other in &all {
-                if target.access.exceeds(other.access)
-                    && other.matches_assignment(&target.instance, &target.model, &target.effort)
-                {
-                    target.access = other.access;
+        let mut limits = Vec::with_capacity(chosen.len());
+        for choice in &chosen {
+            let mut access = choice.target.access;
+            for other in &chosen {
+                if access.exceeds(other.target.access) && choice.same_target(other) {
+                    access = other.target.access;
                 }
             }
+            limits.push(access);
+        }
+        for (choice, access) in chosen.iter_mut().zip(limits) {
+            choice.target.access = access;
         }
         Ok(chosen)
     }
@@ -384,7 +397,8 @@ impl Store {
                  request(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
                     ORDER BY turn_number DESC LIMIT 1)
-                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to,
+                        t.id IN (SELECT task FROM fleet_outbox) AS paired
                  FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
                  JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
                  JOIN tasks t ON t.group_id=g.id
@@ -397,7 +411,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             source = Some(row.get::<_, i64>(0).map_err(failed)? as u64);
             let target = task_target(row).map_err(failed)?;
-            if target.access.limited() {
+            if target.access.limited() && !row.get::<_, bool>("paired").map_err(failed)? {
                 limits.push(target);
             }
         }

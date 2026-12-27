@@ -27,9 +27,10 @@ use crate::store::{
     DiscussionSeat, FinishedTask, GroupStop, IncomingAssignment, LeftAct, NewNotice, NewQueuedTurn, NewRequest,
     NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult,
     PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said,
-    SameSessionTarget, SavedAccess, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
-    TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta,
+    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
+    WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
     ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetWork, RECORDING_ACT, StartNeed,
@@ -1784,11 +1785,7 @@ impl<'a> Recorded<'a> {
         self.store.turn_delegate(thread_id, source)
     }
 
-    pub(super) fn standing_choices(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<Vec<(String, crowbar_protocol::lever::TurnDelegate)>, String> {
+    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
         if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
             return Err("how some work ended is not saved yet".into());
         }

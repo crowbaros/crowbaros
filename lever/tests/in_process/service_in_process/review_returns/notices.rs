@@ -933,14 +933,16 @@ fn an_interrupted_report_turn_says_so_in_every_state_of_its_group() {
 fn the_same_local_instance_model_and_effort_do_not_replace_a_chosen_paired_machine() {
     let dir = TempDir::new();
     let mut scene = Scene::working(&dir, "group", 1);
-    scene.db.execute(
-        "INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
-         VALUES ('remote','high',0,2,1,'group',1,'fake','another','/tmp','read-only','commands','failed',4,5)",[]
+    scene.db.execute_batch(
+        "INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id,delivery)
+         SELECT 'paired',parent_thread,parent_turn,'paired','hash',3,folder_id,'ready' FROM task_groups WHERE id='group';
+         INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         VALUES ('remote','high',0,2,1,'paired',0,'fake','another','/tmp','read-only','commands','failed',4,5);"
     ).unwrap();
     let owner = json!({"id":"abcdefgh1234","name":"Desk"});
     let pair = json!({"local":{"id":"source","name":"Book"},"peer":owner,"pairing":"pair"});
     let binding = json!({"origin":"source","destination":"abcdefgh1234","pairing":"pair","parent":"parent","turn":1,
-        "group":"group","task":"remote","position":1,"thread":"owner"});
+        "group":"paired","task":"remote","position":0,"thread":"owner"});
     let work =
         json!({"instance":"fake","model":"another","effort":"high","access":"commands","brief":"Check the ending"});
     let view = json!({"direction":"outgoing","machine":owner,"thread":"owner","state":"refused"});
@@ -951,12 +953,30 @@ fn the_same_local_instance_model_and_effort_do_not_replace_a_chosen_paired_machi
             [pair, binding, work, view].map(|value| value.to_string()),
         )
         .unwrap();
-    let details = scene.asks("local");
-    assert!(
-        details.iter().any(|detail| detail
-            .starts_with("Requested: fake · On Desk · abcdefgh · another · high\nProposed: fake · another · high")),
-        "{details:?}"
-    );
+    let before = scene.shown();
+    assert_eq!(before.len(), 2);
+    for key in ["local", "after decline"] {
+        let details = scene.asks(key);
+        let [detail] = details.as_slice() else {
+            panic!("{details:?}")
+        };
+        assert!(
+            detail
+                .starts_with("Requested: fake · On Desk · abcdefgh · another · high\nProposed: fake · another · high"),
+            "{detail}"
+        );
+        assert!(detail.contains("Check the ending"), "{detail}");
+        assert_eq!(scene.shown(), before);
+        let replaced: i64 = scene
+            .db
+            .query_row(
+                "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(replaced, 0);
+    }
     scene.close();
 }
 

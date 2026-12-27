@@ -172,7 +172,12 @@ impl Service {
         }
         let mut limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
         if let Ok(choices) = record.standing_choices(&request.thread, request.turn) {
-            limits.extend(choices.into_iter().map(|(_, target)| target));
+            limits.extend(
+                choices
+                    .into_iter()
+                    .filter(|choice| choice.remote.is_none())
+                    .map(|choice| choice.target),
+            );
         }
         Ok(limits)
     }

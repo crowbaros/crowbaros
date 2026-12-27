@@ -38,35 +38,40 @@ fn folder() -> CheckedFolder {
 
 fn assign(store: &Store, peers: &[&str]) -> Vec<FleetTaskReceipt> {
     begin_thread(store, "parent", "Draft");
+    let choices: Vec<_> = peers.iter().map(|&peer| (peer, DelegateAccess::Commands)).collect();
+    assign_on_turn(store, 1, &choices)
+}
+
+fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) -> Vec<FleetTaskReceipt> {
     let members = peers
         .iter()
-        .map(|id| FleetAssignment {
+        .map(|&(id, access)| FleetAssignment {
             pair: pair(id),
             thread: "owner".into(),
-            work: work(),
+            work: FleetWork { access, ..work() },
         })
         .collect();
     let request = DelegateGroup::for_fleet(
         "parent".into(),
-        1,
+        turn,
         "references".into(),
         None,
         FleetGroup::Outgoing(members),
     );
     let plans: Vec<_> = peers
         .iter()
-        .map(|_| DelegatePlan::Paired {
-            access: DelegateAccess::Commands,
-        })
+        .map(|&(_, access)| DelegatePlan::Paired { access })
         .collect();
     let (_, tasks) = store
         .begin_group(&request, &folder(), &plans, admission(true, 12))
         .unwrap();
+    assert_eq!(tasks.len(), peers.len());
     tasks
         .into_iter()
-        .map(|task| {
+        .zip(peers)
+        .map(|(task, &(_, access))| {
             let saved = stored(store, &task.id);
-            assert_eq!(saved.work, work());
+            assert_eq!(saved.work, FleetWork { access, ..work() });
             assert!(task.child.is_none());
             assert_eq!(saved.summary.status(), Some(State::Unsent));
             FleetTaskReceipt {
@@ -95,6 +100,51 @@ fn stored(store: &Store, task: &str) -> OutgoingTask {
 
 fn contact(store: &Store, receipt: &FleetTaskReceipt) -> i64 {
     store.fleet_contact(&stored(store, &receipt.id.task), false).unwrap().0
+}
+
+#[test]
+fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
+    use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly};
+    for named in [false, true] {
+        let store = store_in_temp("paired-targets");
+        begin_thread(&store, "parent", "Draft");
+        if named {
+            let target = serde_json::json!({"instance":"work","model":"example","effort":"high","access":"files-only"});
+            store.set_turn_delegate("parent", 1, &target.to_string()).unwrap();
+        }
+        store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+        let turn = store
+            .create_turn("parent", "Next", Some(TurnOrigin::Harness), 12)
+            .unwrap();
+        store.bind_turn_reference("parent", turn, "background-report").unwrap();
+        store.finish_turn("parent", turn, &TurnState::Done, None, 13).unwrap();
+        let peers = [("B", Commands), ("B", FilesOnly), ("C", CommandsWithScratch)];
+        let mut receipts = assign_on_turn(&store, turn, &peers);
+        let mut ready = None;
+        for receipt in &mut receipts {
+            receipt.child = None;
+            receipt.state = State::Refused;
+            let contact = contact(&store, receipt);
+            ready = store.reconcile_fleet(contact, receipt, 14).unwrap().unwrap().ready;
+        }
+        let mut target = ready.unwrap();
+        target.tasks = receipts.iter().map(|receipt| receipt.id.task.clone()).collect();
+        let returned = store.begin_result_turn(&target, "Results", 15).unwrap();
+        let limits = store.report_limits("parent", returned).unwrap();
+        let access: Vec<_> = limits.iter().map(|limit| limit.access).collect();
+        assert_eq!(access, named.then_some(FilesOnly).as_slice());
+
+        let local = limits::launch(&store, &limits::task(), "local");
+        store.finish_turn("local", 1, &TurnState::Failed, None, 16).unwrap();
+        store.finish_task("local", 1, 16).unwrap();
+        let choices = store.standing_choices("parent", returned).unwrap();
+        assert_eq!(choices.len(), 4);
+        let access = |task: &str| choices.iter().find(|choice| choice.task == task).unwrap().target.access;
+        assert_eq!(access(&local), Commands);
+        for (receipt, expected) in receipts.iter().zip([FilesOnly, FilesOnly, CommandsWithScratch]) {
+            assert_eq!(access(&receipt.id.task), expected);
+        }
+    }
 }
 
 #[test]

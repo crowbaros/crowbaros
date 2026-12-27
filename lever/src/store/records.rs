@@ -6,10 +6,10 @@ use crate::observation::Observation;
 use crate::project::{Folder, FolderFingerprint};
 use crowbar_protocol::lever::{
     AccessMode, ActState, Assignment, CompactionState, CopyFolder, DelegateAccess, DelegateRequest,
-    DocumentAttachmentWire, FleetAssignment, FleetPair, FleetTaskId, FleetWork, HarnessKind, ImageAttachmentWire,
-    LaunchCopy, NotePlace, PendingMoveWire, ProjectCopy, QueuedState, RequestQuestion, RequestState, ShareAudit,
-    ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy, TaskOverlap, TaskParent, TaskReport, TaskSummary,
-    ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
+    DocumentAttachmentWire, FleetAssignment, FleetPair, FleetTaskId, FleetTaskView, FleetWork, HarnessKind,
+    ImageAttachmentWire, LaunchCopy, MachineId, NotePlace, PendingMoveWire, ProjectCopy, QueuedState, RequestQuestion,
+    RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy, TaskOverlap, TaskParent,
+    TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -140,6 +140,26 @@ pub(crate) enum TaskEvidence<'a> {
     Report(u64),
     Result(&'a str),
     Discussion(&'a str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StandingChoice {
+    pub task: String,
+    pub target: TurnDelegate,
+    pub remote: Option<Box<FleetTaskView>>,
+}
+
+impl StandingChoice {
+    fn machine(&self) -> Option<&MachineId> {
+        self.remote.as_ref().map(|view| &view.machine().id)
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        self.machine() == other.machine()
+            && self
+                .target
+                .matches_assignment(&other.target.instance, &other.target.model, &other.target.effort)
+    }
 }
 
 pub(crate) fn fleet_digest(value: &impl serde::Serialize) -> Result<String, String> {
