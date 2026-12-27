@@ -99,12 +99,32 @@ fn a_waiting_task_keeps_its_parent_place_and_only_its_owner_can_withdraw_it_befo
     assert_eq!(read["project_limit"], 1, "{read}");
     let other = json!({"op":"withdraw-task","thread":plan.working.pair.target,"task":id});
     assert_eq!(by_person(&mut plan.working.pair, &other)["code"], "refused");
+    let parent = plan.working.parent.clone();
+    let pair = &mut plan.working.pair;
+    for frame in [
+        json!({"op":"withdraw-task","thread":parent}),
+        json!({"op":"withdraw-task","thread":parent,"task":id,"turn":1}),
+        json!({"op":"stop","thread":parent,"task":id}),
+        json!({"op":"stop-all","task":id}),
+    ] {
+        assert_eq!(by_person(pair, &frame)["reply"], "error", "{frame}");
+    }
+    let stop = json!({"op":"withdraw-task","thread":parent,"task":id});
+    let from_thread = pair
+        .service
+        .handle_thread_request(PERSON, true, &parent, &stop, &mut pair.log);
+    assert_eq!(from_thread.reply.unwrap()["code"], "refused");
+    let unknown = pair
+        .service
+        .handle_request_from(PERSON, true, false, None, &stop, &mut pair.log);
+    assert_eq!(unknown.reply.unwrap()["code"], "refused");
+    assert_eq!(plan.row(1)["state"], "starting");
     plan.open(0);
     plan.working.pair.harness.set_session_mode("main", "ask-first");
     plan.ends(0, "Checked.", TurnOutcome::Done);
     plan.waits(1);
     waiting::until_checked(&mut plan);
-    let mut withdraw = json!({"op":"withdraw-task","thread":plan.working.parent,"task":id});
+    let mut withdraw = stop;
     assert_eq!(by_person(&mut plan.working.pair, &withdraw)["reply"], "ok");
     assert_eq!(by_person(&mut plan.working.pair, &withdraw)["reply"], "ok");
     let prompt = plan.open(2);
