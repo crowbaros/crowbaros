@@ -1,3 +1,5 @@
+mod goals;
+
 use super::*;
 
 fn command(id: &str, steps: Value) -> Value {

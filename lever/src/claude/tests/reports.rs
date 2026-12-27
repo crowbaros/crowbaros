@@ -187,6 +187,28 @@ fn goal_review_claude_tracks_work_started_without_a_background_grant() {
 }
 
 #[test]
+fn goal_review_a_late_background_acknowledgement_cannot_cancel_another_command() {
+    let mut h = idle_claude();
+    h.step_work.moved("other".into(), "earlier".into());
+    h.pending_controls.insert(
+        "pending".into(),
+        crate::claude::PendingControl::MoveToBackground {
+            call_id: "mine".into(),
+            task_id: "current".into(),
+        },
+    );
+    h.stop_requested = true;
+    h.stop_moved_command("mine");
+    heard(
+        &mut h,
+        json!({"type":"control_response","response":{
+            "subtype":"success","request_id":"pending","response":{"backgrounded":true}
+        }}),
+    );
+    assert_eq!(h.step_work.take_to_stop(None), ["earlier"]);
+}
+
+#[test]
 fn goal_review_claude_needs_an_authentic_completion_in_the_same_session_to_name_the_origin() {
     for change in ["run", "file", "session", "replay", "close", "notification"] {
         let mut h = waiting();
