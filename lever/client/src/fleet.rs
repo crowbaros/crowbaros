@@ -37,7 +37,7 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet use-project LOCAL ID REV
 
 LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the folder.
-For link, check the folder and its ID against inspect, then type yes to confirm.
+Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
 
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
@@ -114,6 +114,12 @@ fn show(pair: &FleetPair) {
 }
 
 pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<Ended> {
+    if matches!(action, Action::Project(projects::Action::Link(..)))
+        && !(io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal())
+    {
+        eprintln!("Run fleet link in a terminal to review the machine and folder IDs before confirming.");
+        return Ok(Ended::Refused);
+    }
     if matches!(
         action,
         Action::Offer(..) | Action::Pair(..) | Action::Peer(_, Operation::Answer(_) | Operation::Remove)

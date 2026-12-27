@@ -33,9 +33,11 @@ ID. `LOCAL` is the visitor's project. `PROJECT` is the owner's project.
    `crowbar-agent fleet inspect ID IP:PORT`, then
    `crowbar-agent fleet link LOCAL ID IP:PORT PROJECT`. The link command
    checks the owner again. Compare the full machine ID, project ID, folder
-   path and folder ID with the inspection before typing `yes`. A replacement
-   folder can have the same path and project ID. If the folder ID changed,
-   cancel and check the new folder on the owner.
+   path and folder ID with the inspection. A replacement folder can have
+   the same path and project ID. If the folder ID changed, cancel with
+   Ctrl+D and check the new folder on the owner. To confirm, wait for the
+   prompt and type `yes`. The command clears earlier input and requires
+   the review and confirmation to take place in a terminal.
 
 Use **Check address** or repeat the link command to update a changed
 address for the same pairing and folder. One project here has at most

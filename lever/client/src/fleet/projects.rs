@@ -271,6 +271,7 @@ pub(super) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
             offer.place.folder.escape_debug(),
             destination.pair.peer.name.escape_debug()
         );
+        lever.start_terminal_choice()?;
         if let Some(ended) = super::confirm(lever, &question, None)? {
             return Ok(ended);
         }
