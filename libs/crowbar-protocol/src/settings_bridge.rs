@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The wire contract of the settings bridge, through which settings for
-//! displays, input, and power reach Fulcrum and clients can read its frame capabilities.
+//! displays, input, and power reach Fulcrum, clients can read its frame capabilities
+//! and the person's programs can lock the desktop. Nothing here unlocks it.
 //!
 //! The shell listens on the socket the environment variable
 //! `CROWBAR_DISPLAY_SOCKET` names. A client writes one [`Request`] as a line
@@ -51,6 +52,8 @@ pub enum Op {
     PowerConfig,
     /// Sets the lock and suspend timers.
     ConfigurePower,
+    /// Locks the desktop. The reply comes once the lock screen shows.
+    Lock,
     /// Asks which frame and cursor choices Fulcrum supports.
     FrameCapabilities,
     /// Asks for the saved window opening placement rules.
@@ -65,7 +68,7 @@ pub enum Op {
 
 impl Op {
     /// Every op the settings bridge carries.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Outputs,
         Self::ConfigureOutput,
         Self::TrialOutput,
@@ -75,6 +78,7 @@ impl Op {
         Self::ConfigureInput,
         Self::PowerConfig,
         Self::ConfigurePower,
+        Self::Lock,
         Self::FrameCapabilities,
         Self::WindowPlacementConfig,
         Self::ConfigureWindowDefault,
@@ -94,6 +98,7 @@ impl Op {
             Self::ConfigureInput => "configure_input",
             Self::PowerConfig => "power_config",
             Self::ConfigurePower => "configure_power",
+            Self::Lock => "lock",
             Self::FrameCapabilities => "frame_capabilities",
             Self::WindowPlacementConfig => "window_placement_config",
             Self::ConfigureWindowDefault => "configure_window_default",
@@ -108,12 +113,13 @@ impl Op {
     }
 
     /// The fields a request for this op may carry beside `op`, in the
-    /// order they are written. A query takes none.
+    /// order they are written. A query takes none, and neither does `lock`.
     pub const fn fields(self) -> &'static [Field] {
         match self {
             Self::Outputs
             | Self::InputConfig
             | Self::PowerConfig
+            | Self::Lock
             | Self::FrameCapabilities
             | Self::WindowPlacementConfig => &[],
             Self::ConfigureOutput => &ConfigureOutput::FIELDS,
@@ -241,6 +247,7 @@ pub enum Request {
     ConfigureInput(ConfigureInput),
     PowerConfig,
     ConfigurePower(ConfigurePower),
+    Lock,
     FrameCapabilities,
     WindowPlacementConfig,
     ConfigureWindowDefault(ConfigureWindowDefault),
@@ -429,7 +436,7 @@ pub enum Refusal {
     NoOp,
     /// The request names an op the settings bridge does not carry.
     UnknownOp,
-    /// A query carries a field beside its op.
+    /// An op that takes no fields came with one.
     QueryWithFields(Op),
     /// The request carries a field its op does not take.
     UnknownField(Op, String),
@@ -497,6 +504,7 @@ impl Request {
             Op::Outputs => Self::Outputs,
             Op::InputConfig => Self::InputConfig,
             Op::PowerConfig => Self::PowerConfig,
+            Op::Lock => Self::Lock,
             Op::FrameCapabilities => Self::FrameCapabilities,
             Op::WindowPlacementConfig => Self::WindowPlacementConfig,
             Op::ConfigureOutput => Self::ConfigureOutput(ConfigureOutput {
@@ -565,7 +573,7 @@ impl Request {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
-    /// A `configure_*` request was taken.
+    /// A `configure_*` request was taken, or the desktop is locked.
     Ok,
     /// The request was refused, by the shell or by Fulcrum.
     Error {
@@ -754,7 +762,7 @@ mod tests {
         answered_with: ReplyKind,
     }
 
-    const CONTRACT: [Exchange; 14] = [
+    const CONTRACT: [Exchange; 15] = [
         Exchange {
             op: Op::Outputs,
             request: contract!("outputs.request"),
@@ -807,6 +815,12 @@ mod tests {
             op: Op::ConfigurePower,
             request: contract!("configure_power.request"),
             reply: contract!("configure_power.reply"),
+            answered_with: ReplyKind::Ok,
+        },
+        Exchange {
+            op: Op::Lock,
+            request: include_str!("../../../compositor/tests/fixtures/shell-control/lock.request.json"),
+            reply: include_str!("../../../compositor/tests/fixtures/shell-control/lock.reply.json"),
             answered_with: ReplyKind::Ok,
         },
         Exchange {
@@ -909,12 +923,13 @@ mod tests {
             r#"{{"op":"configure_input","layout":"{}"}}"#,
             "a".repeat(MAX_LAYOUT_NAME_BYTES + 1)
         );
-        let cases: [(&str, Refusal); 12] = [
+        let cases: [(&str, Refusal); 13] = [
             ("not json", Refusal::NotAnObject),
             (r#"["op","outputs"]"#, Refusal::NotAnObject),
             (r#"{"op":7}"#, Refusal::NoOp),
             (r#"{"op":"unlock"}"#, Refusal::UnknownOp),
             (r#"{"op":"outputs","extra":1}"#, Refusal::QueryWithFields(Op::Outputs)),
+            (r#"{"op":"lock","locked":false}"#, Refusal::QueryWithFields(Op::Lock)),
             (
                 r#"{"op":"configure_power","lock_after_secs":-1,"extra":1}"#,
                 Refusal::UnknownField(Op::ConfigurePower, "extra".to_owned()),

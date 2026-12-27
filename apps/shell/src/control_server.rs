@@ -119,6 +119,7 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
         | Request::RevertOutput(_) => adapter.configure_output(serde_json::json!(request)),
         Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
         Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
+        Request::Lock => adapter.lock(true).map(|()| serde_json::json!(Reply::Ok)),
         Request::ConfigureWindowDefault(_) => configure(&request, |sent| adapter.configure_window_default(sent)),
         Request::ConfigureWindowApp(_) => configure(&request, |sent| adapter.configure_window_app(sent)),
         Request::ClearWindowPlacement(_) => configure(&request, |sent| adapter.clear_window_placement(sent)),
@@ -578,7 +579,7 @@ mod tests {
 
     #[test]
     fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
-        const EXCHANGES: [(&str, &str); 13] = [
+        const EXCHANGES: [(&str, &str); 14] = [
             (contract!("outputs.request"), contract!("outputs.reply")),
             (
                 contract!("configure_output.request"),
@@ -607,6 +608,10 @@ mod tests {
                 contract!("clear_window_placement.request"),
                 contract!("clear_window_placement.reply"),
             ),
+            (
+                contract!("../shell-control/lock.request"),
+                contract!("../shell-control/lock.reply"),
+            ),
         ];
         let (compositor, peer) = scripted(vec![
             (EXCHANGES[0].0, &[EXCHANGES[0].1]),
@@ -622,6 +627,7 @@ mod tests {
             (EXCHANGES[10].0, &[EXCHANGES[10].1]),
             (EXCHANGES[11].0, &[EXCHANGES[11].1]),
             (EXCHANGES[12].0, &[EXCHANGES[12].1]),
+            (EXCHANGES[13].0, &[EXCHANGES[13].1]),
         ]);
 
         for (request, reply) in EXCHANGES {

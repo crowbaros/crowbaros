@@ -130,6 +130,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ZoneSuggestionsSet => args_type::<crate::zone_suggestions::ZoneSuggestionsSetArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
         ActionId::PowerSet => args_type::<PowerSetArgs>(),
+        ActionId::PowerLock => args_type::<crate::power::PowerLockArgs>(),
         ActionId::IdleArtGet => args_type::<IdleArtGetArgs>(),
         ActionId::IdleArtSet => args_type::<IdleArtSetArgs>(),
         ActionId::IdleArtDisable => args_type::<IdleArtDisableArgs>(),

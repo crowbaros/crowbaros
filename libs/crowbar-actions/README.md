@@ -139,6 +139,9 @@ conventions:
        `lock_after_secs` (`0..=7200`) and `suspend_after_secs` (`0..=14400`),
        applies live via Fulcrum's settings bridge when configured, and saves
        `power.json` atomically under `power.lock`.
+     - `power lock` (`mutates: true`, `needs_root: false`) — [locks the
+       desktop](#locking-the-desktop) now and returns once the lock screen
+       shows. No action unlocks it.
      - `power restart`, `power off`, and `power sleep` (`mutates: true`,
        `needs_root: true`) — run Void's `reboot`, `poweroff`, or `zzz` through
        Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
@@ -377,8 +380,8 @@ conventions:
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `record_start`, `record_stop`, `record_status`,
      `record_pause`, `record_resume`, `record_discard`,
-     `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
-     `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
+     `input_get`, `input_set`, `power_get`, `power_set`, `power_lock`,
+     `power_restart`, `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
      `software_install`, `software_remove`,
      `software_update`, `software_check`, `software_update_everything`,
@@ -945,6 +948,19 @@ atomically under `input.lock` / `power.lock`).
   `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
+
+### Locking the desktop
+
+`crowbar power lock` locks the desktop, as **Lock** in the bar and the launcher
+does, and returns `{"locked": true}` once the lock screen shows. It takes no
+arguments. Locking a locked desktop changes nothing. With no desktop to lock it
+fails with `unavailable`. **Lock Now** in [Studio
+Settings](../../apps/studio-settings/README.md#the-lock-screen) calls the same
+function, `power::lock_with`.
+
+The request is `lock` on the settings bridge above. The bridge has no `unlock`,
+and neither has this library: only the person's password on the lock screen
+unlocks the desktop.
 
 ## Sound
 

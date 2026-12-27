@@ -382,6 +382,10 @@ fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
     assert!(power_set.mutates);
     assert!(!power_set.needs_root);
 
+    let power_lock = descriptor_for(ActionId::PowerLock);
+    assert!(power_lock.mutates);
+    assert!(!power_lock.needs_root);
+
     let list = descriptor_for(ActionId::SnapshotsList);
     assert!(!list.mutates);
     assert!(list.needs_root);
