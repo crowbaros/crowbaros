@@ -725,9 +725,9 @@ stopped has gone.
 
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
-`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`),
-with `CROWBAR_THREAD_ID=<thread_id>` in its environment (removed on thread-less
-probe harnesses), so
+`/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
+process group (`setsid`), with `CROWBAR_THREAD_ID=<thread_id>` in its
+environment (removed on thread-less probe harnesses), so
 every process that harness starts — and every process those start — stays in
 that thread's control group and carries its thread ID (unless it deliberately
 moves itself within the person's delegated subtree or clears the variable;
@@ -737,7 +737,7 @@ the person's session bus start is no child of the harness. It runs in the
 buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
 end it with the thread. Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
-harness process and POSIX process group of its own. Archiving a thread,
+harness process with a session and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
 harness exit ends every process in that thread's control group (via
 `cgroup.kill`, with a `cgroup.freeze` / `cgroup.procs` and POSIX process-group
