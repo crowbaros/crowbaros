@@ -442,6 +442,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
+                AgentCommand::LinkedProject { .. } => "linked-project",
                 AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::ManageCopies {
                     confirmation: Some(_), ..
@@ -531,6 +532,15 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::Fork(request) => ClientRequest::ForkThread(request),
+                AgentCommand::LinkedProject { serial, request } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let outcome = projects.linked(request);
+                        let _ = events.send(AgentEvent::LinkedProject { serial, outcome });
+                    });
+                    continue;
+                }
                 AgentCommand::Launch(request) => {
                     let Some(key) = request.request_id.clone() else {
                         continue;

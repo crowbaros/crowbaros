@@ -46,6 +46,7 @@ pub(crate) use fetches::should_reset_offer_on_menu_close;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
+pub(crate) use project::{LinkedAction, LinkedPage, LinkedView, PeerThreads};
 pub(crate) use project::{NoteDrafts, NoteEdit, NotesPanel, notes_project};
 #[cfg(test)]
 pub(crate) use project::{browse_start_path, join_project_place};
@@ -143,6 +144,7 @@ impl AgentController {
             controller.state.choose_destination(None);
             controller.state.enter_list_view();
         }
+        controller.project.linked.drafts.clone_from(&drafts.linked);
         controller.composer.restore(drafts, seed);
         controller
     }

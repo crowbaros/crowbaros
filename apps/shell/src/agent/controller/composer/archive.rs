@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, Composer, UNSENT_DRAFT_PREFIX, UnsentThreadDraft, has_meaningful_draft_text};
-use crate::agent::controller::{DraftArchive, Submission, ThreadsInHand};
+use crate::agent::controller::{DraftArchive, LinkedDraft, Submission, ThreadsInHand};
 use crate::agent::types::AgentCommand;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -168,6 +168,7 @@ impl Composer {
         &mut self,
         state: &AgentState,
         in_hand: &ThreadsInHand,
+        linked: &[LinkedDraft],
         effects: &mut Vec<AgentEffect>,
     ) {
         let followups = self.draft_thread_ids();
@@ -194,7 +195,8 @@ impl Composer {
         };
         let pending = self.submitted.iter().find(|submission| submission.key.is_some());
         let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&followups);
-        if &last.history == history
+        if last.linked == linked
+            && &last.history == history
             && last.active.as_ref() == active
             && last.listed == listed
             && last.pending.as_ref() == pending
@@ -217,6 +219,7 @@ impl Composer {
             return;
         }
         let mut drafts = DraftArchive {
+            linked: linked.to_vec(),
             history: history.clone(),
             active: active.cloned(),
             listed,

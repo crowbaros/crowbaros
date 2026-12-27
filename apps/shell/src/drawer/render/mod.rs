@@ -276,7 +276,7 @@ impl AgentSurface {
         self.step_focus(forward, window, cx);
     }
 
-    fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let step = if forward {
             Window::focus_next
         } else {
@@ -1519,6 +1519,10 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.model.read(cx).agent.project().linked.view.is_some() {
+                    this.project_back(w, cx);
+                    return;
+                }
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) || this.dismiss_note(w, cx) {
                     return;
                 }
@@ -1736,6 +1740,12 @@ impl Render for AgentSurface {
                         ThreadAction::AddProject
                     };
                     this.action(action, w, cx);
+                    return;
+                }
+                if form_open && this.model.read(cx).agent.project().linked.view.is_some() {
+                    if this.linked_key(event, w, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if form_open {

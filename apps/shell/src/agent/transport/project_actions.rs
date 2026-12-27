@@ -211,6 +211,19 @@ impl ProjectActions {
         }
     }
 
+    pub(super) fn linked(
+        &self,
+        request: Box<crowbar_protocol::lever::LinkedProjectRequest>,
+    ) -> Result<Box<crowbar_protocol::lever::LinkedProjectReply>, String> {
+        let deadline = Instant::now() + LOOK_DEADLINE;
+        let mut stream = self.connect(Instant::now() + INIT_DEADLINE).ok_or(OFFLINE)?;
+        match exchange(&mut stream, &ClientRequest::LinkedProject(request), deadline) {
+            Some(Reply::LinkedProject(answer)) => Ok(answer),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Lever did not confirm the request. Check the destination and try again.".into()),
+        }
+    }
+
     pub(super) fn work_folder(&self, folder: CheckWorkFolder) -> Result<Box<WorkFolder>, String> {
         let deadline = Instant::now() + LOOK_DEADLINE;
         let mut stream = self.connect(deadline).ok_or(OFFLINE)?;

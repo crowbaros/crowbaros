@@ -3,7 +3,9 @@ mod drafts;
 mod navigation;
 mod notes;
 
-pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
+pub(crate) use drafts::{
+    DraftArchive, DraftPlace, DraftWorkspace, LinkedDraft, LinkedSubmission, RecheckDraft, Submission,
+};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -1154,6 +1156,7 @@ pub(crate) enum AgentIntent {
     BrowseCommands,
     DraftChanged(String),
     AcceptSuggestion(String),
+    Linked(super::project::LinkedAction),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),
     ProjectPlaceChanged(String),

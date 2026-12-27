@@ -1240,7 +1240,8 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::LaunchFinished { .. }
+            AgentEvent::LinkedProject { .. }
+            | AgentEvent::LaunchFinished { .. }
             | AgentEvent::Forked { .. }
             | AgentEvent::CopiesChecked { .. }
             | AgentEvent::ProjectCopies { .. }

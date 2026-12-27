@@ -9,7 +9,9 @@ use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, 
 use std::sync::Arc;
 
 mod clone;
+mod linked;
 mod moves;
+pub(crate) use linked::{LinkedAction, LinkedPage, LinkedProjects, LinkedView, PeerThreads};
 mod note_drafts;
 mod notes;
 
@@ -90,6 +92,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
+    pub(crate) linked: LinkedProjects,
     pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -361,7 +364,9 @@ impl ProjectFormState {
         self.cancel_clone();
         let was_open = self.is_open();
         self.note_drafts.put_away();
+        self.linked.close();
         *self = Self {
+            linked: std::mem::take(&mut self.linked),
             note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
@@ -666,6 +671,7 @@ impl ProjectFormState {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
+        let linked = self.linked.disconnected();
         let lost = self.note_drafts.disconnected();
         let noted = self.notes_mut().is_some_and(|notes| notes.disconnected(lost));
         let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
@@ -696,7 +702,7 @@ impl ProjectFormState {
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;
         self.browse_again = false;
-        pending || noted
+        pending || noted || linked
     }
 }
 

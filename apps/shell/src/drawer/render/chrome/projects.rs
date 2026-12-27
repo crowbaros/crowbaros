@@ -9,6 +9,7 @@ use std::collections::HashMap;
 mod actions;
 mod archive;
 mod clone;
+mod linked;
 mod moves;
 mod new_folder;
 mod notes;
@@ -400,6 +401,14 @@ fn project_items(
                     });
                 }
             }
+            if !hidden {
+                items.push(source(
+                    "machines",
+                    "link",
+                    "Paired machines",
+                    "Link a folder or return to a thread on its machine",
+                ));
+            }
             items
         }
         ProjectPanel::Choose { choices, .. } => {
@@ -781,7 +790,8 @@ impl AgentSurface {
         let busy = state.is_busy() || proj.saving || proj.opening_folder;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
-        let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
+        let linked = proj.linked.view.as_deref();
+        let stop = (linked.is_none() && state.can_stop()).then(|| self.stop_control(state, true, p, cx));
         let card_width = (column - 2. * style::GUTTER).min(520.);
         let link_notice = matches!(proj.panel, ProjectPanel::ArchivedThread { .. })
             .then(|| self.link_notice(card_width, p, cx))
@@ -789,6 +799,7 @@ impl AgentSurface {
         let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
+            _ if let Some(view) = linked => linked::title(view),
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
@@ -831,7 +842,8 @@ impl AgentSurface {
             (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
-        let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes)
+        let back = linked.is_some()
+            || !matches!(step, ProjectStep::Sources | ProjectStep::Notes)
             || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(
@@ -850,7 +862,7 @@ impl AgentSurface {
             ProjectPanel::Run(_) => actions::TIGHT_RUN_BELOW,
             _ => actions::TIGHT_BELOW,
         };
-        let tight = acting && style::shorter_than(window, short, p);
+        let tight = (acting || linked.is_some()) && style::shorter_than(window, short, p);
         if acting {
             let now = cx.background_executor().now();
             self.project_row.opened.get_or_insert(now);
@@ -858,7 +870,7 @@ impl AgentSurface {
         let mut bar = div()
             .w_full()
             .h(p.grow(44.))
-            .when(acting, Styled::flex_none)
+            .when(acting || linked.is_some(), Styled::flex_none)
             .pl(px(if back { 6. } else { 14. }))
             .pr(px(6.))
             .flex()
@@ -922,6 +934,9 @@ impl AgentSurface {
 
         let mut source_keys: &[&str] = &["↑↓ move", "Enter pick", "Esc close"];
         match step {
+            _ if let Some(view) = linked => {
+                card = card.child(linked::body(self, proj, view, p, window, cx));
+            }
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
                 let room = window.viewport_size().height;
@@ -1497,6 +1512,7 @@ impl AgentSurface {
             }
         }
         if step != ProjectStep::Clone
+            && linked.is_none()
             && let Some(err) = controller.project_panel_error()
         {
             let err = err.to_owned();
@@ -1517,6 +1533,8 @@ impl AgentSurface {
             );
         }
         let shortcuts: &[&str] = match step {
+            _ if linked.is_some_and(|v| v.composer().is_some()) => &["Tab next", "Ctrl+Enter send", "Esc back"],
+            _ if linked.is_some() => &["Tab next", "Enter choose", "Esc back"],
             ProjectStep::Sources
                 if matches!(
                     proj.panel,

@@ -276,6 +276,7 @@ impl AgentController {
                 self.state.show_error(message);
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
+            AgentEvent::LinkedProject { serial, outcome } => self.project.linked.hear(serial, outcome),
             AgentEvent::LaunchFinished { key, outcome } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 if let Some(recovery) = self.in_hand.launch.finish(&key, outcome) {
@@ -357,7 +358,8 @@ impl AgentController {
         }
         self.mark_visible_thread_seen(&mut effects);
         self.tend_folders(&mut effects);
-        self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
+        self.composer
+            .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects.append(&mut guidance);
         effects
     }
@@ -439,6 +441,9 @@ impl AgentController {
 
     fn drafts_saved(&mut self, key: Option<String>, saved: bool) -> Vec<AgentEffect> {
         let mut effects = Vec::new();
+        self.project
+            .linked
+            .saved(key.as_deref(), saved, self.state.connected(), &mut effects);
         let changed = self.composer.save_failed == saved;
         self.composer.save_failed = !saved;
         if key.is_some()
@@ -1459,7 +1464,8 @@ impl AgentController {
             self.keep_selection();
         }
         self.tend_folders(&mut effects);
-        self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
+        self.composer
+            .save_changes(&self.state, &self.in_hand, &self.project.linked.drafts, &mut effects);
         effects
     }
 
@@ -1662,6 +1668,18 @@ impl AgentController {
                 }
                 self.reconcile_ui(&mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
+            }
+            AgentIntent::Linked(action) => {
+                if let ProjectPanel::Inspect(id) = &self.project.panel
+                    && (self.project.get(id).is_some() || matches!(action, super::LinkedAction::Back))
+                {
+                    let key = if matches!(action, super::LinkedAction::Send) {
+                        self.composer.operation_key()
+                    } else {
+                        None
+                    };
+                    self.project.linked.act(id, action, key, &mut effects);
+                }
             }
             AgentIntent::ProjectNameChanged(name) => self.project.name_changed(&mut self.state, name, &mut effects),
             AgentIntent::ProjectRemoteChanged(remote) => self.project.remote_changed(remote, &mut effects),

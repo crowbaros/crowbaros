@@ -23,9 +23,36 @@ pub(crate) struct Submission {
     pub(crate) delegate: Option<TurnDelegate>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkedDraft {
+    pub(crate) local: String,
+    pub(crate) pairing: String,
+    pub(crate) place: crowbar_protocol::lever::ProjectPlace,
+    pub(crate) thread: Option<String>,
+    pub(crate) text: String,
+    pub(crate) require_images: bool,
+    pub(crate) submitted: Option<LinkedSubmission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkedSubmission {
+    pub(crate) key: String,
+    pub(crate) expected: crowbar_protocol::lever::ProjectStart,
+}
+
+impl LinkedDraft {
+    pub(crate) fn belongs_to(&self, link: &crowbar_protocol::lever::LinkedProject) -> bool {
+        self.local == link.local && self.place == link.place && self.pairing == link.destination.pair.pairing
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DraftArchive {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) linked: Vec<LinkedDraft>,
     #[serde(default)]
     pub(crate) history: super::DrawerHistory,
     pub(crate) active: Option<String>,
@@ -56,6 +83,44 @@ impl DraftArchive {
     pub(crate) fn valid(&self) -> bool {
         if [self.last_draft, self.last_quote, self.last_image, self.last_document].contains(&u64::MAX) {
             return false;
+        }
+        let mut linked = HashSet::new();
+        let mut keys = HashSet::new();
+        keys.extend(self.key());
+        for draft in &self.linked {
+            let place = &draft.place;
+            if [
+                &draft.local,
+                &draft.pairing,
+                &place.owner.0,
+                &place.project,
+                &place.folder,
+                &place.identity,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty())
+                || draft
+                    .thread
+                    .as_ref()
+                    .is_some_and(|t| t.trim().is_empty() || t.len() > 128 || draft.require_images)
+                || !linked.insert((
+                    &draft.local,
+                    &draft.pairing,
+                    &place.owner,
+                    &place.project,
+                    &place.identity,
+                    &draft.thread,
+                ))
+                || draft.text.len() > 16 * 1024
+                || draft.submitted.as_ref().is_some_and(|s| {
+                    draft.text.trim().is_empty()
+                        || s.key.len() != 32
+                        || !s.key.bytes().all(|b| b.is_ascii_hexdigit())
+                        || !keys.insert(s.key.as_str())
+                })
+            {
+                return false;
+            }
         }
         let mut owners = HashSet::new();
         for draft in &self.drafts {

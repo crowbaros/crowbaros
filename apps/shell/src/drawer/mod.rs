@@ -55,7 +55,7 @@ use window::show_agent_surface;
 use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
-        controller::{NoteAction, QuoteAt, QuoteInput},
+        controller::{LinkedAction, LinkedPage, LinkedView, NoteAction, QuoteAt, QuoteInput},
         quote_place::QuotePlace,
     },
     channel::Receiver,
@@ -431,6 +431,9 @@ impl ProjectCursor {
 }
 
 fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'static str {
+    if let Some((hint, _)) = project.linked.view.as_deref().and_then(LinkedView::input) {
+        return hint;
+    }
     if project.notes().is_some() {
         return "Search notes";
     }
@@ -711,6 +714,13 @@ impl AgentSurface {
         let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
                 this.project_row.reset();
+                if let Some(view) = &this.model.read(cx).agent.project().linked.view {
+                    let input = search.read(cx).text();
+                    if view.input().is_some_and(|(_, current)| current != input) {
+                        this.update_project_field(AgentIntent::Linked(LinkedAction::Input(input.to_owned())), cx);
+                    }
+                    return;
+                }
                 if this.project_step == ProjectStep::Notes {
                     let typed = NoteAction::Search(search.read(cx).text().to_owned());
                     this.update_project_field(AgentIntent::Action(ThreadAction::Note(typed)), cx);
@@ -1304,7 +1314,19 @@ impl AgentSurface {
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).agent.project_form_open() {
+        let linked = &self.model.read(cx).agent.project().linked;
+        if let Some(view) = &linked.view {
+            if view.input().is_some() {
+                window.focus(&self.project_search.focus_handle(cx), cx);
+            } else if view
+                .composer()
+                .is_some_and(|peer| peer.draft(&linked.drafts).is_none_or(|draft| draft.submitted.is_none()))
+            {
+                window.focus(&self.linked_input().focus_handle(cx), cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
+        } else if self.model.read(cx).agent.project_form_open() {
             match self.project_step {
                 ProjectStep::Sources if self.model.read(cx).agent.project().picking_destination() => {
                     window.focus(&self.project_search.focus_handle(cx), cx);
@@ -1699,6 +1721,59 @@ impl AgentSurface {
         &self.project_folder_input.work_place
     }
 
+    fn linked_input(&self) -> &Entity<Composer> {
+        &self.project_folder_input.linked
+    }
+
+    fn linked_typed(&mut self, cx: &mut Context<Self>) {
+        let linked = &self.model.read(cx).agent.project().linked;
+        let Some(peer) = linked.view.as_deref().and_then(LinkedView::composer) else {
+            return;
+        };
+        let draft = peer.draft(&linked.drafts);
+        let text = self.linked_input().read(cx).text();
+        if draft.is_none_or(|d| d.submitted.is_none()) && draft.map_or("", |d| &d.text) != text {
+            self.update_project_field(AgentIntent::Linked(LinkedAction::Edit(text)), cx);
+        }
+    }
+
+    fn linked_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.model.read(cx).agent.project().linked.view.as_deref() else {
+            return false;
+        };
+        let key = event.keystroke.key.as_str();
+        let modifiers = &event.keystroke.modifiers;
+        let plain = !modifiers.modified();
+        let writing = self.linked_input().focus_handle(cx).is_focused(window);
+        let field = self.project_search.focus_handle(cx).is_focused(window);
+        if (writing && self.linked_input().read(cx).is_composing()) || (field && self.composing_search(cx)) {
+            return false;
+        }
+        let action = match key {
+            "escape" if plain => LinkedAction::Back,
+            "pageup" | "pagedown" if plain => return self.scroll_project_review(key, cx),
+            "up" | "down" if plain && !writing => {
+                self.step_focus(key == "down", window, cx);
+                return true;
+            }
+            "enter" if writing && plain => {
+                self.linked_input().update(cx, Composer::insert_newline);
+                return true;
+            }
+            "enter" if !event.is_held && *modifiers == Modifiers::control() && view.composer().is_some() => {
+                LinkedAction::Send
+            }
+            "enter" if !event.is_held && field && plain => match view.page {
+                LinkedPage::Address { .. } => LinkedAction::Inspect,
+                LinkedPage::Threads(_) => LinkedAction::Search,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        self.dispatch_intent(AgentIntent::Linked(action), window, cx);
+        true
+    }
+
     fn project_review_scroll(&self) -> &ScrollHandle {
         &self.project_folder_input.review_scroll
     }
@@ -1863,7 +1938,17 @@ impl AgentSurface {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
-                let typed = project.notes().map_or_default(|notes| notes.search.clone());
+                let linked = &project.linked;
+                let typed = linked.view.as_deref().and_then(LinkedView::input).map_or_else(
+                    || project.notes().map_or_default(|notes| notes.search.clone()),
+                    |(_, text)| text.to_owned(),
+                );
+                let message = linked
+                    .view
+                    .as_deref()
+                    .and_then(LinkedView::composer)
+                    .and_then(|peer| peer.draft(&linked.drafts))
+                    .map_or_default(|draft| draft.text.clone());
                 self.project_step = if project.notes().is_some() {
                     ProjectStep::Notes
                 } else if project.browse_open {
@@ -1882,6 +1967,8 @@ impl AgentSurface {
                     input.set_placeholder(hint, cx);
                     input.set_text(typed, cx);
                 });
+                self.linked_input()
+                    .update(cx, |input, cx| input.begin_note(message, cx));
                 self.fill_note_form(cx);
                 cx.notify();
             }
@@ -2011,6 +2098,9 @@ impl AgentSurface {
         self.project_search.update(cx, |input, cx| input.set_text("", cx));
         self.project_row.reset();
         match source {
+            "machines" => {
+                self.dispatch_intent(AgentIntent::Linked(LinkedAction::Machines), window, cx);
+            }
             "paste-excerpt" => {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let text = cx
@@ -2090,6 +2180,10 @@ impl AgentSurface {
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use agent::controller::{CloneStep, ProjectPanel};
         let project = self.model.read(cx).agent.project();
+        if project.linked.view.is_some() {
+            self.dispatch_intent(AgentIntent::Linked(LinkedAction::Back), window, cx);
+            return;
+        }
         if self.project_step == ProjectStep::Sources && !project.saving {
             match &project.panel {
                 ProjectPanel::ArchivedThread { project: Some(id), .. } if project.archived(id).is_some() => {
