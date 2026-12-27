@@ -92,6 +92,10 @@ struct State {
     tickets: BTreeMap<String, Upgrade>,
 }
 
+fn live(now: u64, expires_at: u64, lifetime: u64) -> bool {
+    now < expires_at && expires_at - now <= lifetime
+}
+
 impl State {
     fn new() -> Result<Self, Error> {
         Ok(Self {
@@ -104,8 +108,10 @@ impl State {
         })
     }
 
-    fn prune(&mut self, now: u64) {
-        self.grants.retain(|_, grant| now < grant.expires_at);
+    fn prune(&mut self, now: u64) -> bool {
+        let count = self.grants.len() + self.sessions.len();
+        self.grants
+            .retain(|_, grant| live(now, grant.expires_at, GRANT_LIFETIME));
         self.sessions.retain(|_, binding| now < binding.expires_at());
         self.replay.retain(|_, end| {
             if now < *end {
@@ -114,8 +120,10 @@ impl State {
             self.last_replay_expiry = self.last_replay_expiry.max(*end);
             false
         });
-        self.tickets
-            .retain(|_, ticket| now < ticket.expires_at && self.sessions.contains_key(&ticket.session));
+        self.tickets.retain(|_, ticket| {
+            live(now, ticket.expires_at, TICKET_LIFETIME) && self.sessions.contains_key(&ticket.session)
+        });
+        count != self.grants.len() + self.sessions.len()
     }
 
     fn exchange(&mut self, request: ExchangeRequest, jkt: String, now: u64) -> Result<Session, Error> {
@@ -159,10 +167,12 @@ impl State {
         }
     }
 
-    fn revoke(&mut self, id: &str) {
+    fn revoke(&mut self, id: &str) -> bool {
+        let count = self.sessions.len();
         self.sessions.retain(|_, binding| binding.device.device_id != id);
         self.tickets
             .retain(|_, ticket| self.sessions.contains_key(&ticket.session));
+        count != self.sessions.len()
     }
 
     fn ticket(&mut self, session: String, jkt: String, now: u64) -> Result<Ticket, Error> {
@@ -198,6 +208,7 @@ impl Connection {
 pub struct Auth {
     store: Store,
     state: State,
+    pending_save: bool,
     origin: String,
     name: String,
 }
@@ -218,6 +229,7 @@ impl Auth {
         Ok(Self {
             store,
             state,
+            pending_save: false,
             origin,
             name,
         })
@@ -228,6 +240,13 @@ impl Auth {
             id: self.state.id.clone(),
             name: self.name.clone(),
         }
+    }
+
+    fn save_removals(&mut self) -> Result<(), Error> {
+        self.pending_save = true;
+        self.store.save(&self.state)?;
+        self.pending_save = false;
+        Ok(())
     }
 
     fn commit(&mut self, next: State) -> Result<(), Error> {
@@ -243,7 +262,7 @@ impl Auth {
         }
         let code = random()?;
         let expires_at = now.saturating_add(GRANT_LIFETIME);
-        self.expire(now);
+        self.expire(now)?;
         let mut next = self.state.clone();
         next.grants
             .insert(digest(code.as_bytes()), Grant { scopes, expires_at });
@@ -258,26 +277,31 @@ impl Auth {
     }
 
     /// Local person-only device listing. Remote callers must use `handle`.
-    pub fn devices(&mut self, now: u64) -> DeviceList {
-        self.expire(now);
-        self.state.devices()
+    pub fn devices(&mut self, now: u64) -> Result<DeviceList, Error> {
+        self.expire(now)?;
+        Ok(self.state.devices())
     }
 
     /// Local person-only revocation. Remote callers must use `handle`.
-    pub fn revoke(&mut self, id: &str) -> Result<(), Error> {
-        let mut next = self.state.clone();
-        next.revoke(id);
-        self.commit(next)
+    /// Returns whether a session was removed. A storage error leaves it
+    /// disconnected and the removal pending until the next successful save.
+    pub fn revoke(&mut self, id: &str) -> Result<bool, Error> {
+        let removed = self.state.revoke(id);
+        self.save_removals()?;
+        Ok(removed)
     }
 
     /// Run on the service timer as well as on requests to close idle sockets.
-    pub fn expire(&mut self, now: u64) {
-        self.state.prune(now);
+    pub fn expire(&mut self, now: u64) -> Result<(), Error> {
+        if self.state.prune(now) || self.pending_save {
+            self.save_removals()?;
+        }
+        Ok(())
     }
 
     /// Subscribe or resume on a live socket. V1 has no other client frames.
     pub fn subscribe(&mut self, connection: &Connection, body: &[u8], now: u64) -> Result<Resume, Error> {
-        self.expire(now);
+        self.expire(now)?;
         let mut next = self.state.clone();
         let session = next.sessions.get_mut(&connection.session).ok_or(Error::Unauthorized)?;
         if connection.is_closed() || !session.device.scopes.contains(Scope::LeverRead) {

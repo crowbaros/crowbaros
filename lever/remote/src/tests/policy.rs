@@ -167,7 +167,7 @@ fn a_failed_exchange_cannot_consume_a_grant_or_publish_a_session() {
         exchange(&mut auth, &key, &grant, Scopes::PAIRING, START),
         Err(Error::Storage)
     );
-    assert!(auth.devices(START).devices.is_empty());
+    assert!(auth.devices(START).unwrap().devices.is_empty());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     exchange(&mut auth, &key, &grant, Scopes::PAIRING, START).unwrap();
 }
@@ -199,7 +199,7 @@ fn storage_device_lists_and_diagnostics_exclude_credentials_proofs_and_private_a
     .unwrap() else {
         panic!()
     };
-    let devices = serde_json::to_string(&auth.devices(START)).unwrap();
+    let devices = serde_json::to_string(&auth.devices(START).unwrap()).unwrap();
     let diagnostics = format!("{grant:?} {:?} {ticket:?} {authorized:?}", client.session);
     let state = saved();
     let token = client.session.access_token.as_str();
@@ -237,7 +237,7 @@ fn rolling_back_wall_time_cannot_revive_a_proof_after_pruning() {
 fn a_timer_tick_on_an_empty_store_cannot_disable_pairing_after_a_clock_correction() {
     let dir = tempfile::tempdir().unwrap();
     let mut auth = open(&dir);
-    auth.expire(START + 600);
+    auth.expire(START + 600).unwrap();
     let grant = auth.pair(Scopes::READ_ONLY, START).unwrap();
     drop(auth);
     let mut auth = open(&dir);
@@ -283,4 +283,84 @@ fn the_origin_authority_and_proof_agree_on_default_and_nondefault_ports() {
     assert!(renew(&mut auth, "example.org:443", custom).is_err());
     assert!(renew(&mut auth, "example.org:8443", ORIGIN).is_err());
     renew(&mut auth, "example.org:8443", custom).unwrap();
+}
+
+#[test]
+fn a_timer_tick_ahead_of_the_clock_does_not_lock_out_the_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::PAIRING);
+    client.call(&mut auth, routes::RENEW, &[], START + 1).unwrap();
+    auth.expire(START + 9 * 3600).unwrap();
+    client.call(&mut auth, routes::RENEW, &[], START + 10).unwrap();
+    let grant = auth.pair(Scopes::PAIRING, START + 20).unwrap();
+    exchange(&mut auth, &Key::new(), &grant, Scopes::PAIRING, START + 20).unwrap();
+    drop(auth);
+    let mut auth = open(&dir);
+    client.call(&mut auth, routes::RENEW, &[], START + 30).unwrap();
+}
+
+#[test]
+fn a_clock_correction_back_before_issue_invalidates_a_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+    let ahead = START + 9 * 3600;
+    let ticket = client.ticket(&mut auth, ahead);
+    auth.expire(START + 10).unwrap();
+    assert!(upgrade(&mut auth, &client.key, &ticket.ticket, ahead).is_err());
+}
+
+#[test]
+fn a_clock_correction_back_before_issue_permanently_invalidates_the_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let ahead = START + 9 * 3600;
+    let grant = auth.pair(Scopes::READ_ONLY, ahead).unwrap();
+    auth.expire(START + 10).unwrap();
+    drop(auth);
+    let mut auth = open(&dir);
+    assert_eq!(
+        exchange(&mut auth, &Key::new(), &grant, Scopes::READ_ONLY, ahead + 290),
+        Err(Error::Unauthorized)
+    );
+}
+
+#[test]
+fn local_revocation_reports_whether_the_device_was_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::PAIRING);
+    assert!(!auth.revoke("absent").unwrap());
+    assert_eq!(auth.devices(START).unwrap().devices.len(), 1);
+    assert!(auth.revoke(&client.session.device_id).unwrap());
+}
+
+#[test]
+fn revocation_cuts_off_current_access_even_when_the_store_cannot_save() {
+    for remote in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut auth = open(&dir);
+        let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+        let manager = Client::pair(&mut auth, scopes(8));
+        let live = client.connect(&mut auth, START);
+        let ticket = client.ticket(&mut auth, START);
+        let path = dir.path().join("remote");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+        let id = &client.session.device_id;
+        let result = if remote {
+            let body = serde_json::to_vec(&RevokeRequest { device_id: id.clone() }).unwrap();
+            manager.call(&mut auth, routes::REVOKE, &body, START).map(|_| ())
+        } else {
+            auth.revoke(id).map(|_| ())
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result, Err(Error::Storage));
+        assert!(live.is_closed());
+        assert!(client.call(&mut auth, routes::RENEW, &[], START).is_err());
+        assert!(upgrade(&mut auth, &client.key, &ticket.ticket, START).is_err());
+        auth.expire(START).unwrap();
+        drop(auth);
+        assert!(client.call(&mut open(&dir), routes::RENEW, &[], START).is_err());
+    }
 }

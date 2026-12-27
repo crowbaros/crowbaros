@@ -208,19 +208,19 @@ fn renewal_and_socket_use_move_the_idle_deadline_in_place() {
             ..client.session.clone()
         }
     );
-    assert_eq!(auth.devices(now).devices.len(), 1);
+    assert_eq!(auth.devices(now).unwrap().devices.len(), 1);
     assert!(!socket.is_closed());
     let resume = auth.subscribe(&socket, br#"{"after":null}"#, now + 2).unwrap();
     assert!(resume.after.is_none());
-    auth.expire(renewed.expires_at + 1);
+    auth.expire(renewed.expires_at + 1).unwrap();
     assert!(!socket.is_closed());
-    auth.expire(renewed.expires_at + 2);
+    auth.expire(renewed.expires_at + 2).unwrap();
     assert!(socket.is_closed());
     assert!(matches!(
         client.call(&mut auth, routes::RENEW, &[], renewed.expires_at + 2),
         Err(Error::Unauthorized)
     ));
-    assert!(auth.devices(renewed.expires_at + 2).devices.is_empty());
+    assert!(auth.devices(renewed.expires_at + 2).unwrap().devices.is_empty());
 }
 
 #[test]

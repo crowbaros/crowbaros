@@ -121,7 +121,7 @@ impl Auth {
     fn prove(&mut self, request: &Request<'_>, token: Option<&str>, now: u64) -> Result<(State, String), Error> {
         let uri = format!("{}{}", self.origin, request.target);
         let proof = proof::verify(request.dpop, request.method, &uri, token, now)?;
-        self.expire(now);
+        self.expire(now)?;
         if proof.expires_at <= self.state.last_replay_expiry || self.state.replay.contains_key(&proof.replay) {
             return Err(Unauthorized);
         }
@@ -168,8 +168,9 @@ impl Auth {
             Operation::Negotiate(request) => Outcome::Capabilities(request.select(self.machine(), scopes)),
             Operation::Devices => Outcome::Devices(next.devices()),
             Operation::Revoke(request) => {
-                next.revoke(&request.device_id);
-                Outcome::Revoked
+                self.state = next;
+                self.revoke(&request.device_id)?;
+                return Ok(Outcome::Revoked);
             }
             Operation::Ticket => Outcome::Ticket(next.ticket(session, jkt, now)?),
             Operation::Lever(operation) => Outcome::Lever(operation),

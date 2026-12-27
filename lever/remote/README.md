@@ -14,7 +14,8 @@ host's Unix time in seconds to each call.
 Only the local person-only path may call `pair`, `devices` or `revoke`
 directly. Pair with `Scopes::PAIRING` or `Scopes::READ_ONLY`. A grant
 expires after five minutes. Exchange issues the nonempty intersection of
-offered and requested v1 scopes.
+offered and requested v1 scopes. A clock correction back past issue
+invalidates an outstanding grant or ticket.
 
 For network requests call `handle` with the TCP peer, verified external
 scheme and authority, exact method and unmodified request target. Accept
@@ -46,3 +47,8 @@ with the machine ID, grant hashes, device metadata, key thumbprints,
 session token hashes and replay hashes. A failed write publishes no new
 credential or authorized operation. A restart drops outstanding tickets
 and connections. The host never needs the client's private key.
+
+Local revocation reports whether the device existed. A failed save still
+cuts off access in memory. The service must report the storage error and
+keep running the expiry timer to retry the write. Until that write succeeds,
+a restart can restore the last saved session.
