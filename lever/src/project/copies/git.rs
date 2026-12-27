@@ -144,6 +144,11 @@ struct Based {
     shallow: bool,
 }
 
+fn filtered_details(commit: &git2::Commit<'_>) -> Result<(Signature<'static>, String)> {
+    let author = Signature::new("Lever", "lever@example.org", &commit.time())?;
+    Ok((author, format!("Project copy of {} with exclusions", commit.id())))
+}
+
 impl<'a> Snapshot<'a> {
     fn new(source: &'a Objects, dest: &'a Repository, index: Index, is_start: bool) -> Result<Self> {
         Ok(Self {
@@ -274,8 +279,7 @@ impl<'a> Snapshot<'a> {
                 shallow: commit.parent_count() > 0,
             })
         } else {
-            let author = Signature::new("Lever", "lever@example.org", &commit.time())?;
-            let message = format!("Project copy of {id} with exclusions");
+            let (author, message) = filtered_details(&commit)?;
             Ok(Based {
                 id: dest.commit(None, &author, &author, &message, &dest.find_tree(tree)?, &[])?,
                 shallow: false,

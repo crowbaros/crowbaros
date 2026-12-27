@@ -1,3 +1,5 @@
+mod filtered;
+
 use super::super::{CopyStart, Ignores, MAX_DEPTH, MAX_ENTRIES, MAX_PATH, ProjectCopy, open_folder};
 use super::objects::Objects;
 use super::source::{self, MAX_INDEX, MAX_REFS};
@@ -126,7 +128,7 @@ impl Repository {
         Ok(kind)
     }
 
-    fn tree(&self, id: Oid, path: &Path, files: &mut Files, left: &mut usize) -> Result<()> {
+    fn tree_at(&self, id: Oid, path: &Path) -> Result<git2::Tree<'_>> {
         check(self.until)?;
         if path.components().count() > MAX_DEPTH || path.as_os_str().len() > MAX_PATH {
             return Err(invalid());
@@ -135,8 +137,11 @@ impl Repository {
         if self.kind(id)? != ObjectType::Tree {
             return Err(invalid());
         }
-        let tree = self.objects.repository.find_tree(id)?;
-        drop(_pin);
+        Ok(self.objects.repository.find_tree(id)?)
+    }
+
+    fn tree(&self, id: Oid, path: &Path, files: &mut Files, left: &mut usize) -> Result<()> {
+        let tree = self.tree_at(id, path)?;
         for entry in &tree {
             *left = left.checked_sub(1).ok_or_else(invalid)?;
             let name = path_for(entry.name_bytes())?;
@@ -318,7 +323,7 @@ impl GitWork {
             commits.remove(&start);
         }
         let mut compare = commits.clone();
-        let mut filtered = Vec::new();
+        let mut filtered = BTreeMap::new();
         for (original, version) in git
             .source_revision
             .as_ref()
@@ -329,16 +334,21 @@ impl GitWork {
             if original != version {
                 let original = source::oid(original)?;
                 compare.insert(original);
-                filtered.push((original, source::oid(version)?));
+                filtered.insert(source::oid(version)?, original);
+            }
+        }
+        for &id in &commits {
+            if let std::collections::btree_map::Entry::Vacant(entry) = filtered.entry(id)
+                && let Some(original) = own.filtered_from(id, &source, &copy.requested_exclusions)?
+            {
+                compare.insert(original);
+                entry.insert(original);
             }
         }
         let reachable = source.reachable(&compare)?;
-        commits.retain(|id| !reachable.contains(id));
-        for (original, version) in filtered {
-            if reachable.contains(&original) {
-                commits.remove(&version);
-            }
-        }
+        commits.retain(|id| {
+            !reachable.contains(id) && !filtered.get(id).is_some_and(|original| reachable.contains(original))
+        });
         let head = own.files(own.head)?;
         let index = own.index()?;
         let original = source.index()?;

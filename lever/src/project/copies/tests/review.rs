@@ -275,6 +275,42 @@ fn only_reproducible_filtered_commits_are_exempt_across_refused_and_accepted_upd
 }
 
 #[test]
+fn neither_the_message_nor_the_tree_alone_proves_lever_made_a_filtered_commit() {
+    use super::removal::work;
+    let mut review = Review::with_source(|root| {
+        put(root, "kept/subfolder/file", "included");
+        put(root, "omitted/subfolder/file", "omitted");
+        fs::create_dir(root.join("only-links")).unwrap();
+        symlink("../page", root.join("only-links/page")).unwrap();
+    });
+    let mut initial = request();
+    initial.start = CopyStart::Revision(review.first.clone());
+    initial.exclude = vec!["omitted".into()];
+    review.fix.exclude.clone_from(&initial.exclude);
+    review.initial = review.fixture.made(&initial, delegate(&review.fixture.source)).unwrap();
+    let updated = review.update(|| Ok(()), true).unwrap();
+    let root = at(&updated);
+    assert_eq!(work(&updated), (vec![], vec![]));
+    let repo = git2::Repository::open(root).unwrap();
+    let prior = repo
+        .find_reference("refs/lever-previous")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap();
+    let author = prior.author();
+    let other = git2::Signature::new("Reviewer", "reviewer@example.org", &prior.time()).unwrap();
+    let message = prior.message_raw().unwrap();
+    let new = repo.head().unwrap().peel_to_tree().unwrap();
+    let wrong_tree = repo.commit(None, &author, &author, message, &new, &[]).unwrap();
+    let wrong_author = repo
+        .commit(None, &other, &author, message, &prior.tree().unwrap(), &[])
+        .unwrap();
+    let mut expected = vec![wrong_tree.to_string(), wrong_author.to_string()];
+    expected.sort();
+    assert_eq!(work(&updated), (vec![], expected));
+}
+
+#[test]
 fn removing_a_returning_reviewers_copy_counts_only_the_work_it_keeps_alone() {
     use super::removal::{approved, work};
     use crate::project::copies::removal::{Outcome, remove};
