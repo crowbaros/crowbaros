@@ -672,22 +672,32 @@ fn a_main_session_id_alone_cannot_authorize_a_turn_the_harness_began() {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, thread, auth, token) = caller(&dir, kind);
         buffer_continuation(&mut svc, &handle, &mut log, &thread);
-        let events = svc.on_wake(&mut log);
-        assert!(events.broadcasts.iter().any(|event| {
-            event.message["event"] == "message" && event.message["origin"] == "harness" && event.message["turn"] == 2
-        }));
-        for mut request in [
-            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}}),
-            give(&auth),
-            result_call(&auth, &json!({"task":"item"})),
-        ] {
+        let refused = |svc: &mut Service, log: &mut Log, mut request: Value| {
             request["session"] = json!(token);
-            let refusal = svc.handle_request(2, false, true, &request, &mut log).reply.unwrap();
+            let refusal = svc.handle_request(2, false, true, &request, log).reply.unwrap();
             assert_eq!(refusal["ok"], false, "{kind:?} {refusal}");
             let reason = refusal["text"].as_str().unwrap();
             assert!(
                 reason.contains("background work") && reason.contains("ask the person"),
                 "{kind:?} {refusal}"
+            );
+            reason.to_owned()
+        };
+        let targets =
+            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
+        if kind == HarnessKind::OpenCode {
+            let early = refused(&mut svc, &mut log, targets.clone());
+            assert!(early.contains("current turn"), "{early}");
+        }
+        let events = svc.on_wake(&mut log);
+        assert!(events.broadcasts.iter().any(|event| {
+            event.message["event"] == "message" && event.message["origin"] == "harness" && event.message["turn"] == 2
+        }));
+        for request in [targets, give(&auth), result_call(&auth, &json!({"task":"item"}))] {
+            let reason = refused(&mut svc, &mut log, request);
+            assert!(
+                reason.contains("Scheduled jobs") && reason.contains("delegate results"),
+                "{reason}"
             );
         }
         assert_eq!(
