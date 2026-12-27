@@ -184,3 +184,80 @@ fn unclaimed_edits_or_promotion_never_allow_the_parent_to_take_work() {
     assert_eq!(fs::read(path).unwrap(), b"only on disk");
     assert_eq!(fs::read(work.pair.project.join("text")).unwrap(), b"original");
 }
+
+#[test]
+fn stop_after_a_check_is_recorded_cannot_reverse_its_delivered_outcome() {
+    let mut work = working(project(FULL));
+    let parent = work.parent.clone();
+    let (child, _) = work.child_of(&parent, "assignment", &proposed());
+    let task = work.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
+    let (_, folder) = work.copy_of(&child);
+    report(&mut work, &child, Path::new(&folder));
+    let pair = &mut work.pair;
+    let shown = success(pair, json!({"task":task}));
+    let selected = json!([shown["changes"][0]["id"]]);
+    let preview = success(pair, json!({"task":task,"selected":selected}));
+    let saved = success(
+        pair,
+        json!({"task":task,"selected":selected,"preview":preview["digest"]}),
+    );
+    let group = pair
+        ._dir
+        .0
+        .join("simulated-groups/threads")
+        .join(&parent)
+        .join("project-action");
+    fs::create_dir_all(&group).unwrap();
+    fs::write(group.join("cgroup.procs"), "").unwrap();
+    fs::write(group.join("cgroup.events"), "populated 0\n").unwrap();
+    fs::write(group.join("cgroup.kill"), "").unwrap();
+    let project = &saved["project"];
+    let update = by_person(
+        pair,
+        &json!({"op":"update-project", "project":project, "scripts":[
+            {"id":"check","name":"Check the result","command":"while test ! -e ../release-check; do sleep 0.01; done; grep -qx 'from task' text"}
+        ]}),
+    );
+    assert_eq!(update["reply"], "project-updated", "{update}");
+    let call = tool(
+        pair,
+        "main",
+        "run_project_script",
+        json!({
+            "project":project,"script_id":"check","integration":saved["point"],"expected_revision":update["revision"]
+        }),
+    );
+    assert!(pair.begin(&call).is_none());
+    let deadline = Instant::now() + LIMIT;
+    let run = loop {
+        let effects = pair.service.on_wake(&mut pair.log);
+        assert!(!effects.replies.iter().any(|reply| reply.peer_id == TOOL));
+        if let Some(event) = effects
+            .broadcasts
+            .into_iter()
+            .find(|event| event.message["event"] == "project-script")
+        {
+            break event.message["run_id"].clone();
+        }
+        assert!(Instant::now() < deadline, "missing start");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(run.is_string());
+    fs::write(pair.project.join("../release-check"), "").unwrap();
+    let db = rusqlite::Connection::open(pair._dir.0.join("state/recovery.db")).unwrap();
+    loop {
+        let finished: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM integrations WHERE point=?1 AND receipt->>'$.check.run'=?2 AND receipt->>'$.check.status'='succeeded')",
+            [saved["point"].as_str().unwrap(), run.as_str().unwrap()], |row| row.get(0)
+        ).unwrap();
+        if finished {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing recorded result");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let stop = by_person(pair, &json!({"op":"cancel-project-script","run_id":run}));
+    let finished = project_reply(&mut pair.service, &mut pair.log, TOOL);
+    assert_eq!(finished["ok"], true, "stop {stop}, result {finished}");
+    assert_eq!(stop["reply"], "error", "{stop}");
+}

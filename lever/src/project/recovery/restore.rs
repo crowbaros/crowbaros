@@ -390,6 +390,8 @@ impl Restore<'_> {
                     Mode::from_raw_mode(0o600),
                 )?);
                 staged.push(place);
+                #[cfg(test)]
+                super::tests::staging::before_write(&mut output, &then.bytes)?;
                 output.write_all(&then.bytes)?;
                 fchmod(&output, Mode::from_raw_mode(then.entry.mode))?;
                 output.sync_all()?;

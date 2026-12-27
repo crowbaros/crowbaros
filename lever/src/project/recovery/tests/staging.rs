@@ -1,0 +1,113 @@
+use super::*;
+use std::cell::Cell;
+use std::io::{Error, ErrorKind, Write};
+
+type Fault = fn(&mut fs::File, &[u8]) -> std::io::Result<()>;
+
+thread_local! {
+    static NEXT_WRITE: Cell<Option<Fault>> = const { Cell::new(None) };
+}
+
+pub(in crate::project::recovery) fn before_write(output: &mut fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(fault) = NEXT_WRITE.take() {
+        fault(output, bytes)?;
+    }
+    Ok(())
+}
+
+pub(in crate::project::recovery) fn short_write() {
+    NEXT_WRITE.set(Some(|output, bytes| {
+        output.write_all(&bytes[..bytes.len() / 2])?;
+        Err(Error::from(ErrorKind::StorageFull))
+    }));
+}
+
+pub(in crate::project::recovery) fn attribute_next() {
+    NEXT_WRITE.set(Some(|output, _| {
+        rustix::fs::fsetxattr(output, "user.note", b"test", rustix::fs::XattrFlags::empty())?;
+        Ok(())
+    }));
+}
+
+#[test]
+fn a_short_write_during_turn_recovery_leaves_no_file_beside_the_original() {
+    let mut kit = Kit::new();
+    kit.write("chapter", "the earlier chapter");
+    kit.turn(&[("chapter", Some(b"revised"))]);
+    let seen = kit.preview();
+    short_write();
+    assert!(kit.try_restore(&seen, &[]).is_err());
+    assert_eq!(kit.text("chapter"), "revised");
+    assert!(kit.holds_no_temporary_file());
+    assert!(kit.preview().restores.is_empty());
+    assert_eq!(kit.restore(&seen, &[]).restored, ["chapter"]);
+}
+
+#[test]
+fn a_collision_with_an_identical_replacement_does_not_authorize_unlinking_it() {
+    use std::os::fd::AsRawFd;
+    let mut kit = Kit::new();
+    kit.write("chapter", "earlier");
+    fs::set_permissions(kit.root.join("chapter"), fs::Permissions::from_mode(0o600)).unwrap();
+    kit.turn(&[("chapter", Some(b"revised"))]);
+    let seen = kit.preview();
+    NEXT_WRITE.set(Some(|output, bytes| {
+        let path = fs::read_link(format!("/proc/self/fd/{}", output.as_raw_fd()))?;
+        fs::remove_file(&path)?;
+        fs::write(&path, bytes)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Err(Error::from(ErrorKind::StorageFull))
+    }));
+    assert!(kit.try_restore(&seen, &[]).is_err());
+    assert_eq!(kit.text("chapter"), "revised");
+    assert!(!kit.holds_no_temporary_file());
+}
+
+#[test]
+fn turn_recovery_can_still_restore_a_file_edited_in_place_with_an_origin_attribute() {
+    let mut kit = Kit::new();
+    kit.write("page", "before");
+    rustix::fs::setxattr(
+        kit.root.join("page"),
+        "user.xdg.origin.url",
+        b"https://example.org",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    kit.turn(&[("page", Some(b"after"))]);
+    assert_eq!(kit.restore(&kit.preview(), &[]).restored, ["page"]);
+    assert_eq!(kit.text("page"), "before");
+}
+
+#[test]
+fn a_copy_start_and_concurrent_pruning_cannot_lose_shared_contents() {
+    let kit = Kit::new();
+    kit.write("page", "shared");
+    let snapshot = kit.begin("turn");
+    assert!(kit.keeper.settled());
+    let mut book = kit.book();
+    book.free = |folder| {
+        let other = rusqlite::Connection::open(Keeper::file(folder)).unwrap();
+        other.busy_timeout(Duration::ZERO).unwrap();
+        if let Err(err) = other.execute_batch(
+            "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;
+             DELETE FROM points WHERE id='turn';
+             DELETE FROM contents WHERE NOT EXISTS (SELECT 1 FROM files WHERE digest=contents.digest);
+             COMMIT;",
+        ) {
+            assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        }
+        None
+    };
+    book.save_start(&Start {
+        point: "c-kept:base".into(),
+        project: "p".into(),
+        at: 2,
+        scope: kit.scope.clone(),
+        snapshot,
+        large: Default::default(),
+    })
+    .unwrap();
+    let first = book.starting("c-kept:base").unwrap();
+    assert_eq!(book.contents(&first["page"].digest).unwrap().unwrap(), b"shared");
+}

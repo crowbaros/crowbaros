@@ -1,3 +1,5 @@
+pub(super) mod staging;
+
 use super::keep::{Book, Change, insert_file, keep};
 use super::restore::{Swapped, put_back};
 use super::*;

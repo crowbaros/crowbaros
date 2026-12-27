@@ -1,3 +1,6 @@
+mod interruption;
+mod safeguards;
+
 use super::*;
 use crate::project::recovery::Ending;
 use crowbar_protocol::lever::{

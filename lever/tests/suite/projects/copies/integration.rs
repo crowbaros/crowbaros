@@ -171,3 +171,50 @@ fn the_preview_is_bound_to_the_folder_and_selection_and_does_not_accept_paths_or
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn a_git_stash_rewrite_keeps_content_selectable_and_preserves_the_destination_permissions() {
+    let dir = TempDir::new();
+    let root = dir.0.join("Book");
+    repo(&root);
+    fs::set_permissions(root.join("text"), fs::Permissions::from_mode(0o640)).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &root);
+    let copy = create(
+        &mut person,
+        &json!({"op":"create-project-copy","project":project,"key":"edition"}),
+    );
+    let folder = working(&copy);
+    let text = folder.join("text");
+    assert_eq!(fs::metadata(&text).unwrap().mode() & 0o777, 0o600);
+    fs::write(&text, "in the copy").unwrap();
+    git(folder, &["stash"]);
+    git(folder, &["stash", "pop"]);
+    for name in ["text", "remove"] {
+        fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let copies = json!([copy["id"]]);
+    let compare = json!({"type":"compare","copies":copies});
+    let shown = call(&mut person, &project, compare.clone());
+    assert_eq!(shown["changes"].as_array().unwrap().len(), 1, "{shown}");
+    let edit = &shown["changes"][0];
+    assert_eq!(edit["path"], "text");
+    assert!(edit["blocked"].is_null(), "{edit}");
+    let selected = json!([edit["id"]]);
+    let preview = call(
+        &mut person,
+        &project,
+        json!({"type":"preview","copies":copies,"selected":selected}),
+    );
+    assert!(preview["digest"].is_string(), "{preview}");
+    let apply = json!({"type":"apply","copies":copies,"selected":selected,"preview":preview["digest"]});
+    fs::set_permissions(&text, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(call(&mut person, &project, apply.clone())["reply"], "error");
+    let protected = call(&mut person, &project, compare);
+    assert!(protected["changes"][0]["blocked"].is_string(), "{protected}");
+    fs::set_permissions(&text, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(call(&mut person, &project, apply)["state"], "applied");
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"in the copy");
+    assert_eq!(fs::metadata(root.join("text")).unwrap().mode() & 0o777, 0o640);
+}
