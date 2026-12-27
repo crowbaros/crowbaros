@@ -9,6 +9,7 @@ use crate::store::NewRequest;
 use crowbar_protocol::lever::{CopyReview, ReviewCopies};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
@@ -285,15 +286,16 @@ impl Service {
         }
         let mut detail = review.consequence().to_owned();
         if let ReviewCopies::Group { group } = &review.target {
-            detail.push_str(&format!("\nGroup {group}"));
+            let _ = write!(detail, "\nGroup {group}");
         }
         for row in &review.copies {
-            detail.push_str(&format!(
+            let _ = write!(
+                detail,
                 "\n\n{} · {}\n{}",
                 row.copy.id,
                 row.heading(),
                 row.work.describe()
-            ));
+            );
         }
         if detail.len() > 16 * 1024
             || !can_record_scope(&detail)

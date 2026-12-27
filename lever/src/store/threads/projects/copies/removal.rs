@@ -162,9 +162,9 @@ impl Store {
                WHEN EXISTS(SELECT 1 FROM turns WHERE state='working' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM subagents WHERE state='working' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM requests WHERE state='waiting' AND thread_id IN users) THEN 2
-               WHEN EXISTS(SELECT 1 FROM acts WHERE state='background' AND thread_id IN users)
+               WHEN EXISTS(SELECT 1 FROM acts WHERE state IN ('working','background') AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM subagent_acts a JOIN subagents s ON s.id=a.subagent_id
-                           WHERE a.state='background' AND s.thread_id IN users) THEN 3
+                           WHERE a.state IN ('working','background') AND s.thread_id IN users) THEN 3
                WHEN EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                   WHERE (t.ended_at IS NULL OR t.state='interrupted' AND g.delivery='held')
                     AND (t.child_thread IN users OR t.copy->>'$.copy_id'=?2 OR g.parent_thread IN users
@@ -172,7 +172,8 @@ impl Store {
                  OR EXISTS(SELECT 1 FROM task_groups WHERE parent_thread IN users AND delivery IN ('collecting','held','ready'))
                  OR EXISTS(SELECT 1 FROM waiting_tasks w JOIN tasks t ON t.id=w.task
                      JOIN task_prerequisites p ON p.task=t.id JOIN tasks earlier ON earlier.id=p.prerequisite
-                     WHERE earlier.copy->>'$.copy_id'=?2 AND t.ended_at IS NULL) THEN 4
+                     WHERE t.ended_at IS NULL AND (earlier.copy->>'$.copy_id'=?2
+                         OR w.assignment->>'$.continue_child' IN users)) THEN 4
                WHEN EXISTS(SELECT 1 FROM waits WHERE thread_id IN users) THEN 5
                WHEN EXISTS(SELECT 1 FROM queued WHERE thread_id IN users AND state IN ('queued','steering','confirming','uncertain')) THEN 6
              END",

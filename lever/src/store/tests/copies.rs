@@ -943,4 +943,34 @@ mod removal {
         );
         copies.tree.close();
     }
+
+    #[test]
+    fn a_waiting_continuation_reserves_its_own_copy_across_groups() {
+        let copies = Copies::new("copies-waiting-again");
+        let store = &copies.tree.store;
+        let first = attached(&copies, "c-resume", "a");
+        copies.tree.keep_sessions();
+        copies.tree.end("a", &TurnState::Done);
+        let target = ReviewCopies::Task { task: first.id };
+        let ready = store.removal_plan(target.clone(), None).unwrap();
+        assert_eq!(ready.review.copies[0].blocked, None);
+        let mut request = copies.tree.request("top", 2, &TaskReport::Each);
+        request.assignments[1].after = vec![1];
+        request.assignments[1].continue_child = Some("a".into());
+        let later = DelegatePlan::Waits {
+            access: DelegateAccess::Parent,
+            mode: "full-access".into(),
+            carries_tools: false,
+            allowed: true,
+            why: None,
+            copy: None,
+        };
+        let plans = [plan("b", None, None), later];
+        let tasks = copies.begin(&request, &folder(), &plans).unwrap();
+        assert!(copies.tree.summary(&tasks[1].id).waits_to_start());
+        let held = store.removal_plan(target, None).unwrap();
+        assert!(held.review.copies[0].blocked.as_ref().unwrap().contains("waiting"));
+        assert!(store.begin_removal(&ready, None, &["seal".into()]).is_err());
+        copies.tree.close();
+    }
 }

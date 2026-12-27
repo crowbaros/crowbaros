@@ -171,8 +171,7 @@ impl Walk {
         let paths = self
             .git
             .as_mut()
-            .map(|git| std::mem::take(&mut git.tracked))
-            .unwrap_or_default();
+            .map_or_else(BTreeSet::new, |git| std::mem::take(&mut git.tracked));
         for path in paths {
             let source = source_file(&self.source, &path)?;
             if self.git.as_mut().is_some_and(|git| git.differs(&path, None, source)) {
@@ -183,7 +182,7 @@ impl Walk {
     }
 
     fn finish(mut self) -> Measured {
-        let ids: BTreeSet<_> = self.git.map(|git| git.commits).unwrap_or_default();
+        let ids = self.git.map_or_else(BTreeSet::new, |git| git.commits);
         for id in &ids {
             self.seal.update(id.as_bytes());
         }
