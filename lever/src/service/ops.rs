@@ -3717,13 +3717,13 @@ impl Service {
             None
         };
 
-        if target.new_thread {
-            let mode = if target.mode == CONFIGURED_ACCESS {
-                access.as_deref().unwrap_or(CONFIGURED_ACCESS)
-            } else {
-                &target.mode
-            };
-            conversation::check_access(request, mode)?;
+        if target.new_thread && request.expected_mode.is_some() {
+            if target.mode == CONFIGURED_ACCESS
+                && let Some(mode) = &access
+            {
+                target.mode.clone_from(mode);
+            }
+            conversation::check_access(request, &target.mode)?;
         }
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
