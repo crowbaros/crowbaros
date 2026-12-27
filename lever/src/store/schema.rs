@@ -103,11 +103,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE preparing_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
+         BEGIN
+             DELETE FROM meta WHERE key='task_project:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER forget_project_wait AFTER DELETE ON main.waiting_tasks
+         BEGIN
+             DELETE FROM meta WHERE key='task_queue:'||OLD.task;
+         END;
          CREATE TEMP TRIGGER wait_over AFTER UPDATE OF state ON main.tasks
          WHEN OLD.state='starting' AND NEW.state<>'starting'
          BEGIN
              INSERT INTO changed_waits VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
              DELETE FROM start_needs WHERE task=NEW.id;
+             DELETE FROM preparing_task_copies WHERE task=NEW.id;
+             DELETE FROM resting_task_copies WHERE task=NEW.id;
          END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state

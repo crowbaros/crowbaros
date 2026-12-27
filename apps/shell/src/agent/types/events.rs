@@ -805,6 +805,10 @@ pub(crate) enum AgentCommand {
         thread: String,
         act: String,
     },
+    WithdrawTask {
+        thread: String,
+        task: String,
+    },
     StopGroup {
         thread: String,
         group: String,

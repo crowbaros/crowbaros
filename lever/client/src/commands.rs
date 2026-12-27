@@ -16,7 +16,7 @@ use crowbar_protocol::lever::{
     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
     LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
     RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
-    ThreadSummary, WindowsClosing,
+    ThreadSummary, WindowsClosing, task_start_status,
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
@@ -1072,6 +1072,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
+                if task.waits_to_start() {
+                    println!("    crowbar-agent withdraw-task {} {}", plain(thread), plain(&task.id));
+                }
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }
@@ -1296,16 +1299,23 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         }
         DelegateOutcome::Waits {
             after,
+            project_limit,
+            needs,
             access,
             mode,
             why,
-            ..
+            copy,
         } => {
             println!("{place} · {}", access_name(*access, mode));
             if let Some(line) = why {
                 println!("{}", plain(line));
             }
-            println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
+            let preparing = copy.as_ref().is_some_and(|copy| copy.preparing && copy.made.is_none());
+            if let Some(status) = task_start_status(needs.as_ref(), *project_limit, preparing) {
+                println!("{} · {status}", plain(&member.task));
+            } else {
+                println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
+            }
             Ok(Ended::Done)
         }
     }
@@ -1415,6 +1425,12 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     }
     if let Some(capacity) = capacity {
         println!("{} of {} places free", capacity.available, capacity.limit);
+        if let Some(project) = capacity.project {
+            println!(
+                "Project · {} of {} working · {} waiting",
+                project.active, project.limit, project.queued
+            );
+        }
         if let (Some(branch), Some(depth)) = (capacity.branch, capacity.depth)
             && (depth.level > 0 || branch.active > 0)
         {
@@ -1636,6 +1652,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
             Ok(Ended::Done)
         }
     }
+}
+
+pub(crate) fn withdraw_task(lever: &mut Connection, thread: &str, task: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::WithdrawTask {
+        thread: thread.into(),
+        task: task.into(),
+    })?;
+    if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
+    eprintln!("Stopped task {} before it started.", plain(task));
+    Ok(Ended::Done)
 }
 
 pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> Result<Ended> {

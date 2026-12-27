@@ -45,6 +45,7 @@ actions!(lever_settings, [Next, Previous, Escape, Quit]);
 pub(crate) enum Dropdown {
     Project,
     ProjectStart(Field),
+    ProjectLimit,
     ActionFolder,
     ProjectSwitch(usize),
     ImageFolder,
@@ -82,6 +83,8 @@ impl Dropdown {
             Self::Delegation => "threads-delegation",
             Self::DelegateLimit(DelegateLimit::Levels) => "threads-delegate-levels",
             Self::DelegateLimit(DelegateLimit::AtOnce) => "threads-delegates-at-once",
+            Self::DelegateLimit(DelegateLimit::PerProject) => "threads-delegates-per-project",
+            Self::ProjectLimit => "project-delegates-at-once",
             Self::TitlesHarness => "titles-harness-select",
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",

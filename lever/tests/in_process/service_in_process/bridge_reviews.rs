@@ -454,11 +454,15 @@ fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
 #[test]
 fn targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let spawns = handle.spawns();
     let polls = svc.wait_poll_fds().len();
     db.execute_batch("ALTER TABLE queued RENAME TO unavailable").unwrap();
+    let query = json!({"op":"delegate-targets","thread":thread});
+    let listed = svc.handle_request(3, true, false, &query, &mut log).reply.unwrap();
+    assert_eq!(listed["reply"], "delegate-targets", "{listed}");
+    assert!(listed.get("capacity").is_none(), "{listed}");
     let outcome = svc.handle_request(2, false, true, &targets, &mut log);
     assert!(outcome.broadcasts.is_empty() && outcome.subscribe.is_none());
     let reply = outcome.reply.unwrap();
@@ -600,6 +604,7 @@ fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         for name in [
             "delegate",
             "cancel_task",
+            "task_workspace",
             "remove_task_copies",
             "task_result",
             "task_message",

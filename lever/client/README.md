@@ -355,7 +355,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [comes after others](../README.md#starting-after-other-tasks) says
   `waiting to start · Waits for “Check the API”`. When only you can let it go on,
   it says how, such as `Ready to start. Unlock the keyring to go on.` If it can never start, it says
-  `not started` with the reason below. Use `--resume ID` on the
+  `not started` with the reason below. When all project places are taken,
+  `tasks` shows **Waiting for a place in this project** and the limit.
+  Use the printed `crowbar-agent withdraw-task THREAD TASK` command to stop
+  just that task before it starts. This also works for one that waits for
+  other tasks. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop that thread and the work it gave out, or
   `--stop PARENT` to stop the parent and all its attached work, even if the
@@ -381,7 +385,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The Models and efforts follow, and what to pass to `--access` for less. Add
   `--harness ID` to check one instance. In a child, or while delegates work or wait
   to start, a line says how many places are taken under the originating thread and
-  which level this is. If a child could change files, a line says whether it can have
+  which level this is. The project line shows how many delegates are working
+  out of its limit and how many tasks are waiting across its threads. If a
+  child could change files, a line says whether it can have
   [its own copy](#a-task-in-its-own-copy), and why not. In a thread that works in a
   copy, the next line names the project folder that holds the commits for
   `--compare-with`.
@@ -463,7 +469,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   task on that turn, even after a restart. Use a new key for a new task.
   Exit status 0 means Lever saved the assignment. The reply names the task,
   the access its child has and any file that
-  [another thread may change too](../README.md#overlapping-edits).
+  [another thread may change too](../README.md#overlapping-edits). If the
+  [project is full](../README.md#waiting-for-a-project-place), a new task
+  gets an ID and waits without a child. It still takes a place under its
+  parent. While Lever makes and checks its copy, repeating the command
+  with the same key shows **Preparing its copy**. If the place fills again,
+  the reply shows the project limit. Check `crowbar-agent tasks THREAD` for
+  the child once it starts. Continuing an existing child needs a project
+  place right away.
 
   Open the child with the printed `--resume` command to follow it, answer it
   or read the whole answer. Its first message is marked `[Brief]`. The parent

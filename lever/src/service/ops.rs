@@ -47,7 +47,7 @@ use crowbar_protocol::lever::{
     ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
     TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const ALLOWS_LESS: &str = "The harness now allows less than the access this work was given. Nothing was sent.";
 const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
@@ -1169,7 +1169,8 @@ impl Service {
         started: &mut HashSet<String>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
-    ) {
+    ) -> BTreeMap<String, u8> {
+        let mut waits = BTreeMap::new();
         for mut target in ready {
             let parent = &target.parent;
             if started.contains(parent)
@@ -1193,6 +1194,11 @@ impl Service {
                             continue;
                         }
                     }
+                }
+                Ok(TaskDelivery::ProjectWait { task, limit }) => {
+                    waits.insert(task, limit);
+                    self.record().keep_return(target, false);
+                    continue;
                 }
                 Ok(TaskDelivery::Wait) => {
                     self.record().keep_return(target, false);
@@ -1236,6 +1242,7 @@ impl Service {
             }
             broadcasts.extend(outcome.broadcasts);
         }
+        waits
     }
 
     pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
@@ -1248,7 +1255,7 @@ impl Service {
                     Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
                 )
         });
-        self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
+        let mut waits = self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
@@ -1268,7 +1275,10 @@ impl Service {
                 started_threads.insert(thread_id);
             }
         }
-        self.return_results(after, checked, &mut started_threads, &mut broadcasts, log);
+        waits.extend(self.return_results(after, checked, &mut started_threads, &mut broadcasts, log));
+        if let Err(err) = self.record().set_answer_waits(&waits) {
+            store_failed(log, &err);
+        }
         self.tell_working_parents(log);
         broadcasts
     }
@@ -4373,10 +4383,12 @@ impl Service {
             );
         };
         let by_person = matches!(requester, DelegateRequester::Person);
-        let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
+        let (plans, catalog_folder, project_limit) = match self
+            .plan_delegates(&mut check, &requester, &parent, result, folder)
+        {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
-            Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
+            Ok(DelegatePlans::Ready(plans, catalog, limit)) => (plans, catalog, limit),
             Err(outcome) => return outcome,
         };
         let request = &check.request;
@@ -4398,6 +4410,7 @@ impl Service {
         let admission = Admission {
             by_person,
             limits: self.branch_limits(),
+            project_limit,
             now: started_at,
         };
         let super::record::RecordedGroup {
@@ -4409,6 +4422,11 @@ impl Service {
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
         for (member, plan) in plans.iter().enumerate() {
+            if matches!(plan, DelegatePlan::Waits { .. }) && request.assignments[member].after.is_empty() {
+                let mode = self.access_now(&request.thread, &parent.mode);
+                self.turns
+                    .queue_policy_changed(&receipt.tasks[member].task, check.folders.revision, mode);
+            }
             if plan.copy().is_some()
                 && let Some(super::instances::Slot::Updated(review)) = self.slot(request, member)
             {
@@ -4525,7 +4543,8 @@ impl Service {
             Err(outcome) => return self.start_put_off(&task, outcome.into(), log),
         };
         let now = unix_now();
-        match self.record().begin_waiting(&task, &plan, now, log) {
+        let limit = self.assignment_limit(waiting.project.as_deref());
+        match self.record().begin_waiting(&task, &plan, now, limit, log) {
             Ok(Some((turn, mut broadcasts))) => {
                 broadcasts.extend(self.launch_assignment(launch, turn, now, log));
                 broadcasts
@@ -4575,6 +4594,7 @@ impl Service {
             let target = SendTarget {
                 recovery: Some(Box::new(RecoveryBinding {
                     thread: request.thread.clone(),
+                    project: plan.project.clone(),
                     saved: (*parent).clone(),
                     child_key: saved.continuation_key.clone(),
                 })),
@@ -4592,8 +4612,13 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let limits = self.branch_limits();
-        let turns = match self.record().begin_recovery(&request, folder, &plan, limits, now) {
+        let admission = Admission {
+            by_person: true,
+            limits: self.branch_limits(),
+            project_limit: checked.project_limit,
+            now,
+        };
+        let turns = match self.record().begin_recovery(&request, folder, &plan, admission) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

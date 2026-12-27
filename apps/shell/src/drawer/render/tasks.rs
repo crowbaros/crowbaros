@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod workspace;
+
 use super::places::WorksIn;
 use super::*;
 use crowbar_protocol::lever::{
@@ -51,7 +53,7 @@ impl Activity {
         }
         match task.state {
             TaskState::Refused => Self::Refused,
-            TaskState::Stopped if task.group_stopped || !task.after.is_empty() => Self::Stopped,
+            TaskState::Stopped if task.group_stopped || task.unstarted() => Self::Stopped,
             _ if task.never_started() => Self::NotStarted,
             _ if task.child.is_none() => Self::Unavailable,
             TaskState::Done => Self::Done,
@@ -173,7 +175,7 @@ fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
-        TaskState::Stopped if task.group_stopped || !task.after.is_empty() => "Stopped",
+        TaskState::Stopped if task.group_stopped || task.unstarted() => "Stopped",
         _ if task.never_started() => "Not started",
         _ if task.child.is_none() && task.state != TaskState::Starting && task.dispatch_warning().is_none() => {
             "Child unavailable"
@@ -414,6 +416,14 @@ impl FileNote {
             }))
             .collect()
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaskRows<'a> {
+    pub(super) controller: &'a AgentRenderSnapshot,
+    pub(super) parent: &'a agent::AgentState,
+    pub(super) palette: Palette,
+    pub(super) now: i64,
 }
 
 pub(super) enum TaskLink<'a> {
@@ -932,13 +942,17 @@ impl AgentSurface {
 
     pub(super) fn inline_task_group(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
+        rows: TaskRows<'_>,
         tasks: &[TaskSummary],
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            ..
+        } = rows;
         let state = &controller.state;
         let first = &tasks[0];
         let name = first.group_purpose.as_deref().unwrap_or(&first.group);
@@ -1046,12 +1060,11 @@ impl AgentSurface {
         }
         if tasks.iter().any(|t| t.recovery.is_some()) {
             return col
-                .child(self.recovery_group(controller, parent, tasks, p, now, cx))
+                .child(self.recovery_group(rows, tasks, window, cx))
                 .children(discussion(parent, tasks, p));
         }
-        let thread = parent.thread().unwrap_or_default();
         for task in tasks {
-            col = col.child(self.inline_task_row(controller, thread, task, p, now, cx));
+            col = col.child(self.inline_task_row(rows, task, window, cx));
         }
         let incomplete = tasks.len() > 1
             && !tasks.iter().any(|t| t.state.is_active())
@@ -1104,13 +1117,17 @@ impl AgentSurface {
 
     fn recovery_group(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
+        rows: TaskRows<'_>,
         tasks: &[TaskSummary],
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            ..
+        } = rows;
         let state = &controller.state;
         let thread = parent.thread().unwrap_or_default();
         let stopped = tasks.iter().any(|t| t.group_stopped);
@@ -1133,7 +1150,7 @@ impl AgentSurface {
             .text_color(rgb(p.muted));
         let status = TaskSummary::group_recovery(tasks);
         for task in tasks {
-            column = column.child(self.inline_task_row(controller, thread, task, p, now, cx));
+            column = column.child(self.inline_task_row(rows, task, window, cx));
             let Some(recovery) = task.recovery else { continue };
             let request = RecoveryAction::for_task(task)
                 .and_then(|action| action.request(thread, tasks))
@@ -1313,13 +1330,18 @@ impl AgentSurface {
 
     fn inline_task_row(
         &self,
-        controller: &AgentRenderSnapshot,
-        parent: &str,
+        rows: TaskRows<'_>,
         task: &TaskSummary,
-        p: Palette,
-        now: i64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let TaskRows {
+            controller,
+            parent,
+            palette: p,
+            now,
+        } = rows;
+        let parent = parent.thread().unwrap_or_default();
         let state = &controller.state;
         let mark = harness(task, state);
         let model = state.model_label_for(Some(&task.instance), &task.model);
@@ -1396,7 +1418,7 @@ impl AgentSurface {
         if let Some(status) = &retried {
             let _ = write!(details, "\n{status}");
         }
-        let given = task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start());
+        let given = task.state != TaskState::Refused && (!task.unstarted() || task.waits_to_start());
         let edits = !task.access.limited() && mode_can_write(&task.mode);
         let place = WorksIn::of_task(controller, task, parent).filter(|_| given);
         let access = given.then(|| {
@@ -1704,17 +1726,58 @@ impl AgentSurface {
             body
         };
         if let Some(link) = &task.child {
-            self.task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
-                .aria_label(label)
-                .into_any_element()
+            let row = self
+                .task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
+                .aria_label(label);
+            match self.task_workspace(rows, task, window, cx) {
+                Some(actions) => div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(row)
+                    .child(actions)
+                    .into_any_element(),
+                None => row.into_any_element(),
+            }
         } else {
-            body.pr(px(6.))
+            let row = body
+                .pr(px(6.))
                 .border_1()
                 .border_color(transparent_black())
                 .id(SharedString::from(format!("unavailable-task:{}", task.id)))
                 .role(Role::Label)
-                .aria_label(label)
-                .into_any_element()
+                .aria_label(label);
+            if task.waits_to_start()
+                && !task.group_stopped
+                && state.connected()
+                && state.configured()
+                && !parent.is_empty()
+            {
+                let stop = self
+                    .stop_button(
+                        state,
+                        Some("Stop"),
+                        "Stop this task before it starts. Tasks that need its result won’t start.",
+                        AgentIntent::WithdrawTask {
+                            parent: parent.into(),
+                            task: task.id.clone(),
+                        },
+                        p,
+                        cx,
+                    )
+                    .aria_label(format!("Stop “{}” before it starts", task_title(task)));
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(4.))
+                    .child(div().min_w_0().flex_1().child(row))
+                    .child(stop)
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         }
     }
 }

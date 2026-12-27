@@ -13,6 +13,7 @@ mod notes;
 mod project_actions;
 mod removal;
 mod secrets;
+mod task_workspace;
 mod tasks;
 mod thread_request;
 
@@ -74,6 +75,7 @@ struct Approval {
     turn: u64,
     arrived: Instant,
     work: Option<AllowedWork>,
+    workspace: Option<Box<task_workspace::Reviewed>>,
     replaces: Vec<String>,
 }
 
@@ -420,7 +422,7 @@ impl Service {
         let refused = match tool {
             _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
             mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
-            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_REMOVE_TASK_COPIES => {
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_TASK_WORKSPACE | mcp::TOOL_REMOVE_TASK_COPIES => {
                 !self.may_have_delegates(thread)
             }
             _ => false,
@@ -440,6 +442,7 @@ impl Service {
             mcp::limited_tool_definitions(&[
                 mcp::TOOL_TASK_RESULT,
                 mcp::TOOL_CANCEL_TASK,
+                mcp::TOOL_TASK_WORKSPACE,
                 mcp::TOOL_REMOVE_TASK_COPIES,
             ])
         } else {
@@ -613,7 +616,9 @@ impl Service {
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
-        if self.restricted_bridge(&owner_tid) && !(mcp::is_task_tool(tool) && self.limited_giver(&owner_tid)) {
+        if self.restricted_bridge(&owner_tid)
+            && !(self.limited_tools(&owner_tid).contains(&tool) && self.limited_giver(&owner_tid))
+        {
             return mcp_error(match tool {
                 mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
                     crate::thread_read::UNAVAILABLE
@@ -725,7 +730,11 @@ impl Service {
         if confirmation.is_some() || task.is_some() {
             let changes = matches!(
                 tool,
-                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT | mcp::TOOL_CANCEL_TASK
+                mcp::TOOL_SET_WAIT
+                    | mcp::TOOL_END_WAIT
+                    | mcp::TOOL_MAKE_PROJECT
+                    | mcp::TOOL_CANCEL_TASK
+                    | mcp::TOOL_TASK_WORKSPACE
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
             let proposal = match &task {
                 Some((_, tasks::TaskTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
@@ -744,6 +753,16 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
+                let (card, workspace) = match &task {
+                    Some((caller, tasks::TaskTool::Workspace(selection, _))) => {
+                        let review = match self.review_workspace(&thread_id, caller, selection, log) {
+                            Ok(review) => review,
+                            Err(outcome) => return task_reply(outcome),
+                        };
+                        (Some(selection.card()), Some(review))
+                    }
+                    _ => (card, None),
+                };
                 let arrived = task.as_ref().map_or_else(Instant::now, |(caller, _)| caller.arrived);
                 let Card {
                     title,
@@ -805,6 +824,7 @@ impl Service {
                             turn,
                             arrived,
                             work,
+                            workspace,
                             replaces,
                         },
                         auth: auth.into(),

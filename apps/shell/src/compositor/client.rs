@@ -21,6 +21,13 @@ enum Keyboard {
     Ready(Sender<()>),
 }
 
+pub(crate) enum WorkspaceOutcome {
+    Applied,
+    Changed,
+    Unavailable,
+    Failed,
+}
+
 /// Picks the adapter for the compositor the shell runs under.
 ///
 /// A control channel means the CrowbarOS compositor started the shell. With
@@ -302,21 +309,44 @@ impl CompositorClient {
 
     /// Asks for each of an Agent's workspace's requests in turn, in order,
     /// off the thread that draws the shell.
-    pub(crate) fn agent_workspace_requests(&self, requests: Vec<Request>) {
+    pub(crate) fn agent_workspace_requests(&self, requests: Vec<Request>) -> Receiver<WorkspaceOutcome> {
+        self.workspace_requests(move |_| Ok(requests))
+    }
+
+    pub(crate) fn checked_workspace_requests(
+        &self,
+        resolve: impl FnOnce(&Snapshot) -> Option<Vec<Request>> + Send + 'static,
+    ) -> Receiver<WorkspaceOutcome> {
+        self.workspace_requests(move |adapter| Ok(resolve(&adapter.snapshot()?).unwrap_or_default()))
+    }
+
+    fn workspace_requests(
+        &self,
+        resolve: impl FnOnce(&dyn Adapter) -> Result<Vec<Request>> + Send + 'static,
+    ) -> Receiver<WorkspaceOutcome> {
+        let (reply, received) = channel();
         let Some(adapter) = self.adapter.clone() else {
-            return;
+            let _ = reply.send(WorkspaceOutcome::Unavailable);
+            return received;
         };
-        if requests.is_empty() {
-            return;
-        }
         std::thread::spawn(move || {
-            for request in requests {
-                if let Err(e) = request.send(adapter.as_ref()) {
+            let outcome = match resolve(adapter.as_ref()) {
+                Err(e) => {
                     log::warn!("Agent's workspace: {e}");
-                    return;
+                    WorkspaceOutcome::Unavailable
                 }
-            }
+                Ok(requests) if requests.is_empty() => WorkspaceOutcome::Changed,
+                Ok(requests) => match requests.iter().try_for_each(|request| request.send(adapter.as_ref())) {
+                    Ok(()) => WorkspaceOutcome::Applied,
+                    Err(e) => {
+                        log::warn!("Agent's workspace: {e}");
+                        WorkspaceOutcome::Failed
+                    }
+                },
+            };
+            let _ = reply.send(outcome);
         });
+        received
     }
 
     /// Asks each window to close, off the thread that draws the shell.

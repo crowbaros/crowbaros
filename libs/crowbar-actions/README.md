@@ -352,6 +352,8 @@ conventions:
      - `windows focus` (`mutates: true`, `needs_root: false`) — shows the
        window's workspace, unminimizes it if minimized, raises it, and gives it
        the keyboard (`crowbar windows focus <window>` or `--window <0x...>`).
+       For a child’s workspace, the JSON forms of these three actions also
+       accept an [expected owner and visit](#windows-and-workspaces).
      - `windows close` (`mutates: true`, `needs_root: false`) — asks the
        window to close as its own close (Super+W) would; the app may ask the
        person first, or refuse (`crowbar windows close <window>` or
@@ -1855,6 +1857,19 @@ guessing by title or focus. Version 7 adds optional `geometry` to each
 listed window on a person's workspace with a display. It carries the
 state, the outer frame relative to the usable area in logical pixels,
 the usable width and height, and the four fractions in basis points.
+Version 9 adds `arrange_agent_workspace`. With `expected` in the JSON
+input, `windows focus`, `windows move` and `workspaces show` use this
+request and refuse an older version. Give the owner and numbered workspace
+from `desktop_context`, including `visiting` only during a visit. For
+example, `windows focus` with
+`{"window":"0x2","expected":{"thread":"two","workspace":4}}` visits
+the window only if it is still in thread two’s Agent workspace, the person
+is on workspace 4 and no visit has started. `windows move` also takes
+`"workspace":4` and restores the window there, ending any visit in the same
+request. `workspaces show` with
+`{"workspace":4,"expected":{"thread":"two","workspace":4,"visiting":"two"}}`
+returns from thread two’s workspace even after its last window closes.
+
 A socket that does not offer the protocol is
 `unavailable`.
 

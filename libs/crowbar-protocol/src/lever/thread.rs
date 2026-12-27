@@ -351,6 +351,9 @@ pub struct TaskSummary {
     /// it has started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<TaskPrerequisite>,
+    /// Project limit that held this assignment back. Kept if it never starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_limit: Option<u8>,
     /// What the start still needs from the person, once all of `after` have
     /// succeeded. None while it waits for something that passes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,9 +363,15 @@ pub struct TaskSummary {
 /// Ends the refusal of a copy that Lever chose, in the words of the request.
 pub const SHARE_INSTEAD: &str = "Give workspace as root to share the folder.";
 
+/// Status while a waiting task's copy is being made and checked.
+pub const PREPARING_COPY: &str = "Preparing its copy";
+
 /// The copy of a project that a task works in by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskCopy {
+    /// Lever is making this waiting assignment’s copy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preparing: bool,
     /// Where the copy is, or none while it is chosen and not made yet.
     #[serde(flatten)]
     pub made: Option<ThreadCopy>,
@@ -400,12 +409,15 @@ impl TaskPrerequisite {
 pub struct TaskDelegates {
     /// Attached tasks under this one that work, at every level.
     pub working: u32,
-    /// Those that have yet to start because others must succeed first.
+    /// Those waiting to start, including those waiting for project capacity.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub starting: u32,
     /// Whether the child ended its turn and waits for their results.
     #[serde(default, skip_serializing_if = "is_false")]
     pub awaited: bool,
+    /// The limit holding up a child whose delegates have results ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_limit: Option<u8>,
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -525,7 +537,40 @@ pub fn task_result_heading(message: &str) -> String {
         .map_or_else(|| "Results".into(), |turn| format!("Results for turn {turn}"))
 }
 
+fn project_limit_sentence(limit: u8) -> String {
+    let delegates = if limit == 1 { "delegate" } else { "delegates" };
+    format!("Limit of {limit} {delegates} at once.")
+}
+
+pub fn project_wait(limit: u8) -> String {
+    format!("Waiting for a place in this project. {}", project_limit_sentence(limit))
+}
+
+pub fn task_start_status(needs: Option<&StartNeed>, project_limit: Option<u8>, preparing: bool) -> Option<String> {
+    if needs.is_none() && preparing {
+        return Some(PREPARING_COPY.into());
+    }
+    let sentence = needs.and_then(StartNeed::sentence);
+    if let Some(limit) = project_limit {
+        return Some(sentence.map_or_else(|| project_wait(limit), str::to_owned));
+    }
+    sentence.map(|need| format!("Ready to start. {need}"))
+}
+
 impl TaskSummary {
+    /// Whether this assignment still connects its parent to the thread that owns the window.
+    pub fn matches_workspace_owner(&self, parent: &str, owner: &str, current: &TaskParent) -> bool {
+        !self.independent
+            && !current.independent
+            && !self.access.limited()
+            && !current.access.limited()
+            && current.thread == parent
+            && current.turn == self.turn
+            && current.group == self.group
+            && current.task == self.id
+            && self.child.as_ref().is_some_and(|child| child.thread == owner)
+    }
+
     /// Whether Lever waits to start this assignment again.
     pub fn waits_to_retry(&self) -> bool {
         self.retry.as_ref().is_some_and(|retry| retry.waits(&self.state))
@@ -545,14 +590,19 @@ impl TaskSummary {
         self.retry.as_ref().map(|retry| retry.status(&self.state))
     }
 
-    /// Whether this task has yet to start because others must succeed first.
-    pub fn waits_to_start(&self) -> bool {
-        !self.after.is_empty() && self.state == TaskState::Starting
+    /// Whether this task is waiting or ended before it could start.
+    pub fn unstarted(&self) -> bool {
+        !self.after.is_empty() || self.project_limit.is_some()
     }
 
-    /// Whether this task ended because it could not start after the others.
+    /// Whether this task still waits for other tasks or a place in the project.
+    pub fn waits_to_start(&self) -> bool {
+        self.unstarted() && self.state == TaskState::Starting
+    }
+
+    /// Whether this task failed before it could start.
     pub fn never_started(&self) -> bool {
-        !self.after.is_empty() && self.state == TaskState::Failed
+        self.unstarted() && self.state == TaskState::Failed
     }
 
     /// Which tasks a waiting task still waits for, or what its start needs from
@@ -568,11 +618,12 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
-            if self.needs.is_none() && self.copy.as_ref().is_some_and(|copy| copy.made.is_none()) {
-                return Some("Preparing its copy".into());
-            }
-            let needs = self.needs.as_ref().and_then(StartNeed::sentence);
-            return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
+            let preparing = self
+                .copy
+                .as_ref()
+                .is_some_and(|copy| copy.made.is_none() && (copy.preparing || self.project_limit.is_none()));
+            let status = task_start_status(self.needs.as_ref(), self.project_limit, preparing);
+            return Some(status.unwrap_or_else(|| "Ready to start".into()));
         }
         let held = match interrupted.len() {
             0 => "",
@@ -640,6 +691,12 @@ impl TaskSummary {
     /// What the child of an unfinished task waits for or has others do.
     pub fn delegates_status(&self) -> Option<String> {
         let delegates = self.delegates.filter(|_| self.state.is_active())?;
+        if let Some(limit) = delegates.project_limit.filter(|_| delegates.awaited) {
+            return Some(format!(
+                "Waiting for a project place to answer. {}",
+                project_limit_sentence(limit)
+            ));
+        }
         let count = |n, one: &str, more: &str| match n {
             1 => format!("1 {one}"),
             n => format!("{n} {more}"),
@@ -2281,8 +2338,54 @@ mod proofs {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         }
+    }
+
+    /// For all access pairs, independent flags, child presence and combinations
+    /// of matching identifiers, only the current attached desktop assignment
+    /// matches. One-byte names represent equal and unequal IDs. Unwind 3
+    /// covers their comparisons.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn workspace_access_requires_the_current_assignment_and_its_owner() {
+        let mut task = member(2, 0, false);
+        let access = |index: u8| DelegateAccess::ALL[usize::from(index & 3)];
+        let (given, current): (u8, u8) = kani::any();
+        task.access = access(given);
+        task.independent = kani::any();
+        task.id = "t".into();
+        task.group = "g".into();
+        let (child, parent, owner, id, group, turn): (bool, bool, bool, bool, bool, bool) = kani::any();
+        task.child = child.then(|| TaskChild {
+            thread: "c".into(),
+            turn: 1,
+        });
+        let link = TaskParent {
+            access: access(current),
+            mode: String::new(),
+            independent: kani::any(),
+            activity: None,
+            thread: if parent { "p" } else { "x" }.into(),
+            turn: if turn { 1 } else { 2 },
+            group: if group { "g" } else { "y" }.into(),
+            task: if id { "t" } else { "z" }.into(),
+        };
+        let expected = task.access == DelegateAccess::Parent
+            && link.access == DelegateAccess::Parent
+            && !task.independent
+            && !link.independent
+            && child
+            && parent
+            && owner
+            && id
+            && group
+            && turn;
+        assert_eq!(
+            task.matches_workspace_owner("p", if owner { "c" } else { "w" }, &link),
+            expected
+        );
     }
 
     /// For every task state and one unknown state, a copy-only removal
@@ -2295,6 +2398,7 @@ mod proofs {
     fn removal_is_visible_and_a_stale_update_never_restores_the_copy() {
         let copy = |copy_removed| {
             Box::new(TaskCopy {
+                preparing: false,
                 made: Some(ThreadCopy {
                     copy_id: String::new(),
                     copy_path: String::new(),

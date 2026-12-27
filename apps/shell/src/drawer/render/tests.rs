@@ -39,6 +39,7 @@ mod videos;
 mod viewed_images;
 mod visible_turns;
 mod work_folders;
+mod workspace;
 
 #[test]
 fn a_scheduled_turn_has_its_own_heading() {
@@ -2138,16 +2139,18 @@ fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut
 }
 
 fn focus_button(win: &mut gpui::VisualTestContext, name: &str) -> usize {
+    focus_button_matching(win, name, |label| label == name)
+}
+
+fn focus_button_matching(win: &mut gpui::VisualTestContext, name: &str, matches: impl Fn(&str) -> bool) -> usize {
     for step in 1..=32 {
         win.simulate_keystrokes("shift-tab");
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        if tree
-            .nodes
-            .iter()
-            .any(|(id, node)| *id == tree.focus && node.role() == gpui::Role::Button && node.label() == Some(name))
-        {
+        if tree.nodes.iter().any(|(id, node)| {
+            *id == tree.focus && node.role() == gpui::Role::Button && node.label().is_some_and(&matches)
+        }) {
             return step;
         }
     }
@@ -4926,6 +4929,15 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     assert_eq!(task_status(&task, false, true), "Stopped");
     task.group_stopped = false;
     assert_eq!(task_status(&task, false, true), "Child unavailable");
+    task.project_limit = Some(2);
+    assert_eq!(task_status(&task, false, true), "Stopped");
+    task.state = TaskState::Starting;
+    assert_eq!(task_status(&task, false, true), "Waiting to start");
+    assert_eq!(
+        super::tasks::task_preview(&task, None, true),
+        Some(crowbar_protocol::lever::project_wait(2))
+    );
+    task.project_limit = None;
     task.after = serde_json::from_value(serde_json::json!([{"task":"first","position":0,"state":"failed"}])).unwrap();
     for (state, online, says) in [
         (TaskState::Stopped, true, "Stopped"),
@@ -5752,6 +5764,57 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
     let one = timer("Independent · 1h ");
     let eight = timer("Independent · 8h ");
     assert_eq!((one.x0, one.x1), (eight.x0, eight.x1));
+}
+
+#[test]
+fn a_project_wait_explains_the_limit_and_has_a_separate_keyboard_stop() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(child_drawer);
+    cx.update(crate::ui::bind_keys);
+    let mut waiting = json!({"access":"files-only","mode":"read-only+never","id":"queued","group":"check",
+        "purpose":"Write the summary","turn":1,"position":0,"state":"starting","instance":"work",
+        "model":"example","started":1,"project_limit":2});
+    model.update(&mut cx, |m, _| {
+        let page = json!({"reply":"resumed","thread":"parent",
+            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[waiting]}]});
+        m.agent.handle_event(parse_agent_event(&page).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let reason = crowbar_protocol::lever::project_wait(2);
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Label
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with("Write the summary") && label.contains(&reason))
+    }));
+    let shown = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame.borrow().controls.iter().any(|(name, _, _)| name == id)
+        })
+    };
+    assert!(!shown(win, "task:queued"));
+    assert!(shown(win, "withdraw-task:queued"));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Stop “Write the summary” before it starts");
+    press_and_hold(win, "enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    waiting["state"] = json!("stopped");
+    waiting["ended"] = json!(2);
+    model.update(win, |m, _| {
+        let stopped = json!({"event":"task","thread":"parent","task":waiting});
+        m.agent.handle_event(parse_agent_event(&stopped).unwrap());
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(!shown(win, "withdraw-task:queued"));
 }
 
 #[test]
@@ -12046,6 +12109,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
                     active: 1,
                     available: 2,
                     branch: None,
+                    project: None,
                     depth: None,
                 }),
                 key: m.agent.state().delegate_targets_key(),

@@ -174,6 +174,30 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 crowbar_windows_v1::Request::FocusWindow { id, window } => {
                     (format!("focus_window {window}"), id.0, false)
                 }
+                crowbar_windows_v1::Request::ArrangeAgentWorkspace {
+                    id,
+                    action,
+                    thread,
+                    window,
+                    workspace,
+                    visiting,
+                } => {
+                    let op = match action {
+                        crowbar_windows_v1::workspace_action::VISIT => "visit",
+                        crowbar_windows_v1::workspace_action::RETURN => "return",
+                        crowbar_windows_v1::workspace_action::BRING_HERE => "bring_here",
+                        _ => panic!("unknown arrangement {action}"),
+                    };
+                    (
+                        format!(
+                            "{op} {thread} {} {workspace} {}",
+                            window.as_deref().unwrap_or("-"),
+                            visiting.as_deref().unwrap_or("-")
+                        ),
+                        id.0,
+                        false,
+                    )
+                }
                 crowbar_windows_v1::Request::ActivateWindow { id, window, token } => {
                     (format!("activate_window {window} {token}"), id.0, false)
                 }
@@ -1124,5 +1148,57 @@ fn viewer_binds_only_the_fulcrum_id_of_its_own_window() {
             assert_eq!(peer.requests(), ["list", "destroy"]);
         }
         assert!(!jump_socket(&root.0, None, "0x2").unwrap().exists());
+    }
+}
+
+#[test]
+fn arranging_one_threads_workspace_reaches_fulcrum_in_one_checked_request_or_fails_closed() {
+    let dir = TempDir::new("arrange");
+    let sock = dir.0.join("wayland");
+    let env = [
+        ("CROWBAR_THREAD_ID", Path::new("parent")),
+        ("WAYLAND_DISPLAY", sock.as_path()),
+    ];
+    for (thing, act, mut args, visiting, request, expected) in [
+        (
+            "windows",
+            "focus",
+            json!({"window":"0x2"}),
+            None,
+            "visit two 0x2 4 -",
+            json!({"window":"0x2","focused":true}),
+        ),
+        (
+            "workspaces",
+            "show",
+            json!({"workspace":4}),
+            Some("two"),
+            "return two - 4 two",
+            json!({"workspace":4,"shown":true}),
+        ),
+        (
+            "windows",
+            "move",
+            json!({"window":"0x2","workspace":4}),
+            Some("one"),
+            "bring_here two 0x2 4 one",
+            json!({"window":"0x2","workspace":4,"moved":true}),
+        ),
+    ] {
+        args["expected"] = json!({"thread":"two","workspace":4});
+        if let Some(thread) = visiting {
+            args["expected"]["visiting"] = json!(thread);
+        }
+        let call = || crowbar(&[thing, act, "--json", "--input", "-"], &env, Some(&args.to_string()));
+        let peer = Peer::start(&sock, Script::Done(Vec::new()));
+        let out = call();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), expected);
+        assert_eq!(peer.requests(), [request, "destroy"]);
+        let old = Peer::start(&sock, Script::Owned(8, Vec::new(), Vec::new()));
+        let out = call();
+        assert!(!out.status.success());
+        assert_eq!(json_error(&out).0, "unavailable");
+        assert!(old.requests().is_empty());
     }
 }

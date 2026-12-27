@@ -50,6 +50,7 @@ fn sample_context() -> DesktopContext {
     };
     DesktopContext {
         workspace: 2,
+        visiting: None,
         active: Some(active.clone()),
         locked: false,
         pointer_display: None,
@@ -9499,6 +9500,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             seq: Some(6),
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         }],
         mode: None,
@@ -9759,6 +9761,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 seq: Some(7),
                                 overlaps: Vec::new(),
                                 after: Vec::new(),
+                                project_limit: None,
                                 needs: None,
                             }],
                             mode: None,

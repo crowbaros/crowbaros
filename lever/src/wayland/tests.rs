@@ -1742,8 +1742,8 @@ fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
 }
 
 #[test]
-fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
-    for offered_version in [1u32, crowbar_agent_context_v1::VERSION] {
+fn manager_reads_minimization_and_empty_visits_when_the_bound_context_supports_them() {
+    for offered_version in 1..=crowbar_agent_context_v1::VERSION {
         let dir = std::env::temp_dir().join(format!(
             "lever-wl-ctx-v{offered_version}-{}-{}",
             std::process::id(),
@@ -1836,6 +1836,15 @@ fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
                                 },
                             );
                         }
+                        if bound_version >= 3 {
+                            send_msg(
+                                &mut conn,
+                                ctx_id,
+                                crowbar_agent_context_v1::Event::Visiting {
+                                    thread: Some("empty".into()),
+                                },
+                            );
+                        }
                         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
                     }
                 } else if obj == ctx_id
@@ -1856,6 +1865,7 @@ fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
         assert_eq!(snap.windows[0].id, "0x5");
         assert_eq!(snap.windows[0].mode.as_deref(), Some("maximized"));
         assert_eq!(snap.windows[0].minimized, offered_version >= 2);
+        assert_eq!(snap.visiting.as_deref(), (offered_version >= 3).then_some("empty"));
 
         mgr.shutdown();
         let bound_version = server.join().unwrap();

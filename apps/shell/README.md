@@ -43,10 +43,10 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-reply`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-question-answered`, `request-question-long`, `request-question-several`, `request-question-skipped`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, `delegates-project-queue`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-result-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -144,6 +144,8 @@ that the confirmation wraps without hiding **Cancel**.
 | `delegates-waiting-held` | A task waits for an interrupted one. Resume that one, or close the group. The note says that closing it ends the task that waits. |
 | `delegates-waiting-message` | Two results are on hold and the last task is ready. Its row and the note say that writing to the thread releases both. |
 | `delegate-order-held` | A delegate was interrupted after it gave an order. The last task is ready. Its row asks for a decision, and the group can only be closed. The parent's row says **Waiting for you**. |
+| `delegate-result-held` | **1 on hold** opens the thread that gave the work and offers **Return saved results**. |
+| `delegates-project-queue` | Two delegates are working in Tide. The summary waits for a project place. Its row gives the limit of two and offers **Stop**. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -588,9 +590,9 @@ exercise the choices and verify which prompts reach the harness.
   view. Each row shows whether the window is minimized and which of the
   person's workspaces it is on, if any. It offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
-  offers **Bring here** (for a window in the Agent's workspace, via
-  `move_window`, also showing the person's workspace if they are visiting the
-  Agent's) or **Send back** (for a window on a person workspace, via
+  offers **Bring here** (via `arrange_agent_workspace`, which checks the
+  owner, moves the window to the person's workspace, restores it and ends
+  any visit) or **Send back** (for a window on a person workspace, via
   `return_window`). **Close** asks the window to close (`close_window`), and
   the app may ask first. **Close all**, after the windows when there are
   several, asks first how many to close, with those on the person's
@@ -1571,6 +1573,15 @@ exercise the choices and verify which prompts reach the harness.
   its parent has now is named by its own, such as **Access: Ask first.** When a
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
+  When the attached child has windows in its Agent’s workspace, the current
+  assignment offers **Visit** and a separate **Bring here** for each named
+  window. A hidden window is marked **Minimized**. **Visit** prefers an
+  unminimized window. Both actions restore the chosen window if necessary.
+  **Back to 4**, for example, returns to workspace 4. The drawer
+  keeps the parent open at the same passage, with its draft and keyboard
+  focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
+  it. The assignment itself still opens the conversation, even when there
+  is no window or Fulcrum is unavailable. No preview or share is needed.
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
   tasks left that wait for others, it says **Waiting for 1 task to start**. The badge
@@ -1829,7 +1840,8 @@ exercise the choices and verify which prompts reach the harness.
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -2796,6 +2808,19 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
+You can also visit an assigned child’s workspace from its row. The same
+shortcut and the header button return you to your workspace even if
+the child’s last window closes or you have a sibling open beside the parent.
+If you popped the Agent out into a window, a visit can hide it. Each row
+shows the shortcut back before you leave. From workspace 4, for example,
+press **Super+4** or choose **4** in the bar to return. **Super+L** brings
+a hidden Agent window back with the keyboard.
+**Bring here** moves the selected window and its attached dialogs to your
+workspace and returns you there. The child still owns the window. The parent
+needs its own share to see or use what’s inside. A brief notice tells you if
+the window changes hands or closes. If the desktop takes too long to confirm
+the move, check where the window is before trying again. Your draft and
+reading position stay in place.
 After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,

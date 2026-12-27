@@ -173,7 +173,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_context_v1" version="2">
+  <interface name="crowbar_agent_context_v1" version="3">
     <description summary="desktop context snapshot and incremental changes">
       Offered on Lever's own Wayland connection and on each thread's Wayland
       socket; never offered to the shell or to the person's apps. Upon bind,
@@ -265,6 +265,15 @@
       </description>
       <arg name="id" type="string"/>
       <arg name="minimized" type="uint"/>
+    </event>
+
+    <event name="visiting" since="3">
+      <description summary="the thread whose Agent workspace the person is visiting">
+        Sent on bind and when the visit changes, including a visit to an
+        empty workspace. A null thread ends the visit. The numbered workspace
+        in state remains the person's home throughout the visit.
+      </description>
+      <arg name="thread" type="string" allow-null="true"/>
     </event>
 
     <request name="refresh">

@@ -23,7 +23,7 @@ pub(crate) use project_actions::{
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::lever::{
-    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock,
+    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock, WorkspaceAction,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -40,8 +40,8 @@ pub use crowbar_protocol::lever::{
     TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES,
     TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT,
     TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD,
-    TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
-    TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TASK_WORKSPACE, TOOL_TYPE, TOOL_UPDATE_PROJECT,
+    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -243,6 +243,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_TASK_MESSAGES
             | TOOL_TASK_MESSAGE
             | TOOL_CANCEL_TASK
+            | TOOL_TASK_WORKSPACE
             | TOOL_REMOVE_TASK_COPIES
             | TOOL_SEND_THREAD
             | TOOL_STOP_THREAD
@@ -266,6 +267,7 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,
     TOOL_CANCEL_TASK,
+    TOOL_TASK_WORKSPACE,
     TOOL_REMOVE_TASK_COPIES,
     TOOL_LAUNCH_THREAD,
     TOOL_SEND_THREAD,
@@ -503,9 +505,28 @@ pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
 pub(crate) fn is_task_tool(tool: &str) -> bool {
     matches!(
         tool,
-        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
+        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK | TOOL_TASK_WORKSPACE
     )
 }
+
+pub(crate) fn workspace_approval_title(action: WorkspaceAction, workspace: i32) -> String {
+    match action {
+        WorkspaceAction::Visit => "Visit the child’s workspace and give its window the keyboard?".into(),
+        WorkspaceAction::Return => format!("Return to workspace {workspace}?"),
+        WorkspaceAction::BringHere => format!("Bring the child’s window to workspace {workspace}?"),
+    }
+}
+
+static WORKSPACE_APPROVAL_TITLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    [
+        WorkspaceAction::Visit,
+        WorkspaceAction::Return,
+        WorkspaceAction::BringHere,
+    ]
+    .into_iter()
+    .flat_map(|action| (1..=9).map(move |workspace| workspace_approval_title(action, workspace)))
+    .collect()
+});
 
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     if matches!(
@@ -516,7 +537,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | STOP_APPROVAL_TITLE
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
-    ) || crowbar_protocol::lever::gives_work(title)
+    ) || WORKSPACE_APPROVAL_TITLES.contains(title)
+        || crowbar_protocol::lever::gives_work(title)
         || crowbar_protocol::lever::CopyReview::is_question(title)
     {
         return true;
@@ -750,13 +772,13 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_DELEGATE_TARGETS,
-            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} The access, mode and allows of a target describe its default. Omit access to keep a limit the person chose for that target. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. copies says whether a delegate that can change files can have its own copy of the project. When this thread works in a copy, copies.source is the original project folder, where Git finds a commit for compare_with. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what can start now, within this thread’s own places and those of the originating thread above it. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits."),
+            "description":format!("List who can take a task from this thread, in this folder. {TASK_TURNS} The access, mode and allows of a target describe its default. Omit access to keep a limit the person chose for that target. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. copies says whether a delegate that can change files can have its own copy of the project. When this thread works in a copy, copies.source is the original project folder, where Git finds a commit for compare_with. Use the exact instance, Model and effort. {unread_target} If targets is empty, give the person only the message. capacity.available counts what this thread can give within its own places and those of the originating thread. capacity.project gives the shared start limit, active tasks and queued tasks. Checking reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits."),
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":format!("Give work to one to three other threads in this folder or a copy of it. {TASK_TURNS} The brief can ask for a review, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. Omit access to keep a limit the person chose. Use a native helper where it fits. If a later step needs these tools, use a Lever delegate or keep native work in this turn. A return from Lever can start another group without a new message. The person may be asked before anything starts and can change where a delegate works. The receipt lists each task in order with its access and its copy, or why it was refused. The call takes as long as the copies do. An assignment can wait for others. Lever starts it once they have succeeded and gives it their results, so you can finish your turn. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself."),
+            "description":format!("Give work to one to three other threads in this folder or a copy of it. {TASK_TURNS} The brief can ask for a review, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. Omit access to keep a limit the person chose. Use a native helper where it fits. If a later step needs these tools, use a Lever delegate or keep native work in this turn. A return from Lever can start another group without a new message. The person may be asked before anything starts and can change where a delegate works. The receipt lists each task in order with its access and its copy, or why it was refused. The call waits for copies needed right away. A task waiting for earlier results in after or for a project place in project_limit gets its copy when it can start. Keep its task ID to cancel it. Lever checks access again before starting it automatically, so you can finish your turn. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. A delegate can give part of its work to others within the limits in Lever Settings. Check what a delegate changed yourself."),
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
@@ -805,6 +827,17 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
                 "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
+        }),
+        json!({
+            "name": TOOL_TASK_WORKSPACE,
+            "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. Use the numbered workspace from desktop_context. For visit or bring_here give the child’s window ID on workspace 0. For return, match visiting to the child and omit window, even after the last window closes. A visit restores the window and gives it the keyboard. Bringing a window restores it, ends any visit and leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
+            "inputSchema":{"type":"object","properties":{
+                "task":{"type":"string","minLength":1,"maxLength":128},
+                "action":{"type":"string","enum":["visit","return","bring_here"]},
+                "window":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$"},
+                "workspace":{"type":"integer","minimum":1,"maximum":9}
+            },"required":["task","action","workspace"],"additionalProperties":false},
+            "annotations":change
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
@@ -1022,7 +1055,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. visiting names the thread being visited, even if its workspace is empty. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

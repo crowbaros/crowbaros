@@ -546,6 +546,11 @@ impl AgentSurface {
         self.control(id, true)
     }
 
+    pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
+        self.frame.borrow_mut().workspace_controls.push(focus);
+        self.thread_control(id)
+    }
+
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
         visible_in(self.frame.clone(), id)
     }

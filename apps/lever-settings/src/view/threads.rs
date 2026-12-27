@@ -554,7 +554,15 @@ fn delegation_group(
             group
                 .child(manage_limits(view, state, palette, window, cx))
                 .child(delegate_limit(view, state, DelegateLimit::Levels, palette, window, cx))
-                .child(delegate_limit(view, state, DelegateLimit::AtOnce, palette, window, cx)),
+                .child(delegate_limit(view, state, DelegateLimit::AtOnce, palette, window, cx))
+                .child(delegate_limit(
+                    view,
+                    state,
+                    DelegateLimit::PerProject,
+                    palette,
+                    window,
+                    cx,
+                )),
         )
 }
 

@@ -16,6 +16,7 @@
 //! locked, and refuses a thread's action that would move the person's keyboard
 //! while they type.
 
+mod arrange;
 mod client;
 mod door;
 pub mod placement;
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ActionError;
 
+pub(crate) use arrange::{WindowsFocusRequest, WindowsMoveRequest, WorkspacesShowRequest};
 pub use client::{IdleInhibitor, SocketWindows};
 pub use door::{DEFAULT_ACTIONS_SOCKET, Door, ENV_ACTIONS_SOCKET, resolve_door};
 
@@ -238,6 +240,11 @@ pub fn validate_window_id(window: &str) -> Result<(), ActionError> {
 /// One action that changes where windows are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowOp {
+    ArrangeAgentWorkspace {
+        action: crowbar_protocol::lever::WorkspaceAction,
+        window: Option<String>,
+        expected: crowbar_protocol::lever::WorkspaceExpectation,
+    },
     ShowWorkspace {
         workspace: u32,
     },
@@ -330,43 +337,77 @@ pub fn list(port: &dyn WindowsPort) -> Result<WindowList, ActionError> {
 
 /// `workspaces show`: shows a workspace.
 pub fn show_workspace(port: &dyn WindowsPort, args: &WorkspacesShowArgs) -> Result<WorkspaceShown, ActionError> {
-    validate_workspace(args.workspace)?;
-    settle(port.perform(&WindowOp::ShowWorkspace {
+    WorkspacesShowRequest {
         workspace: args.workspace,
-    })?)?;
-    Ok(WorkspaceShown {
-        workspace: args.workspace,
-        shown: true,
-    })
+        expected: None,
+    }
+    .run(port)
+}
+
+impl WorkspacesShowRequest {
+    pub(crate) fn run(self, port: &dyn WindowsPort) -> Result<WorkspaceShown, ActionError> {
+        validate_workspace(self.workspace)?;
+        let op = WindowOp::ShowWorkspace {
+            workspace: self.workspace,
+        };
+        settle(port.perform(&arrange::checked(op, self.expected)?)?)?;
+        Ok(WorkspaceShown {
+            workspace: self.workspace,
+            shown: true,
+        })
+    }
 }
 
 /// `windows move`: moves a window to a workspace. The workspace that shows
 /// does not change.
 pub fn move_window(port: &dyn WindowsPort, args: &WindowsMoveArgs) -> Result<WindowMoved, ActionError> {
-    validate_window_id(&args.window)?;
-    validate_workspace(args.workspace)?;
-    settle(port.perform(&WindowOp::MoveWindow {
+    WindowsMoveRequest {
         window: args.window.clone(),
         workspace: args.workspace,
-    })?)?;
-    Ok(WindowMoved {
-        window: args.window.clone(),
-        workspace: args.workspace,
-        moved: true,
-    })
+        expected: None,
+    }
+    .run(port)
+}
+
+impl WindowsMoveRequest {
+    pub(crate) fn run(self, port: &dyn WindowsPort) -> Result<WindowMoved, ActionError> {
+        validate_window_id(&self.window)?;
+        validate_workspace(self.workspace)?;
+        let op = WindowOp::MoveWindow {
+            window: self.window.clone(),
+            workspace: self.workspace,
+        };
+        settle(port.perform(&arrange::checked(op, self.expected)?)?)?;
+        Ok(WindowMoved {
+            window: self.window,
+            workspace: self.workspace,
+            moved: true,
+        })
+    }
 }
 
 /// `windows focus`: shows a window's workspace, unminimizes it if minimized,
 /// raises it, and gives it the keyboard.
 pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<WindowFocused, ActionError> {
-    validate_window_id(&args.window)?;
-    settle(port.perform(&WindowOp::FocusWindow {
+    WindowsFocusRequest {
         window: args.window.clone(),
-    })?)?;
-    Ok(WindowFocused {
-        window: args.window.clone(),
-        focused: true,
-    })
+        expected: None,
+    }
+    .run(port)
+}
+
+impl WindowsFocusRequest {
+    pub(crate) fn run(self, port: &dyn WindowsPort) -> Result<WindowFocused, ActionError> {
+        validate_window_id(&self.window)?;
+        let op = WindowOp::FocusWindow {
+            window: self.window.clone(),
+        };
+        settle(port.perform(&arrange::checked(op, self.expected)?)?)?;
+        Ok(WindowFocused {
+            window: self.window,
+            focused: true,
+        })
+    }
 }
 
 fn app_window<'a>(listed: &'a WindowList, app_id: &str) -> Option<&'a WindowInfo> {
