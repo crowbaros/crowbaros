@@ -509,6 +509,7 @@ impl Render for AgentSurface {
         };
         let header_layout = if split { Layout::Split } else { layout };
         let inline_actions = chrome::header_shows_actions(
+            &controller,
             header_layout,
             view == View::Thread && (state.beside_parent().is_some() || subagent_beside),
             thread_width,

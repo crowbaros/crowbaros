@@ -679,7 +679,12 @@ fn a_wide_project_thread_reopens_saved_results_when_no_copy_remains(cx: &mut Tes
             {"turn":1,"message":"Read","state":"done","answer":"Done."}
         ]}),
     );
-    assert!(!has(win, Role::Button, "More for this thread"));
+    for (width, more) in [(888., true), (919., true), (920., false), (1280., false)] {
+        win.simulate_resize(size(px(width), px(860.)));
+        win.run_until_parked();
+        assert_eq!(has(win, Role::Button, "More for this thread"), more, "{width}");
+        assert_eq!(has(win, Role::Button, "Project copies"), !more, "{width}");
+    }
     focus_button(win, "Project copies");
     win.simulate_keystrokes("enter");
     let (key, target) = commands

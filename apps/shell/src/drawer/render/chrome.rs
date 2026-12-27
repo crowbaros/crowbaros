@@ -245,8 +245,20 @@ struct HeaderFork {
     action: Option<ThreadAction>,
 }
 
-pub(super) fn header_shows_actions(layout: Layout, beside_parent: bool, width: f32) -> bool {
-    layout == Layout::Split && !beside_parent && width >= 600.
+const COPIES_WIDTH: f32 = style::CONTROL + 4.;
+
+pub(super) fn header_shows_actions(
+    controller: &AgentRenderSnapshot,
+    layout: Layout,
+    beside_parent: bool,
+    width: f32,
+) -> bool {
+    let copies = if can_manage_copies(controller) {
+        COPIES_WIDTH
+    } else {
+        0.
+    };
+    layout == Layout::Split && !beside_parent && width - copies >= 600.
 }
 
 fn can_manage_copies(controller: &AgentRenderSnapshot) -> bool {
@@ -880,7 +892,7 @@ impl AgentSurface {
             0.
         };
         let copies = show_actions && options.is_some() && can_manage_copies(controller);
-        let copies_width = if copies { style::CONTROL + 4. } else { 0. };
+        let copies_width = if copies { COPIES_WIDTH } else { 0. };
         let available = width - workspace_width - copies_width - if root.is_some() { 56. } else { 0. };
         let narrow_thread = view == View::Thread && available < 272.;
         let inset = style::column_inset(width);
