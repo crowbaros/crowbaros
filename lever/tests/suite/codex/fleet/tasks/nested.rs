@@ -73,7 +73,10 @@ fn heading(task: &TaskSummary) -> Option<&'static str> {
 
 #[test]
 fn paired_questions_and_local_decisions_reach_the_outer_task_only_while_confirmed() {
-    for (brief, state) in [("Review questions", State::Question), ("private", State::LocalDecision)] {
+    for (brief, state) in [
+        ("Review questions", State::Question),
+        ("Repeated prompts", State::LocalDecision),
+    ] {
         let mut work = Nested::start(brief);
         let db = work.owner.db();
         wait_until("the assigned machine to have a decision", || {
@@ -161,14 +164,51 @@ fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
 }
 
 #[test]
-fn cancelling_the_outer_group_tells_the_agent_where_the_person_must_confirm_stop() {
-    let mut work = Nested::start("wait");
-    std::mem::swap(&mut work.parent, &mut work.origin.thread);
-    let reply = lifecycle::cancel(&mut work.origin, json!({"group":work.group}));
-    assert_eq!(reply["reply"], "ok", "{reply}");
-    let message = reply["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("fleet sync") && message.contains(&work.parent),
-        "{reply}"
-    );
+fn cancelling_the_outer_task_or_group_tells_the_agent_where_the_person_must_confirm_stop() {
+    for by_group in [true, false] {
+        let mut work = Nested::start("wait");
+        let choice = if by_group {
+            json!({"group":work.group})
+        } else {
+            json!({"task":work.outer().id})
+        };
+        std::mem::swap(&mut work.parent, &mut work.origin.thread);
+        let reply = lifecycle::cancel(&mut work.origin, choice);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        let message = reply["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("fleet sync") && message.contains(&work.parent),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn answering_or_detaching_clears_the_outer_decision_and_spares_independent_work() {
+    for detach in [false, true] {
+        let mut work = Nested::start("Review questions");
+        wait_until("the paired question", || work.owner.tasks()[0]["waiting"] == true);
+        let question = work.origin.status(&work.task, work.address, false);
+        assert_eq!(question.state, State::Question);
+        assert!(work.outer().waiting);
+        if detach {
+            let row = work.owner.tasks().remove(0);
+            let action = json!({"op":"promote","thread":row["child"]["thread"],"task":row["id"]});
+            assert_eq!(call(&mut work.owner.person, action)["reply"], "ok");
+            assert!(work.origin.status(&work.task, work.address, false).independent);
+        } else {
+            let result = receipt(request(&mut work.origin.person, decide(&question, work.address)));
+            assert!(result.answered.is_some());
+            work.owner.wait_for("done", 1);
+            assert_eq!(work.synced(), State::Done);
+        }
+        assert!(!work.outer().waiting);
+        work.stop();
+        let stopped = work.outer();
+        assert_eq!(heading(&stopped), Some("Group stopped"));
+        assert!(stopped.pending_stop_threads(&work.parent).next().is_none());
+        if detach {
+            assert_eq!(work.owner.tasks()[0]["state"], "working");
+        }
+    }
 }
