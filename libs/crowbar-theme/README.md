@@ -366,9 +366,9 @@ revision stays the same.
 ## Recovery
 
 A record that is missing from an existing folder, damaged or from a newer
-version, whose revision is 2^53 or more, or whose picture is missing, blocks
-ordinary edits. A display that cannot
-read it shows embedded Nullkeel Dark. A strict query such as
+version, whose revision is 2^53 or more, or whose desktop picture is missing,
+blocks ordinary edits. A missing lock screen picture does not. A display that
+cannot read the record shows embedded Nullkeel Dark. A strict query such as
 `crowbar appearance get` reports an error.
 
 [`crowbar appearance reset`](../crowbar-actions/README.md#recover-a-readable-desktop)

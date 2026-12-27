@@ -6,7 +6,7 @@ use crowbar_theme::{
     lock_screen::{LockScreen, LockScreenLayout},
     preferences::{AppearancePreferences, PreferenceEdits, Wallpaper},
     store::{DesktopChange, LockEdit, SavedAppearance, WallpaperEdit},
-    wallpaper::{Dim, Fit, Origin, Plain, SetupEdits, Source},
+    wallpaper::{Dim, Fit, HEADER_LEN, Origin, Plain, SetupEdits, Source},
 };
 use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
@@ -306,6 +306,48 @@ fn a_damaged_lock_screen_picture_never_stops_the_desktop_or_another_choice() {
         assert_eq!(repaired.lock_wallpaper_bytes(&home.store).unwrap(), Some(photo.clone()));
         assert_eq!(fs::read(&external).unwrap(), photo);
     }
+}
+
+fn again(picture: &[u8]) -> Vec<u8> {
+    let mut same = picture.to_vec();
+    same[HEADER_LEN - 1] ^= 1;
+    same
+}
+
+#[test]
+fn a_picture_with_a_damaged_header_is_written_again_when_it_is_chosen_again() {
+    let home = Home::new();
+    let photo = pixels(Origin::Personal, 6);
+    let chosen = home.lock(LockEdit::Personal(&photo));
+    let mut damaged = photo.clone();
+    damaged[HEADER_LEN - 1] ^= 2;
+    fs::write(chosen.lock_wallpaper_file(&home.store).unwrap(), damaged).unwrap();
+    let photo = again(&photo);
+    let repaired = home.lock(LockEdit::Personal(&photo));
+    assert_eq!(repaired.lock_wallpaper_bytes(&home.store).unwrap(), Some(photo));
+}
+
+#[test]
+fn the_same_picture_of_another_theme_has_a_revision_of_its_own() {
+    let home = Home::new();
+    let picture = pixels(Origin::Bundled, 6);
+    home.change(DesktopChange {
+        wallpaper: WallpaperEdit::Picture {
+            source: &art("dusk", "isle.webp"),
+            pixels: &picture,
+        },
+        ..DesktopChange::default()
+    });
+    let saved = home.lock(LockEdit::Picture {
+        source: &art("dawn", "isle.webp"),
+        pixels: &again(&picture),
+    });
+    let lock = saved.lock_wallpaper_info().unwrap();
+    assert_ne!(saved.wallpaper_info().unwrap().revision, lock.revision);
+    assert_eq!(
+        saved.lock_wallpaper().unwrap().artwork(lock),
+        Some(("dawn", "isle.webp"))
+    );
 }
 
 #[test]

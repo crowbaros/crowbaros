@@ -162,12 +162,14 @@ impl SavedWallpaper {
         if (info.origin == Origin::Bundled) != from_theme {
             return Err(invalid("Only a theme's picture can be marked as bundled."));
         }
+        let same_artwork = !from_theme || self.setup.source.as_ref() == source;
         self.setup.clear();
         self.setup.source = source.cloned();
-        let shown = self
-            .picture
-            .as_ref()
-            .is_some_and(|picture| picture.shows(dir, &info, rgba));
+        let shown = same_artwork
+            && self
+                .picture
+                .as_ref()
+                .is_some_and(|picture| picture.shows(dir, &info, rgba));
         Ok((!shown).then(|| self.replace_picture(info, pixels)))
     }
 
@@ -274,6 +276,7 @@ impl Picture {
     fn shows(&self, dir: &Path, info: &Info, rgba: &[u8]) -> bool {
         let shape = |info: &Info| (info.width, info.height, info.own_size(), info.origin);
         shape(&self.info) == shape(info)
+            && self.verify_header(dir).is_ok()
             && files::read(&self.path(dir), wallpaper::MAX_FILE_BYTES as u64)
                 .is_ok_and(|saved| saved.is_some_and(|bytes| bytes.get(wallpaper::HEADER_LEN..) == Some(rgba)))
     }
