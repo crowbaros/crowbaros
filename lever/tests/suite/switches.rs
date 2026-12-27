@@ -4,7 +4,7 @@ use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_st
 use crate::codex;
 use crate::common::{
     RunningLever, TempDir, ask_lever, handshake, live_log_entries, my_uid, read_until, resume, text_of, turn_events,
-    write_frame, write_script,
+    wait_until, write_frame, write_script,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -49,7 +49,12 @@ impl Claude {
     }
 
     fn start(&self) -> (RunningLever, UnixStream) {
-        let args = ["--settings".into(), self.settings.display().to_string()];
+        self.start_with(&[])
+    }
+
+    fn start_with(&self, more: &[&str]) -> (RunningLever, UnixStream) {
+        let mut args = vec!["--settings".into(), self.settings.display().to_string()];
+        args.extend(more.iter().map(|arg| (*arg).to_owned()));
         let lever = RunningLever::start_raw(&self.dir.0, my_uid(), my_uid(), &args, &[]);
         let mut peer = handshake(&lever.person);
         wait_for_instance_state(&mut peer, "claude-code", "signed-in");
@@ -661,6 +666,50 @@ fn a_session_whose_switches_cannot_be_read_gets_no_message() {
         let failed = events.last().unwrap();
         assert_eq!(failed["event"], "failed", "{events:?}");
         assert_eq!(failed["message"], unread, "{failed}");
+    }
+}
+
+#[test]
+fn a_model_whose_switches_claude_code_never_gives_does_not_hold_its_thread() {
+    for by_message in [false, true] {
+        let steps = json!([
+            {"step":"answer_switches","changes":[],"reads":["never"]},
+            {"step":"report_switches"}
+        ]);
+        let claude = Claude::new(json!({"rules":[{"contains":"one","steps":steps}]}));
+        let (lever, mut peer) = claude.start_with(&["--stop-timeout-ms", "500"]);
+        offered(&mut peer, "claude-code");
+        let start = json!({"op":"send","instance":"claude-code","model":"quick","effort":"high","switches":{"fast":true},"cwd":claude.cwd(),"text":"one"});
+        let (thread, _) = say(&mut peer, &start);
+        let unanswered = "did not answer a change of Model";
+        if by_message {
+            let change = json!({"op":"send","thread":thread,"model":"steady","text":"two"});
+            let sent = ask_lever(&mut peer, change);
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            wait_until("Lever asks for the Model", || {
+                let log = live_log_entries(&claude.dir.0.join("log"));
+                log.iter()
+                    .any(|entry| entry["event"] == "set_model" && entry["model"] == "steady")
+            });
+            let stop = ask_lever(&mut peer, json!({"op":"stop","thread":thread}));
+            assert_eq!(stop["reply"], "ok", "{stop}");
+            let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+            assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+            wait_until("the unanswered change to end", || lever.log_text().contains(unanswered));
+        } else {
+            let change = json!({"op":"set-model","thread":thread,"model":"steady"});
+            let refused = ask_lever(&mut peer, change);
+            assert_eq!(refused["code"], "harness-error", "{refused}");
+            assert!(lever.log_text().contains(unanswered), "{}", lever.log_text());
+        }
+        let record = resume(&mut peer, &thread);
+        assert_eq!(record["model"], "quick", "{record}");
+        assert_eq!(record["switches"], json!({"fast":!by_message}), "{record}");
+        let fast = if by_message { "off" } else { "on" };
+        assert_eq!(
+            next(&mut peer, &thread, "three"),
+            format!("quick effort=high fast={fast} ultracode=off")
+        );
     }
 }
 

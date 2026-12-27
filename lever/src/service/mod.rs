@@ -2014,8 +2014,8 @@ impl Service {
     }
 
     /// The soonest of what the service keeps itself and waits on: an end the
-    /// store has yet to take, a Stop or a change of mode a harness has yet to
-    /// answer, a turn a harness began going quiet, the next discovery, a
+    /// store has yet to take, a Stop or a change of Model or mode a harness has
+    /// yet to answer, a turn a harness began going quiet, the next discovery, a
     /// Share card, a terminal read, an in-turn wait, an act as root, the next
     /// try at Fulcrum, and a title's run.
     fn own_next_wait(&self) -> Option<Duration> {
@@ -2027,7 +2027,7 @@ impl Service {
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
             .chain(self.turns.moved_command_stops())
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
-            .chain(self.catalog.min_mode_wait(self.stop_timeout))
+            .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses
                     .abandoned_turn_waits(self.stop_timeout)

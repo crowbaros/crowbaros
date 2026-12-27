@@ -15223,6 +15223,42 @@ fn a_refused_switch_back_is_not_tried_again_and_frees_the_thread() {
 }
 
 #[test]
+fn a_switch_back_the_harness_never_answers_ends_it_and_frees_the_thread() {
+    let dir = TempDir::new();
+    let handle = FakeHarnessHandle::new(full_capabilities());
+    let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+    let limit = Duration::from_millis(200);
+    let mut svc = Service::new(
+        Store::open(&dir.0.join("lever.db"), unix_now()).unwrap(),
+        Some(fake_config()),
+        Box::new(handle.factory()),
+        None,
+        None,
+        dir.0.join("tool.sock"),
+        DEFAULT_IDLE_TIMEOUT,
+        limit,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    );
+    let tid = stopped_switch_reverting(&mut svc, &handle, &mut log);
+    assert_eq!(models_asked(&handle), ["m/one"]);
+    let after = json!({ "op": "send", "thread": tid, "text": "after" });
+    let busy = svc.handle_request(1, true, false, &after, &mut log).reply.unwrap();
+    assert_eq!(busy["code"], "working", "{busy}");
+    let wait = svc.poll_timeout_ms();
+    assert!((0..=200).contains(&wait), "Lever wakes for the overdue answer: {wait}");
+    std::thread::sleep(limit);
+    svc.on_wake(&mut log);
+    let calls = handle.take_calls();
+    assert!(calls.contains(&RecordedCall::KilledTree), "{calls:?}");
+    let resume = json!({ "op": "resume", "thread": tid });
+    let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
+    assert!(record.get("model").is_none(), "{record}");
+    let sent = svc.handle_request(1, true, false, &after, &mut log).reply.unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
 fn a_switch_the_harness_reports_before_answering_is_still_taken_back() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
