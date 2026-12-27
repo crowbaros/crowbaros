@@ -72,7 +72,7 @@ pub(super) fn no_copy(reason: &str, lever_chose: bool) -> String {
 
 fn update_refused(reason: &str) -> Refusal {
     denied(format!(
-        "The child’s copy could not be updated. {reason} Nothing was sent. Start a fresh child in a new copy."
+        "The child’s copy could not be updated. {reason} This child did not get the assignment. Start a fresh child in a new copy."
     ))
 }
 

@@ -280,7 +280,7 @@ pub(crate) fn update(
     source.verify()?;
     verify(&old.working)?;
     let branch = format!(".git/refs/heads/{}", saved.branch);
-    let _locks = lock(&root, &branch)?;
+    let locks = lock(&root, &branch)?;
     let refs = [
         (".git/refs/lever-previous", head),
         (".git/refs/lever-start", tip),
@@ -298,7 +298,7 @@ pub(crate) fn update(
         return Err(invalid("The copy’s index changed during preparation."));
     }
     let (accept, decision) = mpsc::channel();
-    let mut journal = Journal::new(root.try_clone()?, decision)?;
+    let mut journal = Journal::new(root.try_clone()?, locks, decision)?;
     transfer_objects(&stage.directory, &root, &progress)?;
     install_files(&mut journal, &stage.directory, &from, &to, &checked, &progress)?;
     let mut installed = Progress::new(request, None, cancel, deadline);

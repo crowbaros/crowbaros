@@ -87,6 +87,28 @@ fn an_unrecorded_update_restores_files_index_and_comparison_commits_and_can_be_r
     assert_eq!(git(root, &["status", "--porcelain"]), "");
 }
 
+#[test]
+fn reading_status_while_the_task_is_pending_cannot_leave_the_fix_staged_after_a_refusal() {
+    let review = Review::new();
+    let root = at(&review.initial);
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let (pending, journal) = update(
+        &review.fix,
+        delegate(&review.fixture.source),
+        &review.fixture.state,
+        (&review.fixture.cancel, Instant::now() + TIME_LIMIT),
+        &review.initial,
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    drop(pending);
+    journal.finish();
+    review.original();
+    assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
 

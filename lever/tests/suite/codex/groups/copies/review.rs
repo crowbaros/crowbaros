@@ -168,6 +168,43 @@ fn the_same_reviewer_keeps_its_build_and_both_diffs_while_an_independent_review_
 }
 
 #[test]
+fn a_clean_copy_can_advance_without_a_base_while_a_copy_of_uncommitted_work_stays_put() {
+    let mut reviews = Reviews::new();
+    fs::write(reviews.book.join("text"), "uncommitted").unwrap();
+    let read = |workspace: Value| assignment("fixture", "fixture", "Run here: cat text", &workspace);
+    let committed = read(json!({"type":"copy","start":{"revision":reviews.first}}));
+    let current = read(json!({"type":"copy"}));
+    let (n, first) = reviews.send("first", &[committed, current]);
+    let results = report(&mut reviews.peer, &reviews.parent, n);
+    assert_eq!(results[0]["answer"], "reviewed");
+    assert_eq!(results[1]["answer"], "uncommitted");
+    let clean = &first["tasks"][0];
+    let dirty = &first["tasks"][1];
+    let saved = files(own(dirty));
+    let fix = reviews.fix();
+    let (n, receipt) = reviews.send(
+        "fix",
+        &[
+            again(clean, &fix, "Run here: cat text"),
+            again(dirty, &fix, "Run here: echo unexpected"),
+        ],
+    );
+    assert_eq!(receipt["tasks"][0]["child"], clean["child"], "{receipt}");
+    let refusal = receipt["tasks"][1]["refusal"].as_str().unwrap();
+    assert!(refusal.contains("uncommitted work"), "{refusal}");
+    assert!(refusal.contains("Start a fresh child in a new copy"), "{refusal}");
+    let results = report(&mut reviews.peer, &reviews.parent, n);
+    assert_eq!(results[0]["answer"], "corrected");
+    assert_eq!(results[1]["state"], "refused");
+    assert_eq!(git(own(clean), &["for-each-ref", "refs/lever-base"]), "");
+    assert_eq!(
+        git(own(clean), &["diff", "lever-previous", "lever-start"]),
+        git(&reviews.book, &["diff", &reviews.first, &fix])
+    );
+    assert_eq!(files(own(dirty)), saved);
+}
+
+#[test]
 fn a_reviewers_own_edits_staged_work_and_commits_never_get_replaced() {
     let mut reviews = Reviews::new();
     let tasks = reviews.first_round(3);

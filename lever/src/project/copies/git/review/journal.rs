@@ -126,13 +126,14 @@ pub(crate) struct Journal {
     git: File,
     name: PathBuf,
     backup: File,
+    locks: Vec<Lock>,
     changes: Vec<Change>,
     decision: mpsc::Receiver<()>,
     accepted: bool,
 }
 
 impl Journal {
-    pub(super) fn new(root: File, decision: mpsc::Receiver<()>) -> Result<Self> {
+    pub(super) fn new(root: File, locks: Vec<Lock>, decision: mpsc::Receiver<()>) -> Result<Self> {
         let git = folder(&root, Path::new(".git"), false)?;
         let name = PathBuf::from(format!("lever-update-{}", crate::sys::random_hex(12)));
         let backup = files::new_folder(&git, name.as_os_str())?;
@@ -141,6 +142,7 @@ impl Journal {
             git,
             name,
             backup,
+            locks,
             changes: Vec::new(),
             decision,
             accepted: false,
@@ -205,6 +207,9 @@ impl Journal {
 
     pub(crate) fn finish(mut self) {
         self.accepted = self.decision.recv().is_ok();
+        if self.accepted {
+            self.locks.clear();
+        }
     }
 
     fn undo_folder(&self, path: &Path, expected: &str) -> Result<()> {
