@@ -411,7 +411,13 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
         ],
     );
     assert!(library.join(".git/modules/dep/HEAD").exists());
-    git(&library.join("dep"), &["branch", "worktrees/topic"]);
+    for branch in [
+        "worktrees/topic",
+        "worktrees/example/commondir",
+        "worktrees/example/gitdir",
+    ] {
+        git(&library.join("dep"), &["branch", branch]);
+    }
     git(
         &library.join("dep"),
         &["-c", "core.preferSymlinkRefs=true", "switch", "-qc", "preferred"],
@@ -480,6 +486,19 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
         let saved = root.join("build").join(name);
         fs::rename(&original, &saved).unwrap();
         symlink(&saved, &original).unwrap();
+        protected();
+        fs::remove_file(&original).unwrap();
+        fs::rename(&saved, &original).unwrap();
+    }
+    for (name, saved, target) in [
+        ("worktrees/external", "admin/external", "../admin/external"),
+        ("worktrees", "layout", "layout"),
+    ] {
+        let original = cache.join(name);
+        let saved = cache.join(saved);
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::rename(&original, &saved).unwrap();
+        symlink(target, &original).unwrap();
         protected();
         fs::remove_file(&original).unwrap();
         fs::rename(&saved, &original).unwrap();
