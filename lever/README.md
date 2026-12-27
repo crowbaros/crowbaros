@@ -4128,9 +4128,12 @@ Lever refuses and offers a new copy. For an independent review leave out
 `continue_child` and give a new copy the new revision and the original base.
 That child starts without the earlier conversation.
 
-While the copy is changing, wait for the update to finish before sending the
-reviewer a message or a recheck. Lever rolls back an unaccepted update when
-it shuts down. If a sudden exit leaves an interrupted update, Lever keeps
+Wait for the update to finish before sending the reviewer a message or a
+recheck, or giving work from any thread sharing the copy. Tasks waiting
+on earlier work can start once the update settles.
+
+Lever rolls back an unaccepted update when it shuts down. If a sudden
+exit leaves an interrupted update, Lever keeps
 the folder for inspection and refuses to run in it. Start a new child in a
 new copy. Keep the files in the old copy, including its Git folder.
 
