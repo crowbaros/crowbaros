@@ -7,11 +7,12 @@ fn preparing(source: Start, mode: bool) -> (Book, String, [Value; 2]) {
     let first = book.goal_work(&thread, &goals[0], "index", "Check references");
     assert_eq!(book.call_as(TERMINAL, &first)["turn"], 2);
     wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    book.harness.take_calls();
     if mode {
         book.harness.set_session_mode("book", "plan");
-    } else {
+    }
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.take_calls();
+    if !mode {
         book.svc.hold_comparisons_for_test(true);
     }
     let other = book.goal_work(&thread, &goals[1], "other", "Compare endings");
@@ -19,9 +20,13 @@ fn preparing(source: Start, mode: bool) -> (Book, String, [Value; 2]) {
     assert_eq!(sent["turn"], 3, "{sent}");
     book.assert_no_work();
     if mode {
-        assert!(book.harness.calls().iter().any(|call| matches!(
-            call, RecordedCall::SetSessionMode {turn: Some(3), mode, ..} if mode == "ask-first"
-        )));
+        let calls = book.harness.calls();
+        assert!(
+            calls.iter().any(|call| matches!(
+                call, RecordedCall::SetSessionMode {turn: Some(3), mode, ..} if mode == "ask-first"
+            )),
+            "{calls:?}"
+        );
     }
     let owner = matches!(source, Start::Report(2)).then_some(&goals[0]);
     begin(&mut book, &thread, source);

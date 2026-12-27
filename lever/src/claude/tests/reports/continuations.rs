@@ -172,3 +172,68 @@ fn goal_continuation_background_execution_is_visible_before_the_tool_result() {
         "{events:?}"
     );
 }
+
+fn late_origin(h: &mut ClaudeHarness, submit: Value, begin: Value) {
+    assert!(!h.starting_own_turn());
+    h.revoke_background_request(None);
+    heard(h, submit);
+    assert!(h.starting_own_turn());
+    let events = heard(h, begin);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::OwnTurnBegan {
+                source: OwnTurnSource::Report { turn: 7, .. },
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    assert!(!h.starting_own_turn());
+    assert!(h.reporting_request().is_none());
+}
+
+#[test]
+fn goal_arrival_a_notification_heard_during_a_turn_does_not_hold_the_next_message() {
+    let mut h = waiting();
+    let command = send(&mut h, 8);
+    heard(&mut h, lifecycle(&command, "started"));
+    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "other"));
+    let mut start = init();
+    start["user_message_uuids"] = json!([command]);
+    heard(&mut h, start);
+    let [notification, submit, begin] = report("draft", "run", "bash", "late");
+    heard(&mut h, notification);
+    let [mut stop, result] = finish(&command, json!([]));
+    stop["request"]["input"]["prompt_id"] = json!("other");
+    heard(&mut h, stop);
+    heard(&mut h, result);
+    late_origin(&mut h, submit, begin);
+}
+
+#[test]
+fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_message() {
+    let (mut h, command) = person();
+    let tasks =
+        json!([{"id":"draft","type":"shell","status":"running"},{"id":"map","type":"shell","status":"running"}]);
+    for event in launch(false, "draft", "run", "bash")
+        .into_iter()
+        .chain(launch(false, "map", "second", "check"))
+        .chain(finish(&command, tasks))
+    {
+        heard(&mut h, event);
+    }
+    let [first, start, init] = report("draft", "run", "bash", "report");
+    let [second, submit, begin] = report("map", "second", "check", "late");
+    heard(&mut h, first);
+    heard(&mut h, second);
+    assert!(h.starting_own_turn());
+    heard(&mut h, start);
+    heard(&mut h, init);
+    heard(
+        &mut h,
+        json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+        "origin":{"kind":"task-notification","producer":"session-task","runId":"run"}}),
+    );
+    late_origin(&mut h, submit, begin);
+}
