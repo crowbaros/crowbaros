@@ -111,11 +111,10 @@ fn an_outer_group_stop_names_the_paired_tasks_parent_and_waits_for_confirmation(
     work.origin.wait_for("stopped", 1);
     assert_eq!(resume(&mut work.origin.person, &other)["turns"][0]["state"], "working");
     assert_eq!(work.owner.tasks()[0]["state"], "working");
-    assert_eq!(work.origin.tasks()[0]["fleet"]["state"], "stopping");
-    let pending = work.outer();
     let (ok, history) = terminal(&["tasks", &work.parent], "");
     assert!(ok, "{history}");
-    drop(terminal);
+    assert_eq!(work.origin.tasks()[0]["fleet"]["state"], "stopping");
+    let pending = work.outer();
     work.origin.restart();
     let saved = work.outer();
     let mut watcher = handshake(&work.origin.lever.person);
