@@ -118,3 +118,26 @@ fn goal_preparing_a_thread_stop_still_stops_the_report_and_prompt_together() {
     assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
     book.assert_no_work();
 }
+
+#[test]
+fn goal_delayed_report_keeps_its_own_answer_and_spares_the_prompt_in_flight() {
+    let (mut book, thread, [first, second]) = working();
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    book.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Report.".into(),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    origin(&book, &thread, 4, Some(&first));
+    stop(&mut book, &thread, &first);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    finish(&mut book, &thread, "stopped");
+    book.assert_no_work();
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][2]["answer"], "ok-3", "{history}");
+    assert_eq!(history["turns"][3]["answer"], "Report.", "{history}");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4);
+    book.assert_no_work();
+}

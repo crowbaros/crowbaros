@@ -165,3 +165,33 @@ fn goal_arrival_a_completion_without_a_report_releases_the_waiting_message() {
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert!(book.page()["goals"][1].get("scope").is_none());
 }
+
+#[test]
+fn goal_delayed_report_stays_stopped_after_the_new_prompt_reaches_claude() {
+    let dir = TempDir::new();
+    let mut draft = command(
+        "draft",
+        json!([{"step":"sleep_ms","ms":500},{"step":"text","text":"Old work."}]),
+    );
+    draft["before_submit"] = json!(dir.0.join("submit"));
+    let mut book = Conversation::configured(
+        &dir.0,
+        json!([{"step":"text","text":"Compared."}]),
+        draft,
+        &["--wake-quiet-ms".into(), "500".into()],
+    );
+    announced(&mut book, &dir.0, "ready");
+    let saved = book.submit(1, "Compare endings");
+    assert!(matches!(saved["reply"].as_str(), Some("queued" | "sent")), "{saved}");
+    common::wait_within(std::time::Duration::from_secs(5), "the unacknowledged message", || {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|event| event["event"] == "steer_queued")
+    });
+    book.change(0, "stop", 1);
+    release(&dir.0, "submit");
+    late(&mut book, 4);
+    let events = turn_events(&mut book.peer, &book.thread, 3);
+    assert_eq!(text_of(&events), "Compared.");
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
