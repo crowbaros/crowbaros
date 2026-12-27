@@ -256,16 +256,22 @@ fn project_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
     (client, connection)
 }
 
-#[test]
-fn the_terminal_holds_a_project_message_until_the_person_has_seen_the_folders_configured_access() {
-    let lab = Lab::empty();
-    let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
+fn project_list(connection: &mut UnixStream, threads: Value) {
     for (op, reply) in [
         (
             "projects",
             json!({"reply":"projects","projects":[{"id":"book","name":"Book","primary":"/book"}]}),
         ),
-        ("list", json!({"reply":"list","threads":[]})),
+        ("list", json!({"reply":"list","threads":threads})),
+    ] {
+        assert_eq!(read_framed(connection)["op"], op);
+        write_framed(connection, &reply);
+    }
+}
+
+fn configured_project(connection: &mut UnixStream) -> Value {
+    project_list(connection, json!([]));
+    for (op, reply) in [
         (
             "check-work-folder",
             json!({"reply":"work-folder","project":"book","folder":"/book"}),
@@ -277,15 +283,22 @@ fn the_terminal_holds_a_project_message_until_the_person_has_seen_the_folders_co
             ]}),
         ),
     ] {
-        assert_eq!(read_framed(&mut connection)["op"], op);
-        write_framed(&mut connection, &reply);
+        assert_eq!(read_framed(connection)["op"], op);
+        write_framed(connection, &reply);
     }
+    json!({"reply":"models","instance":"fixture","supported":true,
+        "default":"writer","models":[{"id":"writer","name":"Writer"}],
+        "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]})
+}
+
+#[test]
+fn the_terminal_holds_a_project_message_until_the_person_has_seen_the_folders_configured_access() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
+    let offer = configured_project(&mut connection);
     client.wait_for_err("Access  Harness settings");
     let mut input = client.child.stdin.take().unwrap();
     writeln!(input, "Check the references").unwrap();
-    let offer = json!({"reply":"models","instance":"fixture","supported":true,
-        "default":"writer","models":[{"id":"writer","name":"Writer"}],
-        "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]});
     let check = read_framed(&mut connection);
     assert_eq!(check["op"], "models");
     assert_eq!(check["cwd"], "/book");
@@ -396,4 +409,170 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     assert_eq!(replay.status, 0, "{replay:?}");
     assert!(replay.err.contains("already accepted"), "{replay:?}");
     assert_eq!(person(&lab)(json!({"op":"list"}))["threads"][0]["turns"], 2);
+}
+
+#[test]
+fn a_replacement_project_message_can_recover_its_receipt_in_the_prepared_copy() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(
+        &lab,
+        &[
+            "project", "Book", "--copy", "current", "--model", "writer", "--key", "first",
+        ],
+    );
+    let offer = configured_project(&mut connection);
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "Check the references").unwrap();
+    let create = read_framed(&mut connection);
+    assert_eq!(create["op"], "create-project-copy");
+    assert_eq!(create["key"], "first");
+    write_framed(
+        &mut connection,
+        &json!({"reply":"project-copy","copy":{
+            "id":"c-one","project":"book","key":"first","start":"current",
+            "working":{"path":"/copy","identity":"work"},"source":{"path":"/book","identity":"source"},
+            "created_at":1,"files":1,"bytes":1,"exclusions":[]
+        }}),
+    );
+    let check = read_framed(&mut connection);
+    assert_eq!(check["op"], "models");
+    assert_eq!(check["cwd"], "/copy");
+    write_framed(&mut connection, &offer);
+    client.wait_for_err("Access  Full access");
+    client.wait_for_err("/resend");
+    writeln!(input, "Read the index").unwrap();
+    assert_eq!(read_framed(&mut connection)["op"], "models");
+    write_framed(&mut connection, &offer);
+    let send = read_framed(&mut connection);
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["text"], "Read the index");
+    assert_eq!(send["workspace"]["id"], "c-one");
+    assert_eq!(send["expected_mode"], "unrestricted");
+    assert_eq!(send["model"], "writer");
+    let key = send["draft_key"].as_str().unwrap();
+    assert_ne!(key, "first");
+    drop(connection);
+    drop(input);
+    assert_ne!(client.ended(), 0);
+    let command = format!("project book --key {key} --use-copy c-one");
+    let err = client.err.lock().unwrap();
+    assert!(err.contains(&command), "{err}");
+
+    let replay = Lab::empty();
+    let mut args: Vec<_> = command.split_whitespace().collect();
+    args.extend(["--model", "writer", "Read the index"]);
+    let (mut client, mut connection) = project_connection(&replay, &args);
+    project_list(
+        &mut connection,
+        json!([{"thread":"t-1","project":"book","conversation":true,
+        "cwd":"/copy","copy_id":"c-one","copy_path":"/copy","copy_source":"/book","mode":"unrestricted"}]),
+    );
+    let retry = read_framed(&mut connection);
+    assert_eq!(retry["op"], "send");
+    assert_eq!(retry["thread"], "t-1");
+    for field in ["conversation", "draft_key", "model", "text"] {
+        assert_eq!(retry[field], send[field], "{field}");
+    }
+    write_framed(
+        &mut connection,
+        &json!({"reply":"draft-resolved","key":key,"thread":"t-1"}),
+    );
+    assert_eq!(
+        read_framed(&mut connection),
+        json!({"op":"resume","thread":"t-1","conversation":"book"})
+    );
+    write_framed(
+        &mut connection,
+        &json!({"reply":"resumed","thread":"t-1","mode":"unrestricted",
+        "turns":[{"turn":1,"message":"Read the index","answer":"Done."}]}),
+    );
+    assert_eq!(client.ended(), 0);
+    assert!(client.err.lock().unwrap().contains("already accepted"));
+}
+
+fn changed_start_before_first_send(project_choice: bool) {
+    let lab = books();
+    let mut query = person(&lab);
+    let folder = lab.directory.join("home/Notes");
+    let saved = query(json!({"op":"open-project","path":folder}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let mut client = Running::start(lab.agent(&["project", "Notes", "--key", "index"]));
+    client.wait_for_err("Access  Ask first");
+    let changed = query(json!({"op":"set-default-mode","mode":"full-access"}));
+    assert_ne!(changed["reply"], "error", "{changed}");
+    if project_choice {
+        assert_eq!(query(json!({"op":"models","cwd":folder}))["reply"], "models");
+        let changed = query(
+            json!({"op":"set-project-start","project":saved["project"],"expected":{},
+            "start":{"model":"writer","mode":"full-access"}}),
+        );
+        assert_ne!(changed["reply"], "error", "{changed}");
+    }
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "the index").unwrap();
+    client.wait_for_err("/resend");
+    let seen = client.err.lock().unwrap().clone();
+    assert!(seen.contains("Access  Full access"), "{seen}");
+    assert_eq!(person(&lab)(json!({"op":"list"}))["threads"], json!([]));
+    writeln!(input, "/resend").unwrap();
+    drop(input);
+    assert_eq!(client.ended(), 0, "{}", client.err.lock().unwrap());
+    assert!(client.out.lock().unwrap().contains("Read the index"));
+    let threads = person(&lab)(json!({"op":"list"}))["threads"].clone();
+    assert_eq!(threads.as_array().unwrap().len(), 1);
+    assert_eq!(threads[0]["mode"], "full-access");
+    assert_eq!(threads[0]["turns"], 1);
+    let receipt = lab.run(&["project", "Notes", "--key", "index", "the index"], "");
+    assert_eq!(receipt.status, 0, "{receipt:?}");
+    assert!(receipt.err.contains("already accepted"), "{receipt:?}");
+}
+
+#[test]
+fn the_terminal_refreshes_the_first_project_message_after_default_access_changes() {
+    changed_start_before_first_send(false);
+}
+
+#[test]
+fn the_terminal_refreshes_the_first_project_message_after_project_choices_change() {
+    changed_start_before_first_send(true);
+}
+
+#[test]
+fn a_project_retry_reviews_the_saved_access_and_keeps_the_requested_mode_for_new_work() {
+    let lab = Lab::with_script(json!({
+        "modes":true,"models":[{"id":"writer","name":"Writer"}],"default_model":"writer",
+        "turns":[{"steps":[],"error":{"code":-32603,"message":"It broke"}},
+            {"steps":[{"kind":"text","text":"Retried."}]},{"steps":[{"kind":"text","text":"New work."}]}]
+    }));
+    let folder = lab.directory.join("home/Book");
+    fs::create_dir_all(&folder).unwrap();
+    assert_eq!(
+        person(&lab)(json!({"op":"open-project","path":folder}))["reply"],
+        "project-saved"
+    );
+    let failed = lab.run(&["project", "Book", "--mode", "ask-first", "Find it"], "");
+    assert_eq!(failed.status, 1, "{failed:?}");
+    let thread = only_thread(&lab);
+    let mut client = Running::start(lab.agent(&["project", "Book", "--mode", "full-access"]));
+    client.wait_for_err("Access  Full access");
+    client.wait_for_err("Send it again with");
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "/retry").unwrap();
+    client.wait_for_err("Check access and use /retry");
+    let seen = client.err.lock().unwrap().clone();
+    assert!(seen.contains("Access  Ask first"), "{seen}");
+    assert_eq!(person(&lab)(json!({"op":"list"}))["threads"][0]["turns"], 1);
+    writeln!(input, "/retry").unwrap();
+    client.wait_for_out("Retried.");
+    writeln!(input, "Check it").unwrap();
+    drop(input);
+    assert_eq!(client.ended(), 0, "{}", client.err.lock().unwrap());
+    assert!(client.out.lock().unwrap().contains("New work."));
+    let resumed = person(&lab)(json!({"op":"resume","thread":thread}));
+    let turns = resumed["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 3, "{resumed}");
+    assert_eq!(turns[1]["message"], "Find it");
+    assert_eq!(turns[1]["mode"], "ask-first");
+    assert_eq!(turns[2]["message"], "Check it");
+    assert_eq!(turns[2]["mode"], "full-access");
 }
