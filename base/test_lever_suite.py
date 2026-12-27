@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,3 +75,20 @@ class LeverSuite(unittest.TestCase):
         self.check_suite(root, "built")
         stub.write_text('compile_error!("cannot build this stub");')
         self.check_suite(root, "built", success=False)
+
+    def test_stopping_the_runner_stops_preparation_and_clears_scratch(self):
+        root = self.checkout("checkout")
+        (root / "third_party/gpui/packaging/prepare-gpui.py").write_text(
+            'import os, signal, sys, time\n'
+            'def stop(number, frame):\n    print("stopped", flush=True)\n    sys.exit(128 + number)\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            'print(os.environ["TMPDIR"], flush=True)\ntime.sleep(5)\n')
+        with subprocess.Popen([sys.executable, root / "lever/suite.py", "uses_this_stub"], cwd=self.root,
+                              env=self.env, stdout=subprocess.PIPE, text=True) as child:
+            folder = Path(child.stdout.readline().strip())
+            self.assertTrue(folder.is_dir())
+            child.terminate()
+            output, _ = child.communicate(timeout=15)
+            self.assertEqual(output, "stopped\n")
+            self.assertEqual(child.returncode, 128 + signal.SIGTERM)
+            self.assertFalse(folder.exists())

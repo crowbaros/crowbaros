@@ -6,7 +6,6 @@ Arguments go to the suite test program.
 """
 import os
 from pathlib import Path
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "base"))
@@ -26,15 +25,9 @@ def main(args):
         ["cargo", "test", *package, "--test", "suite", "--", *args],
     ]
     jobs = capacity.explicit_jobs([], os.environ)
-    with scratch.scratch(2 * capacity.GIB) as folder, capacity.reserve("test", jobs=jobs) as space:
-        scratch.check_space(folder, 2 * capacity.GIB, 1000)
-        env = scratch.run_environment(folder, space.environment())
-        env["CARGO_TARGET_DIR"] = env["CARGO_BUILD_BUILD_DIR"] = str(capacity.ROOT / "target")
-        for command in commands:
-            result = subprocess.run(command, cwd=capacity.ROOT, env=env, pass_fds=space.lock)
-            if result.returncode:
-                return result.returncode if result.returncode > 0 else 128 - result.returncode
-    return 0
+    os.chdir(capacity.ROOT)
+    os.environ["CARGO_TARGET_DIR"] = os.environ["CARGO_BUILD_BUILD_DIR"] = str(capacity.ROOT / "target")
+    return capacity.run_all(commands, "test", jobs=jobs, scratch_bytes=2 * capacity.GIB)
 
 
 if __name__ == "__main__":

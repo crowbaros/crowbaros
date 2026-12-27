@@ -502,10 +502,14 @@ def _finish(pid, signals):
 
 
 def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
-    """Run `words` in a reservation and return its exit code.
+    """Run `words` in a reservation and return its exit code."""
+    return run_all([words], kind, jobs=jobs, memory=memory, wait=wait, scratch_bytes=scratch_bytes)
 
-    Only that command is ever signalled, and a signal that was ignored stays
-    ignored."""
+
+def run_all(commands, kind, *, jobs=None, memory=None, wait=None, scratch_bytes=0):
+    """Run commands in order in one reservation and stop at the first failure.
+
+    Only the current command is signalled. Ignored signals stay ignored."""
     def stop(number, _):
         raise SystemExit(128 + number)
 
@@ -525,7 +529,12 @@ def run(words, kind, jobs=None, memory=None, wait=None, scratch_bytes=0):
         signals.add(signal.SIGCHLD)
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
-            return _finish(_start(words, {**space.environment(), **extra}, space, mask), signals)
+            env = {**space.environment(), **extra}
+            for words in commands:
+                status = _finish(_start(words, env, space, mask), signals)
+                if status:
+                    return status
+            return 0
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
