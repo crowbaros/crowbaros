@@ -53,6 +53,16 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
+fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
+    Ok(TurnDelegate {
+        access: limited_to(row)?,
+        instance: row.get("instance")?,
+        name: String::new(),
+        model: row.get("model")?,
+        effort: row.get("effort")?,
+    })
+}
+
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
@@ -336,16 +346,7 @@ impl Store {
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
             ))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| {
-                let target = TurnDelegate {
-                    access: limited_to(row)?,
-                    instance: row.get(1)?,
-                    name: String::new(),
-                    model: row.get(2)?,
-                    effort: row.get(3)?,
-                };
-                Ok((row.get(0)?, target))
-            })
+            .query_map(params![thread, turn as i64], |row| Ok((row.get(0)?, task_target(row)?)))
             .map_err(failed)?
             .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
             .map_err(failed)?;
@@ -360,6 +361,29 @@ impl Store {
             }
         }
         Ok(chosen)
+    }
+
+    pub(crate) fn report_limits(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
+        let failed = |e| format!("could not read the access chosen for the report: {e}");
+        self.conn
+            .prepare_cached(
+                "WITH RECURSIVE results(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND turn_number=?2 AND origin='task-result'
+                    UNION
+                    SELECT g.parent_turn FROM results r JOIN tasks t ON t.return_turn=r.turn
+                    JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1 AND g.parent_turn<r.turn)
+                 SELECT t.instance,t.model,t.effort,t.limited_to FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                 JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
+                 WHERE g.parent_thread=?1 AND h.origin='harness' AND t.return_turn IN results
+                   AND t.person_chose AND t.state='done' AND t.limited_to<>'parent'
+                   AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread_id=?1 AND p.from_person
+                     AND p.turn_number>g.parent_turn AND p.turn_number<=?2)",
+            )
+            .map_err(failed)?
+            .query_map(params![thread, turn as i64], task_target)
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     /// Whether the person chose the target of what the parent gives on this

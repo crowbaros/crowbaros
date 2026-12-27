@@ -1726,6 +1726,14 @@ impl<'a> Recorded<'a> {
         self.store.standing_choices(thread, turn)
     }
 
+    pub(super) fn report_limits(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
+        self.store.report_limits(thread, turn)
+    }
+
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
         let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
         self.store.turn_has_other_group(thread_id, source, turn_number, key)

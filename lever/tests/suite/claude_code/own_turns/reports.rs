@@ -32,10 +32,12 @@ fn the_persons_chosen_access_and_confirmation_for_additional_work_span_both_repo
         .as_object_mut()
         .unwrap()
         .remove("access");
+    let mut second = delegation("second");
+    second["arguments"]["assignments"][0]["access"] = json!("parent");
     let rules = json!([
         {"contains":"Read the reports","steps":[
             command("one",json!([targets("discover"), first])),
-            command("two",json!([delegation("second")]))
+            command("two",json!([second]))
         ]},
         {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":30000}]}
     ]);
@@ -54,10 +56,9 @@ fn the_persons_chosen_access_and_confirmation_for_additional_work_span_both_repo
     assert_eq!(json!(calls(&dir.0)), json!([["discover", true], ["first", true]]));
     assert_eq!(own_turn(&mut peer), 4);
     let card = approval(&mut peer, 4);
-    assert!(
-        card["detail"].as_str().unwrap().contains("additional assignment"),
-        "{card}"
-    );
+    for reason in ["additional assignment", "more than you chose"] {
+        assert!(card["detail"].as_str().unwrap().contains(reason), "{card}");
+    }
     let answer = call(
         &mut person,
         json!({"op":"answer","thread":parent,"request":card["request"],"answer":"no"}),
@@ -70,6 +71,51 @@ fn the_persons_chosen_access_and_confirmation_for_additional_work_span_both_repo
     assert_eq!(
         json!(calls(&dir.0)),
         json!([["discover", true], ["first", true], ["second", false]])
+    );
+}
+
+#[test]
+fn lever_can_return_the_group_and_start_another_with_the_same_choice_without_a_person_message() {
+    let dir = TempDir::new();
+    let group = |id: &str| {
+        let mut give = delegation(id);
+        give["arguments"]["report"] = json!("group");
+        give["arguments"]["assignments"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("access");
+        give
+    };
+    let rules = json!([
+        {"contains":"Start the reviews","steps":[command("draft",json!([group("first")]))]},
+        {"contains":"Results for turn 3.","steps":[targets("again"), group("second")]},
+        {"contains":"Results for turn 4.","steps":[{"step":"text","text":"Both reviews are in."}]},
+        {"contains":"Check the fixture","steps":[{"step":"text","text":"Checked."}]}
+    ]);
+    let (_lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Start the reviews",
+            "delegate":{"kind":"exact","instance":"claude-code","model":"sonnet","effort":"high","access":"files-only"}}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    turn_events(&mut peer, &parent, 2);
+    assert_eq!(own_turn(&mut peer), 3);
+    turn_events(&mut peer, &parent, 3);
+    for turn in [4, 5] {
+        let events = turn_events(&mut peer, &parent, turn);
+        assert!(events.iter().any(|e| e["origin"] == "task-result"), "{events:?}");
+        if turn == 5 {
+            assert_eq!(text_of(&events), "Both reviews are in.", "{events:?}");
+        }
+    }
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    assert!(tasks.iter().all(|task| task["access"] == "files-only"), "{tasks:?}");
+    assert_eq!(
+        json!(calls(&dir.0)),
+        json!([["first", true], ["again", true], ["second", true]])
     );
 }
 
@@ -167,6 +213,26 @@ fn a_side_report_cannot_use_the_parent_tools() {
     std::fs::write(ready, "").unwrap();
     common::wait_until("Side's report", || calls(&dir.0).len() == 2);
     assert_eq!(json!(calls(&dir.0)), json!([["side", false], ["give", false]]));
+}
+
+#[test]
+fn steering_the_persons_turn_retires_its_old_background_work_but_keeps_the_live_prompt() {
+    let dir = TempDir::new();
+    let rules = json!([{"contains":"Start a command","steps":[
+        command("draft",json!([targets("late")])),
+        {"step":"text","text":"Waiting."},
+        {"step":"await_steer","timeout_ms":5000},
+        targets("current")
+    ]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Start a command", &dir.0.join("work"));
+    read_until(&mut peer, |event| event["event"] == "text" && event["turn"] == turn);
+    steer(&mut person, &parent, "Change the brief");
+    turn_events(&mut peer, &parent, turn);
+    let own = own_turn(&mut peer);
+    turn_events(&mut peer, &parent, own);
+    assert_eq!(json!(calls(&dir.0)), json!([["current", true], ["late", false]]));
 }
 
 #[test]

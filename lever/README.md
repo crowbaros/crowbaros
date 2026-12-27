@@ -5128,14 +5128,19 @@ and call on the completion notification, then matches the notification
 to a fresh prompt and the start of a turn without a new message. Each
 completion counts once. The report text grants nothing. The main session
 must still prove each call. Lever keeps the person's folder, mode and
-choice of delegate and checks limits and approvals across reports. The
-link does not survive a restart.
+choice of delegate and checks limits and approvals across reports.
+Each further assignment on those reports needs confirmation if the
+person named one target. The link does not survive a restart.
 
 When a harness cannot prove where a turn came from, finish what you can
 and ask the person to continue if blocked. If later work needs these
 tools, keep native work in the current turn or use a Lever delegate.
 When Lever starts a turn to return delegate results, the main session
-can give work again without a new message.
+can give work again without a new message. If a Claude Code report
+gave work to a target the person chose with less access, that limit
+still applies to the same target as Lever returns the results of that
+work and any further rounds. More access needs confirmation. A new
+message from the person ends that limit.
 
 Antigravity names the calling conversation, its root and any parent in each
 call's `_meta`. Lever accepts a call only when the conversation is its own

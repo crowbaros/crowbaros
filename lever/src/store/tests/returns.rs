@@ -153,6 +153,51 @@ fn in_parent(name: &str, check: impl FnOnce(&Store)) {
 }
 
 #[test]
+fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_writes() {
+    for source in [None, Some(TurnOrigin::Harness)] {
+        for chosen in [false, true] {
+            for newer in [false, true] {
+                in_parent("report-limits", |store| {
+                    let assign = |turn, child: &str, chosen| {
+                        let mut request = task();
+                        request.turn = turn;
+                        request.key = child.into();
+                        let plan = super::limits::limited(child, DelegateAccess::FilesOnly);
+                        let folder = CheckedFolder {
+                            cwd: "/tmp".into(),
+                            identity: "folder".into(),
+                        };
+                        store
+                            .begin_group(&request, &folder, &[plan], admission(chosen, 12))
+                            .unwrap();
+                        end(store, child, &TurnState::Done).unwrap()
+                    };
+                    let first = begins(store, source.clone());
+                    let ready = assign(first, "first", chosen);
+                    if newer {
+                        begins(store, None);
+                    }
+                    let returned = report(store, &ready);
+                    let again = report(store, &assign(returned, "next", false));
+                    let other = report(store, &assign(1, "unrelated", true));
+                    let limited = source.is_some() && chosen && !newer;
+                    for turn in [first, returned, again, other, begins(store, None)] {
+                        let limits = store.report_limits("parent", turn).unwrap();
+                        let applies = limited && (turn == returned || turn == again);
+                        assert_eq!(limits.len(), usize::from(applies), "{source:?} {chosen} {newer} {turn}");
+                        if applies {
+                            assert_eq!(limits[0].access, DelegateAccess::FilesOnly);
+                            assert!(limits[0].matches_assignment("work", "example", "high"));
+                        }
+                        assert!(!stands(store, turn));
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn a_target_the_person_chose_stands_while_its_group_still_reports() {
     for choice in [TaskReport::Each, TaskReport::Group] {
         in_parent("choice-read", |store| {
