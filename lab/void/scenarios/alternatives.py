@@ -62,13 +62,15 @@ def saved_in(view, receipt, revision):
             and first.get('revision') == revision and not any(others))
 
 
-def reveal(stub, control):
+def reveal(stub, control, *, taller_than=0):
     session = stub.session
     for direction in ('up', 'down'):
         for _ in range(16):
-            if control in side.controls(session.agent_view()):
-                return
-            session.scroll(1080, 440, direction=direction)
+            button = stub.control(session.agent_view(), control)
+            if button is None:
+                session.scroll(1080, 440, direction=direction)
+            elif button['h'] > taller_than:
+                return button
             time.sleep(0.2)
     raise AssertionError(f'Could not reach {control} in the parent')
 
@@ -108,9 +110,9 @@ def exercise(stub, parent, guide):
             session.key('tab')
             time.sleep(0.15)
 
-    def compare():
+    def compare(*, taller_than=0):
         control = 'compare-versions:' + group
-        reveal(stub, control)
+        reveal(stub, control, taller_than=taller_than)
         press(control)
         see('work-folder-close')
         see('choose-version:' + tasks[0]['task'])
@@ -229,9 +231,10 @@ def exercise(stub, parent, guide):
                   and page(tasks[0]) == pages[0] and page(tasks[2]) == pages[2] and copies.files(stub, guide) == original)
     with session.backup_config(APPEARANCE_CONFIG, prefix='versions-appearance-'):
         notifications.use_theme(session, 'light')
+        height = reveal(stub, 'compare-versions:' + group)['h']
         session.run(session.appearance_command('set', '--text-size', '20'))
-        session.wait('The desktop uses larger text', lambda: (session.preferences() or {}).get('text_size') == 20)
-        compare()
+        session.wait('The larger text size is saved', lambda: (session.preferences() or {}).get('text_size') == 20)
+        compare(taller_than=height)
         tab(1)
         time.sleep(0.5)
         session.capture('drawer-alternatives-09-light-large')

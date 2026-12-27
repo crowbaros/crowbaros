@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_check
 from scenarios import alternatives as route, alternatives_turn as script
@@ -28,6 +28,18 @@ def example():
 
 
 class Alternatives(unittest.TestCase):
+    def test_the_pointer_waits_for_the_resized_button_and_follows_it_after_scrolling(self):
+        session = Mock()
+        session.person.return_value = 'reader', '/home/reader'
+        stub = route.side.StubModelSession(session, seed_clipboard=False)
+        name = 'compare-versions:endings'
+        small = dict(id=name, y=250, h=26)
+        large = dict(id=name, y=370, h=40)
+        session.agent_view.side_effect = [dict(controls=[small]), dict(controls=[]), dict(controls=[large])]
+        with patch.object(route.time, 'sleep'):
+            self.assertEqual(route.reveal(stub, name, taller_than=small['h']), large)
+        session.scroll.assert_called_once()
+
     def test_the_lab_checks_both_clients_and_the_windows_the_versions_open(self):
         with (patch.object(desktop_check, 'unlock_desktop') as unlock,
               patch.object(desktop_check, 'check_programs') as built, patch.object(route, 'run') as run):
