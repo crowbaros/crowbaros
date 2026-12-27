@@ -42,6 +42,53 @@ proptest! {
 }
 
 #[test]
+fn version_recheck_ignored_settings_outside_the_git_snapshot_count_at_admission_and_afterwards() {
+    let fixture = Fixture::repository();
+    let local = ".claude/settings.local.json";
+    put(&fixture.source, ".gitignore", ".claude/*.local.json\n");
+    fixture.commit("first");
+    put(&fixture.source, local, "initial limits");
+    for start in [CopyStart::Current, CopyStart::Revision("HEAD".into())] {
+        let spec = CreateProjectCopy { start, ..request() };
+        let copy = fixture.made(&spec, delegate(&fixture.source)).unwrap();
+        let root = at(&copy);
+        assert_eq!(fs::read(root.join(local)).unwrap(), b"initial limits");
+        assert!(!git(root, &["ls-tree", "-r", "--name-only", "lever-start"]).contains(local));
+        assert!(git(root, &["ls-files", local]).is_empty());
+        let basis = || version::revision(&copy, Instant::now() + TIME_LIMIT, true).unwrap();
+        let initial = basis();
+        assert_eq!(revision(&copy), initial);
+        put(root, local, "revised limits");
+        assert_ne!(basis(), initial);
+        assert_ne!(revision(&copy), initial);
+        fs::remove_file(root.join(local)).unwrap();
+        symlink(fixture.source.join(local), root.join(local)).unwrap();
+        assert!(version::revision(&copy, Instant::now() + TIME_LIMIT, false).is_err());
+    }
+}
+
+#[test]
+fn version_recheck_ordinary_ignores_skip_new_output_but_cannot_hide_a_copied_folder() {
+    let fixture = Fixture::new();
+    put(&fixture.source, "chapter/page", "copied");
+    put(&fixture.source, ".gitignore", "artifacts/\n");
+    let copy = made(&fixture, "ordinary");
+    let root = at(&copy);
+    let initial = revision(&copy);
+    put(root, "artifacts/debug/output", "generated");
+    assert_eq!(revision(&copy), initial);
+    put(root, ".gitignore", "artifacts/\nchapter/\n");
+    let ignored = revision(&copy);
+    assert_ne!(ignored, initial);
+    put(root, "chapter/page", "edited");
+    assert_ne!(revision(&copy), ignored);
+    fs::remove_file(root.join("chapter/page")).unwrap();
+    fs::remove_dir(root.join("chapter")).unwrap();
+    symlink(&fixture.source, root.join("chapter")).unwrap();
+    assert!(version::revision(&copy, Instant::now() + TIME_LIMIT, false).is_err());
+}
+
+#[test]
 fn version_review_excludes_ignored_output_but_counts_tracked_files_under_ignored_directories() {
     let fixture = Fixture::repository();
     put(&fixture.source, ".gitignore", "/target/\n/node_modules/\n");

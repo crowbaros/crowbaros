@@ -120,10 +120,24 @@ fn version_review_rejects_a_stopped_assignment_until_a_successful_later_revision
 
 #[test]
 fn version_review_chooses_a_built_copy_and_rebuilding_does_not_stale_the_choice() {
-    let (mut work, group) = start(true);
+    choose_after_build(true);
+}
+
+#[test]
+fn version_recheck_ordinary_copies_can_be_chosen_after_building_and_rebuilding() {
+    choose_after_build(false);
+}
+
+fn choose_after_build(git: bool) {
+    let (mut work, group) = start(git);
     let first = &group["tasks"][0];
     let root = Path::new(first["copy"]["copy_path"].as_str().unwrap());
-    fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    let ignores = if git {
+        "target/\nnode_modules/\ntext\n"
+    } else {
+        "text\n"
+    };
+    fs::write(root.join(".gitignore"), ignores).unwrap();
     fs::write(root.join("text"), "edited").unwrap();
     fs::create_dir_all(root.join("target/debug/deps")).unwrap();
     fs::write(root.join("target/debug/deps/app"), "build").unwrap();
@@ -137,8 +151,12 @@ fn version_review_chooses_a_built_copy_and_rebuilding_does_not_stale_the_choice(
     assert_eq!(saved["reply"], "versions", "{saved}");
     fs::write(root.join("target/debug/app"), "rebuilt").unwrap();
     assert_eq!(inspect(&mut work, &group), saved);
+    let mut work = work.restart();
+    assert_eq!(inspect(&mut work, &group)["versions"][0], saved["versions"][0]);
     fs::write(root.join("text"), "later").unwrap();
-    assert_ne!(inspect(&mut work, &group)["review"], saved["review"]);
+    let revised = inspect(&mut work, &group);
+    assert_ne!(revised["versions"][0]["revision"], saved["versions"][0]["revision"]);
+    assert_ne!(revised["review"], saved["review"]);
 }
 
 #[test]
@@ -376,6 +394,51 @@ fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_r
     assert_eq!(fs::read(path(0)).unwrap(), b"editing!");
     assert_eq!(fs::read(work.pair.project.join("text")).unwrap(), b"original");
     assert_eq!(fs::read(work.pair.project.join("draft")).unwrap(), b"untracked");
+}
+
+#[test]
+fn version_recheck_a_revised_interrupted_copy_can_be_chosen_while_removal_stays_blocked() {
+    let (mut work, group) = start(false);
+    for n in [0, 1] {
+        work.done(group["tasks"][n]["child"].as_str().unwrap(), 1);
+    }
+    let last = &group["tasks"][2];
+    let child = last["child"].as_str().unwrap();
+    let path = Path::new(last["copy"]["copy_path"].as_str().unwrap()).join("text");
+    fs::write(&path, "unfinished").unwrap();
+    let mut work = work.restart();
+    let held = inspect(&mut work, &group);
+    assert_eq!(held["versions"][2]["assigned"], "interrupted", "{held}");
+    assert!(held["versions"][2]["blocked"].is_string(), "{held}");
+    let revise = json!({"op":"send","thread":child,"text":"Finish the ending."});
+    let sent = person(&mut work.pair, &revise);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(work.opens(child, 2, MODEL).contains("Finish the ending."));
+    let busy = inspect(&mut work, &group);
+    assert!(busy["versions"][2]["blocked"].is_string(), "{busy}");
+    assert_eq!(by_person(&mut work.pair, &decision(&busy, &[2]))["reply"], "error");
+    fs::write(&path, "finished").unwrap();
+    work.finishes(child, 2);
+    let checked = inspect(&mut work, &group);
+    let row = &checked["versions"][2];
+    assert_eq!(row["assigned"], "interrupted", "{row}");
+    assert_eq!(row["latest"]["turn"], 2, "{row}");
+    assert_eq!(row["latest"]["outcome"], "done", "{row}");
+    assert!(row["revision"].is_string(), "{row}");
+    assert_eq!(by_person(&mut work.pair, &decision(&held, &[2]))["reply"], "error");
+    let saved = by_person(&mut work.pair, &decision(&checked, &[0, 2]));
+    assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], 2, "{saved}");
+    let delivery = work.text(
+        "SELECT delivery FROM task_groups WHERE id=?1",
+        group["group"].as_str().unwrap(),
+    );
+    assert_eq!(delivery, "held");
+    let removal = json!({"op":"review-copies","type":"task","task":last["task"]});
+    let refused = by_person(&mut work.pair, &removal);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert!(refused.get("confirmation").is_none());
+    assert_eq!(fs::read(path).unwrap(), b"finished");
+    assert_eq!(inspect(&mut work, &group), saved);
 }
 
 #[test]
