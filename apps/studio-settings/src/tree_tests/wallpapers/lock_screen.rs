@@ -362,6 +362,89 @@ async fn the_preview_has_the_picture_of_the_lock_screen_and_the_desktops_once_th
     }
 }
 
+fn frames_until_the_preview_settles(
+    cx: &mut VisualTestContext,
+    view: &Entity<Settings>,
+    desktops: bool,
+    sharp: bool,
+) -> Vec<Option<(bool, bool)>> {
+    let mut others = Vec::new();
+    for _ in 0..5000 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let shown = cx.read(|cx| {
+            let page = &view.read(cx).pages.wallpapers;
+            assert!(page.appearance.holds_only_pictures_on_show());
+            let drawn = page.drawn_lock_screen()?;
+            let (picture, _) = drawn.image.as_ref()?;
+            let green = picture.as_bytes(0)?.starts_with(&[30, 200, 10]);
+            let whole = drawn.arriving.is_none_or(|opacity| opacity >= 1.);
+            Some((green == desktops && whole, picture.size(0).width.0 > 400))
+        });
+        if shown == Some((true, sharp)) {
+            return others;
+        }
+        if shown.is_none_or(|(right, _)| !right) {
+            others.push(shown);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the desktop's: {desktops}, sharp: {sharp}, {others:?}");
+}
+
+#[gpui::test]
+fn no_other_picture_flashes_while_the_preview_takes_a_sharper_or_a_smaller_one(cx: &mut TestAppContext) {
+    for listed in [false, true] {
+        let (account, view, cx) = Account::open_drawn(cx, true, |dir, paths| {
+            add_harbor(paths);
+            *paths = paths.clone().with_cache_dir(dir.path().join("cache"));
+            let folder = paths.theme_store().user_themes_dir().join("harbor/backgrounds");
+            let sources = [("harbor-west.png", [10, 200, 30]), ("harbor-east.png", [200, 10, 30])]
+                .map(|(name, color)| (folder.join(name), color));
+            for (path, color) in &sources {
+                image::RgbImage::from_pixel(1600, 900, image::Rgb(*color))
+                    .save(path)
+                    .unwrap();
+            }
+            let change = AppearanceChange {
+                wallpaper: Some(WallpaperChange::Picture("harbor/harbor-west.png".parse().unwrap())),
+                lock_wallpaper: Some(LockWallpaperChange::Picture("harbor/harbor-east.png".parse().unwrap())),
+                ..Default::default()
+            };
+            appearance::apply(paths, &change).unwrap();
+            if !listed {
+                for (path, _) in &sources {
+                    fs::remove_file(path).unwrap();
+                }
+            }
+        });
+        click_control(cx, Role::Tab, "Lock Screen");
+        frames_until_the_preview_settles(cx, &view, false, true);
+        let (saved, _) = appearance::load_for_edit(&account.paths).unwrap();
+        let file = saved
+            .choice()
+            .lock_wallpaper_file(&account.paths.theme_store())
+            .unwrap();
+        for damaged in [false, true] {
+            if damaged {
+                let mut bytes = fs::read(&file).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(&file, bytes).unwrap();
+                keypress(cx, "f5");
+                frames_until_the_preview_settles(cx, &view, true, true);
+            }
+            for (width, sharp) in [(460., false), (620., true), (460., false), (1200., true)] {
+                resize(cx, width, 900.);
+                let others = frames_until_the_preview_settles(cx, &view, damaged, sharp);
+                assert!(
+                    others.is_empty(),
+                    "to {width}, damaged: {damaged}, listed: {listed}: {others:?}"
+                );
+            }
+        }
+    }
+}
+
 struct Locks {
     refuses: bool,
     saw: Arc<Mutex<Vec<LockScreenAppearance>>>,

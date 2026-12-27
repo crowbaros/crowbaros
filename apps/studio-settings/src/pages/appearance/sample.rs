@@ -42,6 +42,11 @@ impl AppearancePage {
         (shown.opacity >= 1.).then_some(shown.image)
     }
 
+    #[cfg(test)]
+    pub(crate) fn holds_only_pictures_on_show(&self) -> bool {
+        self.pictures.holds_only_what_is_on_show()
+    }
+
     pub(in crate::pages) fn sample_wallpaper(
         &self,
         target: WallpaperTarget,
