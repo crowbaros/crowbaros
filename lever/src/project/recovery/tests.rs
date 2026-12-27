@@ -974,6 +974,39 @@ fn permissions_changed_since_stay_and_a_file_already_back_is_left_alone() {
 }
 
 #[test]
+fn permissions_that_the_turn_changed_go_back_also_when_later_edits_stay() {
+    let mut kit = Kit::new();
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for (path, since) in [("run", None), ("closed", Some(0o700))] {
+        kit.write(path, "one\ntwo\nthree\n");
+        mode(&kit.root.join(path), 0o755);
+        let before = kit.begin(path);
+        kit.write(path, "turn\ntwo\nthree\n");
+        mode(&kit.root.join(path), 0o644);
+        kit.reported.own.insert(kit.full(path));
+        kit.end(path, &before);
+        kit.write(path, "turn\ntwo\nlater\n");
+        if let Some(since) = since {
+            mode(&kit.root.join(path), since);
+        }
+        let job = |act| RecoveryJob {
+            point: path.into(),
+            ..kit.job(None, act)
+        };
+        let Recovery::Preview(seen) = job(Act::Preview).run().unwrap() else {
+            panic!("a preview changed files");
+        };
+        assert_eq!(outcomes(&seen), [(path, RecoveryOutcome::KeepsLaterEdits, None)]);
+        let include = BTreeSet::new();
+        let digest = seen.digest;
+        assert!(job(Act::Restore { digest, include }).run().is_ok());
+        assert_eq!(kit.text(path), "one\ntwo\nlater\n");
+        let now = fs::metadata(kit.root.join(path)).unwrap().permissions().mode();
+        assert_eq!(now & 0o777, since.unwrap_or(0o755));
+    }
+}
+
+#[test]
 fn a_name_that_is_not_text_is_left_out_and_the_rest_is_kept() {
     use std::os::unix::ffi::OsStrExt;
     let mut kit = Kit::new();

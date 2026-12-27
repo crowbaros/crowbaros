@@ -8114,7 +8114,8 @@ its place first, so a full disk changes nothing either, then swaps them in one
 at a time. A file that someone changes at that very moment is put straight back
 and named in `left`. If it changes twice, the newest version is in its place
 and `left` also names the hidden file beside it that has the other. Permissions
-that someone changed since the turn stay. The person can take a restore back: give its ID as
+that someone changed since the turn stay. After an unfinished turn Lever can't
+tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
 `restore` in both requests. A preview lists earlier ones as `restores`. If a
 restore stopped partway, the next preview of that turn removes its temporary
 files, keeps what was already put back and marks it `interrupted`. The preview
@@ -8130,7 +8131,8 @@ of contents, and drops the oldest first. It keeps no point when that would
 leave less than 512 MiB free, and says so in its log without naming files.
 Deleting a thread deletes its points. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
-made again gets the permissions it had. A folder that the turn made stays,
+made again gets the permissions it had, or is private when Lever doesn't know
+them. A folder that the turn made stays,
 empty.
 
 #### `read-text`

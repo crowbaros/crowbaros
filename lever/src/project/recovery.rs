@@ -153,7 +153,7 @@ pub(crate) enum Recovery {
 
 enum Then {
     Kept(Option<Entry>),
-    Joined(String),
+    Joined(String, u32),
 }
 
 struct Planned {
@@ -288,10 +288,11 @@ impl RecoveryJob {
         };
         let left = file.after.flatten().map(|after| after.mode);
         let mode = now.entry().map(|now| now.mode).filter(|mode| Some(*mode) != left);
-        let mut then = Then::Kept(file.before.map(|before| Entry {
+        let before = file.before.map(|before| Entry {
             mode: mode.unwrap_or(before.mode),
             ..before
-        }));
+        });
+        let mut then = Then::Kept(before);
         let (outcome, conflict) = if matches!(now, Now::Unusable) {
             (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
         } else if now.holds(file.before) {
@@ -323,7 +324,7 @@ impl RecoveryJob {
                         (RecoveryOutcome::Unchanged, None)
                     }
                     Some(text) => {
-                        then = Then::Joined(text);
+                        then = Then::Joined(text, before.map_or(0o600, |before| before.mode));
                         settled(RecoveryOutcome::KeepsLaterEdits)
                     }
                     None => (RecoveryOutcome::Conflict, Some(RecoveryConflict::ChangedSince)),
@@ -383,7 +384,7 @@ impl RecoveryJob {
         for file in &files {
             let then = match &file.then {
                 Then::Kept(entry) => entry.map(|entry| entry.digest),
-                Then::Joined(text) => Some(Sha256::digest(text).into()),
+                Then::Joined(text, _) => Some(Sha256::digest(text).into()),
             };
             hash.update(format!("{:?}", (&file.shown, file.now, then)));
         }
@@ -457,10 +458,10 @@ impl RecoveryJob {
                             .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?;
                         Some(Found { bytes, entry })
                     }
-                    Then::Joined(text) => Some(Found {
+                    Then::Joined(text, mode) => Some(Found {
                         entry: Entry {
                             digest: Sha256::digest(&text).into(),
-                            mode: file.now.map_or(0o644, |now| now.mode),
+                            mode,
                         },
                         bytes: text.into_bytes(),
                     }),
