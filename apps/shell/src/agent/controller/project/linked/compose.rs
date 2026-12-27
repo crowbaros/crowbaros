@@ -35,6 +35,16 @@ impl PeerThreads {
         drafts.iter().find(|draft| self.here(draft))
     }
 
+    pub(super) fn refreshed_for_edit(&mut self, drafts: &mut [LinkedDraft]) {
+        if self.composing
+            && self.can_revise()
+            && let Some(draft) = drafts.iter_mut().find(|draft| self.here(draft))
+        {
+            draft.submitted = None;
+            self.receipt = Receipt::Unchecked;
+        }
+    }
+
     fn draft_mut<'a>(&self, drafts: &'a mut Vec<LinkedDraft>) -> &'a mut LinkedDraft {
         if let Some(index) = drafts.iter().position(|draft| self.here(draft)) {
             return &mut drafts[index];
@@ -107,9 +117,10 @@ impl LinkedView {
                 Operation::Resolve { key: sent.key.clone() }
             }
             LinkedAction::Revise if peer.can_revise() => {
-                peer.receipt = Receipt::Unchecked;
-                draft.submitted = None;
-                focus(effects);
+                let request = peer
+                    .target()
+                    .map_or_else(|| peer.search(0), |target| peer.read(target, None));
+                self.begin(serial, request, false, effects);
                 return;
             }
             LinkedAction::Send => {

@@ -29,6 +29,10 @@ pub(crate) enum LinkedPage {
         suggested: bool,
     },
     Unlink(Box<LinkedProject>),
+    SavedDraft {
+        draft: Box<LinkedDraft>,
+        confirming: bool,
+    },
     Threads(Box<PeerThreads>),
 }
 
@@ -163,6 +167,14 @@ impl LinkedView {
         self.pending.is_some()
     }
 
+    pub(crate) fn recoverable(&self, draft: &LinkedDraft) -> bool {
+        draft.local == self.local
+            && !self
+                .links
+                .iter()
+                .any(|link| draft.belongs_to(link) && self.pairs.contains(&link.destination.pair))
+    }
+
     pub(crate) fn input(&self) -> Option<(&'static str, &str)> {
         match &self.page {
             LinkedPage::Address { address, .. } => Some(("IP address and port", address)),
@@ -229,6 +241,7 @@ impl LinkedView {
         self.reset_message();
         match &mut self.page {
             LinkedPage::Machines => return false,
+            LinkedPage::SavedDraft { confirming, .. } if *confirming => *confirming = false,
             LinkedPage::Offer { destination, .. } => {
                 self.page = LinkedPage::Address {
                     pair: destination.pair.clone(),
@@ -249,7 +262,7 @@ impl LinkedView {
     fn pick(
         &mut self,
         action: LinkedAction,
-        drafts: &[LinkedDraft],
+        drafts: &mut Vec<LinkedDraft>,
         effects: &mut Vec<AgentEffect>,
     ) -> Option<Request> {
         use LinkedAction as Pick;
@@ -267,6 +280,36 @@ impl LinkedView {
             (LinkedPage::Machines, Pick::ReviewUnlink(id)) => {
                 let link = self.links.iter().find(|l| l.destination.pair.pairing == id)?;
                 self.page = LinkedPage::Unlink(Box::new(link.clone()));
+            }
+            (LinkedPage::Machines, Pick::RecoverDraft(index)) => {
+                let draft = drafts.get(index).filter(|draft| self.recoverable(draft))?;
+                self.page = LinkedPage::SavedDraft {
+                    draft: Box::new(draft.clone()),
+                    confirming: false,
+                };
+            }
+            (
+                LinkedPage::SavedDraft {
+                    draft,
+                    confirming: false,
+                },
+                Pick::CopyDraft,
+            ) if !draft.text.is_empty() => {
+                effects.push(AgentEffect::Copy(draft.text.clone()));
+                self.notice = Some("Draft text copied.".into());
+            }
+            (LinkedPage::SavedDraft { confirming, .. }, Pick::ReviewDiscard) => *confirming = true,
+            (
+                LinkedPage::SavedDraft {
+                    draft,
+                    confirming: true,
+                },
+                Pick::DiscardDraft,
+            ) => {
+                let index = drafts.iter().position(|saved| saved == draft.as_ref())?;
+                drafts.remove(index);
+                self.page = LinkedPage::Machines;
+                self.notice = Some("Draft discarded on this machine.".into());
             }
             (LinkedPage::Machines, Pick::Visit(id)) => {
                 let link = self.links.iter().find(|l| l.destination.pair.pairing == id)?;
@@ -378,7 +421,7 @@ impl LinkedProjects {
         view.reset_message();
         if view.composer().is_some() {
             view.compose(action, key, self.serial, &mut self.drafts, effects);
-        } else if let Some(request) = view.pick(action, &self.drafts, effects) {
+        } else if let Some(request) = view.pick(action, &mut self.drafts, effects) {
             view.begin(self.serial, request, false, effects);
         } else if view.error.is_none() {
             focus(effects);

@@ -91,9 +91,18 @@ receipt means no acceptance was found yet. Retry only that message with
 the same key. An explicit edit as a new message is a separate operation.
 A retired key means the owner accepted the message and the thread is no
 longer available at this destination. Check the original machine. Use
-**Edit as new** only if you intend to submit a separate message. A saved
-reply opens for local editing even while the owner is offline. Reopen
-its original thread when the owner returns to send the reply.
+**Edit as new** only if you intend to submit a separate message. The
+drawer checks the owner's current choices first. If the check fails,
+it keeps the message and its original key. A saved reply opens for local
+editing even while the owner is offline. Reopen its original thread
+when the owner returns to send the reply.
+
+If a link is removed, the pairing changes or you link a replacement
+folder, open **Paired machines** in the original local project. Choose
+**Review saved draft** or **Review saved reply** to copy the text or
+discard the local draft. If it has a message key, check the original
+machine for acceptance before sending again. The new destination never
+inherits the old draft.
 
 ## Carry reviewed definitions
 
@@ -102,7 +111,8 @@ separately. Linking does not transfer files or sync the repository.
 
 1. On the machine whose choices to reuse, run
    `crowbar-agent fleet save-project LOCAL`. Add `--action ACTION` for
-   each saved action to include, using its ID. To replace a definition,
+   each saved action to include, using its ID. Give each action a
+   distinct name and ID. To replace a definition,
    read it first and pass `--expect REV`. Use simple commands with
    relative paths in the primary folder. Check for private arguments.
    Git retains old versions.

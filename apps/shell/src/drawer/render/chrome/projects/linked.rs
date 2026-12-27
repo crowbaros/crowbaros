@@ -1,7 +1,7 @@
 use super::super::super::controls::{button_colors, button_frame};
 use super::super::super::notes::line;
 use super::*;
-use crate::agent::controller::{LinkedAction as Pick, LinkedPage, LinkedView, PeerThreads};
+use crate::agent::controller::{LinkedAction as Pick, LinkedDraft, LinkedPage, LinkedView, PeerThreads};
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::{FleetPair, LinkedProject, ProjectStart, ThreadState};
 use std::fmt::Write as _;
@@ -12,12 +12,14 @@ pub(super) fn title(view: &LinkedView) -> String {
         LinkedPage::Address { pair, .. } => format!("Find a project on {}", pair.peer.name),
         LinkedPage::Offer { .. } => "Link these folders?".into(),
         LinkedPage::Unlink(_) => "Unlink these folders?".into(),
+        LinkedPage::SavedDraft { confirming: true, .. } => "Discard this draft?".into(),
+        LinkedPage::SavedDraft { .. } => "Saved draft".into(),
         LinkedPage::Threads(peer) => {
             let name = &peer.link.destination.pair.peer.name;
             match (peer.composing, &peer.record) {
                 (true, _) if peer.target().is_some() => format!("Reply on {name}"),
                 (true, _) => format!("New thread on {name}"),
-                (false, Some(record)) => format!("{} · {name}", record.thread.title),
+                (false, Some(record)) => format!("{} · {name}", rows::row_title_or_untitled(&record.thread.title)),
                 _ => format!("{} on {name}", peer.link.name),
             }
         }
@@ -197,7 +199,7 @@ impl Panel<'_, '_> {
                             p,
                         ))
                     })
-                    .when(drafts > 0, |g| {
+                    .when(paired && drafts > 0, |g| {
                         g.child(line(format!("Drafts here for this machine · {drafts}"), p.muted, p))
                     })
                     .child(controls),
@@ -214,6 +216,21 @@ impl Panel<'_, '_> {
                 Pick::Address(pair.pairing.clone()),
             ))));
         }
+        for (index, draft) in self.project.linked.drafts.iter().enumerate() {
+            if !self.view.recoverable(draft) {
+                continue;
+            }
+            let label = draft.thread.as_ref().map_or_else(
+                || "Review saved draft".to_owned(),
+                |id| format!("Review saved reply to {id}"),
+            );
+            body = body.child(
+                group()
+                    .child(heading(draft.place.folder.clone(), p))
+                    .child(line(format!("Original owner · {}", draft.place.owner.0), p.muted, p))
+                    .child(actions().child(self.button(&format!("recover:{index}"), label, Pick::RecoverDraft(index)))),
+            );
+        }
         if self.view.pairs.is_empty() && !self.view.busy() {
             body = body.child(line(
                 "To link a folder, pair the machines in the terminal with crowbar-agent fleet.",
@@ -224,10 +241,55 @@ impl Panel<'_, '_> {
         body.child(actions().child(self.button("machines", "Refresh", Pick::Machines)))
     }
 
+    fn saved_draft(&mut self, draft: &LinkedDraft, confirming: bool) -> Div {
+        let p = self.p;
+        let mut body = group()
+            .child(heading(draft.place.folder.clone(), p))
+            .child(line(format!("Original owner · {}", draft.place.owner.0), p.muted, p))
+            .child(line(format!("Project · {}", draft.place.project), p.muted, p));
+        if let Some(thread) = &draft.thread {
+            body = body.child(line(format!("Reply to {thread}"), p.text, p));
+        }
+        if let Some(sent) = &draft.submitted {
+            body = body
+                .child(line(format!("Message key · {}", sent.key), p.muted, p))
+                .child(line(
+                    "The owner may have accepted this message. Check the original machine before sending again.",
+                    p.text,
+                    p,
+                ));
+        }
+        if confirming {
+            return body
+                .child(line(
+                    "Discarding removes the saved draft here. Work on the owner continues.",
+                    p.text,
+                    p,
+                ))
+                .child(
+                    actions()
+                        .child(self.button("confirm-discard", "Discard draft", Pick::DiscardDraft))
+                        .child(self.button("keep-draft", "Keep draft", Pick::Back)),
+                );
+        }
+        body = body.child(line(
+            "This draft stays here. Sending requires the original pairing and folder.",
+            p.text,
+            p,
+        ));
+        let mut controls = actions();
+        if !draft.text.is_empty() {
+            controls = controls.child(self.button("copy-draft", "Copy text", Pick::CopyDraft));
+        }
+        controls = controls.child(self.button("discard-draft", "Discard…", Pick::ReviewDiscard));
+        body.child(controls).child(line(draft.text.clone(), p.text, p))
+    }
+
     fn page(&mut self) -> Div {
         let p = self.p;
         match &self.view.page {
             LinkedPage::Machines => self.machines(),
+            LinkedPage::SavedDraft { draft, confirming } => self.saved_draft(draft, *confirming),
             LinkedPage::Address { pair, .. } => group()
                 .child(machine(pair, p))
                 .child(line("On that machine, share one project with crowbar-agent fleet share-project. Enter the address it shows.", p.muted, p))
@@ -387,10 +449,17 @@ impl Panel<'_, '_> {
         let draft = peer.draft(&self.project.linked.drafts);
         let mut body = group();
         if let Some(record) = &peer.record {
-            body = body.child(heading(
-                format!("Reply to {} · {}", record.thread.title, record.thread.target.thread),
-                p,
-            ));
+            let label = format!(
+                "Reply to {} · {}",
+                rows::row_title_or_untitled(&record.thread.title),
+                record.thread.target.thread
+            );
+            body = body.child(
+                heading(label.clone(), p)
+                    .id("linked-reply-heading")
+                    .role(Role::Heading)
+                    .aria_label(label),
+            );
         } else if let Some(target) = peer.target() {
             body = body.child(heading(format!("Draft reply to {}", target.thread), p));
         }

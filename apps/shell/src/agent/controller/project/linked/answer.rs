@@ -80,10 +80,21 @@ impl LinkedView {
                             peer.rows.push(row);
                         }
                         peer.next = next;
+                        if peer.composing {
+                            peer.refreshed_for_edit(drafts);
+                            focus(effects);
+                        }
                         return Ok(None);
                     }
                     ProjectReport::Opened { thread, turns, before } => {
-                        peer.composing = false;
+                        peer.refreshed_for_edit(drafts);
+                        if let Some(row) = peer.rows.iter_mut().find(|row| row.target == thread.target) {
+                            row.clone_from(&thread);
+                        } else if peer.accepted.as_ref() == Some(&thread.target) && peer.searched.as_deref() == Some("")
+                        {
+                            peer.rows.insert(0, (*thread).clone());
+                        }
+                        peer.saved_reply = None;
                         peer.accepted = None;
                         peer.record = Some(PeerRecord { thread, turns, before });
                     }
@@ -97,6 +108,7 @@ impl LinkedView {
                         };
                         drafts.remove(index);
                         peer.composing = false;
+                        peer.saved_reply = None;
                         peer.accepted = Some(target.clone());
                         self.notice = Some(format!(
                             "{} accepted turn {turn} in {}.",
