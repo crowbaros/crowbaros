@@ -241,3 +241,84 @@ fn a_full_project_leaves_another_projects_places_free_and_a_new_limit_releases_t
         json!({"limit":2,"active":1,"queued":0})
     );
 }
+
+#[test]
+fn a_delegate_waiting_only_for_its_own_tasks_releases_the_one_project_place() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    settings(&mut working, json!({"per_project":1}));
+    let top = working.parent.clone();
+    let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+    let given = receipt(&working.passes_on(&middle, "nested", &assign("fake")));
+    let task = given["tasks"][0]["task"].as_str().unwrap();
+    assert_eq!(given["tasks"][0]["project_limit"], 1);
+    assert!(child_of(&working, task).is_empty());
+    assert_eq!(
+        capacity(&mut working, &top)["project"],
+        json!({"limit":1,"active":1,"queued":1})
+    );
+    working.finishes(&middle, 1);
+    working.rows_until(|working| !child_of(working, task).is_empty());
+    let bottom = child_of(&working, task);
+    working.opens(&bottom, 1, MODEL);
+    assert_eq!(
+        capacity(&mut working, &top)["project"],
+        json!({"limit":1,"active":1,"queued":0})
+    );
+    working.finishes(&bottom, 1);
+    let report = working.prompt_in(&middle, 2).unwrap();
+    assert!(report.contains(&format!("Answer 1 of {bottom}.")), "{report}");
+    working.finishes(&middle, 2);
+    working.rows_until(|working| working.text("SELECT state FROM tasks WHERE child_thread=?1", &middle) == "done");
+    assert_eq!(capacity(&mut working, &top)["project"]["active"], 0);
+}
+
+#[test]
+fn an_older_order_still_waits_for_a_place_when_its_prerequisite_succeeds() {
+    let mut plan = Plan::new(FULL, "group", &three([&[], &[], &[1]]));
+    let group = plan.row(2)["group"].as_str().unwrap().to_owned();
+    plan.working
+        .pair
+        .db
+        .execute("DELETE FROM meta WHERE key='task_project:'||?1", [&group])
+        .unwrap();
+    settings(&mut plan.working, json!({"per_project":1}));
+    plan.finish(0, "Nine calls.");
+    plan.waits(2);
+    assert_eq!(plan.row(2)["project_limit"], 1);
+    plan.finish(1, "Checked.");
+    let brief = plan.open(2);
+    assert!(brief.contains("Nine calls."), "{brief}");
+    assert!(plan.row(2).get("project_limit").is_none());
+}
+
+#[test]
+fn after_a_restart_unrelated_parents_still_share_the_original_project_queue() {
+    let mut plan = limited(&[assign("fake")]);
+    let second = plan.working.pair.target.clone();
+    let first = plan.working.parent.clone();
+    let earlier = give_to(&mut plan.working, &second, "next");
+    let later = give_to(&mut plan.working, &first, "last");
+    let earlier_id = earlier["task"].as_str().unwrap();
+    let later_id = later["task"].as_str().unwrap();
+    let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
+        let mut service = serve_fleet(HarnessKind::OpenCode, store, harness, fulcrum, dir, log);
+        let set = json!({"op":"set-delegation","expected":{},"delegation":{"per_project":1}});
+        let saved = service.handle_request(PERSON, true, false, &set, log).reply.unwrap();
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        service
+    });
+    plan.until("the first eligible parent starts", |plan| {
+        !child_of(&plan.working, earlier_id).is_empty()
+    });
+    let child = child_of(&plan.working, earlier_id);
+    plan.working.opens(&child, 1, MODEL);
+    assert_eq!(give_to(&mut plan.working, &first, "last"), later);
+    assert!(child_of(&plan.working, later_id).is_empty());
+    plan.working.finishes(&child, 1);
+    plan.until("the next waiting parent starts", |plan| {
+        !child_of(&plan.working, later_id).is_empty()
+    });
+    let final_child = child_of(&plan.working, later_id);
+    assert_eq!(give_to(&mut plan.working, &first, "last")["child"], final_child);
+    assert_eq!(plan.working.pair.count("tasks"), 3);
+}

@@ -143,7 +143,8 @@ impl Store {
 
     fn due(&self, task: Option<&str>, held_back: &str) -> Result<Vec<WaitingTask>, String> {
         let failed = |e| format!("could not read the tasks that can start: {e}");
-        self.conn
+        let mut due = self
+            .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed,
                        (SELECT value FROM meta WHERE key='task_project:'||g.id) AS admitted_project
@@ -170,8 +171,14 @@ impl Store {
                 })
             })
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        for waiting in &mut due {
+            if waiting.project.is_none() && !waiting.task.after.is_empty() {
+                waiting.project = self.delegation_project(&waiting.parent)?;
+            }
+        }
+        Ok(due)
     }
 
     fn lost_prerequisites(&self) -> Result<Vec<LostPrerequisite>, String> {

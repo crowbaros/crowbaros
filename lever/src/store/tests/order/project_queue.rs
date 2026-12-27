@@ -161,7 +161,7 @@ fn a_restart_keeps_the_reason_key_and_order_and_rechecks_project_identity_before
 }
 
 #[test]
-fn old_ordered_work_never_joins_a_new_queue_and_a_terminal_wait_never_takes_a_place() {
+fn a_saved_order_needs_a_project_place_when_it_is_due_even_without_a_group_tag() {
     let store = projects();
     let ordered = request("main", "ordered", &TaskReport::Group, &[&[], &[1]]);
     let (_, tasks) = give(&store, &ordered, PARENT).unwrap();
@@ -177,14 +177,31 @@ fn old_ordered_work_never_joins_a_new_queue_and_a_terminal_wait_never_takes_a_pl
             .unwrap()
             .is_none()
     );
+    let active = give(&store, &one("index", "current"), LIMITED).unwrap().1.remove(0);
+    assert_eq!(store.project_capacity("book", 1).unwrap().queued, 0);
     end(&store, &tasks[0], &TurnState::Done, 21).unwrap();
     let old = store.due_task(&tasks[1].id).unwrap().unwrap();
-    assert!(old.project.is_none() && old.task.project_limit.is_none());
-    assert_eq!(store.project_capacity("book", 1).unwrap().available(), 1);
-    give(&store, &one("index", "current"), LIMITED).unwrap();
+    assert_eq!(old.project.as_deref(), Some("book"));
+    assert!(old.task.project_limit.is_none());
+    assert_eq!(
+        store.project_capacity("book", 1).unwrap(),
+        ProjectCapacity {
+            limit: 1,
+            active: 1,
+            queued: 1
+        }
+    );
     assert!(
         store
-            .begin_waiting(&old.task.id, &started("original", PARENT), 22, 1)
+            .begin_waiting(&old.task.id, &started("early", PARENT), 22, 1)
+            .unwrap()
+            .is_none()
+    );
+    end(&store, &active, &TurnState::Done, 23).unwrap();
+    assert_eq!(store.project_capacity("book", 1).unwrap().available(), 0);
+    assert!(
+        store
+            .begin_waiting(&old.task.id, &started("original", PARENT), 24, 1)
             .unwrap()
             .is_some()
     );

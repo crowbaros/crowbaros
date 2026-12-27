@@ -11,37 +11,49 @@ impl Store {
         let origin = self.lineage(thread)?.origin;
         self.conn
             .prepare_cached(
-                "SELECT CASE WHEN project_choices IS NULL AND project_state IN ('chosen','matched')
-                             THEN project_id END FROM threads WHERE id=?1",
+                "SELECT CASE WHEN t.project_choices IS NULL AND t.project_state IN ('chosen','matched','pending')
+                             AND p.archive_id IS NULL AND p.visibility='visible' THEN t.project_id END
+                 FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
             )
             .and_then(|mut q| q.query_row([origin], |row| row.get(0)))
             .map_err(failed)
     }
 
     pub(crate) fn project_capacity(&self, project: &str, limit: u8) -> Result<ProjectCapacity, String> {
-        self.conn
+        let mut query = self
+            .conn
             .prepare_cached(
-                "SELECT count(*) FILTER (WHERE t.child_thread IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
-                     AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
-                    count(*) FILTER (WHERE t.state='starting' AND b.value IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
-                                     WHERE d.task=t.id AND p.state<>'done'))
-                 FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
-                 JOIN threads parent ON parent.id=g.parent_thread
-                 LEFT JOIN meta b ON b.key='task_project:'||g.id
-                 WHERE t.ended_at IS NULL AND coalesce(b.value,parent.project_id)=?1",
+                "SELECT g.parent_thread, b.value,
+                count(*) FILTER (WHERE t.child_thread IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                  AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
+                count(*) FILTER (WHERE t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)
+                  AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
+                                  WHERE d.task=t.id AND p.state<>'done'))
+             FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
+             LEFT JOIN meta b ON b.key='task_project:'||g.id
+             WHERE t.ended_at IS NULL AND (b.value=?1 OR b.value IS NULL)
+             GROUP BY g.parent_thread,b.value",
             )
-            .and_then(|mut q| {
-                q.query_row([project], |row| {
-                    Ok(ProjectCapacity {
-                        limit,
-                        active: row.get::<_, u32>(0)? as usize,
-                        queued: row.get::<_, u32>(1)? as usize,
-                    })
-                })
-            })
-            .map_err(failed)
+            .map_err(failed)?;
+        let mut budget = ProjectCapacity {
+            limit,
+            active: 0,
+            queued: 0,
+        };
+        let mut rows = query.query([project]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let bound: Option<String> = row.get(1).map_err(failed)?;
+            if bound.is_none() {
+                let parent: String = row.get(0).map_err(failed)?;
+                if self.delegation_project(&parent)?.as_deref() != Some(project) {
+                    continue;
+                }
+            }
+            budget.active += row.get::<_, u32>(2).map_err(failed)? as usize;
+            budget.queued += row.get::<_, u32>(3).map_err(failed)? as usize;
+        }
+        Ok(budget)
     }
 
     pub(super) fn reserve_project_places(&self, parent: &str, group: &str, limit: u8) -> Result<Option<usize>, String> {

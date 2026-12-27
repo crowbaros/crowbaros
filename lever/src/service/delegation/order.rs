@@ -343,14 +343,7 @@ impl Service {
             if budget.active >= usize::from(limit) {
                 return Err(NoStart::Waits);
             }
-            let taken = self.taken_places(&waiting.parent, None)?;
-            let limits = self.branch_limits();
-            if taken.level >= limits.levels
-                || taken.branch > limits.active
-                || taken.parent > super::MAX_ACTIVE_DELEGATES
-            {
-                return Err(refused("The delegation limits changed. Give the work again when there’s room.").into());
-            }
+            self.require_place_for(&waiting.task.id, &waiting.parent)?;
         }
         if result.unanswered {
             return Err(NoStart::Unchecked(FOLDER_UNCHECKED));
