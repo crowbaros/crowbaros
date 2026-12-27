@@ -57,6 +57,16 @@ impl Store {
         }
     }
 
+    pub(crate) fn working_goal_assignment(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM goal_turns w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+                 WHERE w.thread=?1 AND w.turn=?2 AND w.assignment IS NOT NULL AND t.state='working'",
+            )
+            .and_then(|mut query| query.exists(params![thread, turn as i64]))
+            .map_err(failed)
+    }
+
     pub(in crate::store) fn bind_message_goal(
         &self,
         thread: &str,
@@ -102,7 +112,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(in crate::store) fn bind_queued_return(&self, thread: &str, source: u64, id: &str) -> Result<(), String> {
+    pub(in crate::store) fn bind_queued_goal(&self, thread: &str, source: u64, id: &str) -> Result<(), String> {
         self.check_goal_turn(thread, source)?;
         self.conn
             .execute(

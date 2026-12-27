@@ -123,6 +123,7 @@ impl Service {
         for child in stop.turns {
             let id = child.thread.as_str();
             let turn = Some(child.turn);
+            self.turns.stop_pending_steers(id, turn);
             self.cancel_checks(Some(id), turn);
             self.cancel_launches(Some(id), turn);
             self.stop_project_actions(Some(id), turn);

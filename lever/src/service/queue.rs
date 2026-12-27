@@ -62,13 +62,9 @@ impl Service {
     /// The person's turn a message sent now could be steered into, with its
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
-    pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
-        self.steerable_prompt(thread_id).filter(|(turn, _)| {
-            matches!(
-                self.recorded().goal_turn(thread_id, *turn),
-                Ok(crate::store::GoalTurn::Unscoped)
-            )
-        })
+    pub(super) fn steerable_turn(&self, thread_id: &str, from_person: bool) -> Option<(u64, String)> {
+        self.steerable_prompt(thread_id)
+            .filter(|(turn, _)| self.recorded().accepts_steer(thread_id, *turn, from_person))
     }
 
     pub(super) fn steerable_prompt(&self, thread_id: &str) -> Option<(u64, String)> {

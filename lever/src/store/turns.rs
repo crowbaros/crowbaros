@@ -1474,7 +1474,9 @@ impl Store {
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
             if let Some(source) = return_from {
-                self.bind_queued_return(thread_id, source, &id)?;
+                self.bind_queued_goal(thread_id, source, &id)?;
+            } else if from_person && conversation.is_none() && self.working_goal_assignment(thread_id, turn_number)? {
+                self.bind_queued_goal(thread_id, turn_number, &id)?;
             }
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;

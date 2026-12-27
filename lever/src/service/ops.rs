@@ -2230,7 +2230,7 @@ impl Service {
                 return error_outcome(code, &message);
             }
             if assignment.is_some()
-                && let Some((turn, _)) = self.steerable_turn(thread)
+                && let Some((turn, _)) = self.steerable_turn(thread, client.caller == SendCaller::Person)
             {
                 let Some((_, session, false)) = self.limited_slot(thread) else {
                     return error_outcome(ErrorCode::Refused, "The child’s harness changed.");
@@ -3300,7 +3300,7 @@ impl Service {
                 && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
                 && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, &instance_id, parsed.text)
-                && let Some((turn, session_id)) = self.steerable_turn(tid)
+                && let Some((turn, session_id)) = self.steerable_turn(tid, client.caller == SendCaller::Person)
             {
                 return Err(self.steer_into_turn(
                     client,
@@ -3563,7 +3563,7 @@ impl Service {
         };
         let mut permit = permit.clone();
         let outcome = if delivery != Delivery::Queue
-            && let Some((turn, session)) = self.steerable_turn(thread_id)
+            && let Some((turn, session)) = self.steerable_turn(thread_id, false)
         {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {

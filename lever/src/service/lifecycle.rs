@@ -227,7 +227,7 @@ impl Service {
             if archived {
                 self.cancel_checks(Some(thread), None);
                 broadcasts.extend(self.stop_attached(&children, log));
-                self.turns.stop_pending_steers(thread);
+                self.turns.stop_pending_steers(thread, None);
                 broadcasts.extend(self.drop_stopped_queue(thread, log));
                 broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));

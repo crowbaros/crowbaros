@@ -1332,9 +1332,9 @@ impl TurnTracker {
 
     /// Marks a thread's steered messages as stopped: one the harness did
     /// not take is dropped, not queued.
-    pub(super) fn stop_pending_steers(&mut self, thread_id: &str) {
+    pub(super) fn stop_pending_steers(&mut self, thread_id: &str, turn: Option<u64>) {
         for pending in &mut self.pending_steers {
-            if pending.thread_id == thread_id {
+            if pending.thread_id == thread_id && turn.is_none_or(|turn| pending.turn == turn) {
                 pending.stopped = true;
             }
         }
@@ -2402,7 +2402,7 @@ impl Service {
             harness.revoke_background_request(requested_turn.filter(|_| !current));
         }
         if current {
-            self.turns.stop_pending_steers(thread_id);
+            self.turns.stop_pending_steers(thread_id, None);
             self.discovery.mark_pending_sends_stopped(thread_id);
         }
 

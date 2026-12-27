@@ -473,6 +473,16 @@ impl<'a> Recorded<'a> {
         matches!(self.goal_turn(thread, turn), Ok(crate::store::GoalTurn::Closed))
     }
 
+    pub(super) fn accepts_steer(&self, thread: &str, turn: u64, from_person: bool) -> bool {
+        match self.goal_turn(thread, turn) {
+            Ok(crate::store::GoalTurn::Unscoped) => true,
+            Ok(crate::store::GoalTurn::Open) if from_person => {
+                self.store.working_goal_assignment(thread, turn).unwrap_or(false)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store.project_goals(query, idle)
