@@ -3,10 +3,10 @@
 
 `capacity.py run -- <command>` waits for room, tells Cargo how many jobs it may
 start, and gives the room back when the command ends. `capacity.py status`
-shows who holds room and who is waiting. Requests start in the order they came,
-apart from guests, which wait only for memory and for another guest of the same
-checkout. A request is a locked file, so the kernel frees it when its owner
-dies, and a command that outlives its owner keeps it until the command ends.
+shows who holds room and who is waiting. Requests start in the order they came.
+A guest that asks during a build goes ahead of queued builds once its checkout
+is free. A request is a locked file, so the kernel frees it when its owner dies,
+and a command that outlives its owner keeps it until the command ends.
 """
 import argparse
 import contextlib
@@ -130,12 +130,17 @@ def _cgroup_cpus(folder):
         return None
 
 
-def _memory_available(proc):
+def _bytes_from_kib(path, field):
     with contextlib.suppress(OSError, ValueError, IndexError):
-        for line in (proc / "meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) << 10
+        for line in path.read_text().splitlines():
+            if line.startswith(field):
+                text = line.split()[1]
+                return int(text) << 10 if text.isdecimal() else None
     return None
+
+
+def _memory_available(proc):
+    return _bytes_from_kib(proc / "meminfo", "MemAvailable:")
 
 
 def _memory_stalled(proc):
@@ -159,7 +164,7 @@ def read_limits(proc=Path("/proc"), cgroup=Path("/sys/fs/cgroup"), affinity=None
 
 
 def share(cpus):
-    """The fewest jobs a build that can wait is started with."""
+    """The extra jobs allowed across builds sharing the processors."""
     return max(1, cpus // 4)
 
 
@@ -187,16 +192,17 @@ def decide(kind, place, explicit, limits, active, memory=None):
         if same:
             return Answer(None, need, SAME_CHECKOUT)
         if free is not None and free < need:
-            return Answer(None, need, f"a guest needs {_gib(need)} and {_gib(free)} is free", not active)
+            reason = f"a guest needs {_gib(need)} and {_gib(free)} is free"
+            if active:
+                reason += f" beside {_holders(active)}"
+            return Answer(None, need, reason, not active)
         return Answer(0, need)
 
-    least = explicit or share(limits.cpus)
+    least = explicit or 1
     room = limits.cpus + share(limits.cpus) - sum(entry["jobs"] for entry in work)
     if work and room < least:
         return Answer(None, 0, f"{_holders(work)} hold the processors")
     jobs = explicit or min(limits.cpus, room)
-    if free is not None and not guests:
-        free -= GUEST_MEMORY
     stalled = limits.memory_stalled is not None and limits.memory_stalled >= STALLED_PERCENT
     needs = NEEDS[kind]
 
@@ -204,28 +210,23 @@ def decide(kind, place, explicit, limits, active, memory=None):
         return needs.fixed + needs.each * count if memory is None else memory
 
     if free is not None and memory is None and not explicit:
-        fewest = least if work else 1
-        jobs = min(jobs, max(fewest, (free - needs.fixed) // needs.each))
+        jobs = min(jobs, max(1, (free - needs.fixed) // needs.each))
     if stalled:
         return Answer(None, takes(least), "the machine is stalling for memory", not active)
     if free is not None and free < takes(jobs):
-        reason = f"it needs {_gib(takes(jobs))} and {_gib(free)} is free"
-        if not guests:
-            reason += " beside the room kept for a guest"
-        return Answer(None, takes(jobs), reason, not active)
+        return Answer(None, takes(jobs), f"it needs {_gib(takes(jobs))} and {_gib(free)} is free", not active)
     return Answer(jobs, takes(jobs))
 
 
 def processes(proc=Path("/proc")):
-    """Map each process to its parent, start time and resident bytes."""
+    """Map each live process to its parent, start time and proc directory."""
     found = {}
-    page = os.sysconf("SC_PAGE_SIZE")
     for folder in proc.iterdir():
         if folder.name.isdigit():
             with contextlib.suppress(OSError, ValueError, IndexError):
                 fields = (folder / "stat").read_text().rsplit(")", 1)[1].split()
                 if fields[0] not in ("Z", "X"):
-                    found[int(folder.name)] = (int(fields[1]), int(fields[19]), int(fields[21]) * page)
+                    found[int(folder.name)] = (int(fields[1]), int(fields[19]), folder)
     return found
 
 
@@ -239,7 +240,7 @@ def _tree_bytes(table, roots):
         if pid in table and pid not in seen:
             seen.add(pid)
             waiting += children.get(pid, [])
-    return sum(table[pid][2] for pid in seen)
+    return sum(_bytes_from_kib(table[pid][2] / "status", "RssAnon:") or 0 for pid in seen)
 
 
 def state_folder():
@@ -304,6 +305,9 @@ class Ledger:
 
     def add(self, entry):
         with self.gate():
+            if entry["kind"] == "guest":
+                entry["during_build"] = any(other["active"] and other["kind"] != "guest"
+                                            for other in self.entries())
             taken = [int(path.name.split("-")[0]) for path in self.requests()]
             path = self.folder / f"{max(taken, default=0) + 1:012d}-{os.getpid()}.request"
             file = path.open("x+")
@@ -370,8 +374,13 @@ def _say(text):
     print(f"capacity: {text}", file=sys.stderr, flush=True)
 
 
-def _behind(kind, entry):
-    return entry["blocks"] and (kind != "guest" or entry["kind"] == "guest")
+def _first_in_line(live):
+    occupied = {entry["place"] for entry in live if entry["active"] and entry["kind"] == "guest"}
+    waiting = [entry for entry in live if not entry["active"]
+               and (entry["kind"] != "guest" or entry["place"] not in occupied)]
+    if any(entry.get("during_build") for entry in waiting):
+        return next(entry for entry in waiting if entry["kind"] == "guest")
+    return waiting[0] if waiting else None
 
 
 def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
@@ -409,16 +418,15 @@ def reserve(kind, *, jobs=None, memory=None, wait=None, place=ROOT, folder=None,
         while True:
             with ledger.gate():
                 live = ledger.entries()
-                earlier = [other for other in live if not held and not other["active"] and other["id"] < path.name
-                           and _behind(kind, other)]
+                first = None if held else _first_in_line(live)
                 reading = limits()
                 others = [other for other in live if other["active"] and not (held and other["id"] == held["id"])]
                 answer = decide(kind, place, jobs, reading, others, memory)
                 if held and answer.reason != SAME_CHECKOUT:
                     answer = replace(answer, outside=answer.jobs is None)
                 now = clock()
-                if earlier:
-                    answer = Answer(None, answer.memory, f"{_holders(earlier)} asked first")
+                if first and first["id"] != path.name and answer.reason != SAME_CHECKOUT:
+                    answer = Answer(None, answer.memory, f"{_holders([first])} goes first")
                 if not answer.outside:
                     outside_since = None
                 elif outside_since is None:
@@ -546,7 +554,7 @@ def command(kind, *words):
 def show_status():
     limits = read_limits()
     free = "unknown" if limits.memory_free is None else _gib(limits.memory_free)
-    print(f"{limits.cpus} processors, {free} of memory free, {_gib(GUEST_MEMORY)} kept for a guest")
+    print(f"{limits.cpus} processors, {free} of memory free")
     ledger = Ledger(state_folder())
     with ledger.gate():
         live = ledger.entries()
