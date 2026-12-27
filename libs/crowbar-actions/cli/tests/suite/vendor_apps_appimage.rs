@@ -56,7 +56,10 @@ fn appimage(version: &str) -> Vec<u8> {
 
 /// A small AppImage, as `appimage`, with its icon at these sizes alone.
 fn appimage_with(version: &str, sizes: &[u32]) -> Vec<u8> {
-    let entry = vendor_entry(version).into_bytes();
+    image_with_entry(&vendor_entry(version), sizes)
+}
+
+fn image_with_entry(entry: &str, sizes: &[u32]) -> Vec<u8> {
     let icons: Vec<(String, Vec<u8>)> = sizes
         .iter()
         .map(|&edge| (format!("{edge}x{edge}"), png(edge)))
@@ -64,7 +67,9 @@ fn appimage_with(version: &str, sizes: &[u32]) -> Vec<u8> {
     let mut writer = FilesystemWriter::default();
     writer.set_compressor(FilesystemCompressor::new(Compressor::Gzip, None).unwrap());
     let header = NodeHeader::new(0o755, 0, 0, 0);
-    writer.push_file(Cursor::new(&entry), "t3code.desktop", header).unwrap();
+    writer
+        .push_file(Cursor::new(entry.as_bytes()), "t3code.desktop", header)
+        .unwrap();
     writer.push_file(Cursor::new(b"#!/bin/sh\n"), "AppRun", header).unwrap();
     for (size, bytes) in &icons {
         let folder = format!("usr/share/icons/hicolor/{size}/apps");
@@ -336,6 +341,68 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
             .ok(&["vendor-apps", "update"])
             .contains("t3-code updates itself, so it is left to.")
     );
+}
+
+#[test]
+fn zen_starts_through_base_for_the_entry_and_every_action_and_keeps_the_image_for_its_version() {
+    let person = Person::with_home("my home");
+    let recipe = include_str!("../../../recipes/zen.toml")
+        .replace("[origin]", &format!("[origin]\napi = \"{}\"", person.stand_in.api()));
+    let action = "\n[[start.actions]]\nid = \"extra\"\nname = \"Extra\"\nargument = \"--extra\"\n";
+    std::fs::write(person.root.join("shipped/zen.toml"), recipe + action).unwrap();
+    let file = image_with_entry(
+        "[Desktop Entry]\nType=Application\nName=Zen\nExec=zen %u\nX-AppImage-Version=0.1.13\n\
+         Actions=private;\n[Desktop Action private]\nName=Private\nExec=zen --private-window %u\n",
+        &[512],
+    );
+    let asset = format!("zen-{}.AppImage", std::env::consts::ARCH);
+    person.stand_in.publish_asset("zen-browser/desktop", &asset, file, None);
+    person.ok(&["vendor-apps", "install", "zen"]);
+    let folder = person.at(".local/share/crowbaros/apps/zen");
+    let image = folder.join("zen.AppImage");
+    let script = folder.join("crowbar-start");
+    let entry = std::fs::read_to_string(person.at(".local/share/applications/zen.desktop")).unwrap();
+    for args in ["%u", "--private-window %u", "--extra"] {
+        assert!(
+            entry.contains(&format!("\nExec=\"{}\" {args}\n", script.display())),
+            "{entry}"
+        );
+    }
+    assert!(entry.contains(&format!("\nTryExec={}\n", script.display())), "{entry}");
+    assert!(entry.contains("\nActions=private;extra;\n"), "{entry}");
+    assert!(!person.at(".local/bin/zen").exists());
+    let shown = person.run(&["vendor-apps", "show", "zen", "--json"]);
+    assert!(shown.status.success(), "{}", Person::said(&shown));
+    let app: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(app["installed"], true);
+    assert_eq!(app["version"], "0.1.13");
+
+    let start = person.root.join("zen-start");
+    let text = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        text.replace("/usr/local/lib/crowbaros/start/zen", start.to_str().unwrap()),
+    )
+    .unwrap();
+    let run = || {
+        Command::new(&script)
+            .env_clear()
+            .env("CROWBAR_THREAD_ID", "t-example")
+            .arg("https://example.org/a b")
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run().status.code(), Some(64));
+    std::fs::write(&start, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = run();
+    assert!(started.status.success(), "{}", Person::said(&started));
+    assert_eq!(
+        Person::said(&started),
+        format!("{}\nhttps://example.org/a b\n", image.display())
+    );
+    person.ok(&["vendor-apps", "remove", "zen"]);
+    assert!(!script.exists() && !image.exists());
 }
 
 #[test]

@@ -135,7 +135,7 @@ fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
 }
 
 #[test]
-fn chrome_starts_with_base_s_program_and_only_a_package_s_launcher_entry_can() {
+fn chrome_starts_with_base_s_program_and_its_launcher_actions() {
     let recipe = parse(GOOGLE_CHROME).unwrap();
     let start = recipe.start.as_ref().unwrap();
     assert_eq!(start.with, "google-chrome");
@@ -183,6 +183,15 @@ fn chrome_starts_with_base_s_program_and_only_a_package_s_launcher_entry_can() {
     }
     let codex = format!("{CODEX}\n[start]\nwith = \"codex\"\n");
     assert!(parse(&codex).unwrap_err().contains("`[start]` is for a `.deb`"));
+}
+
+#[test]
+fn zen_names_a_start_program_without_a_link_or_version_command() {
+    let recipe = parse(ZEN).unwrap();
+    assert_eq!(recipe.start.unwrap().with, "zen");
+    assert!(recipe.version.is_empty() && recipe.links.is_empty());
+    let error = parse(&ZEN.replace("with = \"zen\"", "with = \"../zen\"")).unwrap_err();
+    assert!(error.contains("`start.with`"), "{error}");
 }
 
 #[test]

@@ -58,8 +58,9 @@ if [ -n "$thread" ]; then
     esac
   done
   thread_dir="$HOME/.local/state/crowbaros/threads/$thread"
-  if [ -L "$thread_dir" ] || is_linked "$thread_dir/$browser"; then
-    refuse_profile "$thread_dir/$browser is a link"
+  if [ -L "${thread_dir%/*}" ] || [ -L "$thread_dir" ] || is_linked "$thread_dir/$browser"; then
+    echo "$browser: a folder in $thread_dir/$browser is a link" >&2
+    exit 64
   fi
   (umask 077 && mkdir -p "$thread_dir") || exit 1
   export BREAKPAD_DUMP_LOCATION="$thread_dir/$browser-crashes"
