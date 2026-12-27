@@ -9,6 +9,7 @@ use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
@@ -26,11 +27,25 @@ pub(super) struct Measured {
     pub(super) inventory: Inventory,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Worktrees {
-    Outside,
-    Registry,
-    Entry,
+#[derive(Default)]
+struct Worktrees {
+    registry: bool,
+    entry: bool,
+}
+
+fn reference_named_commondir(dir: &File, names: &[OsString]) -> Result<bool> {
+    let file = under(dir, Path::new("commondir"), INSPECT)?;
+    let before = file.metadata()?;
+    if !before.is_file() {
+        return Ok(false);
+    }
+    let mut prefix = Vec::new();
+    File::open(pinned(&file))?.take(256).read_to_end(&mut prefix)?;
+    unchanged(&file, &before)?;
+    let id = prefix.split(u8::is_ascii_whitespace).next().unwrap_or_default();
+    Ok(matches!(id.len(), 40 | 64)
+        && id.iter().all(u8::is_ascii_hexdigit)
+        && !names.iter().any(|name| prefix.starts_with(name.as_bytes())))
 }
 
 fn has_git_folders(dir: &File) -> Result<bool> {
@@ -181,7 +196,10 @@ impl Walk {
         }
         let names = self.names(dir)?;
         let has = |name: &str| names.iter().any(|entry| entry == name);
-        let registered = worktrees == Worktrees::Entry && has("commondir") && (has("gitdir") || has("HEAD"));
+        let registered = worktrees.entry
+            && has("commondir")
+            && (has("gitdir") || has("HEAD"))
+            && !reference_named_commondir(dir, &names)?;
         if registered || !names.is_empty() && self.needed_by_git(at) {
             return Err(failure(super::OTHER_GIT_WORK));
         }
@@ -198,14 +216,11 @@ impl Walk {
             self.charge(&path, &stat);
             let kind = FileType::from_raw_mode(stat.st_mode);
             let folder = kind == FileType::Directory;
-            let child = if worktrees == Worktrees::Registry {
-                Worktrees::Entry
-            } else if repository && name == "worktrees" {
-                Worktrees::Registry
-            } else {
-                Worktrees::Outside
+            let child = Worktrees {
+                registry: repository && name == "worktrees",
+                entry: worktrees.registry,
             };
-            if child != Worktrees::Outside && kind == FileType::Symlink {
+            if (child.entry || child.registry) && kind == FileType::Symlink {
                 return Err(failure(super::OTHER_GIT_WORK));
             }
             let git_meta = self.git.is_some() && path.starts_with(".git");
@@ -304,7 +319,7 @@ pub(super) fn measure(
         ignores,
     };
     walk.seal.update(copy.working.identity.as_bytes());
-    walk.folder(dir, Path::new(""), false, Worktrees::Outside)?;
+    walk.folder(dir, Path::new(""), false, Worktrees::default())?;
     walk.missing()?;
     verify(&copy.source)?;
     if identity(&super::super::open_folder(working)?)? != copy.working.identity {

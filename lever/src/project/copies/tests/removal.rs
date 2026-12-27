@@ -494,6 +494,11 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
     fs::rename(cache.join("HEAD"), cache.join("saved")).unwrap();
     protected();
     fs::rename(cache.join("saved"), cache.join("HEAD")).unwrap();
+    let registration = cache.join("worktrees/external");
+    symlink("../..", registration.join(&commit)).unwrap();
+    put(&registration, "commondir", &format!("{commit}\n"));
+    protected();
+    put(&registration, "commondir", "../..\n");
     for name in ["objects", "refs"] {
         let original = cache.join(name);
         let saved = root.join("build").join(format!("saved-{name}"));
