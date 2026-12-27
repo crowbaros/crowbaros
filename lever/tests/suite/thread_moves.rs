@@ -1,6 +1,8 @@
 //! End-to-end integration tests for moving threads between harness instances
 //! (GitHub issue #634).
 
+mod project_access;
+
 use crate::common;
 
 use common::fake_fulcrum::{FakeFulcrum, FakeWindow};
