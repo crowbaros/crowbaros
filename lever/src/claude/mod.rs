@@ -1053,9 +1053,9 @@ impl Harness for ClaudeHarness {
     ) {
         self.stop_requested = false;
         self.api_failure = failure::ApiFailure::default();
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
+        if !self.runs_own_turn() {
+            self.reset_main_stream();
+        }
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));

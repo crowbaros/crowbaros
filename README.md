@@ -43,7 +43,7 @@ the Agent do its work. The first investigation is code review.
 | [`lever/`](lever/) | [Lever](lever/README.md) (`crowbar-lever`), the Rust service that runs from boot as the person, speaks ACP v1 to a harness, and keeps every thread's record; its scripted ACP stub harness (`crowbar-stub-harness`); and [`lever/client/`](lever/client/README.md) (`crowbar-agent`) |
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
 | [`hone/`](hone/README.md) | Offline experiments with code review and grading saved answers |
-| [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
+| [`third_party/gpui/`](third_party/gpui/patches/README.md) | The patches to GPUI and [zbus 5](third_party/gpui/patches/README.md#zbus-5), and the script that prepares their sources from verified crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
 | [`docs/appearance/`](docs/appearance/README.md) | Appearance design, theme specification and implementation plan |
 | [`docs/research/`](docs/research/) | Prior-art research and hardware records |
@@ -72,7 +72,9 @@ lab/void/desktop_check.py      # the desktop and Base boot checks, on a copy of 
 The compositor's own build and test commands are in its
 [README](compositor/README.md#build-and-test). All other Rust crates (apps,
 libraries, Base services, and Lever) share the root Cargo workspace
-(`Cargo.toml`, `Cargo.lock`, and `target/`). See [`apps/`](apps/README.md) for
+(`Cargo.toml`, `Cargo.lock`, and `target/`). Before the first Cargo command in
+a checkout and after a patch changes, run
+`python3 third_party/gpui/packaging/prepare-gpui.py`. See [`apps/`](apps/README.md) for
 how to build and run the GPUI apps.
 
 ## Working in this repository
