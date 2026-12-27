@@ -1597,10 +1597,15 @@ spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process
 of the caller as the person, with no root and no ask:
 
 - Both check `xbps-query -L` first and switch to `-MRs` / `-MR` (in-memory
-  repository sync) when any configured repository lacks a local index (`-1`),
-  or fail `unavailable` (exit `4`) when no repositories are configured or a
-  mirror fails to fetch. Both pass `--` before the query or package operand so
-  a leading hyphen never parses as an option.
+  repository sync) when any configured repository lacks a local index (`-1`).
+  Both pass `--` before the query or package operand so a leading hyphen never
+  parses as an option.
+- When XBPS succeeds but reports that it could not open a repository, both
+  keep what the others returned. The command says that a repository did not
+  answer and the JSON includes `"incomplete": true` only in this case. An
+  empty search then means no match in the repositories that answered.
+  Both report `unavailable` (exit `4`) if no repositories are configured,
+  the query fails or XBPS reports another error.
 - `software search` returns `{"query", "packages", "total", "truncated"}`,
   joining `-Rs` / `-MRs` matches with `xbps-query -l` so older installed
   versions still report `installed: true` and `installed_version` (only
@@ -1633,9 +1638,10 @@ of the caller as the person, with no root and no ask:
   the canonical `pkgname` in the local database (`xbps-query -- <pkgname>`),
   falling back to the local database alone if a package is only installed
   locally (`state: installed`). Invalid package selectors (verified locally;
-  versions may include `~`) and missing packages fail `invalid-input`
-  (exit `2`); mirror failures or a missing `xbps-query` binary report
-  `unavailable` (exit `4`), spawn I/O failures report `io-error` (exit `1`),
+  versions may include `~`) and packages missing from a complete lookup fail
+  `invalid-input` (exit `2`). When a repository did not answer and XBPS found
+  no package, or the `xbps-query` binary is missing, the command reports
+  `unavailable` (exit `4`). Spawn I/O failures report `io-error` (exit `1`),
   and unparseable `xbps-query` output reports `corrupt-state` (exit `6`).
 
 ## Apps

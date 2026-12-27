@@ -148,7 +148,7 @@ impl Machine for ThisMachine {
             Part::Catalog => catalog::read(),
             Part::Installed => Reading::Installed(catalog::installed().into()),
             Part::Packages => Reading::Packages(packages::installed().into()),
-            Part::Void => Reading::Void(packages::all_of_void().into()),
+            Part::Void => packages::all_of_void(),
             Part::Updates => Reading::Updates(jobs::ready()),
             Part::Job => jobs::read(),
             Part::Network => Reading::Network {

@@ -396,7 +396,7 @@ impl Software {
             w.focus(&self.pen.focus(remove::CANCEL, cx), cx);
         }
         let is_back_online = self.shelf.online && !was.is_online;
-        if is_back_online && matches!(self.shelf.void, Loaded::Failed(_)) {
+        if is_back_online && matches!(self.shelf.full_index(), Loaded::Failed(_)) {
             again.push(Part::Void);
         }
         let job = self.shelf.job.as_ref();

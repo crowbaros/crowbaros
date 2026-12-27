@@ -160,6 +160,7 @@ fn package(name: &str, icons: &Path) -> Option<PackageDetails> {
             homepage: None,
             repository: None,
             architecture: None,
+            incomplete: false,
             app,
             other_apps,
         },

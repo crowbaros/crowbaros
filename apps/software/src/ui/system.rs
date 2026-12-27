@@ -72,7 +72,7 @@ pub(super) fn body(view: &View<'_>, listed: Listed, w: &mut Window, cx: &mut App
         }),
     };
     let of_void = pen
-        .unread(&shelf.void, Part::Void, w, cx)
+        .unread(&shelf.full_index(), Part::Void, w, cx)
         .filter(|_| listed == Listed::AllOfVoid);
     let unread = of_void.or_else(|| pen.unread(&shelf.packages, Part::Packages, w, cx));
     page().child(top).children(unread).children(list)

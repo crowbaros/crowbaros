@@ -264,6 +264,7 @@ sourcepkg: foot
             homepage: Some("https://codeberg.org/dnkl/foot".into()),
             repository: Some("https://repo-default.voidlinux.org/current".into()),
             architecture: Some("x86_64".into()),
+            incomplete: false,
             app: None,
             other_apps: Vec::new(),
         }
@@ -553,6 +554,45 @@ esac
 }
 
 #[test]
+fn an_unreachable_repository_does_not_hide_other_query_errors() {
+    let dir = temp_dir();
+    let script = write_fake_xbps_query(
+        dir.path(),
+        r#"
+case "$1" in
+  -L) printf '%s\n' '1 https://repo.example.org' '-1 https://away.example.org' ;;
+  -l) ;;
+  -MRs|-MR)
+    echo 'ERROR: failed to open repository: https://away.example.org: I/O error' >&2
+    case "$3" in
+      down) exit 95 ;;
+      broken) echo 'invalid data'; exit 0 ;;
+      fetch) echo 'failed to fetch repodata' >&2 ;;
+      other) echo 'ERROR: database unreadable' >&2 ;;
+      failed) exit 1 ;;
+    esac
+    case "$1" in
+      -MRs) echo '[-] tree-2_1 Recursive directory listing' ;;
+      -MR) echo 'pkgver: tree-2_1' ;;
+    esac ;;
+  --) exit 2 ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    for (query, expected) in [
+        ("down", ErrorKind::Unavailable),
+        ("broken", ErrorKind::CorruptState),
+        ("fetch", ErrorKind::Unavailable),
+        ("other", ErrorKind::Unavailable),
+        ("failed", ErrorKind::Unavailable),
+    ] {
+        assert_eq!(search_with(&script, query, None).unwrap_err().kind, expected, "{query}");
+        assert_eq!(show_with(&script, query).unwrap_err().kind, expected, "{query}");
+    }
+}
+
+#[test]
 fn show_with_handles_installed_older_available_local_only_missing_and_errors() {
     let dir = temp_dir();
     let log = dir.path().join("show.log");
@@ -789,6 +829,7 @@ proptest! {
     fn an_answer_kept_within_a_size_has_as_many_of_the_first_packages_as_fit(
         descriptions in prop::collection::vec(".{0,40}", 0..12),
         beyond in 0_usize..3,
+        incomplete in any::<bool>(),
         fits in any::<prop::sample::Index>(),
         spare in 0_usize..3,
     ) {
@@ -810,6 +851,7 @@ proptest! {
             packages: packages[..count].to_vec(),
             total,
             truncated: count < total,
+            incomplete,
         };
         let bytes = |result: &SoftwareSearchResult| serde_json::to_string(result).unwrap().len();
         let most = bytes(&with(fits.index(packages.len() + 1))) + spare;

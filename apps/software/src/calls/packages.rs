@@ -6,7 +6,7 @@ use super::{Said, in_words};
 use crate::model::item::{AppItem, IconRef, ItemId, Picture, State, Symbol};
 use crate::model::links::OWNER_IS_UNKNOWN;
 use crate::model::page::PackageDetails;
-use crate::model::shelf::{InstalledPackages, VoidRow};
+use crate::model::shelf::{InstalledPackages, Loaded, Reading, VoidRow};
 use crate::model::system::{self, InstalledPackage, SystemRow, Why};
 use crowbar_actions::apps::{self, DesktopEntry};
 use crowbar_actions::error::{ActionError, ErrorKind};
@@ -165,9 +165,17 @@ fn added_app(
     })
 }
 
-pub(super) fn all_of_void() -> Said<Vec<VoidRow>> {
-    let found = software::search("", None).map_err(|error| log(CANNOT_SEARCH, &error))?;
-    Ok(found.packages.into_iter().map(row).collect())
+pub(super) fn all_of_void() -> Reading {
+    let found = match software::search("", None) {
+        Ok(found) => found,
+        Err(error) => return Reading::Void(Loaded::Failed(log(CANNOT_SEARCH, &error))),
+    };
+    let rows = found.packages.into_iter().map(row).collect();
+    if found.incomplete {
+        Reading::PartialVoid(rows)
+    } else {
+        Reading::Void(Loaded::Ready(rows))
+    }
 }
 
 fn row(hit: SoftwareSearchHit) -> VoidRow {

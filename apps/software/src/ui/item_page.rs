@@ -8,13 +8,14 @@ use super::parts::{
 };
 use super::view::{MAIN, PACKAGE_ICON, View};
 use crowbar_actions::snapshots::RESTORE_WAITS;
+use crowbar_actions::software::INCOMPLETE_RESULTS;
 use crowbar_ui::{Icon, bind_activate};
 use crowbaros_software::model::act::{Act, Fold};
 use crowbaros_software::model::agent::found;
 use crowbaros_software::model::item::{AppItem, IconRef, State};
 use crowbaros_software::model::job::JobView;
 use crowbaros_software::model::page::{
-    Button, Fact, Head, Look, Missing, Panel, Sign, Within, open_button, page as page_of,
+    Button, Details, Fact, Head, Look, Missing, Panel, Sign, Within, open_button, page as page_of,
 };
 use crowbaros_software::model::shelf::Part;
 use gpui::{AnyElement, App, Div, FontWeight, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
@@ -28,6 +29,8 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let pen = view.pen;
     let p = pen.p;
     let shown = page_of(item, &view.opened.details, view.shelf);
+    let incomplete = matches!(view.opened.details.ready(), Some(Details::Package(details))
+        if details.package.incomplete || view.shelf.void_incomplete);
     let waits = match &shown.head {
         Head::Buttons(buttons) if view.shelf.online => buttons.first().and_then(|button| button.blocked.clone()),
         _ => None,
@@ -80,6 +83,9 @@ pub(super) fn body(view: &View<'_>, item: &AppItem, w: &mut Window, cx: &mut App
     let found = found(item).map(|found| agent::found(view, found, w, cx));
     page()
         .child(top(view, &title, at_the_end, w, cx))
+        .when(incomplete, |page| {
+            page.child(muted("incomplete", Role::Status, INCOMPLETE_RESULTS, p))
+        })
         .children(
             waits
                 .filter(|why| why != RESTORE_WAITS)
@@ -134,7 +140,7 @@ pub(super) fn absent(view: &View<'_>, name: &str, w: &Window, cx: &mut App) -> D
 pub(super) fn unread(view: &View<'_>, w: &Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let packages = pen.unread(&view.shelf.packages, Part::Packages, w, cx);
-    let unread = pen.unread(&view.shelf.void, Part::Void, w, cx).or(packages);
+    let unread = pen.unread(&view.shelf.full_index(), Part::Void, w, cx).or(packages);
     page().child(back(view, w, cx)).children(unread)
 }
 

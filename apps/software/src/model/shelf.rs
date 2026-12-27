@@ -7,6 +7,7 @@ use super::step::{Heard, Question, Step, Steps};
 use super::system::{SystemRow, Why, each_once, some_of};
 use super::version::version_in;
 use super::{item, item::Mine};
+use crowbar_actions::software::INCOMPLETE_RESULTS;
 use crowbar_actions::software::updates::ReadyUpdates;
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_actions::vendor_apps::catalog::void_apps::PackagedApp;
@@ -29,6 +30,7 @@ pub struct Shelf {
     pub added: Vec<AppItem>,
     pub packages: Loaded<Vec<SystemRow>>,
     pub void: Loaded<Vec<VoidRow>>,
+    pub void_incomplete: bool,
     pub updates: ReadyUpdates,
     /// The job for one app that runs, or the last one until its result is left.
     pub job: Option<JobView>,
@@ -214,6 +216,7 @@ pub enum Reading {
     Installed(Loaded<Vec<InstalledApp>>),
     Packages(Loaded<InstalledPackages>),
     Void(Loaded<Vec<VoidRow>>),
+    PartialVoid(Vec<VoidRow>),
     Updates(ReadyUpdates),
     Job {
         app: Option<JobView>,
@@ -251,6 +254,7 @@ impl Default for Shelf {
             added: Vec::new(),
             packages: Loaded::Loading,
             void: Loaded::Loading,
+            void_incomplete: false,
             updates: ReadyUpdates::default(),
             job: None,
             asked: None,
@@ -273,7 +277,10 @@ impl Shelf {
     /// because of it.
     pub fn take(&mut self, reading: Reading) -> Vec<Part> {
         let mut again = Vec::new();
-        let changes_the_packages = matches!(reading, Reading::Packages(_) | Reading::Void(_));
+        let changes_the_packages = matches!(
+            reading,
+            Reading::Packages(_) | Reading::Void(_) | Reading::PartialVoid(_)
+        );
         match reading {
             Reading::Catalog { apps, warnings } => {
                 self.catalog = apps;
@@ -296,10 +303,8 @@ impl Shelf {
             }
             Reading::Packages(Loaded::Failed(why)) => self.packages = Loaded::Failed(why),
             Reading::Packages(Loaded::Loading) => self.packages = Loaded::Loading,
-            Reading::Void(read) => {
-                self.of_void = places(read.ready().into_iter().flatten().map(|row| &row.name));
-                self.void = read;
-            }
+            Reading::Void(read) => self.take_void(read, false),
+            Reading::PartialVoid(rows) => self.take_void(Loaded::Ready(rows), true),
             Reading::Updates(ready) => self.updates = ready,
             Reading::Job { app, updating } => {
                 let ran = self.is_busy();
@@ -328,6 +333,22 @@ impl Shelf {
         self.settle();
         self.know_the_same();
         again
+    }
+
+    fn take_void(&mut self, read: Loaded<Vec<VoidRow>>, incomplete: bool) {
+        self.of_void = places(read.ready().into_iter().flatten().map(|row| &row.name));
+        self.void = read;
+        self.void_incomplete = incomplete;
+    }
+
+    /// Whether every repository was read, even when some gave usable rows.
+    pub fn full_index(&self) -> Loaded<()> {
+        match &self.void {
+            Loaded::Loading => Loaded::Loading,
+            Loaded::Ready(_) if self.void_incomplete => Loaded::Failed(INCOMPLETE_RESULTS.into()),
+            Loaded::Ready(_) => Loaded::Ready(()),
+            Loaded::Failed(why) => Loaded::Failed(why.clone()),
+        }
     }
 
     /// Notes that `part` is about to be read again, so that a failure to read
@@ -579,7 +600,7 @@ impl Shelf {
     /// Whether no app and no package answers to `id`, once all that could say
     /// so is read.
     pub fn is_gone(&self, id: &ItemId) -> bool {
-        let is_listed = self.void.ready().is_some() || !matches!(id, ItemId::Package(_));
+        let is_listed = !matches!(id, ItemId::Package(_)) || self.void.ready().is_some() && !self.void_incomplete;
         is_listed && self.knows_what_is_installed_of(id) && self.item(id).is_none()
     }
 
