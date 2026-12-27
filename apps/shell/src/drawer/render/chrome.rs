@@ -782,7 +782,7 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let target = self.workspace_target(thread, cx)?;
+        let target = self.workspace_target(thread, window, cx)?;
         let visiting = self.desktop(cx).visiting.clone();
         let thread = thread.to_owned();
         let label = match target {
@@ -815,8 +815,8 @@ impl AgentSurface {
         };
         Some(activate_once(
             button,
-            move |this, _, cx| {
-                if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, cx) == Some(target) {
+            move |this, window, cx| {
+                if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, window, cx) == Some(target) {
                     this.switch_workspace(&thread, target, cx);
                 }
             },

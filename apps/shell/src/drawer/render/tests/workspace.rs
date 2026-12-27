@@ -59,6 +59,10 @@ fn desktop() -> Snapshot {
     }
 }
 
+fn arrangement(action: &str, window: Option<&str>, visiting: Option<&str>) -> Value {
+    json!({"op":"arrange_agent_workspace","action":action,"thread":"two","window":window,"workspace":4,"visiting":visiting})
+}
+
 fn expect(peer: &mut UnixStream, request: Value, reply: Value) {
     loop {
         let received: Value = serde_json::from_str(&read_frame(peer)).unwrap();
@@ -78,7 +82,7 @@ fn recheck(peer: &mut UnixStream, desktop: &Snapshot) {
         .iter()
         .map(|w| {
             json!({
-                "id":w.address,"thread":w.thread,"title":w.title,"app_id":w.class,"workspace":w.workspace.id
+                "id":w.address,"thread":w.thread,"title":w.title,"app_id":w.class,"workspace":w.workspace.id,"minimized":w.minimized
             })
         })
         .collect();
@@ -157,16 +161,12 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     live = desktop();
     click_drawer_control(&view, win, visit);
     recheck(&mut peer, &live);
-    expect(
-        &mut peer,
-        json!({"op":"show_agent_workspace","thread":"two"}),
-        ok.clone(),
-    );
+    expect(&mut peer, arrangement("visit", Some("0x2"), None), ok.clone());
     live.visiting = Some("two".into());
     paint(win, &live);
     click_drawer_control(&view, win, visit);
     recheck(&mut peer, &live);
-    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+    expect(&mut peer, arrangement("return", None, Some("two")), ok.clone());
     live.visiting = None;
     paint(win, &live);
     assert_eq!(place(win), before);
@@ -182,11 +182,7 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     focus_button(win, "Visit workspace for right");
     press_and_hold(win, "space");
     recheck(&mut peer, &live);
-    expect(
-        &mut peer,
-        json!({"op":"show_agent_workspace","thread":"two"}),
-        ok.clone(),
-    );
+    expect(&mut peer, arrangement("visit", Some("0x2"), None), ok.clone());
     live.visiting = Some("two".into());
     paint(win, &live);
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -201,7 +197,7 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     recheck(&mut peer, &live);
     expect(
         &mut peer,
-        json!({"op":"move_window","id":"0x3","workspace":4}),
+        arrangement("bring_here", Some("0x3"), Some("two")),
         json!({"reply":"error","message":"no such window"}),
     );
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -214,10 +210,9 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     recheck(&mut peer, &live);
     expect(
         &mut peer,
-        json!({"op":"move_window","id":"0x3","workspace":4}),
+        arrangement("bring_here", Some("0x3"), Some("two")),
         ok.clone(),
     );
-    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
     live.clients[0].workspace.id = 4;
     live.visiting = None;
     paint(win, &live);
@@ -225,17 +220,13 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     click_drawer_control(&view, win, visit);
     recheck(&mut peer, &live);
-    expect(
-        &mut peer,
-        json!({"op":"show_agent_workspace","thread":"two"}),
-        ok.clone(),
-    );
+    expect(&mut peer, arrangement("visit", Some("0x2"), None), ok.clone());
     live.visiting = Some("two".into());
     live.clients.retain(|client| client.thread.as_deref() == Some("one"));
     paint(win, &live);
     assert!(control_bounds(&view, win, bring).is_none());
     win.simulate_keystrokes("ctrl-shift-w");
-    expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok);
+    expect(&mut peer, arrangement("return", None, Some("two")), ok);
     live.visiting = None;
     paint(win, &live);
     assert!(control_bounds(&view, win, visit).is_none());
@@ -311,11 +302,7 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
     for empty in [false, true] {
         click_drawer_control(&view, win, "task-workspace:right");
         recheck(&mut peer, &live);
-        expect(
-            &mut peer,
-            json!({"op":"show_agent_workspace","thread":"two"}),
-            ok.clone(),
-        );
+        expect(&mut peer, arrangement("visit", Some("0x2"), None), ok.clone());
         live.visiting = Some("two".into());
         if empty {
             live.clients.retain(|client| client.thread.as_deref() == Some("one"));
@@ -332,7 +319,7 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
         } else {
             win.simulate_keystrokes("ctrl-shift-w");
         }
-        expect(&mut peer, json!({"op":"focus_workspace","id":4}), ok.clone());
+        expect(&mut peer, arrangement("return", None, Some("two")), ok.clone());
         live.visiting = None;
         paint(win, &live);
         model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("one")));

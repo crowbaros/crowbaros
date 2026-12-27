@@ -485,6 +485,10 @@ fn an_agents_workspace_goes_with_its_threads_last_window() {
     let mut control = Control::connect(&compositor);
     let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
     let agents = open_threads_window(&mut harness, "t-agent", "Page");
+    let path = compositor.agent_wayland_socket();
+    let mut current = common::agent_ops::ContextWatcher::connect(&path).unwrap();
+    let mut old = common::agent_ops::ContextWatcher::connect_at(&path, 2).unwrap();
+    assert_eq!(current.state.visiting, None);
     assert_eq!(
         reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
         r#"{"reply":"ok"}"#
@@ -497,7 +501,15 @@ fn an_agents_workspace_goes_with_its_threads_last_window() {
         }
     };
     assert!(snap.contains(r#""visiting":"t-agent""#), "{snap}");
+    let mut fresh = common::agent_ops::ContextWatcher::connect(&path).unwrap();
+    assert_eq!(fresh.state.visiting.as_deref(), Some("t-agent"));
+    assert_eq!(current.refresh().unwrap().visiting.as_deref(), Some("t-agent"));
+    assert!(current.state.windows.is_empty());
+    assert_eq!(old.refresh().unwrap().visiting, None);
     reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+    assert!(fresh.wait_next_batch(common::WAIT).unwrap());
+    assert_eq!(fresh.state.visiting, None);
+    assert_eq!(current.refresh().unwrap().visiting, None);
     assert_eq!(
         reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#),
         r#"{"reply":"error","message":"that thread has no Agent's workspace"}"#

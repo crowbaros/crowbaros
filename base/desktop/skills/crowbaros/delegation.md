@@ -187,8 +187,10 @@ with the source, and a delegate asks the person for its own.
 
 When the person asks to see a delegate’s app or bring it here, match the
 child in the current receipt with its window in `desktop_context`. Use
-`task_workspace` to visit, return or bring that window over. The child
-keeps the window. You still need your own share to see or use it.
+`task_workspace` with the task ID, numbered workspace and window ID to
+visit or bring that window over. To return, match `visiting` to the child
+and omit the window ID, even if its last window closed. The child keeps
+the window. You still need your own share to see or use it.
 
 It can give part of its work to others within the limits in Lever Settings,
 also in order with `after`. Say in the brief if it shouldn't. Its task stays open

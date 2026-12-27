@@ -5312,16 +5312,21 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    Pass the task ID, the window ID and the person’s numbered workspace to
    `task_workspace`, for example
    `{"task":"task-a","window":"0x2","workspace":4,"action":"visit"}`.
-   A visit shows that window and gives it the keyboard. Use `return` on
-   the visited window to show workspace 4 again. Use `bring_here` to move
-   just that window to workspace 4 and return there if visiting.
+   A visit restores that window and gives it the keyboard. To return, match
+   `desktop_context.visiting` to the child and use
+   `{"task":"task-a","workspace":4,"action":"return"}`. This works even
+   after the last window closes. Use `bring_here` with a window ID to move
+   that window to workspace 4, restore it and end any visit.
 
    Lever checks the live main caller, its mode, the current attached
    assignment and Fulcrum’s window owner before acting, including after
    confirmation. A closed or already moved window, an independent child,
    a read-only assignment, a locked session or a lost connection cannot
-   redirect the request. Fulcrum protects the person’s keyboard while
-   they type. These actions give the parent no input or capture rights.
+   redirect the request. Fulcrum checks the owner, placement, numbered
+   workspace and current visit again when it acts. It protects the person’s
+   keyboard while they type. A fresh request can reconnect. A confirmation
+   cannot carry over to a new connection. These actions give the parent no
+   input or capture rights.
 
 Cancelling work and arranging a child’s windows follow the harness’s rules for changes. For giving work,
 Lever's own card is the only question, on every harness. One card covers the

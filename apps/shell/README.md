@@ -587,9 +587,9 @@ exercise the choices and verify which prompts reach the harness.
   view. Each row shows whether the window is minimized and which of the
   person's workspaces it is on, if any. It offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
-  offers **Bring here** (for a window in the Agent's workspace, via
-  `move_window`, also showing the person's workspace if they are visiting the
-  Agent's) or **Send back** (for a window on a person workspace, via
+  offers **Bring here** (via `arrange_agent_workspace`, which checks the
+  owner, moves the window to the person's workspace, restores it and ends
+  any visit) or **Send back** (for a window on a person workspace, via
   `return_window`). **Close** asks the window to close (`close_window`), and
   the app may ask first. **Close all**, after the windows when there are
   several, asks first how many to close, with those on the person's
@@ -1572,7 +1572,9 @@ exercise the choices and verify which prompts reach the harness.
   line below gives the reason.
   When the attached child has windows in its Agent’s workspace, the current
   assignment offers **Visit** and a separate **Bring here** for each named
-  window. **Back to 4**, for example, returns to workspace 4. The drawer
+  window. A hidden window is marked **Minimized**. **Visit** prefers an
+  unminimized window. Both actions restore the chosen window if necessary.
+  **Back to 4**, for example, returns to workspace 4. The drawer
   keeps the parent open at the same passage, with its draft and keyboard
   focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
   it. The assignment itself still opens the conversation, even when there
@@ -2720,7 +2722,8 @@ button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
 You can also visit an assigned child’s workspace from its row. The same
-shortcut returns you to your workspace even if its last window closes.
+shortcut and the header button return you to your workspace even if
+the child’s last window closes or you have a sibling open beside the parent.
 **Bring here** moves just that window to your workspace and returns you
 there. The child still owns it. The parent needs its own share to see or use
 what’s inside.

@@ -557,6 +557,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
         ]
     }))
     .unwrap();
+    assert_eq!(legacy.visiting, None);
     assert_eq!(legacy.pointer_display, None);
     assert_eq!(legacy.windows[0].display, None);
     assert_eq!(legacy.windows[0].mode, None);
@@ -566,6 +567,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
 
     let enriched: DesktopContext = serde_json::from_value(json!({
         "workspace": 2,
+        "visiting": "t-2",
         "active": {
             "id": "0x2",
             "app_id": "com.crowbaros.Editor",
@@ -597,6 +599,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
         ]
     }))
     .unwrap();
+    assert_eq!(enriched.visiting.as_deref(), Some("t-2"));
     assert_eq!(enriched.pointer_display.as_deref(), Some("HDMI-A-1"));
     assert_eq!(enriched.windows[0].display.as_deref(), Some("DP-1"));
     assert_eq!(enriched.windows[0].mode.as_deref(), Some("tiled"));

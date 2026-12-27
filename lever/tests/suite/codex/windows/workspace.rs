@@ -35,6 +35,79 @@ fn disconnect(desk: &Desk) {
     });
 }
 
+fn visit(desk: &Desk, child: &str) {
+    {
+        let mut state = desk.fulcrum.state.lock().unwrap();
+        state.visiting = Some(child.into());
+        state.version += 1;
+    }
+    desk.fulcrum.wait_manager_told();
+}
+
+#[test]
+fn an_empty_visit_names_the_first_child_even_with_only_its_siblings_window_left() {
+    for bring in [false, true] {
+        let dir = TempDir::new();
+        let mut desk = start(&dir.0, &json!([]), &[], Vec::new());
+        let mut watcher = desk.watch();
+        let mut request = assignment(&desk.parent);
+        request["report"] = json!("group");
+        let first = request["assignments"][0].clone();
+        let mut second = first.clone();
+        second["brief"] = json!("Open another chapter.");
+        request["assignments"] = json!([first, second]);
+        let receipt = call(&mut desk.peer, request);
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        let tasks = &receipt["tasks"];
+        let one = tasks[0]["child"].as_str().unwrap();
+        let two = tasks[1]["child"].as_str().unwrap();
+        assert_ne!(one, two);
+        assert_eq!(text_of(&turn_events(&mut watcher, &desk.parent, 2)), "answered");
+        desk.owns("0x1", one);
+        desk.owns("0x2", two);
+        desk.fulcrum.open_window("0x1", "sample", "Chapter", 0);
+        desk.fulcrum.open_window("0x2", "sample", "Chapter", 0);
+        visit(&desk, one);
+        desk.fulcrum.close_window("0x1");
+        desk.fulcrum.wait_manager_told();
+        let back =
+            |task: &Value| json!({"name":"task_workspace","arguments":{"action":"return","task":task,"workspace":1}});
+        let selected = if bring {
+            arrange(&tasks[1]["task"], "bring_here")
+        } else {
+            back(&tasks[0]["task"])
+        };
+        let turn = begin(
+            &mut desk,
+            &dir.0,
+            json!([
+                {"name":"desktop_context","arguments":{}}, back(&tasks[1]["task"]), selected
+            ]),
+        );
+        fs::write(dir.0.join("placed"), "").unwrap();
+        let result = tool_results(&mut desk.peer, &desk.parent, turn);
+        let replies = &result["replies"];
+        assert_eq!(replies[0]["visiting"], one, "{result}");
+        assert_eq!(replies[0]["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(replies[0]["windows"][0]["thread"], two);
+        assert!(replies[1]["error"].is_string(), "{result}");
+        assert_eq!(replies[2]["arranged"], true, "{result}");
+        let action: Value = serde_json::from_str(&fs::read_to_string(dir.0.join("arranged")).unwrap()).unwrap();
+        let owner = if bring { two } else { one };
+        assert_eq!(
+            action[3]["expected"],
+            json!({"thread":owner,"workspace":1,"visiting":one})
+        );
+        if bring {
+            assert_eq!(action[2], json!(["windows", "move"]));
+            assert_eq!(action[3]["window"], "0x2");
+        } else {
+            assert_eq!(action[2], json!(["workspaces", "show"]));
+            assert!(action[3].get("window").is_none());
+        }
+    }
+}
+
 #[test]
 fn task_workspace_regression_the_worker_cannot_focus_a_window_moved_after_selection() {
     let dir = TempDir::new();
@@ -104,15 +177,23 @@ fn review(change: &str) {
             desk.fulcrum.open_window("0x2", "sample", "New owner", 0);
             desk.fulcrum.wait_manager_told();
         }
-        "empty visit" => {
-            {
-                let mut state = desk.fulcrum.state.lock().unwrap();
-                state.visiting = Some("empty".into());
-                state.version += 1;
+        "moved" | "closed" => {
+            desk.fulcrum.close_window("0x2");
+            if change == "moved" {
+                desk.fulcrum.open_window("0x2", "sample", "Chapter", 3);
             }
             desk.fulcrum.wait_manager_told();
         }
+        "empty visit" => visit(&desk, "empty"),
         "socket" => disconnect(&desk),
+        "mode" => {
+            let db = rusqlite::Connection::open(desk.lever.database()).unwrap();
+            assert_eq!(
+                db.execute("UPDATE threads SET mode='read-only' WHERE id=?1", [&parent])
+                    .unwrap(),
+                1
+            );
+        }
         "assignment" => {
             let promoted = call(&mut drawer, json!({"op":"promote","thread":child,"task":task}));
             assert_ne!(promoted["reply"], "error", "{promoted}");
@@ -139,7 +220,16 @@ fn task_workspace_regression_an_empty_visit_is_part_of_what_the_person_approved(
 
 #[test]
 fn task_workspace_regression_only_an_unchanged_approval_reaches_the_worker() {
-    for change in ["none", "declined", "owner", "assignment", "socket"] {
+    for change in [
+        "none",
+        "declined",
+        "owner",
+        "moved",
+        "closed",
+        "assignment",
+        "mode",
+        "socket",
+    ] {
         review(change);
     }
 }

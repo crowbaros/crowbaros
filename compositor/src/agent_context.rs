@@ -18,7 +18,8 @@ use crate::{
     },
 };
 
-pub(crate) const AGENT_CONTEXT_VERSION: u32 = 2;
+pub(crate) const AGENT_CONTEXT_VERSION: u32 = crowbar_agent_context_v1::VERSION;
+const CONTEXT_VISITING_VERSION: u32 = 3;
 const CONTEXT_MINIMIZED_VERSION: u32 = 2;
 
 /// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
@@ -110,6 +111,7 @@ impl State {
                 locked: self.locked(),
                 pointer_display,
             },
+            visiting: self.visiting_thread().map(str::to_owned),
             displays,
             windows,
         }
@@ -129,6 +131,14 @@ impl State {
                 pointer_display: snap.state.pointer_display.clone(),
             },
         );
+        if version >= CONTEXT_VISITING_VERSION {
+            client.send(
+                object_id,
+                crowbar_agent_context_v1::Event::Visiting {
+                    thread: snap.visiting.clone(),
+                },
+            );
+        }
         for (name, d) in &snap.displays {
             client.send(
                 object_id,
@@ -186,6 +196,7 @@ impl State {
             .and_then(|client| client.objects.get(&object_id))
             .map_or(1, |object| object.version);
         let state_changed = prev.state != curr.state;
+        let visit_changed = version >= CONTEXT_VISITING_VERSION && prev.visiting != curr.visiting;
         let removed_displays: Vec<&String> = prev
             .displays
             .keys()
@@ -217,6 +228,7 @@ impl State {
         };
 
         let any_change = state_changed
+            || visit_changed
             || !removed_displays.is_empty()
             || !changed_displays.is_empty()
             || !removed_windows.is_empty()
@@ -237,6 +249,14 @@ impl State {
                     active_window: curr.state.active_window.clone(),
                     locked: u32::from(curr.state.locked),
                     pointer_display: curr.state.pointer_display.clone(),
+                },
+            );
+        }
+        if visit_changed {
+            client.send(
+                object_id,
+                crowbar_agent_context_v1::Event::Visiting {
+                    thread: curr.visiting.clone(),
                 },
             );
         }

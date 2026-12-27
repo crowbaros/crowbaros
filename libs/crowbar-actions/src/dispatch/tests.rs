@@ -836,6 +836,32 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         ("windows", "move", json!({"window": "2", "workspace": 2})),
         ("windows", "focus", json!({"window": "0xABC"})),
         ("windows", "focus", json!({"window": "0x2", "workspace": 1})),
+        ("windows", "focus", json!({"window":"0x2","expected":null})),
+        (
+            "windows",
+            "focus",
+            json!({"window":"0x2","expected":{"thread":"","workspace":1}}),
+        ),
+        (
+            "windows",
+            "focus",
+            json!({"window":"0x2","expected":{"thread":"two","workspace":0}}),
+        ),
+        (
+            "windows",
+            "focus",
+            json!({"window":"0x2","expected":{"thread":"two","workspace":1,"visiting":"two"}}),
+        ),
+        (
+            "windows",
+            "move",
+            json!({"window":"0x2","workspace":1,"expected":{"thread":"two","workspace":2}}),
+        ),
+        (
+            "workspaces",
+            "show",
+            json!({"workspace":1,"expected":{"thread":"two","workspace":1,"visiting":"one"}}),
+        ),
         ("windows", "minimize", json!({})),
         ("windows", "minimize", json!({"window": "0xABC"})),
         ("windows", "minimize", json!({"window": "0x2", "extra": true})),

@@ -235,6 +235,10 @@ impl AgentController {
         self.in_hand.forks.pending()
     }
 
+    pub(crate) fn parent_state(&self) -> Option<std::sync::Arc<AgentState>> {
+        self.in_hand.child.parent(&self.state)
+    }
+
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
     /// frame without cloning saved drafts, submission tracking, or fetch guards.
     pub(crate) fn render_snapshot(&self) -> AgentRenderSnapshot {
@@ -242,7 +246,7 @@ impl AgentController {
         let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
         let pending_question = self.pending_question();
         let pending_ask = self.current_ask(pending_question.as_ref());
-        let parent_state = self.in_hand.child.parent(&self.state);
+        let parent_state = self.parent_state();
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         let mut unsent_threads = self.composer.unsent_threads.clone();
         unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));

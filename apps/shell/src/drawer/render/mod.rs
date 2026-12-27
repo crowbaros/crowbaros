@@ -1664,7 +1664,7 @@ impl Render for AgentSurface {
                         this.return_to_source(&address, w, cx);
                     } else if key == "w"
                         && let Some(thread) = agent.state().thread()
-                        && let Some(target) = this.workspace_target(thread, cx)
+                        && let Some(target) = this.workspace_target(thread, w, cx)
                     {
                         this.switch_workspace(thread, target, cx);
                         cx.stop_propagation();

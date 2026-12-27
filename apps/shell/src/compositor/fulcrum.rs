@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::launcher::ActivationToken;
+use crowbar_protocol::lever::{WorkspaceAction, WorkspaceExpectation};
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -293,6 +294,22 @@ impl Adapter for Compositor {
 
     fn show_agent_workspace(&self, thread: &str) -> Result<()> {
         self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
+    }
+
+    fn arrange_agent_workspace(
+        &self,
+        action: WorkspaceAction,
+        window: Option<&str>,
+        expected: &WorkspaceExpectation,
+    ) -> Result<()> {
+        self.request(&ControlRequest::ArrangeAgentWorkspace {
+            action,
+            thread: &expected.thread,
+            window,
+            workspace: expected.workspace,
+            visiting: expected.visiting.as_deref(),
+        })
+        .map(drop)
     }
 
     fn move_window(&self, address: &str, workspace: i32) -> Result<()> {

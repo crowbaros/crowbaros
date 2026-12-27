@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
-use super::WorkspaceTarget;
 use crate::agent::{AgentRenderSnapshot, AgentState};
 use crate::agent_workspaces::{self, MenuEntry, WindowAction};
 use crate::compositor::{AGENT_WORKSPACE, Request, Snapshot};
-use crowbar_protocol::lever::TaskSummary;
+use crowbar_protocol::lever::{TaskSummary, WorkspaceAction};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Assignment {
@@ -60,7 +59,7 @@ impl Assignment {
         }
         let mut entries = agent_workspaces::window_entries(snapshot, &self.child, crate::agent::types::human_app_name);
         entries.retain(|entry| entry.action == WindowAction::BringHere);
-        entries.sort_unstable_by(|a, b| a.window.cmp(&b.window));
+        entries.sort_unstable_by(|a, b| (a.minimized, &a.window).cmp(&(b.minimized, &b.window)));
         Some(entries)
     }
 }
@@ -99,8 +98,13 @@ impl Choice {
             })
         };
         match &self.action {
-            Action::Return if visiting => Some(vec![WorkspaceTarget::Personal(self.home).request(child)]),
-            Action::Visit(window) if !visiting && owns(window) => Some(vec![WorkspaceTarget::Agent.request(child)]),
+            Action::Return if visiting => Some(vec![Request::arrange(WorkspaceAction::Return, child, None, snapshot)]),
+            Action::Visit(window) if !visiting && owns(window) => Some(vec![Request::arrange(
+                WorkspaceAction::Visit,
+                child,
+                Some(window.clone()),
+                snapshot,
+            )]),
             Action::Bring(window) if owns(window) => Some(agent_workspaces::bring_here(window.clone(), snapshot)),
             _ => None,
         }

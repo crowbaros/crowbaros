@@ -25,6 +25,7 @@ const MINIMIZE_VERSION: u32 = 4;
 const INHIBIT_IDLE_VERSION: u32 = 5;
 const OWNED_VERSION: u32 = 6;
 const ACTIVATE_VERSION: u32 = 8;
+const ARRANGE_VERSION: u32 = 9;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -259,6 +260,31 @@ impl WindowsPort for SocketWindows {
         let op_id = client.session.alloc_id();
         let id = NewId(op_id);
         let request = match op.clone() {
+            WindowOp::ArrangeAgentWorkspace {
+                action,
+                window,
+                expected,
+            } => {
+                use crowbar_protocol::lever::WorkspaceAction;
+                use crowbar_windows_v1::workspace_action;
+                if client.windows_version < ARRANGE_VERSION {
+                    return Err(ActionError::unavailable(
+                        "Fulcrum cannot check the window’s owner and placement.",
+                    ));
+                }
+                crowbar_windows_v1::Request::ArrangeAgentWorkspace {
+                    id,
+                    action: match action {
+                        WorkspaceAction::Visit => workspace_action::VISIT,
+                        WorkspaceAction::Return => workspace_action::RETURN,
+                        WorkspaceAction::BringHere => workspace_action::BRING_HERE,
+                    },
+                    thread: expected.thread,
+                    window,
+                    workspace: expected.workspace,
+                    visiting: expected.visiting,
+                }
+            }
             WindowOp::ShowWorkspace { workspace } => crowbar_windows_v1::Request::ShowWorkspace { id, workspace },
             WindowOp::MoveWindow { window, workspace } => {
                 crowbar_windows_v1::Request::MoveWindow { id, window, workspace }

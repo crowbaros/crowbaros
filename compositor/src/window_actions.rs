@@ -122,6 +122,7 @@ const NO_WINDOW: (Refusal, &str) = (Refusal::NotFound, "no such window");
 enum Action {
     Show(u32),
     Move(SurfaceId, u32),
+    BringHere(SurfaceId, u32),
     Focus(SurfaceId),
     Close(SurfaceId),
     Minimize(SurfaceId),
@@ -386,6 +387,9 @@ impl State {
                 .moving_with(window, workspace)
                 .iter()
                 .any(|member| keyboard.contains(member) && self.workspace_of(*member) != Some(workspace)),
+            Action::BringHere(window, workspace) => {
+                self.moves_keyboard(&Action::Move(window, workspace)) || self.moves_keyboard(&Action::Show(workspace))
+            }
             Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),
             Action::Close(_) => true,
             Action::Minimize(window) => {
@@ -410,15 +414,77 @@ impl State {
         }
     }
 
-    fn carry_out(&mut self, client_id: ClientId, action: Action) -> Result<(), (Refusal, &'static str)> {
+    fn checked_arrangement(
+        &self,
+        action: u32,
+        thread: &str,
+        window: Option<&str>,
+        workspace: u32,
+        visiting: Option<&str>,
+    ) -> Result<Action, (Refusal, &'static str)> {
+        use crowbar_windows_v1::workspace_action::{BRING_HERE, RETURN, VISIT};
+        let changed = (Refusal::Invalid, "the workspace or visit changed");
+        if thread.is_empty()
+            || self.workspace() != Self::workspace_argument(workspace)?
+            || self.visiting_thread() != visiting
+            || self.output_for_new_window().is_none()
+        {
+            return Err(changed);
+        }
+        if action == RETURN {
+            return (visiting == Some(thread) && window.is_none())
+                .then_some(Action::Show(workspace))
+                .ok_or(changed);
+        }
+        let surface = self.window_argument(window.ok_or(NO_WINDOW)?)?;
+        if self.window_thread(surface) != Some(thread)
+            || self
+                .agent_workspace_of(thread)
+                .is_none_or(|id| self.workspace_of(surface) != Some(id))
+        {
+            return Err(NO_WINDOW);
+        }
+        match action {
+            VISIT if visiting != Some(thread) => Ok(Action::Focus(surface)),
+            BRING_HERE => Ok(Action::BringHere(surface, workspace)),
+            _ => Err(changed),
+        }
+    }
+
+    pub(crate) fn arrange_from_drawer(
+        &mut self,
+        action: &str,
+        thread: &str,
+        window: Option<&str>,
+        workspace: u32,
+        visiting: Option<&str>,
+    ) -> Result<(), &'static str> {
+        use crowbar_windows_v1::workspace_action::{BRING_HERE, RETURN, VISIT};
+        let action = match action {
+            "visit" => VISIT,
+            "return" => RETURN,
+            "bring_here" => BRING_HERE,
+            _ => return Err("unknown workspace action"),
+        };
+        let checked = self
+            .checked_arrangement(action, thread, window, workspace, visiting)
+            .map_err(|(_, reason)| reason)?;
+        if let Action::Focus(surface) = checked {
+            self.show_agent_workspace(thread)?;
+            self.unminimize_window(surface);
+            return Ok(());
+        }
+        self.carry_out(None, checked).map_err(|(_, reason)| reason)
+    }
+
+    fn carry_out(&mut self, thread: Option<&str>, action: Action) -> Result<(), (Refusal, &'static str)> {
         if self.locked() {
             return Err(LOCKED);
         }
-        let thread = self.window_actions_thread(client_id);
         if thread.is_some() && self.person_is_typing() && self.moves_keyboard(&action) {
             return Err(TYPING);
         }
-        let who = thread.as_deref().unwrap_or("the person");
+        let who = thread.unwrap_or("the person");
         match action {
             Action::Show(workspace) => {
                 log::info!("windows: {who} shows workspace {workspace}");
@@ -427,6 +493,12 @@ impl State {
             Action::Move(window, workspace) => {
                 log::info!("windows: {who} moves {} to workspace {workspace}", window_id(window));
                 self.move_to_workspace(window, workspace);
+            }
+            Action::BringHere(window, workspace) => {
+                log::info!("windows: {who} brings {} to workspace {workspace}", window_id(window));
+                self.move_to_workspace(window, workspace);
+                self.unminimize_window(window);
+                self.show_workspace(workspace);
             }
             Action::Focus(window) => {
                 log::info!("windows: {who} gives {} the keyboard", window_id(window));
@@ -828,6 +900,17 @@ impl State {
             Request::InhibitIdle { id } => {
                 return self.inhibit_idle(client_id, version, id);
             }
+            Request::ArrangeAgentWorkspace {
+                id,
+                action,
+                thread,
+                window,
+                workspace,
+                visiting,
+            } => (
+                id,
+                self.checked_arrangement(action, &thread, window.as_deref(), workspace, visiting.as_deref()),
+            ),
             Request::ShowWorkspace { id, workspace } => (id, Self::workspace_argument(workspace).map(Action::Show)),
             Request::MoveWindow { id, window, workspace } => (
                 id,
@@ -848,7 +931,8 @@ impl State {
         let result = if self.locked() {
             Err(LOCKED)
         } else {
-            action.and_then(|action| self.carry_out(client_id, action))
+            let thread = self.window_actions_thread(client_id);
+            action.and_then(|action| self.carry_out(thread.as_deref(), action))
         };
         if let (Ok(()), Some((window, wait_answer))) = (result, closing) {
             if wait_answer {

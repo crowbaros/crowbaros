@@ -212,6 +212,20 @@ pub(crate) fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Reques
 }
 
 pub(crate) fn bring_here(window: String, snapshot: &Snapshot) -> Vec<Request> {
+    let Some(client) = snapshot.clients.iter().find(|client| client.address == window) else {
+        return Vec::new();
+    };
+    if client.workspace.id == AGENT_WORKSPACE {
+        let Some(thread) = client.thread.as_deref() else {
+            return Vec::new();
+        };
+        return vec![Request::arrange(
+            crowbar_protocol::lever::WorkspaceAction::BringHere,
+            thread,
+            Some(window),
+            snapshot,
+        )];
+    }
     let mut requests = vec![Request::Move {
         window,
         workspace: snapshot.workspace,
@@ -892,22 +906,38 @@ mod tests {
 
     #[test]
     fn bring_here_moves_the_window_to_the_persons_workspace_and_ends_a_visit() {
-        let entry = MenuEntry {
-            window: "0x2".into(),
-            label: "foot".into(),
-            on: None,
-            minimized: false,
-            action: WindowAction::BringHere,
-        };
+        use crowbar_protocol::lever::{WorkspaceAction, WorkspaceExpectation};
+        for visiting in [None, Some("t-a"), Some("t-b")] {
+            let desktop = snapshot(3, visiting, vec![window("0x2", "foot", AGENT_WORKSPACE, Some("t-a"))]);
+            let entry = &menu_entries(&desktop, "t-a")[0];
+            assert_eq!(
+                requests_for(entry, &desktop),
+                vec![Request::Arrange {
+                    action: WorkspaceAction::BringHere,
+                    window: Some("0x2".into()),
+                    expected: WorkspaceExpectation {
+                        thread: "t-a".into(),
+                        workspace: 3,
+                        visiting: visiting.map(str::to_owned),
+                    },
+                }]
+            );
+            assert!(requests_for(entry, &snapshot(3, visiting, vec![])).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_launcher_can_still_bring_a_personal_window_from_another_numbered_workspace() {
+        let desktop = |visit| snapshot(3, visit, vec![window("0x2", "foot", 2, None)]);
         assert_eq!(
-            requests_for(&entry, &snapshot(3, None, vec![])),
+            super::bring_here("0x2".into(), &desktop(None)),
             vec![Request::Move {
                 window: "0x2".into(),
                 workspace: 3
             }]
         );
         assert_eq!(
-            requests_for(&entry, &snapshot(3, Some("t-a"), vec![])),
+            super::bring_here("0x2".into(), &desktop(Some("t-a"))),
             vec![
                 Request::Move {
                     window: "0x2".into(),

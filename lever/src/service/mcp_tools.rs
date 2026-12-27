@@ -755,7 +755,7 @@ impl Service {
                 }
                 let (card, workspace) = match &task {
                     Some((caller, tasks::TaskTool::Workspace(selection, _))) => {
-                        let review = match self.review_workspace(&thread_id, caller, selection) {
+                        let review = match self.review_workspace(&thread_id, caller, selection, log) {
                             Ok(review) => review,
                             Err(outcome) => return task_reply(outcome),
                         };
@@ -1197,7 +1197,6 @@ impl Service {
                     bin,
                     action,
                     arguments: arguments.clone(),
-                    return_to: None,
                     cgroup_dir,
                     wayland_display,
                 });

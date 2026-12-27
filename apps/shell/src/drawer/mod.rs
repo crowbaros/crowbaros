@@ -395,15 +395,6 @@ enum WorkspaceTarget {
     Personal(i32),
 }
 
-impl WorkspaceTarget {
-    fn request(self, thread: &str) -> compositor::Request {
-        match self {
-            Self::Agent => compositor::Request::Show { thread: thread.into() },
-            Self::Personal(id) => compositor::Request::FocusWorkspace(id),
-        }
-    }
-}
-
 #[derive(Default)]
 struct ProjectCursor {
     index: usize,
@@ -1413,7 +1404,7 @@ impl AgentSurface {
         compositor.focus_window(address.into());
     }
 
-    fn workspace_target(&self, thread: &str, cx: &App) -> Option<WorkspaceTarget> {
+    fn workspace_target(&self, thread: &str, window: &Window, cx: &App) -> Option<WorkspaceTarget> {
         let m = self.model.read(cx);
         let snapshot = &m.snapshot;
         if !snapshot.connected
@@ -1424,11 +1415,17 @@ impl AgentSurface {
             return None;
         }
         if snapshot.visiting.as_deref().is_some_and(|visited| {
-            visited == thread
-                || m.agent
-                    .state()
+            let given_to = |state: &crate::agent::AgentState| {
+                state
                     .tasks()
                     .any(|task| task.child.as_ref().is_some_and(|child| child.thread == visited))
+            };
+            visited == thread
+                || given_to(m.agent.state())
+                || (f32::from(window.viewport_size().width) >= style::WIDE_FROM
+                    && m.agent.state().beside_parent().is_some()
+                    && m.agent.open_subagent_showing().is_none()
+                    && m.agent.parent_state().as_deref().is_some_and(given_to))
         }) {
             return (snapshot.workspace > 0).then_some(WorkspaceTarget::Personal(snapshot.workspace));
         }
@@ -1436,10 +1433,22 @@ impl AgentSurface {
     }
 
     fn switch_workspace(&self, thread: &str, target: WorkspaceTarget, cx: &App) {
-        self.model
-            .read(cx)
-            .compositor
-            .agent_workspace_requests(vec![target.request(thread)]);
+        let m = self.model.read(cx);
+        let request = match target {
+            WorkspaceTarget::Agent => compositor::Request::Show { thread: thread.into() },
+            WorkspaceTarget::Personal(_) => {
+                let Some(visited) = m.snapshot.visiting.as_deref() else {
+                    return;
+                };
+                compositor::Request::arrange(
+                    crowbar_protocol::lever::WorkspaceAction::Return,
+                    visited,
+                    None,
+                    &m.snapshot,
+                )
+            }
+        };
+        m.compositor.agent_workspace_requests(vec![request]);
     }
 
     fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {

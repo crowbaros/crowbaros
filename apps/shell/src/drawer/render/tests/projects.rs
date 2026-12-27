@@ -1218,7 +1218,10 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
             desktop(win, |s| s.visiting = Some("t-1".into()));
         }
         change(win);
-        assert_eq!(next(), json!({"op":"focus_workspace","id":4}));
+        assert_eq!(
+            next(),
+            json!({"op":"arrange_agent_workspace","action":"return","thread":"t-1","window":null,"workspace":4,"visiting":"t-1"})
+        );
         desktop(win, |s| s.visiting = None);
         super::focus_button(win, visit);
         super::press_and_hold(win, if keyboard { "space" } else { "enter" });
@@ -1233,7 +1236,10 @@ fn the_drawer_returns_to_the_selected_threads_workspace_and_its_exact_quote_sour
         desktop(win, |s| s.clients.retain(|c| c.thread.as_deref() != Some("t-1")));
         assert!(has(win, Role::Button, back));
         super::press_and_hold(win, if keyboard { "enter" } else { "space" });
-        assert_eq!(next(), json!({"op":"focus_workspace","id":4}));
+        assert_eq!(
+            next(),
+            json!({"op":"arrange_agent_workspace","action":"return","thread":"t-1","window":null,"workspace":4,"visiting":"t-1"})
+        );
         desktop(win, |s| s.visiting = None);
         assert!(control_bounds(&view, win, "agent-workspace").is_none());
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));

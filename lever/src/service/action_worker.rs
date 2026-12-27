@@ -135,7 +135,6 @@ pub(super) struct ActionInvocationRequest {
     pub(super) bin: PathBuf,
     pub(super) action: crate::actions::ActionTool,
     pub(super) arguments: serde_json::Value,
-    pub(super) return_to: Option<(crate::actions::ActionTool, i32)>,
     pub(super) cgroup_dir: Option<PathBuf>,
     pub(super) wayland_display: Option<PathBuf>,
 }
@@ -223,7 +222,6 @@ impl PendingActions {
             bin,
             action,
             arguments,
-            return_to,
             cgroup_dir,
             wayland_display,
         } = req;
@@ -249,21 +247,18 @@ impl PendingActions {
         let tx = self.tx.clone();
         let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
         std::thread::spawn(move || {
-            let context = crate::actions::ActionRunContext {
-                thread_id: Some(&thread_id),
-                cgroup_dir: cgroup_dir.as_deref(),
-                wayland_display: wayland_display.as_deref(),
-                cancel: Some(&cancel),
-            };
-            let (mut ok, mut text) = crate::actions::invoke_binary(&bin, &action, &arguments, context, None);
-            if ok && let Some((show, workspace)) = return_to {
-                let args = serde_json::json!({"workspace": workspace});
-                let (shown, reason) = crate::actions::invoke_binary(&bin, &show, &args, context, None);
-                if !shown {
-                    ok = false;
-                    text = format!("The window moved to workspace {workspace}. Could not return there. {reason}");
-                }
-            }
+            let (ok, text) = crate::actions::invoke_binary(
+                &bin,
+                &action,
+                &arguments,
+                crate::actions::ActionRunContext {
+                    thread_id: Some(&thread_id),
+                    cgroup_dir: cgroup_dir.as_deref(),
+                    wayland_display: wayland_display.as_deref(),
+                    cancel: Some(&cancel),
+                },
+                None,
+            );
             let _ = tx.send((peer_id, req_id, ok, text));
             if let Some(mut w) = wake {
                 use std::io::Write;

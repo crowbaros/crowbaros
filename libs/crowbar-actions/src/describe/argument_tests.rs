@@ -40,8 +40,8 @@ use crate::vendor_apps::{
 };
 use crate::windows::placement::{PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs};
 use crate::windows::{
-    WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
-    WorkspacesShowArgs,
+    WindowsCloseArgs, WindowsFocusRequest, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveRequest,
+    WindowsUnminimizeArgs, WorkspacesShowRequest,
 };
 use crowbar_theme::wallpaper::SetupEdits;
 use serde::de::DeserializeOwned;
@@ -146,9 +146,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SoftwareUpdateEverything => args_type::<SoftwareUpdateEverythingArgs>(),
         ActionId::SoftwareProgress => args_type::<SoftwareProgressArgs>(),
         ActionId::WindowsList => args_type::<WindowsListArgs>(),
-        ActionId::WorkspacesShow => args_type::<WorkspacesShowArgs>(),
-        ActionId::WindowsMove => args_type::<WindowsMoveArgs>(),
-        ActionId::WindowsFocus => args_type::<WindowsFocusArgs>(),
+        ActionId::WorkspacesShow => args_type::<WorkspacesShowRequest>(),
+        ActionId::WindowsMove => args_type::<WindowsMoveRequest>(),
+        ActionId::WindowsFocus => args_type::<WindowsFocusRequest>(),
         ActionId::WindowsClose => args_type::<WindowsCloseArgs>(),
         ActionId::WindowsMinimize => args_type::<WindowsMinimizeArgs>(),
         ActionId::WindowsUnminimize => args_type::<WindowsUnminimizeArgs>(),

@@ -1411,10 +1411,18 @@ impl Service {
         snap
     }
 
-    fn desktop_for_thread_action(&mut self, thread: &str) -> Option<(PathBuf, fulcrum::DesktopContext)> {
-        let socket = self.fulcrum.thread_socket_path(thread)?;
+    fn desktop_for_thread_action(
+        &mut self,
+        thread: &str,
+        reviewed: bool,
+        log: &mut Log,
+    ) -> Option<(fulcrum_link::ThreadDisplay, fulcrum::DesktopContext)> {
+        if !reviewed {
+            self.thread_wayland_socket(thread, log)?;
+        }
+        let socket = self.fulcrum.thread_display(thread)?;
         let desktop = self.fetch_fulcrum_snapshot()?;
-        (self.fulcrum.thread_socket_path(thread)? == socket).then_some((socket, desktop))
+        (self.fulcrum.thread_display(thread)? == socket).then_some((socket, desktop))
     }
 
     fn project_revision(&self) -> u64 {

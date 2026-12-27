@@ -216,10 +216,31 @@ pub struct DesktopDisplay {
     pub scale: i32,
 }
 
+/// One operation on an Agent workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAction {
+    Visit,
+    Return,
+    BringHere,
+}
+
+/// The window owner, numbered workspace and visit that Fulcrum must still see at execution.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceExpectation {
+    pub thread: String,
+    pub workspace: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visiting: Option<String>,
+}
+
 /// Desktop context snapshot returned in full by the `desktop_context` MCP tool.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopContext {
     pub workspace: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visiting: Option<String>,
     pub active: Option<DesktopWindow>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,

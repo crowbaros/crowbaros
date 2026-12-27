@@ -279,12 +279,16 @@ pub(crate) fn emit_context_batch(
         sent.remove(&id);
         wl_send(conn, ctx_id, crowbar_agent_context_v1::Event::WindowClosed { id });
     }
+    let visiting = state.lock().unwrap().visiting.clone();
     for (id, w) in &curr_map {
-        let changed = sent
-            .get(id)
-            .is_none_or(|old| old.app_id != w.app_id || old.title != w.title || old.workspace != w.workspace);
+        let changed = w.workspace == 0
+            || sent
+                .get(id)
+                .is_none_or(|old| old.app_id != w.app_id || old.title != w.title || old.workspace != w.workspace);
         if changed {
             sent.insert(id.clone(), w.clone());
+            let thread = state.lock().unwrap().window_owners.get(&w.id).cloned();
+            let shown = w.workspace != 0 || (visiting.is_some() && visiting == thread);
             wl_send(
                 conn,
                 ctx_id,
@@ -293,14 +297,14 @@ pub(crate) fn emit_context_batch(
                     app_id: w.app_id.clone(),
                     title: w.title.clone(),
                     workspace: w.workspace,
-                    display: (w.workspace != 0).then(|| "DP-1".to_string()),
+                    display: shown.then(|| "DP-1".to_string()),
                     mode: crowbar_agent_context_v1::window_mode::FLOATING,
                     x: 0,
                     y: 0,
                     width: 800,
                     height: 600,
                     attention: 0,
-                    thread: state.lock().unwrap().window_owners.get(&w.id).cloned(),
+                    thread,
                 },
             );
             wl_send(
@@ -313,6 +317,11 @@ pub(crate) fn emit_context_batch(
             );
         }
     }
+    wl_send(
+        conn,
+        ctx_id,
+        crowbar_agent_context_v1::Event::Visiting { thread: visiting },
+    );
     wl_send(conn, ctx_id, crowbar_agent_context_v1::Event::Done);
 }
 

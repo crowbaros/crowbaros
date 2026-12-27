@@ -223,8 +223,7 @@ fn arranging_a_childs_window_runs_on_the_parents_socket_and_never_gives_a_share(
     assert_eq!(
         actions,
         [
-            json!([parent, socket, ["windows","move"], {"window":"0x2","workspace":1}]),
-            json!([parent, socket, ["workspaces","show"], {"workspace":1}])
+            json!([parent, socket, ["windows","move"], {"window":"0x2","workspace":1,"expected":{"thread":child,"workspace":1}}])
         ]
     );
     {
@@ -242,7 +241,7 @@ fn arranging_a_childs_window_runs_on_the_parents_socket_and_never_gives_a_share(
     fs::write(dir.0.join("placed"), "").unwrap();
     let result = tool_results(&mut desk.peer, parent, turn);
     assert!(result["replies"][0]["error"].is_string(), "{result}");
-    assert_eq!(fs::read_to_string(dir.0.join("arranged")).unwrap().lines().count(), 2);
+    assert_eq!(fs::read_to_string(dir.0.join("arranged")).unwrap().lines().count(), 1);
 }
 
 #[test]

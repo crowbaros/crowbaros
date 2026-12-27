@@ -43,6 +43,7 @@ fn is_unseen(window: &DesktopWindow) -> bool {
 #[derive(Default)]
 pub(super) struct ContextCache {
     workspace: i32,
+    visiting: Option<String>,
     active_window: Option<String>,
     locked: bool,
     pointer_display: Option<String>,
@@ -82,6 +83,9 @@ impl ContextCache {
                 self.active_window = active_window.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty());
                 self.locked = locked != 0;
                 self.pointer_display = pointer_display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty());
+            }
+            crowbar_agent_context_v1::Event::Visiting { thread } => {
+                self.visiting = thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty());
             }
             crowbar_agent_context_v1::Event::Display {
                 name,
@@ -264,6 +268,7 @@ impl ContextCache {
             .and_then(|id| windows.iter().find(|w| w.id == id).cloned());
         DesktopContext {
             workspace: self.workspace,
+            visiting: self.visiting.clone(),
             active,
             locked: self.locked,
             pointer_display: self.pointer_display.clone(),

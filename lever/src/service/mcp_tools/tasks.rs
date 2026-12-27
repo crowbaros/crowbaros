@@ -203,8 +203,14 @@ impl Service {
             }
             mcp::TOOL_TASK_WORKSPACE => {
                 let selection = super::task_workspace::Selection::parse(args)
-                    .ok_or_else(|| bad_request("Give the task, action, window ID and current numbered workspace."))?;
-                TaskTool::Workspace(selection, approval.and_then(|a| a.workspace))
+                    .ok_or_else(|| bad_request("Give the task, action and current numbered workspace. Visit and Bring here also need a window ID."))?;
+                let reviewed = approval
+                    .map(|a| {
+                        a.workspace
+                            .ok_or_else(|| bad_request("The workspace approval is no longer available."))
+                    })
+                    .transpose()?;
+                TaskTool::Workspace(selection, reviewed)
             }
             mcp::TOOL_TASK_RESULT => {
                 let page = serde_json::from_value::<TaskResultPage>(args)

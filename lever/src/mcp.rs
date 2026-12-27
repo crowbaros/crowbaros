@@ -23,7 +23,7 @@ pub(crate) use project_actions::{
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::lever::{
-    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock,
+    CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock, WorkspaceAction,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -509,6 +509,25 @@ pub(crate) fn is_task_tool(tool: &str) -> bool {
     )
 }
 
+pub(crate) fn workspace_approval_title(action: WorkspaceAction, workspace: i32) -> String {
+    match action {
+        WorkspaceAction::Visit => "Visit the child’s workspace and give its window the keyboard?".into(),
+        WorkspaceAction::Return => format!("Return to workspace {workspace}?"),
+        WorkspaceAction::BringHere => format!("Bring the child’s window to workspace {workspace}?"),
+    }
+}
+
+static WORKSPACE_APPROVAL_TITLES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    [
+        WorkspaceAction::Visit,
+        WorkspaceAction::Return,
+        WorkspaceAction::BringHere,
+    ]
+    .into_iter()
+    .flat_map(|action| (1..=9).map(move |workspace| workspace_approval_title(action, workspace)))
+    .collect()
+});
+
 pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
     if matches!(
         title,
@@ -518,7 +537,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | STOP_APPROVAL_TITLE
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
-    ) || crowbar_protocol::lever::gives_work(title)
+    ) || WORKSPACE_APPROVAL_TITLES.contains(title)
+        || crowbar_protocol::lever::gives_work(title)
         || crowbar_protocol::lever::CopyReview::is_question(title)
     {
         return true;
@@ -810,13 +830,13 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_TASK_WORKSPACE,
-            "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. In desktop_context match the child thread to a window on workspace 0 and pass its window ID and the person’s numbered workspace. A visit shows the window and gives it the keyboard. Bringing a window leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
+            "description":format!("When the person asks, visit an assigned child’s window, return to the person’s workspace or bring that window here. Give the current task ID from the receipt. Use the numbered workspace from desktop_context. For visit or bring_here give the child’s window ID on workspace 0. For return, match visiting to the child and omit window, even after the last window closes. A visit restores the window and gives it the keyboard. Bringing a window restores it, ends any visit and leaves it with the child. Neither grants a share or allows you to see or use the window. {TASK_TURNS}"),
             "inputSchema":{"type":"object","properties":{
                 "task":{"type":"string","minLength":1,"maxLength":128},
                 "action":{"type":"string","enum":["visit","return","bring_here"]},
                 "window":{"type":"string","pattern":"^0x[0-9a-f]{1,16}$"},
                 "workspace":{"type":"integer","minimum":1,"maximum":9}
-            },"required":["task","action","window","workspace"],"additionalProperties":false},
+            },"required":["task","action","workspace"],"additionalProperties":false},
             "annotations":change
         }),
         json!({
@@ -1035,7 +1055,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. visiting names the thread being visited, even if its workspace is empty. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

@@ -63,6 +63,10 @@ impl AgentSurface {
             } else {
                 entry.label.clone()
             };
+            let label = match crate::agent_workspaces::entry_subtitle(entry) {
+                Some(status) => format!("{status} · {label}"),
+                None => label,
+            };
             let text = entry.action.label();
             let bring = Button {
                 id: format!("task-bring:{}:{}", task.id, entry.window),

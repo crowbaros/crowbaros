@@ -1,35 +1,26 @@
 // SPDX-License-Identifier: MIT
-use super::super::{ActionInvocationRequest, decode::MainCaller};
+use super::super::{ActionInvocationRequest, decode::MainCaller, fulcrum_link::ThreadDisplay};
 use super::{Card, ErrorCode, Log, RequestOutcome, Service, caller, error_outcome};
 use crate::actions::ActionTool;
 use crate::fulcrum::DesktopContext;
-use crowbar_protocol::lever::action_tool_name;
+use crowbar_protocol::lever::{WorkspaceAction as Action, WorkspaceExpectation, action_tool_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Action {
-    Visit,
-    Return,
-    BringHere,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     action: Action,
     task: String,
-    window: String,
+    window: Option<String>,
     workspace: i32,
 }
 
 #[derive(PartialEq, Eq)]
 struct Scope {
-    owner: String,
-    visiting: Option<String>,
+    target: WorkspaceExpectation,
     mode: String,
-    socket: std::path::PathBuf,
+    socket: ThreadDisplay,
 }
 
 pub(super) struct Reviewed {
@@ -41,73 +32,82 @@ struct Plan {
     thing: &'static str,
     act: &'static str,
     arguments: Value,
-    return_after_move: bool,
 }
 
 impl Selection {
     pub(super) fn parse(args: Value) -> Option<Self> {
         let selection: Self = serde_json::from_value(args).ok()?;
-        let id = &selection.window;
+        let valid_window = match selection.window.as_deref() {
+            None => selection.action == Action::Return,
+            Some(id) => {
+                id.len() <= 18
+                    && super::super::coords::is_valid_window_id(id)
+                    && !id.bytes().any(|byte| byte.is_ascii_uppercase())
+            }
+        };
         (!selection.task.is_empty()
             && selection.task.len() <= 128
             && (1..=9).contains(&selection.workspace)
-            && id.len() <= 18
-            && super::super::coords::is_valid_window_id(id)
-            && !id.bytes().any(|byte| byte.is_ascii_uppercase()))
-        .then_some(selection)
+            && valid_window)
+            .then_some(selection)
     }
 
     pub(super) fn card(&self) -> Card {
-        let title = match self.action {
-            Action::Visit => "Visit the child’s workspace and give its window the keyboard?".into(),
-            Action::Return => format!("Return to workspace {}?", self.workspace),
-            Action::BringHere => format!("Bring the child’s window to workspace {}?", self.workspace),
+        let detail = match &self.window {
+            Some(window) if self.action != Action::Return => format!(
+                "Task {} · Window {window}\nThe window stays with the child. This grants no share.",
+                self.task
+            ),
+            _ => format!("Task {}\nEnd this visit and show your workspace.", self.task),
         };
         Card {
-            title,
-            detail: format!(
-                "Task {} · Window {}\nThe window stays with the child. This grants no share.",
-                self.task, self.window
-            ),
+            title: crate::mcp::workspace_approval_title(self.action, self.workspace),
+            detail,
             replaces: Vec::new(),
             elsewhere: None,
         }
     }
 
-    fn resolve<'a>(&self, desktop: &'a DesktopContext) -> Option<(&'a str, Plan)> {
+    fn resolve(&self, desktop: &DesktopContext) -> Option<(WorkspaceExpectation, Plan)> {
         if desktop.locked || desktop.workspace != self.workspace || desktop.displays.is_empty() {
             return None;
         }
-        let window = desktop
-            .windows
-            .iter()
-            .find(|w| w.id == self.window && w.in_agent_workspace())?;
-        let owner = window.thread.as_deref().filter(|id| !id.is_empty())?;
-        let visiting = window.display.is_some();
+        let window = self
+            .window
+            .as_deref()
+            .and_then(|id| desktop.windows.iter().find(|w| w.id == id));
+        let visiting = desktop.visiting.as_deref();
+        let owner = if self.action == Action::Return {
+            let visited = visiting?;
+            if window.is_some_and(|w| w.thread.as_deref() != Some(visited) || !w.in_agent_workspace()) {
+                return None;
+            }
+            visited
+        } else {
+            window.filter(|w| w.in_agent_workspace())?.thread.as_deref()?
+        };
+        if owner.is_empty() || self.action == Action::Visit && visiting == Some(owner) {
+            return None;
+        }
+        let expected = WorkspaceExpectation {
+            thread: owner.into(),
+            workspace: self.workspace.try_into().ok()?,
+            visiting: desktop.visiting.clone(),
+        };
         let (thing, act, arguments) = match self.action {
-            Action::Visit if !visiting => ("windows", "focus", json!({"window": self.window})),
-            Action::Return if visiting => ("workspaces", "show", json!({"workspace": self.workspace})),
+            Action::Visit => ("windows", "focus", json!({"window": self.window, "expected": expected})),
+            Action::Return => (
+                "workspaces",
+                "show",
+                json!({"workspace": self.workspace, "expected": expected}),
+            ),
             Action::BringHere => (
                 "windows",
                 "move",
-                json!({"window": self.window, "workspace": self.workspace}),
+                json!({"window": self.window, "workspace": self.workspace, "expected": expected}),
             ),
-            _ => return None,
         };
-        let return_after_move = self.action == Action::BringHere
-            && desktop
-                .windows
-                .iter()
-                .any(|w| w.in_agent_workspace() && w.display.is_some());
-        Some((
-            owner,
-            Plan {
-                thing,
-                act,
-                arguments,
-                return_after_move,
-            },
-        ))
+        Some((expected, Plan { thing, act, arguments }))
     }
 }
 
@@ -127,7 +127,7 @@ impl Service {
             .cloned()
     }
 
-    fn assigned_window(&self, parent: &str, task: &str, owner: &str) -> bool {
+    fn assigned_child(&self, parent: &str, task: &str, owner: &str) -> bool {
         let record = self.recorded();
         let Ok(Some((source, summary))) = record.task_for_child(owner) else {
             return false;
@@ -143,29 +143,18 @@ impl Service {
         thread: &str,
         caller: &MainCaller,
         selection: &Selection,
+        reviewed: bool,
+        log: &mut Log,
     ) -> Result<(Scope, Plan), RequestOutcome> {
         let mode = caller.action_mode(self, thread).ok_or_else(|| refused(caller::STALE))?;
         let (socket, desktop) = self
-            .desktop_for_thread_action(thread)
+            .desktop_for_thread_action(thread, reviewed, log)
             .ok_or_else(|| refused(NO_DESKTOP))?;
-        let (owner, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
-        if !self.assigned_window(thread, &selection.task, owner) {
+        let (target, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
+        if !self.assigned_child(thread, &selection.task, &target.thread) {
             return Err(refused(UNAVAILABLE));
         }
-        let visiting = desktop
-            .windows
-            .iter()
-            .find(|w| w.in_agent_workspace() && w.display.is_some())
-            .and_then(|w| w.thread.clone());
-        Ok((
-            Scope {
-                owner: owner.into(),
-                visiting,
-                mode,
-                socket,
-            },
-            plan,
-        ))
+        Ok((Scope { target, mode, socket }, plan))
     }
 
     pub(super) fn review_workspace(
@@ -173,8 +162,9 @@ impl Service {
         thread: &str,
         caller: &MainCaller,
         selection: &Selection,
+        log: &mut Log,
     ) -> Result<Box<Reviewed>, RequestOutcome> {
-        let (scope, _) = self.workspace_plan(thread, caller, selection)?;
+        let (scope, _) = self.workspace_plan(thread, caller, selection, false, log)?;
         Ok(Box::new(Reviewed {
             caller: caller.clone(),
             scope,
@@ -192,7 +182,7 @@ impl Service {
     ) -> RequestOutcome {
         let caller = reviewed.map_or(caller, |review| &review.caller);
         self.refresh_actions();
-        let (scope, plan) = match self.workspace_plan(thread, caller, selection) {
+        let (scope, plan) = match self.workspace_plan(thread, caller, selection, reviewed.is_some(), log) {
             Ok(checked) => checked,
             Err(error) => return error,
         };
@@ -205,14 +195,6 @@ impl Service {
         let Some(action) = self.workspace_action(plan.thing, plan.act) else {
             return refused(NO_DESKTOP);
         };
-        let return_to = if plan.return_after_move {
-            let Some(show) = self.workspace_action("workspaces", "show") else {
-                return refused(NO_DESKTOP);
-            };
-            Some((show, selection.workspace))
-        } else {
-            None
-        };
         let cgroup_dir = self.cgroups.prepare_thread_group(thread, log);
         self.pending_actions.spawn(ActionInvocationRequest {
             peer_id,
@@ -221,9 +203,8 @@ impl Service {
             bin,
             action,
             arguments: plan.arguments,
-            return_to,
             cgroup_dir,
-            wayland_display: Some(scope.socket),
+            wayland_display: Some(scope.socket.path),
         });
         RequestOutcome::default()
     }
@@ -264,18 +245,33 @@ mod tests {
 
     #[test]
     fn task_workspace_regression_return_still_works_after_the_last_window_closes() {
-        let back = Selection::parse(json!({"task":"first","action":"return","window":"0x1","workspace":4})).unwrap();
-        assert_eq!(back.resolve(&empty_visit()).map(|(owner, _)| owner), Some("one"));
+        let desktop = empty_visit();
+        for arguments in [
+            json!({"task":"first","action":"return","window":"0x1","workspace":4}),
+            json!({"task":"first","action":"return","workspace":4}),
+        ] {
+            let (target, plan) = Selection::parse(arguments).unwrap().resolve(&desktop).unwrap();
+            assert_eq!(target.thread, "one");
+            assert_eq!(
+                plan.arguments,
+                json!({"workspace":4,"expected":{"thread":"one","workspace":4,"visiting":"one"}})
+            );
+        }
+        for action in ["visit", "bring_here"] {
+            assert!(Selection::parse(json!({"task":"first","action":action,"workspace":4})).is_none());
+        }
     }
 
     #[test]
     fn task_workspace_regression_bringing_a_sibling_here_ends_an_empty_visit() {
         let bring =
             Selection::parse(json!({"task":"second","action":"bring_here","window":"0x2","workspace":4})).unwrap();
-        let desktop = empty_visit();
-        let (owner, plan) = bring.resolve(&desktop).unwrap();
-        assert_eq!(owner, "two");
-        assert!(plan.return_after_move);
+        let (target, plan) = bring.resolve(&empty_visit()).unwrap();
+        assert_eq!(target.thread, "two");
+        assert_eq!(
+            plan.arguments,
+            json!({"window":"0x2","workspace":4,"expected":{"thread":"two","workspace":4,"visiting":"one"}})
+        );
     }
 
     #[test]
@@ -289,32 +285,36 @@ mod tests {
             ]
         }))
         .unwrap();
-        for shown in [None, Some(0), Some(1)] {
-            for (index, window) in desktop.windows.iter_mut().enumerate() {
-                window.display = (shown == Some(index)).then(|| "A".into());
+        for visiting in [None, Some("one"), Some("two")] {
+            desktop.visiting = visiting.map(str::to_owned);
+            let mut guard = json!({"thread":"two","workspace":4});
+            if let Some(visited) = visiting {
+                guard["visiting"] = json!(visited);
             }
             for action in ["visit", "return", "bring_here"] {
                 let selection = Selection::parse(json!({
                     "task":"second","action":action,"window":"0x2","workspace":4
                 }))
                 .unwrap();
-                let expected = match (action, shown) {
-                    ("visit", Some(1)) => None,
-                    ("visit", _) => Some(("windows", "focus", json!({"window":"0x2"}), false)),
-                    ("return", Some(1)) => Some(("workspaces", "show", json!({"workspace":4}), false)),
+                let expected = match (action, visiting) {
+                    ("visit", Some("two")) => None,
+                    ("visit", _) => Some(("windows", "focus", json!({"window":"0x2","expected":guard}))),
+                    ("return", Some("two")) => Some(("workspaces", "show", json!({"workspace":4,"expected":guard}))),
                     ("return", _) => None,
                     _ => Some((
                         "windows",
                         "move",
-                        json!({"window":"0x2","workspace":4}),
-                        shown.is_some(),
+                        json!({"window":"0x2","workspace":4,"expected":guard}),
                     )),
                 };
-                let actual = selection.resolve(&desktop).map(|(owner, plan)| {
-                    assert_eq!(owner, "two");
-                    (plan.thing, plan.act, plan.arguments, plan.return_after_move)
-                });
-                assert_eq!(actual, expected);
+                for display in [None, Some("A")] {
+                    desktop.windows[1].display = display.map(str::to_owned);
+                    let actual = selection.resolve(&desktop).map(|(target, plan)| {
+                        assert_eq!(target.thread, "two");
+                        (plan.thing, plan.act, plan.arguments)
+                    });
+                    assert_eq!(actual, expected);
+                }
                 for change in 0..7 {
                     let mut changed = desktop.clone();
                     match change {
@@ -326,7 +326,9 @@ mod tests {
                         5 => changed.windows[1].id = "0x3".into(),
                         _ => changed.displays.clear(),
                     }
-                    assert!(selection.resolve(&changed).is_none());
+                    let can_return_without_a_window =
+                        action == "return" && visiting.is_some() && matches!(change, 2 | 5);
+                    assert_eq!(selection.resolve(&changed).is_some(), can_return_without_a_window);
                 }
             }
         }
