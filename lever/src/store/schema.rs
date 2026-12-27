@@ -90,6 +90,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE pending_pictures (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE pending_launches (id TEXT PRIMARY KEY, pending INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE INDEX pending_launches_by_call ON pending_launches(pending);
+         CREATE TEMP TRIGGER forget_pending_launch AFTER DELETE ON subagents BEGIN
+             DELETE FROM pending_launches WHERE id=old.id;
+         END;
          CREATE TEMP TRIGGER picture_added AFTER INSERT ON main.videos WHEN NEW.is_picture
          BEGIN
              INSERT INTO pending_pictures VALUES (NEW.id, NEW.thread_id);

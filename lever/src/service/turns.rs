@@ -434,6 +434,7 @@ pub(super) struct TurnTracker {
     changes: changes::History,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
     working_subagents: HashMap<String, WorkingSubagent>,
+    pending_helpers: HashMap<String, HashSet<String>>,
     moved_commands: HashMap<String, HashMap<String, MovedCommand>>,
     /// Requests that wait, by Lever's request ID.
     waiting: HashMap<String, Waiting>,
@@ -885,6 +886,47 @@ impl TurnTracker {
             .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_session_id)
     }
 
+    pub(super) fn await_launcher(&mut self, thread: &str, id: &str) {
+        self.pending_helpers.entry(thread.into()).or_default().insert(id.into());
+    }
+
+    pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
+        self.pending_helpers.get(thread).is_some_and(|ids| ids.contains(id))
+    }
+
+    pub(super) fn identify_helper(&mut self, thread: &str, session: &str, id: &str, turn: u64) {
+        if let Some(ids) = self.pending_helpers.get_mut(thread) {
+            ids.remove(id);
+        }
+        if let Some(helper) = self.working_subagents.get_mut(id) {
+            helper.turn = turn;
+        }
+        if let Some(run) = self
+            .harness_children
+            .get_mut(thread)
+            .and_then(|sessions| sessions.get_mut(session))
+            .and_then(|runs| runs.iter_mut().find(|r| r.subagent_id == id))
+        {
+            run.turn = turn;
+        }
+        for waiting in self
+            .waiting
+            .values_mut()
+            .filter(|w| w.thread_id == thread && w.record.subagent.as_deref() == Some(id))
+        {
+            waiting.turn = turn;
+        }
+        for (_, cmd) in self
+            .moved_commands
+            .get_mut(thread)
+            .into_iter()
+            .flatten()
+            .filter(|(_, cmd)| cmd.subagent.as_deref() == Some(id))
+        {
+            cmd.turn = turn;
+        }
+    }
+
     pub(super) fn is_working_subagent(&self, subagent_id: &str) -> bool {
         self.working_subagents.contains_key(subagent_id)
     }
@@ -941,7 +983,7 @@ impl TurnTracker {
         if *state == ActState::Background {
             let stop_asked = self
                 .working_turn(thread_id)
-                .filter(|active| active.turn == turn)
+                .filter(|active| active.turn == turn && !subagent.is_some_and(|id| self.launch_pending(thread_id, id)))
                 .and_then(|active| active.stop_asked);
             let commands = self.moved_commands.entry(thread_id.to_owned()).or_default();
             if let hash_map::Entry::Vacant(slot) = commands.entry(call_id.to_owned()) {
@@ -1037,9 +1079,18 @@ impl TurnTracker {
     }
 
     fn ask_moved_commands_to_stop(&mut self, thread_id: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+        let pending = self.pending_helpers.get(thread_id);
         let commands = self.moved_commands.get_mut(thread_id).into_iter().flatten();
         commands
-            .filter(|(_, command)| turn.is_none_or(|turn| command.turn == turn))
+            .filter(|(_, command)| {
+                turn.is_none_or(|turn| {
+                    command.turn == turn
+                        && !command
+                            .subagent
+                            .as_ref()
+                            .is_some_and(|id| pending.is_some_and(|ids| ids.contains(id)))
+                })
+            })
             .filter_map(|(call_id, command)| {
                 let previous = command.stop_asked;
                 if turn.is_none() && !matches!(previous, Some(CommandStop::Thread(_))) {
@@ -1115,8 +1166,12 @@ impl TurnTracker {
         now: Instant,
     ) -> Vec<String> {
         let mut child_sessions_to_cancel = Vec::new();
+        let pending = self.pending_helpers.get(thread_id);
         for sub in self.working_subagents.values_mut() {
-            if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
+            if sub.thread_id == thread_id
+                && requested_turn
+                    .is_none_or(|t| sub.turn == t && !pending.is_some_and(|ids| ids.contains(&sub.subagent_id)))
+            {
                 if sub.stop_asked.is_none() {
                     sub.stop_asked = Some(now);
                 }
@@ -1125,7 +1180,9 @@ impl TurnTracker {
         }
         if let Some(sessions) = self.harness_children.get_mut(thread_id) {
             for run in sessions.values_mut().flatten() {
-                if requested_turn.is_none_or(|turn| turn == run.turn) {
+                if requested_turn
+                    .is_none_or(|turn| turn == run.turn && !pending.is_some_and(|ids| ids.contains(&run.subagent_id)))
+                {
                     run.stop = SubagentStop::Asked;
                 }
             }
@@ -1430,6 +1487,7 @@ impl TurnTracker {
     }
 
     pub(super) fn forget_subagent_thread(&mut self, thread_id: &str) -> bool {
+        self.pending_helpers.remove(thread_id);
         self.harness_children.remove(thread_id);
         self.subagent_threads.remove(thread_id)
     }
@@ -1757,6 +1815,7 @@ impl TurnTracker {
         self.subagent_threads.remove(thread_id);
         self.held_stops.remove(thread_id);
         self.current_turn_stops.remove(thread_id);
+        self.pending_helpers.remove(thread_id);
         self.harness_children.remove(thread_id);
     }
 
@@ -2357,8 +2416,19 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
+        let pending = requested_turn.and_then(|_| self.turns.pending_helpers.get(thread_id).cloned());
         let mut broadcasts = self.withdraw_requests(
-            |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
+            |w| {
+                w.thread_id == thread_id
+                    && requested_turn.is_none_or(|t| {
+                        w.turn == t
+                            && !w
+                                .record
+                                .subagent
+                                .as_ref()
+                                .is_some_and(|id| pending.as_ref().is_some_and(|ids| ids.contains(id)))
+                    })
+            },
             log,
         );
         broadcasts.extend(self.withdraw_waiting_shares(
@@ -2527,7 +2597,9 @@ impl Service {
             Some(id) => self.recorded().subagent_stop_asked(id) || self.turns.stopped_helper(thread, id),
             None => self.recorded().turn_stopped(thread, turn),
         };
-        if (stopped || self.recorded().turn_stopping(thread, turn))
+        if (stopped
+            || self.recorded().turn_stopping(thread, turn)
+                && !helper.is_some_and(|id| self.turns.launch_pending(thread, id)))
             && let Some(command) = self
                 .turns
                 .moved_commands
@@ -2543,6 +2615,24 @@ impl Service {
             self.stop_command(thread, call);
         }
         changed
+    }
+
+    pub(super) fn stop_helper_commands(&mut self, thread: &str, helper: &str, now: Instant) {
+        if let Some(sessions) = self.turns.harness_children.get_mut(thread)
+            && let Some(run) = sessions.values_mut().flatten().find(|r| r.subagent_id == helper)
+        {
+            run.stop = SubagentStop::Asked;
+        }
+        let mut calls = Vec::new();
+        for (call, command) in self.turns.moved_commands.get_mut(thread).into_iter().flatten() {
+            if command.subagent.as_deref() == Some(helper) && command.stop_asked.is_none() {
+                command.stop_asked = Some(CommandStop::Scoped(now));
+                calls.push(call.clone());
+            }
+        }
+        for call in calls {
+            self.stop_command(thread, &call);
+        }
     }
 
     pub(super) fn stop_running_command(&mut self, thread: &str, act: &str) -> bool {
@@ -4377,6 +4467,88 @@ mod tests {
             title: "Worker".into(),
             started: 1,
             stop_asked: None,
+        }
+    }
+
+    #[test]
+    fn goal_shutdown_a_pending_run_and_its_server_follow_only_the_confirmed_owner_or_whole_thread() {
+        for (owner, whole_thread, finished) in
+            [(1, false, false), (1, false, true), (2, false, false), (2, true, false)]
+        {
+            let dir = TempDir::new();
+            let (mut service, db) = stopped_launcher(&dir);
+            let mut log = Log::open(dir.0.join("test.log")).unwrap();
+            db.execute_batch(
+                "INSERT INTO projects (id,name) VALUES ('p','Checks');
+                 INSERT INTO project_conversations(project,thread) VALUES ('p','thread');
+                 INSERT INTO project_goals(id,project,thread,turn) VALUES ('g','p','thread',1);
+                 INSERT INTO goal_keys VALUES (X'01'),(X'02');
+                 INSERT INTO goal_revisions(goal,revision,text,state,actor,action,changed,key_hash,digest)
+                    VALUES ('g',1,'Read','open','drawer','add',1,X'01',X'03'),('g',2,'Read','stopped','drawer','stop',2,X'02',X'04');
+                 INSERT INTO goal_turns(thread,turn,goal,revision) VALUES ('thread',1,'g',1);"
+            ).unwrap();
+            let pending = crate::harness::SubagentLaunch::pending_id();
+            service.handle_subagent_updated(
+                "thread",
+                "reader",
+                crate::service::subagents::SubagentUpdate {
+                    title: Some("Reader"),
+                    state: Some(SubagentState::Working),
+                    error: None,
+                    launch: Some(crate::harness::SubagentLaunch {
+                        turn: Some(1),
+                        pending: Some(pending),
+                        unfollowed: false,
+                    }),
+                },
+                &mut log,
+            );
+            let id = service
+                .recorded()
+                .working_subagent_of_session("thread", "reader")
+                .unwrap()
+                .subagent_id
+                .clone();
+            assert!(!service.recorded().subagent_stop_asked(&id));
+            assert!(service.track_command("thread", 1, Some(&id), "run", &ActState::Background));
+            assert!(service.track_command("thread", 2, None, "other", &ActState::Background));
+            if finished {
+                service.handle_subagent_updated(
+                    "thread",
+                    "reader",
+                    crate::service::subagents::SubagentUpdate {
+                        title: None,
+                        state: Some(SubagentState::Done),
+                        error: None,
+                        launch: Some(crate::harness::SubagentLaunch {
+                            turn: Some(1),
+                            pending: Some(pending),
+                            unfollowed: false,
+                        }),
+                    },
+                    &mut log,
+                );
+            }
+            let scope = (!whole_thread).then_some(1);
+            service.stop_turn_work("thread", scope, whole_thread, whole_thread, &mut log);
+            assert_eq!(
+                service.turns.moved_commands["thread"]["run"].stop_asked.is_some(),
+                whole_thread
+            );
+            assert_eq!(service.recorded().subagent_stop_asked(&id), whole_thread);
+            service.identify_launch("thread", pending, Some(owner), &mut log);
+            let commands = &service.turns.moved_commands["thread"];
+            assert_eq!(commands["run"].turn, owner);
+            assert_eq!(commands["run"].stop_asked.is_some(), whole_thread || owner == 1);
+            assert_eq!(commands["other"].stop_asked.is_some(), whole_thread);
+            assert_eq!(
+                service.recorded().subagent_stop_asked(&id),
+                !finished && (whole_thread || owner == 1)
+            );
+            assert_eq!(
+                service.recorded().subagent_turn("thread", "reader").unwrap(),
+                Some(owner)
+            );
         }
     }
 

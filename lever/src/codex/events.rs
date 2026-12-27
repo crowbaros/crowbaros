@@ -541,33 +541,6 @@ impl Codex {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
-        let sid = params["threadId"].as_str();
-        if method == "turn/started"
-            && let Some(early) = sid
-                .and_then(|id| self.protocol.children.get_mut(id))
-                .and_then(|helper| helper.early.take())
-        {
-            self.protocol.events.extend(early);
-        }
-        let start = self.protocol.events.len();
-        self.apply_notification(method, params);
-        if let Some(early) = sid
-            .and_then(|id| self.protocol.children.get_mut(id))
-            .and_then(|helper| helper.early.as_mut())
-        {
-            let updates = self.protocol.events.split_off(start);
-            for event in updates {
-                match event {
-                    Event::SubagentUpdated { .. } | Event::SubagentMessage { .. } | Event::SubagentAct { .. } => {
-                        early.push(event)
-                    }
-                    _ => self.protocol.events.push(event),
-                }
-            }
-        }
-    }
-
-    fn apply_notification(&mut self, method: &str, params: &Value) {
         let p = &mut self.protocol;
         if method == "account/rateLimits/updated" {
             self.observe(method, params);
@@ -626,6 +599,26 @@ impl Codex {
             && p.session.as_deref() != Some(sid)
             && let Some(id) = params["turn"]["id"].as_str()
         {
+            if p.ended_helpers.contains(sid)
+                && !p.children.contains_key(sid)
+                && let Some(parent) = p.session.clone()
+            {
+                p.children.insert(
+                    sid.into(),
+                    HelperSession {
+                        parent,
+                        turn: None,
+                        input: None,
+                        pending: None,
+                        answer_end: AnswerEnd::default(),
+                    },
+                );
+            }
+            if let Some(pending) = p.children.get(sid).and_then(|helper| helper.pending)
+                && p.ended_helpers.contains(sid)
+            {
+                p.identify_helpers(pending, None);
+            }
             if let Some(helper) = p.children.get_mut(sid) {
                 let mut launch = None;
                 if !p.child_turns.contains_key(sid)
@@ -637,9 +630,22 @@ impl Codex {
                     launch = Some(crate::harness::SubagentLaunch {
                         turn: helper.turn,
                         unfollowed: false,
+                        pending: helper.pending,
                     });
                 } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains(sid) {
-                    helper.early = Some(Vec::new());
+                    let id = crate::harness::SubagentLaunch::pending_id();
+                    helper.pending = Some(id);
+                    launch = Some(crate::harness::SubagentLaunch {
+                        turn: helper.turn,
+                        unfollowed: false,
+                        pending: Some(id),
+                    });
+                } else if let Some(pending) = helper.pending {
+                    launch = Some(crate::harness::SubagentLaunch {
+                        turn: helper.turn,
+                        unfollowed: false,
+                        pending: Some(pending),
+                    });
                 }
                 p.child_turns.insert(sid.into(), HelperTurn::new(id, helper.turn));
                 p.ended_helpers.remove(sid);
@@ -986,6 +992,7 @@ impl Protocol {
                 return Some(crate::harness::SubagentLaunch {
                     turn: Some(turn),
                     unfollowed: false,
+                    pending: None,
                 });
             }
         }
@@ -1033,7 +1040,7 @@ impl Protocol {
                         self.sender_turn(parent)
                     },
                     input: None,
-                    early: None,
+                    pending: self.children.get(parent).and_then(|helper| helper.pending),
                     answer_end: AnswerEnd::default(),
                 },
             );
@@ -1050,29 +1057,25 @@ impl Protocol {
         }
         let mut launch = None;
         if let Some((call, item)) = input {
-            let waiting = self.children.get(sid).is_some_and(|helper| helper.early.is_some());
-            launch = self.helper_input(
-                parent,
-                sid,
-                call,
-                item,
-                claimed || waiting && self.sender_turn(parent) == self.turn,
-            );
-            if let Some(helper) = self.children.get_mut(sid)
-                && let Some(origin) = launch
-                && let Some(mut early) = helper.early.take()
-            {
-                helper.parent = parent.to_string();
-                helper.turn = origin.turn;
-                if let Some(turn) = self.child_turns.get_mut(sid) {
-                    turn.parent_turn = origin.turn;
+            let pending = self.children.get(sid).and_then(|helper| helper.pending);
+            launch = self.helper_input(parent, sid, call, item, claimed || pending.is_some());
+            if let (Some(token), Some(origin)) = (pending, launch) {
+                if let Some(helper) = self.children.get_mut(sid) {
+                    helper.parent = parent.to_string();
                 }
-                if let Some(Event::SubagentUpdated { launch, .. }) = early.first_mut() {
-                    *launch = Some(origin);
-                }
-                self.events.extend(early);
+                self.identify_helpers(token, origin.turn);
                 return;
             }
+        }
+        if launch.is_none()
+            && let Some(helper) = self.children.get(sid)
+            && let Some(pending) = helper.pending
+        {
+            launch = Some(crate::harness::SubagentLaunch {
+                turn: helper.turn,
+                pending: Some(pending),
+                unfollowed: false,
+            });
         }
         if title.is_none() && state.is_none() && error.is_none() {
             return;

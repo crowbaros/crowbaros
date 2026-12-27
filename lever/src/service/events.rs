@@ -284,6 +284,16 @@ impl Service {
                 },
                 log,
             ),
+            HarnessEvent::SubagentOwner {
+                thread_id,
+                pending,
+                turn,
+            } => {
+                if key.thread_id() != Some(&thread_id) || self.recorded().being_deleted(&thread_id) {
+                    return Effects::default();
+                }
+                self.identify_launch(&thread_id, pending, turn, log)
+            }
             HarnessEvent::LaunchedPrompt {
                 thread_id,
                 turn,

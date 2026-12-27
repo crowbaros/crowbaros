@@ -3505,6 +3505,38 @@ fn goal_shutdown_only_the_failed_launcher_ends_its_own_helper() {
 }
 
 #[test]
+fn goal_shutdown_an_intermediate_child_id_does_not_consume_the_launch() {
+    for (end, expected) in [("completed", "done"), ("failed", "failed")] {
+        let mut launches = Launches::new();
+        let mut call = launch("index", "Read", None, end);
+        let reply = call.pop().unwrap();
+        launches.told(call);
+        let mut events = Vec::new();
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        launches
+            .harness
+            .handle_child_update_notification(Some(&status("created")), &mut events);
+        let mut mid = reply.clone();
+        mid["status"] = json!("in_progress");
+        let update =
+            |v: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":v}});
+        handle_message(&mut launches.harness, update(mid), &mut events);
+        if end == "completed" {
+            launches
+                .harness
+                .handle_child_update_notification(Some(&status(end)), &mut events);
+        }
+        handle_message(&mut launches.harness, update(reply), &mut events);
+        let last = events.iter().rev().find_map(|event| match event {
+            HarnessEvent::SubagentUpdated { state: Some(state), .. } => Some(state.as_str()),
+            _ => None,
+        });
+        assert_eq!(last, Some(expected), "{events:?}");
+        launches.end();
+    }
+}
+
+#[test]
 fn goal_shutdown_parallel_anonymous_launchers_only_fail_the_named_helper() {
     for child_failed in [false, true] {
         let mut launches = Launches::new();

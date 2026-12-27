@@ -116,6 +116,55 @@ impl Store {
             .map_err(|e| format!("could not query subagent turn: {e}"))
     }
 
+    pub(crate) fn identify_launch(
+        &self,
+        thread: &str,
+        pending: u64,
+        owner: Option<u64>,
+    ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
+        self.all_or_none("identify a helper's launcher", || {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT s.harness_session_id,s.turn_number,s.id,s.title,s.state,s.error,s.created_at,s.ended_at,s.seq,s.at
+                 FROM pending_launches p JOIN subagents s ON s.id=p.id
+                 WHERE s.thread_id=?1 AND p.pending=?2 ORDER BY s.seq",
+            ).map_err(|e| format!("could not look up pending helpers: {e}"))?;
+            let rows = stmt.query_map(params![thread, pending as i64], |row| {
+                let record = SubagentRecord {
+                    id: row.get(2)?,
+                    title: row.get(3)?,
+                    state: SubagentState::from(row.get::<_, String>(4)?),
+                    error: row.get(5)?,
+                    started: row.get(6)?,
+                    ended: row.get(7)?,
+                    seq: row.get::<_, Option<i64>>(8)?.map(|v| v as u64),
+                    at: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+                    messages: Vec::new(),
+                    acts: Vec::new(),
+                };
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64, record))
+            }).map_err(|e| format!("could not list pending helpers: {e}"))?;
+            let mut records = rows.collect::<Result<Vec<_>, _>>().map_err(|e| format!("could not read pending helpers: {e}"))?;
+            for (_, turn, record) in &mut records {
+                if let Some(next) = owner.filter(|next| next != turn) {
+                    let at = self.turn_answer_bytes(thread, next)?;
+                    self.conn.execute(
+                        "UPDATE subagents SET turn_number=?1,at=?2 WHERE id=?3",
+                        params![next as i64, at as i64, record.id],
+                    ).map_err(|e| format!("could not assign a helper: {e}"))?;
+                    self.conn.execute(
+                        "UPDATE requests SET turn_number=?1 WHERE thread_id=?2 AND subagent_id=?3",
+                        params![next as i64, thread, record.id],
+                    ).map_err(|e| format!("could not assign a helper's requests: {e}"))?;
+                    record.at = Some(at);
+                    *turn = next;
+                }
+                self.conn.execute("DELETE FROM pending_launches WHERE id=?1", [&record.id])
+                    .map_err(|e| format!("could not finish assigning a helper: {e}"))?;
+            }
+            Ok(records)
+        })
+    }
+
     pub fn upsert_subagent(&self, patch: &SubagentPatch<'_>, now: i64) -> Result<(u64, SubagentRecord), String> {
         self.all_or_none("keep a subagent", || self.upsert_subagent_unguarded(patch, now))
     }
@@ -165,9 +214,12 @@ impl Store {
             .map_err(|e| format!("could not query subagent: {e}"))?;
 
         let existing = existing.filter(|(_, turn, _, state, ..)| {
-            *turn == patch.turn_number
-                || *state == SubagentState::Working
-                || !matches!(patch.origin, SubagentOrigin::Launch)
+            *state == SubagentState::Working
+                || match patch.origin {
+                    SubagentOrigin::Pending(_) => false,
+                    SubagentOrigin::Launch => *turn == patch.turn_number,
+                    SubagentOrigin::Update | SubagentOrigin::Call(_) => true,
+                }
         });
         let (turn_number, record) = if let Some((
             id,
@@ -255,6 +307,14 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not insert subagent: {e}"))?;
+            if let SubagentOrigin::Pending(pending) = patch.origin {
+                self.conn
+                    .execute(
+                        "INSERT INTO pending_launches(id,pending) VALUES(?1,?2)",
+                        params![id, pending as i64],
+                    )
+                    .map_err(|e| format!("could not keep the pending launcher: {e}"))?;
+            }
             (
                 patch.turn_number,
                 SubagentRecord {

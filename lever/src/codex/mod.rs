@@ -190,7 +190,7 @@ struct HelperSession {
     parent: String,
     turn: Option<u64>,
     input: Option<HelperInput>,
-    early: Option<Vec<Event>>,
+    pending: Option<u64>,
     answer_end: AnswerEnd,
 }
 
@@ -598,11 +598,27 @@ impl Protocol {
         self.events.push(event);
     }
 
-    fn report_early_helpers(&mut self) {
-        for helper in self.children.values_mut() {
-            if let Some(early) = helper.early.take() {
-                self.events.extend(early);
+    fn identify_helpers(&mut self, pending: u64, owner: Option<u64>) {
+        for (sid, helper) in &mut self.children {
+            if helper.pending == Some(pending) {
+                helper.pending = None;
+                helper.turn = owner.or(helper.turn);
+                if let Some(turn) = self.child_turns.get_mut(sid) {
+                    turn.parent_turn = helper.turn;
+                }
             }
+        }
+        self.events.push(Event::SubagentOwner {
+            thread_id: self.thread.clone(),
+            pending,
+            turn: owner,
+        });
+    }
+
+    fn report_early_helpers(&mut self) {
+        let pending: HashSet<_> = self.children.values().filter_map(|helper| helper.pending).collect();
+        for id in pending {
+            self.identify_helpers(id, None);
         }
     }
 

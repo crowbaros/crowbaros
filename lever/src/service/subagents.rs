@@ -31,6 +31,9 @@ impl Service {
             .is_some_and(|existing| existing.title != record.title);
         // Apply Stop to subagents first reported after their parent turn or thread was already stopped.
         let stop_asked = stop_asked.or_else(|| {
+            if self.recorded().launch_pending(thread_id, &record.id) {
+                return self.recorded().stop_covers_thread(thread_id).then(Instant::now);
+            }
             is_new
                 .then(|| self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn))
                 .flatten()
@@ -128,6 +131,43 @@ impl Service {
         Some((recorded_turn, record))
     }
 
+    pub(super) fn identify_launch(&mut self, thread: &str, pending: u64, owner: Option<u64>, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        let records = match self.record().identify_launch(thread, pending, owner) {
+            Ok(records) => records,
+            Err(error) => {
+                self.record().could_not_save(thread, &error, log);
+                self.request_kill_for_thread(thread, "Lever could not record which turn launched a subagent");
+                return effects;
+            }
+        };
+        for (session, turn, record) in records {
+            effects.broadcasts.push(Broadcast {
+                thread_id: thread.into(),
+                message: subagent_event(thread, turn, &record),
+            });
+            let Some(stop) = self.stop_for_new_subagent(thread, &session, turn) else {
+                continue;
+            };
+            self.stop_helper_commands(thread, &record.id, stop);
+            if record.state == SubagentState::Working
+                && self
+                    .recorded()
+                    .working_subagent(&record.id)
+                    .is_some_and(|sub| sub.stop_asked.is_none())
+            {
+                self.track_working_subagent(thread, turn, &session, &record, Some(stop));
+                self.cancel_late_subagent(thread, &record.id, &session);
+                effects.broadcasts.extend(self.withdraw_requests(
+                    |w| w.thread_id == thread && w.record.subagent.as_deref() == Some(&record.id),
+                    log,
+                ));
+                effects.broadcasts.extend(self.stop_subagent_images(thread, &record.id));
+            }
+        }
+        effects
+    }
+
     pub(super) fn handle_subagent_updated(
         &mut self,
         thread_id: &str,
@@ -161,7 +201,12 @@ impl Service {
         {
             return Effects::default();
         }
-        let origin = if from_launcher && state.is_some() {
+        let origin = if let Some(pending) = launch
+            .and_then(|l| l.pending)
+            .filter(|_| state == Some(SubagentState::Working))
+        {
+            SubagentOrigin::Pending(pending)
+        } else if from_launcher && state.is_some() {
             SubagentOrigin::Launch
         } else {
             SubagentOrigin::Update
@@ -178,6 +223,13 @@ impl Service {
         };
         let Some(turn) = launch
             .and_then(|launch| launch.turn)
+            .or_else(|| {
+                launch?.pending?;
+                self.recorded()
+                    .subagent_turn(thread_id, harness_subagent_id)
+                    .ok()
+                    .flatten()
+            })
             .or_else(|| self.turn_for_subagent(thread_id, harness_subagent_id))
         else {
             return Effects::default();

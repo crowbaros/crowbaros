@@ -568,6 +568,38 @@ fn full_view() -> AgentViewSnapshot {
 }
 
 #[test]
+fn a_helper_keeps_one_place_with_its_messages_and_requests_when_the_sender_is_identified() {
+    for (from, to) in [(1, 2), (2, 1)] {
+        let mut state = full_state();
+        state.thread = Some("main".into());
+        let mut old = full_turn();
+        old.turn = from;
+        state.turns = vec![old, bare_turn(to, TurnState::Done)];
+        let mut row = bare_subagent();
+        row.id = "s-1".into();
+        row.state = SubagentState::Working;
+        row.at = Some(3);
+        let update = || crate::agent::AgentEvent::Subagent {
+            thread: "main".into(),
+            turn: to,
+            subagent: row.clone(),
+        };
+        state.apply(update(), true);
+        state.apply(update(), true);
+        assert!(state.turns[0].subagents.iter().all(|s| s.id != "s-1"));
+        assert_eq!(state.turns[0].requests.len(), 1);
+        assert_eq!(state.turns[1].requests.len(), 3);
+        let [helper] = &state.turns[1].subagents[..] else {
+            panic!("expected a single helper")
+        };
+        assert_eq!(helper.id, "s-1");
+        assert_eq!(helper.messages.len(), 2);
+        assert_eq!(helper.acts.len(), 2);
+        assert_eq!(helper.at, Some(3));
+    }
+}
+
+#[test]
 fn the_control_sockets_agent_snapshot_is_written_byte_for_byte_as_it_was() {
     let mut written = Vec::new();
     serde_json::to_writer(&mut written, &full_view()).unwrap();

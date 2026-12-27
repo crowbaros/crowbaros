@@ -271,6 +271,7 @@ struct ChildLauncher {
     parent: Option<String>,
     turn: Option<u64>,
     status: ChildStatus,
+    pending: Option<u64>,
     runs: Vec<ObservedRun>,
 }
 
@@ -280,7 +281,7 @@ struct ObservedRun {
     calls: Vec<LauncherKey>,
     ended: bool,
     replaced: bool,
-    waiting: Option<Vec<HarnessEvent>>,
+    waiting: Option<u64>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -295,6 +296,8 @@ pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
     turn: Option<u64>,
     assigned: bool,
+    observed: bool,
+    pending: Option<u64>,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,

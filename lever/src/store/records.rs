@@ -1306,6 +1306,7 @@ pub(crate) struct SubagentSummary {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SubagentOrigin<'a> {
     Launch,
+    Pending(u64),
     Call(&'a str),
     Update,
 }

@@ -233,7 +233,8 @@ fn goal_shutdown_codex_can_report_a_whole_run_before_the_input_is_named() {
 
 #[test]
 fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 6] = [
+        &["helper continues, parent waited, parent follows, parent ends"],
         &["helper continues, parent follows, parent ends"],
         &["parent waited, helper continues, parent follows, parent ends"],
         &["helper starts, parent follows, parent ends"],
@@ -271,17 +272,54 @@ fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
 }
 
 #[test]
+fn goal_shutdown_a_codex_wake_after_restart_without_new_input_keeps_its_previous_turn() {
+    for wake in ["helper continues", "helper starts"] {
+        let (dir, mut lever, _, thread) = helped(&["helper starts, helper ends, parent ends"]);
+        lever.kill_and_wait();
+        lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        call(&mut peer, json!({"op":"instances"}));
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let (_, turn) = send(
+            &mut peer,
+            Some(&thread),
+            &format!("network: {wake}, parent waited, helper says, parent ends"),
+        );
+        turn_events(&mut peer, &thread, turn);
+        let record = resume(&mut peer, &thread);
+        let turns = &record["turns"];
+        assert_eq!(turns[0]["subagents"][0]["state"], "done", "{wake} {record}");
+        assert_eq!(turns[0]["subagents"][1]["state"], "working", "{wake} {record}");
+        assert_eq!(
+            turns[0]["subagents"][1]["messages"][0]["text"], "Still here. ",
+            "{wake} {record}"
+        );
+        assert!(turns[1]["subagents"][0].is_null(), "{wake} {record}");
+    }
+}
+
+#[test]
 fn a_failed_helper_that_gets_more_to_do_works_again_until_it_ends() {
     let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
     assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");
     let (_, turn) = send(&mut peer, Some(&thread), "network: helper continues, parent ends");
     turn_events(&mut peer, &thread, turn);
-    let helper = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
-    assert_eq!(helper["state"], "working", "{helper}");
-    assert!(helper.get("error").is_none(), "{helper}");
+    let record = resume(&mut peer, &thread);
+    let runs = &record["turns"][0]["subagents"];
+    assert_eq!(runs[0]["state"], "failed", "{record}");
+    assert_ne!(runs[0]["subagent"], runs[1]["subagent"], "{record}");
+    assert_eq!(runs[1]["state"], "working", "{record}");
+    assert!(runs[1].get("error").is_none(), "{record}");
+    assert!(record["turns"][1]["subagents"][0].is_null(), "{record}");
     let (_, turn) = send(&mut peer, Some(&thread), "network: helper ends, parent ends");
     turn_events(&mut peer, &thread, turn);
-    assert_eq!(helper_ends(&mut peer, &thread)["state"], "done");
+    crate::common::wait_until("the second run to finish", || {
+        let after = resume(&mut peer, &thread);
+        let completed = &after["turns"][0]["subagents"];
+        assert_eq!(completed[0], runs[0], "{after}");
+        assert_eq!(completed[1]["subagent"], runs[1]["subagent"], "{after}");
+        completed[1]["state"] == "done"
+    });
 }
 
 #[test]

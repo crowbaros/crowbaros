@@ -738,6 +738,15 @@ pub enum OwnTurnSource {
 pub struct SubagentLaunch {
     pub turn: Option<u64>,
     pub unfollowed: bool,
+    pub pending: Option<u64>,
+}
+
+impl SubagentLaunch {
+    pub(crate) fn pending_id() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
 }
 
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
@@ -918,6 +927,11 @@ pub enum HarnessEvent {
         state: Option<String>,
         error: Option<String>,
         launch: Option<SubagentLaunch>,
+    },
+    SubagentOwner {
+        thread_id: String,
+        pending: u64,
+        turn: Option<u64>,
     },
     LaunchedPrompt {
         thread_id: String,

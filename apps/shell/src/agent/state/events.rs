@@ -1014,9 +1014,23 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
+                let previous = self.turns.iter_mut().filter(|t| t.turn != turn).find_map(|old| {
+                    let index = old.subagents.iter().position(|s| s.id == subagent.id)?;
+                    let requests = old
+                        .requests
+                        .extract_if(.., |req| req.subagent.as_ref() == Some(&subagent.id))
+                        .collect::<Vec<_>>();
+                    Some((old.subagents.remove(index), requests))
+                });
                 let Some(existing_turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
-                    return false;
+                    return previous.is_some();
                 };
+                if let Some((mut row, requests)) = previous {
+                    row.at = subagent.at;
+                    row.seq = subagent.seq;
+                    existing_turn.subagents.push(row);
+                    existing_turn.requests.extend(requests);
+                }
                 let is_working = subagent.state.is_working();
                 let is_done = matches!(subagent.state, SubagentState::Done);
                 if let Some(existing) = existing_turn.subagents.iter_mut().find(|s| s.id == subagent.id) {

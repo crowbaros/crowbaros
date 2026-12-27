@@ -2355,6 +2355,83 @@ fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
 }
 
 #[test]
+fn goal_shutdown_a_request_from_an_early_helper_stays_with_its_launcher() {
+    for (restart, withdrawn) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("first".into());
+        if restart {
+            codex.protocol.ended_helpers.insert("helper".into());
+        } else {
+            codex.notification(
+                "thread/started",
+                &json!({"thread":{"id":"helper","parentThreadId":"main"}}),
+            );
+            codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"one"}}));
+            codex.notification(
+                "turn/completed",
+                &json!({"threadId":"helper","turn":{"id":"one","status":"completed"}}),
+            );
+        }
+        codex.protocol.turn = Some(2);
+        codex.protocol.turn_id = Some("next".into());
+        codex.protocol.events.clear();
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"two"}}));
+        codex.request(
+            json!("check"),
+            "item/commandExecution/requestApproval",
+            &json!({"threadId":"helper","turnId":"two","itemId":"cmd","command":"pwd","cwd":"/tmp"}),
+        );
+        if withdrawn {
+            codex.notification("serverRequest/resolved", &json!({"requestId":"check"}));
+        }
+        let item = json!({"type":"collabAgentToolCall","id":"action","tool":"sendInput","status":"inProgress","senderThreadId":"main","receiverThreadIds":["helper"],"agentsStates":{}});
+        codex.notification("item/started", &json!({"threadId":"main","turnId":"next","item":item}));
+        let mut launched = None;
+        let mut assigned = false;
+        let mut requests = 0;
+        for event in &codex.protocol.events {
+            match event {
+                Event::SubagentUpdated {
+                    state: Some(state),
+                    launch,
+                    ..
+                } if state == "working" => {
+                    launched = launch.and_then(|l| l.pending);
+                    assert!(launched.is_some(), "{restart} {withdrawn}");
+                }
+                Event::SubagentOwner { pending, turn, .. } => {
+                    assert_eq!(Some(*pending), launched);
+                    assert_eq!(*turn, Some(2));
+                    assigned = true;
+                }
+                Event::PermissionRequested {
+                    harness_subagent_id, ..
+                } => {
+                    assert!(launched.is_some());
+                    assert_eq!(harness_subagent_id.as_deref(), Some("helper"));
+                    requests += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(assigned);
+        assert_eq!(requests, 1);
+        assert_eq!(codex.protocol.requests.len(), usize::from(!withdrawn));
+        assert_eq!(
+            codex
+                .protocol
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::PermissionWithdrawn { .. }))
+                .count(),
+            usize::from(withdrawn)
+        );
+    }
+}
+
+#[test]
 fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
     for (tool, status, starts) in [
         ("sendInput", "inProgress", true),
@@ -2400,7 +2477,7 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
                     .protocol
                     .events
                     .iter()
-                    .all(|event| !matches!(event, Event::SubagentUpdated { launch: Some(_), .. }))
+                    .any(|event|matches!(event, Event::SubagentUpdated { state:Some(state), launch:Some(launch), .. } if state=="working" && launch.turn==Some(1) && launch.pending.is_some()))
             );
             codex.protocol.finish(TurnOutcome::Done);
         }
@@ -2409,7 +2486,9 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
                 state: Some(state),
                 launch,
                 ..
-            } if state == "working" => Some(launch.is_some()),
+            } if state == "working" => {
+                Some(launch.is_some_and(|launch| launch.turn == Some(2) && launch.pending.is_none()))
+            }
             _ => None,
         });
         assert_eq!(launch, Some(starts), "{tool} {status}");
@@ -2432,7 +2511,7 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
                 .protocol
                 .events
                 .iter()
-                .any(|event| matches!(event, Event::SubagentUpdated { launch: Some(_), .. })),
+                .any(|event| matches!(event, Event::SubagentUpdated { launch: Some(launch), .. } if launch.turn==Some(2) && launch.pending.is_none())),
             "{tool} {status}"
         );
     }

@@ -853,7 +853,7 @@ impl<'a> Recorded<'a> {
             .map_or_else(|| self.turns.stop_held(thread), |active| active.stop_asked.is_some())
     }
 
-    pub(super) fn stop_holds_paired_work(&self, thread: &str) -> bool {
+    pub(super) fn stop_covers_thread(&self, thread: &str) -> bool {
         self.turns.stop_held(thread)
             || self
                 .turns
@@ -879,6 +879,10 @@ impl<'a> Recorded<'a> {
                 .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
     }
 
+    pub(super) fn launch_pending(&self, thread: &str, id: &str) -> bool {
+        self.turns.launch_pending(thread, id)
+    }
+
     /// Whether the person asked to stop a subagent that works.
     pub(super) fn subagent_stop_asked(&self, subagent_id: &str) -> bool {
         self.turns
@@ -901,7 +905,10 @@ impl<'a> Recorded<'a> {
                 Some(session) => self
                     .turns
                     .working_subagent_of_session(thread_id, session)
-                    .is_some_and(|sub| sub.stop_asked.is_some() || stopped_turn == Some(sub.turn)),
+                    .is_some_and(|sub| {
+                        sub.stop_asked.is_some()
+                            || stopped_turn == Some(sub.turn) && !self.launch_pending(thread_id, &sub.subagent_id)
+                    }),
             }
     }
 
@@ -3964,6 +3971,19 @@ impl<'a> Recorder<'a> {
         self.turns.note_subagent_thread(thread_id.to_string());
     }
 
+    pub(super) fn identify_launch(
+        &mut self,
+        thread: &str,
+        pending: u64,
+        owner: Option<u64>,
+    ) -> Result<Vec<(String, u64, SubagentRecord)>, String> {
+        let records = self.store.identify_launch(thread, pending, owner)?;
+        for (session, turn, record) in &records {
+            self.turns.identify_helper(thread, session, &record.id, *turn);
+        }
+        Ok(records)
+    }
+
     /// Tracks a subagent that works, so its thread stays working after the
     /// turn that began it ends.
     pub(super) fn subagent_works(&mut self, subagent: WorkingSubagent) {
@@ -4010,6 +4030,11 @@ impl<'a> Recorder<'a> {
         now: i64,
     ) -> Result<(u64, SubagentRecord, bool), String> {
         let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
+        if matches!(patch.origin, crate::store::SubagentOrigin::Pending(_))
+            && !self.turns.is_working_subagent(&record.id)
+        {
+            self.turns.await_launcher(patch.thread_id, &record.id);
+        }
         let ended_unsaved = self.journal.overlay_subagent(&mut record);
         Ok((turn, record, ended_unsaved))
     }
