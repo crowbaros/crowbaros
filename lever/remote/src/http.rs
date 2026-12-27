@@ -32,6 +32,16 @@ pub enum Outcome {
     Upgrade(Connection),
 }
 
+enum Route {
+    Renew,
+    Negotiate,
+    Devices,
+    Revoke,
+    Ticket,
+    Lever,
+    Upgrade,
+}
+
 enum Operation {
     Renew,
     Negotiate(Negotiate),
@@ -79,17 +89,15 @@ impl Request<'_> {
         Ok(())
     }
 
-    fn operation(&self) -> Result<Operation, Error> {
-        let bad = |_| Error::BadRequest;
-        let empty = self.body.is_empty();
+    fn route(&self) -> Result<Route, Error> {
         match (self.method, self.target) {
-            ("POST", routes::RENEW) if empty => Ok(Operation::Renew),
-            ("POST", routes::NEGOTIATE) => Ok(Operation::Negotiate(decode(self.body).map_err(bad)?)),
-            ("GET", routes::DEVICES) if empty => Ok(Operation::Devices),
-            ("POST", routes::REVOKE) => Ok(Operation::Revoke(decode(self.body).map_err(bad)?)),
-            ("POST", routes::TICKET) if empty => Ok(Operation::Ticket),
-            ("POST", routes::LEVER) => Ok(Operation::Lever(decode(self.body).map_err(bad)?)),
-            ("GET", routes::STREAM) if empty => Ok(Operation::Upgrade),
+            ("POST", routes::RENEW) => Ok(Route::Renew),
+            ("POST", routes::NEGOTIATE) => Ok(Route::Negotiate),
+            ("GET", routes::DEVICES) => Ok(Route::Devices),
+            ("POST", routes::REVOKE) => Ok(Route::Revoke),
+            ("POST", routes::TICKET) => Ok(Route::Ticket),
+            ("POST", routes::LEVER) => Ok(Route::Lever),
+            ("GET", routes::STREAM) => Ok(Route::Upgrade),
             _ => Err(Error::BadRequest),
         }
     }
@@ -103,6 +111,22 @@ impl Request<'_> {
             return Err(Unauthorized);
         }
         Ok(token)
+    }
+}
+
+impl Route {
+    fn decode(self, body: &[u8]) -> Result<Operation, Error> {
+        let bad = |_| Error::BadRequest;
+        match self {
+            Self::Negotiate => Ok(Operation::Negotiate(decode(body).map_err(bad)?)),
+            Self::Revoke => Ok(Operation::Revoke(decode(body).map_err(bad)?)),
+            Self::Lever => Ok(Operation::Lever(decode(body).map_err(bad)?)),
+            _ if !body.is_empty() => Err(Error::BadRequest),
+            Self::Renew => Ok(Operation::Renew),
+            Self::Devices => Ok(Operation::Devices),
+            Self::Ticket => Ok(Operation::Ticket),
+            Self::Upgrade => Ok(Operation::Upgrade),
+        }
     }
 }
 
@@ -144,19 +168,26 @@ impl Auth {
             return Ok(Outcome::Session(session));
         }
 
-        let op = request.operation()?;
+        let route = request.route()?;
         let token = request.token()?;
         let (mut next, jkt) = self.prove(&request, Some(token), now)?;
         let hash = digest(token.as_bytes());
-        let session = if matches!(op, Operation::Upgrade) {
-            next.tickets.remove(&hash).ok_or(Unauthorized)?.session
+        let session = if matches!(route, Route::Upgrade) {
+            &next.tickets.get(&hash).ok_or(Unauthorized)?.session
         } else {
-            hash
+            &hash
         };
-        let binding = next.sessions.get_mut(&session).ok_or(Unauthorized)?;
+        let binding = next.sessions.get_mut(session).ok_or(Unauthorized)?;
         if jkt != binding.jkt {
             return Err(Unauthorized);
         }
+        let op = match route.decode(request.body) {
+            Ok(op) => op,
+            Err(error) => {
+                self.commit(next)?;
+                return Err(error);
+            }
+        };
         let scopes = binding.device.scopes;
         if op.required_scope().is_some_and(|scope| !scopes.contains(scope)) {
             self.commit(next)?;
@@ -172,9 +203,10 @@ impl Auth {
                 self.revoke(&request.device_id)?;
                 return Ok(Outcome::Revoked);
             }
-            Operation::Ticket => Outcome::Ticket(next.ticket(session, jkt, now)?),
+            Operation::Ticket => Outcome::Ticket(next.ticket(hash, jkt, now)?),
             Operation::Lever(operation) => Outcome::Lever(operation),
             Operation::Upgrade => {
+                let session = next.tickets.remove(&hash).ok_or(Unauthorized)?.session;
                 let (_, close) = binding.sockets.get_or_insert_with(|| async_channel::bounded(1));
                 Outcome::Upgrade(Connection {
                     session,

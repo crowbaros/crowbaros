@@ -124,7 +124,6 @@ fn transport_downgrades_missing_proofs_and_unrecognized_requests_fail_closed() {
             target: routes::TICKET,
             ..valid()
         },
-        Request { body: b"{}", ..valid() },
     ] {
         assert!(auth.handle(invalid, START).is_err());
     }
@@ -362,5 +361,68 @@ fn revocation_cuts_off_current_access_even_when_the_store_cannot_save() {
         auth.expire(START).unwrap();
         drop(auth);
         assert!(client.call(&mut open(&dir), routes::RENEW, &[], START).is_err());
+    }
+}
+
+#[test]
+fn authenticated_body_errors_consume_the_proof_but_never_renew_or_consume_a_ticket() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+    let ticket = client.ticket(&mut auth, START);
+    for (route, token, valid) in [
+        (
+            routes::LEVER,
+            &client.session.access_token,
+            &br#"{"type":"projects"}"#[..],
+        ),
+        (routes::RENEW, &client.session.access_token, &[]),
+        (routes::STREAM, &ticket.ticket, &[]),
+    ] {
+        let header = format!("DPoP {}", token.as_str());
+        let mut req = request(route, br#"{"type":"approve_root"}"#, Some(&header), "");
+        let jwt = client.key.sign(
+            req.method,
+            &format!("{ORIGIN}{route}"),
+            Some(token.as_str()),
+            START + 1,
+            route,
+        );
+        req.dpop = &jwt;
+        assert!(matches!(auth.handle(req, START + 1), Err(Error::BadRequest)));
+        assert!(matches!(
+            auth.handle(request(route, valid, Some(&header), &jwt), START + 1),
+            Err(Error::Unauthorized)
+        ));
+    }
+    assert_eq!(auth.devices(START + 1).unwrap().devices[0].last_used_at, START);
+    upgrade(&mut auth, &client.key, &ticket.ticket, START + 1).unwrap();
+}
+
+#[test]
+fn missing_bearer_and_revoked_credentials_fail_before_body_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::PAIRING);
+    auth.revoke(&client.session.device_id).unwrap();
+    for target in [
+        routes::LEVER,
+        routes::NEGOTIATE,
+        routes::REVOKE,
+        routes::RENEW,
+        routes::TICKET,
+        routes::DEVICES,
+        routes::STREAM,
+    ] {
+        for header in [None, Some("Bearer token")] {
+            assert!(matches!(
+                auth.handle(request(target, b"{", header, ""), START),
+                Err(Error::Unauthorized)
+            ));
+        }
+        assert!(matches!(
+            client.call(&mut auth, target, b"{", START),
+            Err(Error::Unauthorized)
+        ));
     }
 }

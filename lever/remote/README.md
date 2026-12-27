@@ -31,7 +31,9 @@ the P-256 JWK thumbprint, accepts at most 60 seconds of clock skew in
 either direction and remembers the key and proof ID through the last
 valid second. The latest expiry among removed records prevents a clock
 correction from reviving a proof after cleanup. After exchange, `ath`
-must match the presented credential. Renewing returns the same session
+must match the presented credential. A valid session proof is spent even
+when the body is malformed or the scope is missing. Neither failure renews
+the session or uses a ticket. Renewing returns the same session
 and moves the 30-day inactivity deadline.
 
 Mint a ticket over authenticated HTTP. Upgrade within 30 seconds using
