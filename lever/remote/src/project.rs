@@ -109,7 +109,7 @@ fn prompt(request: &local::RequestWire) -> Option<wire::Prompt> {
                 .collect(),
         });
     }
-    if request.kind == "question" {
+    if request.kind == "question" && !request.questions.is_empty() {
         return Some(wire::Prompt::Questions {
             id,
             questions: request.questions.iter().map(question).collect(),

@@ -37,6 +37,27 @@ fn only_the_threads_current_prompts_have_answer_ids() {
 }
 
 #[test]
+fn a_question_without_fields_keeps_its_offered_answers() {
+    let request = from_value(json!({
+        "request":"fallback","kind":"question","title":"Question",
+        "questions":[],"answers":[{"answer":"no","label":"Skip"}]
+    }))
+    .unwrap();
+    let Some(Prompt::Permission { id, title, answers, .. }) = prompt(&request) else {
+        panic!("missing fallback answers")
+    };
+    assert_eq!(id, "fallback");
+    assert_eq!(title, "Question");
+    assert_eq!(
+        answers,
+        [wire::Choice {
+            id: "no".into(),
+            label: "Skip".into()
+        }]
+    );
+}
+
+#[test]
 fn folds_preserve_byte_positions_and_subagent_message_order() {
     let record = from_value(json!({
         "turn":5,"message":"Work","answer":"é!","state":"working",
