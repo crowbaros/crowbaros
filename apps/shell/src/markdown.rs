@@ -16,6 +16,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Block {
     Paragraph(Line),
+    UnavailablePicture(Line),
     Heading {
         level: u8,
         line: Line,
@@ -209,8 +210,7 @@ pub(crate) fn unavailable_picture(label: &str, path: &str) -> Block {
             ..Look::default()
         },
     );
-    line.push(" · Couldn’t read this picture.", &Look::default());
-    Block::Paragraph(line)
+    Block::UnavailablePicture(line)
 }
 
 fn label_end(source: &str) -> Option<usize> {
@@ -446,7 +446,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                                 look: inner,
                             });
                         } else if image {
-                            out.push(label, &inner);
+                            out.push(&line(label).text, &inner);
                         } else {
                             inline(label, &inner, out);
                         }
@@ -848,7 +848,10 @@ mod tests {
 
     fn plain_lines(block: Block) -> Vec<Line> {
         match block {
-            Block::Paragraph(line) | Block::Heading { line, .. } | Block::Quote { line, .. } => vec![line],
+            Block::Paragraph(line)
+            | Block::UnavailablePicture(line)
+            | Block::Heading { line, .. }
+            | Block::Quote { line, .. } => vec![line],
             Block::List(items) => items.into_iter().map(|item| item.line).collect(),
             Block::Table(rows) => rows.iter().map(|row| line(row)).collect(),
             Block::Code { .. } | Block::Rule | Block::Video { .. } => Vec::new(),
@@ -1152,7 +1155,7 @@ mod tests {
     #[test]
     fn a_web_picture_is_a_link_even_with_no_description() {
         let url = "https://example.org/images/chart.png";
-        for (alt, expected) in [("Trend", "Trend"), ("", url)] {
+        for (alt, expected) in [("Trend", "Trend"), ("", url), (r"**Q1** \& Q2", "Q1 & Q2")] {
             let read = line(&format!("![{alt}]({url})"));
             assert_eq!(read.text, expected);
             assert_eq!(read.spans[0].look.link.as_deref(), Some(url));
@@ -1162,10 +1165,10 @@ mod tests {
     #[test]
     fn an_unreadable_picture_explains_the_link_and_keeps_its_literal_filename() {
         let path = "captures/10%20#1.png";
-        let Block::Paragraph(line) = unavailable_picture("Growth", path) else {
+        let Block::UnavailablePicture(line) = unavailable_picture("Growth", path) else {
             panic!()
         };
-        assert_eq!(line.text, "Growth · Couldn’t read this picture.");
+        assert_eq!(line.text, "Growth");
         let target = line.spans[0].look.link.as_deref().unwrap();
         assert_eq!(file::resolve(target, Some("/work")), Some(format!("/work/{path}")));
     }
@@ -1221,7 +1224,7 @@ mod tests {
         let kinds: Vec<String> = read
             .iter()
             .map(|block| match block {
-                Block::Paragraph(l) => format!("p:{}", l.text),
+                Block::Paragraph(l) | Block::UnavailablePicture(l) => format!("p:{}", l.text),
                 Block::Heading { level, line } => format!("h{level}:{}", line.text),
                 Block::Code { language, text } => format!("code:{language:?}:{text}"),
                 Block::List(items) => format!(
