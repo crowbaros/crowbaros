@@ -139,6 +139,9 @@ conventions:
        `lock_after_secs` (`0..=7200`) and `suspend_after_secs` (`0..=14400`),
        applies live via Fulcrum's settings bridge when configured, and saves
        `power.json` atomically under `power.lock`.
+     - `power lock` (`mutates: true`, `needs_root: false`) — [locks the
+       desktop](#locking-the-desktop) now, for the person alone. No action
+       unlocks it.
      - `power restart`, `power off`, and `power sleep` (`mutates: true`,
        `needs_root: true`) — run Void's `reboot`, `poweroff`, or `zzz` through
        Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
@@ -946,6 +949,25 @@ atomically under `input.lock` / `power.lock`).
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
 
+### Locking the desktop
+
+`crowbar power lock` locks the desktop, as **Lock** in the bar and the launcher
+does, and returns `{"locked": true}` once the session is locked. It takes no
+arguments. Locking a locked desktop changes nothing. Locking ends a recording,
+which is saved, and clears the clipboard history. With no desktop to lock it
+fails with `unavailable`. **Lock Now** in [Studio
+Settings](../../apps/studio-settings/README.md#the-lock-screen) calls the same
+function, `power::lock_with`.
+
+The request is `lock` on the settings bridge above. The bridge has no `unlock`,
+and neither has this library: only the person's password on the lock screen
+unlocks the desktop.
+
+Locking is the person's alone. The catalog names `power lock` in `person_only`,
+so Lever makes no tool of it, and the shell refuses it to an Agent's thread, to
+Lever, to a program that a bus started and to a caller it cannot identify, with
+`unavailable`.
+
 ## Sound
 
 Run `crowbar sound get` to choose an output or input. Use the ID and exact
@@ -1255,12 +1277,11 @@ A start while the Agent records ends that recording, saves it and then begins.
 A second start of the person's own, or a stop with nothing recording, is
 `conflict`. So is a start that the person stopped before it began. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
-disk or a missing service is `unavailable`. The catalog has no mark for an
-action only the person may take, so Lever lists these six to the Agent. The
-recorder refuses every one from a thread as `permission-denied`, and their
-summaries say so. It refuses a program that the session bus started the same way,
-in a terminal the portal opened for the person too, since the bus does not say
-who asked for it.
+disk or a missing service is `unavailable`. The catalog names these six in
+`person_only`, so Lever makes no tools of them. The recorder refuses every one
+from a thread as `permission-denied`. It refuses a program that the session bus
+started the same way, in a terminal the portal opened for the person too, since
+the bus does not say who asked for it.
 
 ## Services
 
@@ -2812,7 +2833,8 @@ while let Some((request, image)) = arrivals.next().await { /* keep it and redraw
 - `queue.show` takes the pictures the view still lacks, the most urgent
   first. It replaces the list before it: what scrolled away is dropped
   unless a worker already began it, and then its result is dropped.
-- The first argument of the closure is an error for a file that is no picture.
+- The first argument of the closure is an error for a file that is no picture,
+  and for the pixels of a saved wallpaper that are not as they were saved.
   Remember that too, or the view asks again. After the library changes, forget
   the view's pictures and call `queue.restart`.
 - `Thumbnails::get` does the same for one picture on the calling worker.

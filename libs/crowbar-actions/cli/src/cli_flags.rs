@@ -76,6 +76,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::NetworkGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
+        | ActionId::PowerLock
         | ActionId::IdleArtGet
         | ActionId::IdleArtDisable
         | ActionId::PowerRestart

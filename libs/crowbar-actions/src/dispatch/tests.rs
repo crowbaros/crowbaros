@@ -326,6 +326,12 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     let (_, after_power) = run_json("power", "get", json!({}), &paths).unwrap();
     assert_eq!(after_power["lock_after_secs"], 600);
 
+    let err = run_json("power", "lock", json!({}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    let err = run_json("power", "lock", json!({"locked": false}), &paths).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert_eq!(ActionId::from_parts("power", "unlock"), None);
+
     let (id, out) = run_json("idle-art", "get", json!({}), &paths).unwrap();
     assert_eq!(id, ActionId::IdleArtGet);
     assert_eq!(out["enabled"], false);

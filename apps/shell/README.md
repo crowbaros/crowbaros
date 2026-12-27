@@ -2559,6 +2559,10 @@ exercise the choices and verify which prompts reach the harness.
   `configure_input`, `power_config`, and `configure_power`.
   It also answers `frame_capabilities` from the same negotiation the shell
   uses for window frames. Apps cannot set frames or cursors on this socket.
+  `lock` locks the desktop, for `crowbar power lock` and **Lock Now** in Studio
+  Settings. Only the person's own programs may send it: it is refused to an
+  Agent's thread, to Lever, to a program that a bus started and to a caller
+  the shell cannot identify. `unlock` is refused to everyone.
   Before serving requests, it reads saved Input and Power files through the
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never

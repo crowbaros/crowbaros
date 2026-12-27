@@ -637,6 +637,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Lock Now",
+        actions: &["PowerLock"],
+        required_calls: &[(
+            "apps/studio-settings/src/pages/wallpapers/lock.rs",
+            &["crowbar_actions::power::lock_with"],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/studio-settings/src"]),
+            &["Request::Lock", "\"loginctl\"", "crowbar-unlock"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Power",
         actions: &["PowerGet", "PowerSet", "IdleArtGet", "IdleArtSet", "IdleArtDisable"],
         required_calls: &[

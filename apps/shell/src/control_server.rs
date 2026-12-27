@@ -26,6 +26,7 @@ use crate::agent::AgentViewSnapshot;
 use crate::compositor::{Adapter, CompositorClient};
 use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
+use crate::quote_intake::is_the_persons;
 
 fn runtime() -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?)
@@ -100,7 +101,19 @@ fn same_user(stream: &UnixStream) -> bool {
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
+fn lock(from_person: bool, adapter: &dyn Adapter) -> Result<serde_json::Value> {
+    if !from_person {
+        bail!("Only the person's own programs can lock the desktop");
+    }
+    adapter.lock(true)?;
+    Ok(serde_json::json!(Reply::Ok))
+}
+
 fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Value {
+    handle_display_request_from(true, line, adapter)
+}
+
+fn handle_display_request_from(from_person: bool, line: &str, adapter: &dyn Adapter) -> serde_json::Value {
     let request = match Request::read(line) {
         Ok(request) => request,
         Err(refused) => return refusal(&refusal_text(&refused)),
@@ -119,6 +132,7 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
         | Request::RevertOutput(_) => adapter.configure_output(serde_json::json!(request)),
         Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
         Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
+        Request::Lock => lock(from_person, adapter),
         Request::ConfigureWindowDefault(_) => configure(&request, |sent| adapter.configure_window_default(sent)),
         Request::ConfigureWindowApp(_) => configure(&request, |sent| adapter.configure_window_app(sent)),
         Request::ClearWindowPlacement(_) => configure(&request, |sent| adapter.clear_window_placement(sent)),
@@ -279,7 +293,7 @@ pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: Launc
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
             let reply = match read_bounded_line(&stream, 4096) {
                 Ok(line) => match compositor.adapter() {
-                    Ok(adapter) => handle_display_request(&line, adapter.as_ref()),
+                    Ok(adapter) => handle_display_request_from(is_the_persons(&stream), &line, adapter.as_ref()),
                     Err(e) => refusal(&e.to_string()),
                 },
                 Err(_) => refusal("Invalid or oversized display request"),
@@ -578,7 +592,7 @@ mod tests {
 
     #[test]
     fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
-        const EXCHANGES: [(&str, &str); 13] = [
+        const EXCHANGES: [(&str, &str); 14] = [
             (contract!("outputs.request"), contract!("outputs.reply")),
             (
                 contract!("configure_output.request"),
@@ -607,6 +621,10 @@ mod tests {
                 contract!("clear_window_placement.request"),
                 contract!("clear_window_placement.reply"),
             ),
+            (
+                contract!("../shell-control/lock.request"),
+                contract!("../shell-control/lock.reply"),
+            ),
         ];
         let (compositor, peer) = scripted(vec![
             (EXCHANGES[0].0, &[EXCHANGES[0].1]),
@@ -622,6 +640,7 @@ mod tests {
             (EXCHANGES[10].0, &[EXCHANGES[10].1]),
             (EXCHANGES[11].0, &[EXCHANGES[11].1]),
             (EXCHANGES[12].0, &[EXCHANGES[12].1]),
+            (EXCHANGES[13].0, &[EXCHANGES[13].1]),
         ]);
 
         for (request, reply) in EXCHANGES {
@@ -647,6 +666,62 @@ mod tests {
                 .collect()
         });
         (patient(ours, None), peer)
+    }
+
+    #[test]
+    fn the_bridge_waits_for_a_lock_that_a_display_showing_nothing_holds_for_a_second() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let held = ours.try_clone().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            read_frame(&mut theirs);
+            std::thread::sleep(Duration::from_secs(1));
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs
+        });
+        let compositor = Compositor::new(ours, None).unwrap();
+        let usual = held.read_timeout().unwrap();
+
+        let reply = handle_display_request(contract!("../shell-control/lock.request"), &compositor);
+
+        assert_eq!(reply, serde_json::json!({"reply": "ok"}));
+        assert_eq!(held.read_timeout().unwrap(), usual);
+        let _peer_end = peer.join().unwrap();
+    }
+
+    #[test]
+    fn a_lock_from_anyone_but_the_person_never_reaches_fulcrum_locked_or_not() {
+        const LOCK: &str = contract!("../shell-control/lock.request");
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            theirs
+        });
+        let compositor = patient(ours, None);
+        let mut theirs = peer.join().unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        for state in ["unlocked", "locked", "unlocked"] {
+            theirs.write_all(&framed(&format!(r#"{{"event":"{state}"}}"#))).unwrap();
+            compositor.pump();
+            assert_eq!(
+                handle_display_request_from(false, LOCK, &compositor),
+                refusal("Only the person's own programs can lock the desktop"),
+                "{state}"
+            );
+            let sent = theirs.read(&mut [0; 1]).unwrap_err();
+            assert_eq!(sent.kind(), std::io::ErrorKind::WouldBlock, "{state}");
+        }
+        theirs.set_nonblocking(false).unwrap();
+        let peer = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut theirs), r#"{"op":"lock"}"#);
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs
+        });
+        assert_eq!(
+            handle_display_request_from(true, LOCK, &compositor),
+            serde_json::json!({"reply": "ok"})
+        );
+        let _peer_end = peer.join().unwrap();
     }
 
     #[test]
@@ -917,7 +992,6 @@ mod tests {
 
         for disallowed in [
             r#"{"op":"snapshot"}"#,
-            r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
             r#"{"op":"focus_workspace","id":2}"#,
             r#"{"op":"focus_window","id":"0x1"}"#,
@@ -933,8 +1007,12 @@ mod tests {
             r#"{"op":"configure_power","evil":true}"#,
             r#"{"op":"configure_power","lock_after_secs":-5}"#,
         ] {
-            let reply = handle_display_request(disallowed, &compositor);
-            assert_eq!(reply["reply"], "error", "expected refusal for {disallowed}");
+            let unreadable = Request::read(disallowed).unwrap_err();
+            assert_eq!(
+                handle_display_request(disallowed, &compositor),
+                refusal(&refusal_text(&unreadable)),
+                "{disallowed}"
+            );
         }
 
         peer.join().unwrap();

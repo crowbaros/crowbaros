@@ -853,7 +853,7 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
             "suspend_after_secs": 0
         });
         let mut ops = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..8 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())
@@ -887,6 +887,7 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
                     }
                     serde_json::json!({ "reply": "ok" })
                 }
+                "lock" if ops.len() == 7 => serde_json::json!({ "reply": "ok" }),
                 _ => serde_json::json!({ "reply": "error", "message": "unknown op" }),
             };
             stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
@@ -946,6 +947,15 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
     assert_eq!(val["lock_after_secs"], 600);
     assert_eq!(val["suspend_after_secs"], 1800);
 
+    let locked = home.run_with_env(&["power", "lock"], None, &[(SOCKET_ENV, sock_str)]);
+    assert!(locked.status.success());
+    assert_eq!(String::from_utf8_lossy(&locked.stdout), "Locked.\n");
+    let refused = home.run_with_env(&["power", "lock", "--json"], None, &[(SOCKET_ENV, sock_str)]);
+    assert_eq!(
+        refused.status.code(),
+        Some(i32::from(ErrorKind::Unavailable.exit_code()))
+    );
+
     let ops = server.join().unwrap();
     assert_eq!(
         ops,
@@ -956,6 +966,8 @@ fn input_and_power_apply_live_through_fulcrum_settings_bridge() {
             "power_config",
             "power_config",
             "configure_power",
+            "lock",
+            "lock",
         ]
     );
     let _ = fs::remove_file(&sock_path);

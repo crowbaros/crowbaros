@@ -2,12 +2,11 @@
 //! The lock screen: when it shows and goes, and the parts it is made of.
 
 mod look;
-mod person;
 mod session;
 mod view;
 
+pub(crate) use crowbar_ui::lock_screen::person_label;
 pub(crate) use look::{follow_window, prepare};
-pub(crate) use person::person_label;
 
 use crate::{
     compositor,

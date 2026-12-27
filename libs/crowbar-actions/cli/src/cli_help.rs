@@ -397,7 +397,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar idle-art disable [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
-        ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
+        ActionId::PowerLock | ActionId::PowerRestart | ActionId::PowerOff | ActionId::PowerSleep => format!(
             "Usage: crowbar power {} [--json] [--input <json|->]\n\n{}\n",
             id.act(),
             desc.description

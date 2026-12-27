@@ -1,9 +1,14 @@
+mod lock_screen;
+
 use super::{
     add_harbor,
     compact::{focused, resize, visible},
     tests::{apply_theme, click_control, fake_backends, keypress, search_theme, set},
 };
-use crate::{Settings, pages::PageId};
+use crate::{
+    Settings,
+    pages::{Backends, PageId},
+};
 use crowbar_actions::appearance::{self, AppearancePaths, PreferenceEdits, library::artwork_fixture as fixture};
 use crowbar_theme::{typography::TextSize, wallpaper::Fit};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys};
@@ -39,10 +44,19 @@ impl Account {
         draw_pictures: bool,
         prepare: impl FnOnce(&tempfile::TempDir, &mut AppearancePaths),
     ) -> (Self, Entity<Settings>, &mut VisualTestContext) {
+        Self::open_prepared(cx, |dir, paths, backends| {
+            backends.draw_pictures = draw_pictures;
+            prepare(dir, paths);
+        })
+    }
+
+    fn open_prepared(
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&tempfile::TempDir, &mut AppearancePaths, &mut Backends),
+    ) -> (Self, Entity<Settings>, &mut VisualTestContext) {
         let dir = tempfile::tempdir().unwrap();
         let (mut paths, mut backends) = fake_backends(&dir);
-        backends.draw_pictures = draw_pictures;
-        prepare(&dir, &mut paths);
+        prepare(&dir, &mut paths, &mut backends);
         let started = Arc::new(Mutex::new(Vec::new()));
         let starts = started.clone();
         backends.start_app = Arc::new(move |args| {

@@ -42,7 +42,7 @@ use crate::network::{
 use crate::packs::{
     self, FontsAddArgs, FontsRemoveArgs, FontsReport, IconPacksReport, PackArgs, PackChange, Packs, PacksListArgs,
 };
-use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
+use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerLockArgs, PowerPaths, PowerSetArgs};
 use crate::record::{
     self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
 };
@@ -961,6 +961,11 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power set: {e}")))?;
             let result = power::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::PowerLock => {
+            let _: PowerLockArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power lock: {e}")))?;
+            serde_json::to_value(power::lock_with(ctx.fulcrum)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::IdleArtGet => {
             let _: IdleArtGetArgs = serde_json::from_value(args)

@@ -710,6 +710,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::PowerLock => "Locked.".to_string(),
         ActionId::IdleArtGet | ActionId::IdleArtSet | ActionId::IdleArtDisable => {
             if let Ok(state) = serde_json::from_value::<IdleArtState>(output.clone()) {
                 [

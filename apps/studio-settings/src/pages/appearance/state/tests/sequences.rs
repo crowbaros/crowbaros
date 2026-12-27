@@ -157,7 +157,7 @@ fn closing_the_window_saves_a_dim_that_is_still_being_set() {
     account.apply_theme("nord", "signal-feather.png");
     let mut state = account.open();
     for percent in [5, 10, 15] {
-        state.hold_dim(Dim::new(percent).unwrap());
+        state.hold_dim(WallpaperTarget::Desktop, Dim::new(percent).unwrap());
         assert!(state.next().is_none(), "steps are not saved one by one");
         assert_eq!(state.setup().adjustments.dim.percent(), percent);
     }
@@ -183,7 +183,7 @@ fn undo_takes_back_the_steps_of_dim_and_nothing_that_is_saved() {
     account.apply_theme("nord", "signal-feather.png");
     account.apply_theme("nullkeel-light", "hoarfrost.png");
     let mut state = account.open();
-    state.hold_dim(Dim::new(40).unwrap());
+    state.hold_dim(WallpaperTarget::Desktop, Dim::new(40).unwrap());
     assert!(state.undo());
     assert_eq!(state.setup().adjustments.dim.percent(), 0);
     state.release();
@@ -670,4 +670,95 @@ fn a_refusal_names_the_wallpaper_that_went_with_the_theme() {
         let reason = format!("{lost} not applied. No space left on device.");
         assert_eq!(state.error.as_deref(), Some(reason.as_str()));
     }
+}
+
+fn lock_source(state: &AppearanceState) -> Option<String> {
+    let own = state.saved().lock_wallpaper()?;
+    own.setup.source.map(|source| source.to_string())
+}
+
+#[test]
+fn a_lock_screen_that_stopped_following_keeps_what_the_desktop_showed_then() {
+    let (account, mut state) = two_themes();
+    assert!(state.follow_desktop(false) && !state.follow_desktop(false));
+    assert!(background(&mut state, "nightwatch.png"));
+    assert_eq!(account.settle(&mut state), 2, "each is a step of Undo of its own");
+    let hoarfrost = Some("nullkeel-light/hoarfrost.png");
+    assert_eq!(lock_source(&state).as_deref(), hoarfrost);
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
+    assert!(state.undo());
+    account.settle(&mut state);
+    assert_eq!(lock_source(&state).as_deref(), hoarfrost);
+    assert_eq!(state.selected_background().as_deref(), Some("hoarfrost.png"));
+}
+
+#[test]
+fn following_and_stopping_again_takes_the_desktops_wallpaper_and_not_the_one_from_before() {
+    let (account, mut state) = two_themes();
+    let sky = account.add("@added/sky.png", 14);
+    account.read(&mut state);
+    let choice = Choice::Picture(sky.clone());
+    assert!(state.choose_wallpaper_on(WallpaperTarget::Lock, &choice));
+    assert!(state.needs(&sky));
+    account.settle(&mut state);
+    assert_eq!(lock_source(&state), Some(sky.to_string()));
+    assert!(state.follow_desktop(true) && state.follow_desktop(false));
+    account.settle(&mut state);
+    assert_eq!(lock_source(&state).as_deref(), Some("nullkeel-light/hoarfrost.png"));
+
+    assert!(state.choose_wallpaper_on(WallpaperTarget::Lock, &choice) && state.follow_desktop(true));
+    assert!(state.lock_screen_follows() && state.undo());
+    assert!(!state.lock_screen_follows());
+    assert_eq!(
+        account.settle(&mut state),
+        0,
+        "choices that waited together are dropped together"
+    );
+}
+
+#[test]
+fn a_refused_wallpaper_takes_the_lock_screens_copy_of_it_along() {
+    let (account, mut state) = two_themes();
+    assert!(background(&mut state, "nightwatch.png"));
+    let _ = state.next().unwrap();
+    assert!(state.follow_desktop(false));
+    refuse(&mut state);
+    assert!(state.lock_screen_follows());
+    let told = state.error.clone().unwrap();
+    assert!(told.ends_with("The lock screen wallpaper stays as it was."), "{told}");
+    assert_eq!(account.settle(&mut state), 0);
+
+    let _ = background(&mut state, "nightwatch.png");
+    let _ = state.next().unwrap();
+    assert!(state.choose_wallpaper_on(
+        WallpaperTarget::Lock,
+        &Choice::Plain(crowbar_theme::wallpaper::Plain::Solid)
+    ));
+    refuse(&mut state);
+    assert_eq!(
+        account.settle(&mut state),
+        1,
+        "a color of its own has nothing to do with the refused wallpaper"
+    );
+    assert!(!state.lock_screen_follows());
+}
+
+#[test]
+fn a_lock_screen_wallpaper_chosen_over_an_unseen_change_is_refused() {
+    let (account, mut state) = two_themes();
+    account.apply(AppearanceChange {
+        lock_wallpaper: Some(crowbar_actions::appearance::LockWallpaperChange::Own),
+        ..Default::default()
+    });
+    assert!(state.choose_wallpaper_on(
+        WallpaperTarget::Lock,
+        &Choice::Plain(crowbar_theme::wallpaper::Plain::Solid)
+    ));
+    account.settle(&mut state);
+    assert_eq!(
+        state.error.as_deref(),
+        Some("The lock screen wallpaper was not applied. The desktop changed a moment ago, so choose it again.")
+    );
+    account.read(&mut state);
+    assert_eq!(lock_source(&state).as_deref(), Some("nullkeel-light/hoarfrost.png"));
 }

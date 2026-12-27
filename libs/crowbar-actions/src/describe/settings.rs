@@ -18,6 +18,7 @@ pub(super) enum Action {
     InputSet,
     PowerGet,
     PowerSet,
+    PowerLock,
     IdleArtGet,
     IdleArtSet,
     IdleArtDisable,
@@ -470,6 +471,27 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: power_output_schema(),
+        },
+        Action::PowerLock => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Lock the desktop now.".to_string(),
+            description: "Lock the desktop now. Returns once the session is locked. Works only for the person's own programs, never for an Agent's thread. Apps keep running, but nothing can use the desktop until the person signs in again, and no action unlocks it. Locking ends a recording, which is saved, and clears the clipboard history. Locking a locked desktop changes nothing.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "locked": { "type": "boolean", "description": "Whether the desktop is locked now." }
+                },
+                "required": ["locked"],
+                "additionalProperties": false
+            }),
         },
         Action::IdleArtGet => ActionDescriptor {
             thing: id.thing().into(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Wallpapers page: every wallpaper of every theme and the person's own, new ones from the Agent,
-//! and how the desktop shows them. It changes the same desktop as Appearance, through its queue.
+//! and how the desktop and the lock screen show them. It changes the same desktop as Appearance,
+//! through its queue.
 
 mod create;
 #[cfg(test)]
@@ -8,6 +9,9 @@ mod focus_tests;
 mod gallery;
 mod header;
 mod library;
+mod lock;
+
+pub(super) use lock::LockScreen;
 
 use super::appearance::{
     AppearancePage,
@@ -20,18 +24,21 @@ use crate::{
     Settings,
     layout::{self, Layout},
     pages::{
-        AppStarter, PageId, SettingsPage, WallpaperSection,
+        AppStarter, SettingsPage, WallpaperSection,
         common::{PageAction, page_action_button, tab_focus},
     },
     theme::Palette,
 };
 use crowbar_actions::{
     ActionError,
-    appearance::{WallpaperAddArgs, WallpaperFile, add_wallpaper, remove_wallpaper},
+    appearance::{WallpaperAddArgs, WallpaperFile, WallpaperTarget, add_wallpaper, remove_wallpaper},
     apps::AppsStartArgs,
 };
 use crowbar_protocol::settings::LeverSettingsPage;
-use crowbar_theme::wallpaper::{Fit, SetupEdits, Source};
+use crowbar_theme::{
+    lock_screen::LockScreenLayout,
+    wallpaper::{Fit, SetupEdits, Source},
+};
 use crowbar_ui::{TextInput, confirm_bar, status_footer};
 use gpui::{
     AnyView, App, Context, Div, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role, ScrollHandle,
@@ -64,12 +71,15 @@ struct Made {
 
 pub(crate) struct WallpapersPage {
     pub(crate) appearance: AppearancePage,
+    tabs: tabs::Tabs<WallpaperTarget>,
+    lock_screen: LockScreen,
     start_app: AppStarter,
     scroll: ScrollHandle,
     adding: Option<Adding>,
     removing: VecDeque<Source>,
     leaving: bool,
     opening: bool,
+    entered: bool,
     library: Library,
     gallery: gallery::Gallery,
     controls: header::Controls,
@@ -116,17 +126,21 @@ impl WallpapersPage {
     pub(crate) fn new(
         appearance: AppearancePage,
         start_app: AppStarter,
+        lock_screen: LockScreen,
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) -> Self {
         Self {
             appearance,
+            tabs: tabs::Tabs::new(cx),
+            lock_screen,
             start_app,
             scroll: ScrollHandle::new(),
             adding: None,
             removing: VecDeque::new(),
             leaving: false,
             opening: false,
+            entered: false,
             library: Library::default(),
             gallery: gallery::Gallery::new(window, cx),
             controls: header::Controls::new(cx),
@@ -142,7 +156,36 @@ impl WallpapersPage {
         }
     }
 
+    fn target(&self) -> WallpaperTarget {
+        self.tabs.current
+    }
+
+    fn follows_desktop(&self) -> bool {
+        self.target() == WallpaperTarget::Lock && self.appearance.state.lock_screen_follows()
+    }
+
+    fn show_tab(&mut self, tab: WallpaperTarget, cx: &mut Context<Settings>) {
+        if self.tabs.current != tab {
+            self.release_dim(cx);
+            self.tabs.current = tab;
+            self.lock_screen.show(tab == WallpaperTarget::Lock, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_tab(&mut self, tab: WallpaperTarget, window: &mut Window, cx: &mut Context<Settings>) {
+        self.show_tab(tab, cx);
+        window.focus(self.tabs.focus(), cx);
+    }
+
+    pub(crate) fn leave_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.target() == WallpaperTarget::Lock {
+            self.open_tab(WallpaperTarget::Desktop, window, cx);
+        }
+    }
+
     pub(crate) fn open(&mut self, section: WallpaperSection, window: &mut Window, cx: &mut Context<Settings>) {
+        self.show_tab(WallpaperTarget::Desktop, cx);
         match section {
             WallpaperSection::Generate => {
                 self.scroll.set_offset(point(px(0.), px(0.)));
@@ -161,6 +204,10 @@ impl WallpapersPage {
 
     pub(super) fn library_read(&mut self, cx: &mut Context<Settings>) {
         self.read_library();
+        if std::mem::take(&mut self.entered) {
+            let count = self.appearance.state.wallpapers().map_or(0, <[_]>::len);
+            log::info!("STUDIO event=wallpapers-loaded count={count}");
+        }
         if self.revealed().is_none() {
             self.gallery.reveal = None;
             if self.gallery.aim.get() {
@@ -196,7 +243,7 @@ impl WallpapersPage {
     }
 
     fn busy(&self) -> bool {
-        self.adding.is_some() || !self.removing.is_empty() || self.create.running()
+        self.adding.is_some() || !self.removing.is_empty() || self.create.running() || self.lock_screen.locking
     }
 
     pub(crate) fn close_once_idle(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -233,7 +280,7 @@ impl WallpapersPage {
     fn adjust(&mut self, setup: SetupEdits, cx: &mut Context<Settings>) {
         self.release_dim(cx);
         self.move_on();
-        self.appearance.state.adjust(setup);
+        self.appearance.state.adjust_on(self.target(), setup);
         self.appearance.send(cx);
     }
 
@@ -276,7 +323,7 @@ impl WallpapersPage {
     }
 
     fn studio_file(&self) -> Option<&WallpaperFile> {
-        match self.appearance.state.wallpaper()? {
+        match self.appearance.state.wallpaper_on(self.target())? {
             Choice::Plain(_) => None,
             Choice::Picture(source) => Some(&self.appearance.state.listed(&source)?.file),
         }
@@ -585,8 +632,7 @@ impl WallpapersPage {
     }
 
     fn top_bar(&self, tools: &Tools<'_, '_>) -> Div {
-        self.appearance
-            .top_bar(tabs::page_name(PageId::Wallpapers.label(), tools), tools)
+        self.appearance.top_bar(self.tabs.list(tools), tools)
     }
 
     fn waiting_picture(&self) -> bool {
@@ -621,7 +667,7 @@ impl WallpapersPage {
 
     fn cursor(&self) -> usize {
         let at = |choice: &Choice| self.position(choice);
-        let chosen = || self.appearance.state.wallpaper().as_ref().and_then(at);
+        let chosen = || self.appearance.state.wallpaper_on(self.target()).as_ref().and_then(at);
         self.gallery.cursor.as_ref().and_then(at).or_else(chosen).unwrap_or(0)
     }
 
@@ -719,7 +765,7 @@ impl WallpapersPage {
             };
             Some((listed.get(file)?.picture.clone(), size))
         });
-        let sample = header::sample_width(window, p.text_size());
+        let sample = header::picture_width(self, window, p.text_size());
         self.appearance.show_pictures(sample, wanted.collect(), window, cx);
     }
 
@@ -732,6 +778,51 @@ impl WallpapersPage {
         };
         self.gallery.cursor = Some(choice.clone());
         self.gallery.cards.handle(choice, cx)
+    }
+
+    fn set_layout(&mut self, layout: LockScreenLayout, cx: &mut Context<Settings>) {
+        self.release_dim(cx);
+        self.move_on();
+        self.appearance
+            .state
+            .edit(|preferences| preferences.lock_layout = layout);
+        self.appearance.send(cx);
+    }
+
+    fn follow_desktop(&mut self, follows: bool, cx: &mut Context<Settings>) {
+        self.release_dim(cx);
+        self.move_on();
+        self.appearance.state.follow_desktop(follows);
+        self.appearance.send(cx);
+    }
+
+    fn lock_now(&mut self, cx: &mut Context<Settings>) {
+        self.release_dim(cx);
+        self.move_on();
+        let Some(asked) = self.lock_screen.ask_to_lock(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.wallpapers;
+                if let Some(refusal) = page.lock_screen.answered(answer) {
+                    page.appearance.state.refuse(refusal);
+                }
+                page.go_on(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn control_beside_lost(&self, window: &Window) -> Option<FocusHandle> {
+        let undo = self.appearance.undo_focus().is_focused(window);
+        let lost = undo || self.controls.is_focused(window) || self.lock_screen.is_focused(window);
+        lost.then(|| match self.target() {
+            _ if self.controls.stacked => self.controls.adjust.clone(),
+            WallpaperTarget::Desktop => self.controls.dim.clone(),
+            WallpaperTarget::Lock => self.lock_screen.follows.clone(),
+        })
     }
 
     fn drawn(&self) -> Vec<usize> {
@@ -757,12 +848,13 @@ impl WallpapersPage {
         self.release_dim(cx);
         self.move_on();
         let choice = self.in_theme_on_show(item).unwrap_or(choice);
+        let target = self.target();
         let state = &mut self.appearance.state;
-        let on_show = state.wallpaper().filter(|shown| {
+        let on_show = state.in_use(target).filter(|shown| {
             let listed = state.wallpapers().unwrap_or_default();
             self.library.position(shown, listed) == Some(index)
         });
-        if state.choose_wallpaper(&on_show.unwrap_or(choice)) {
+        if state.choose_wallpaper_on(target, &on_show.unwrap_or(choice)) {
             self.appearance.send(cx);
         }
     }
@@ -771,11 +863,14 @@ impl WallpapersPage {
 impl SettingsPage for WallpapersPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         self.create.check(&self.appearance.paths, cx);
+        self.entered = true;
         self.appearance.list_wallpapers(cx);
+        self.lock_screen.show(self.target() == WallpaperTarget::Lock, cx);
     }
 
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
         self.release_dim(cx);
+        self.lock_screen.show(false, cx);
         self.removal = None;
         self.gallery.reveal = None;
         self.gallery.aim.set(false);
@@ -787,12 +882,16 @@ impl SettingsPage for WallpapersPage {
     fn prepare_render(&mut self, p: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.appearance.state.drawn();
         let tools = Tools { palette: p, window, cx };
-        self.controls.stacked = header::stacks(&tools);
+        self.controls.stacked = header::stacks(self.target(), &tools);
+        self.controls.open |= self.lock_screen.follows.is_focused(window);
         self.controls.open_around_focus(window);
         self.create.prompt.update(cx, |prompt, _| {
             prompt.set_palette(p);
         });
         self.prepare_gallery(p, window, cx);
+        if self.target() == WallpaperTarget::Lock {
+            self.draw_lock_screen(p, p.text_size(), window, cx);
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -864,10 +963,7 @@ impl SettingsPage for WallpapersPage {
         let recovery = self.appearance.recovery_focus().cloned();
         let near = recovery
             .or_else(|| self.create.beside_lost(window, cx))
-            .or_else(|| {
-                let undo = self.appearance.undo_focus().is_focused(window);
-                self.controls.beside_lost(undo, window)
-            })
+            .or_else(|| self.control_beside_lost(window))
             .or_else(|| self.gallery.beside_lost(window, cx));
         let near = near.unwrap_or_else(|| self.near_card(cx));
         window.focus(&near, cx);
@@ -904,7 +1000,10 @@ impl SettingsPage for WallpapersPage {
             this.pages.wallpapers.add(files.paths().to_vec(), cx);
         }))
         .drag_over::<ExternalPaths>(move |page, _, _, _| page.bg(rgba(p.selection_bg())))
-        .child(header::header(self, &tools))
+        .child(match self.target() {
+            WallpaperTarget::Desktop => header::header(self, &tools),
+            WallpaperTarget::Lock => lock::header(self, &tools),
+        })
         .when(!header::creates_beside(&tools), |page| {
             let shape = if self.controls.stacked {
                 create::Shape::Folded

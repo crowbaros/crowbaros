@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Power & Lock idle timeout settings actions (`power get`, `power set`), and
-//! the machine's power acts as root (`power restart`, `power off`, `power
-//! sleep`).
+//! Power & Lock idle timeout settings actions (`power get`, `power set`), locking
+//! the desktop now (`power lock`), and the machine's power acts as root (`power
+//! restart`, `power off`, `power sleep`).
 //!
 //! Owns reading and atomic writing of `$XDG_CONFIG_HOME/crowbaros/power.json`
 //! (schema 1) and live application through Fulcrum's settings bridge
@@ -271,6 +271,25 @@ pub fn set_with(paths: &PowerPaths, args: &PowerSetArgs, bridge: &dyn FulcrumBri
     Ok(Power::from_settings(&next, live))
 }
 
+/// Typed arguments for `power lock` (none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerLockArgs {}
+
+/// Typed answer returned by `power lock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerLocked {
+    pub locked: bool,
+}
+
+/// Locks the desktop now (`power lock`) and returns once the session is locked. A desktop that is
+/// locked stays so. There is no action that unlocks it.
+pub fn lock_with(bridge: &dyn FulcrumBridge) -> Result<PowerLocked, ActionError> {
+    bridge.lock().map_err(FulcrumError::into_action_error)?;
+    Ok(PowerLocked { locked: true })
+}
+
 /// Empty arguments object for `power restart`, `power off`, and `power sleep`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -450,6 +469,29 @@ mod tests {
             }
             *self.state.lock().unwrap() = settings.clone();
             Ok(())
+        }
+
+        fn lock(&self) -> Result<(), FulcrumError> {
+            match &self.reject_with {
+                _ if !self.configured => Err(FulcrumError::NotConfigured("offline".into())),
+                Some(message) => Err(FulcrumError::Rejected(message.clone())),
+                None => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn locking_says_so_only_once_fulcrum_locked() {
+        assert_eq!(
+            lock_with(&FakeBridge::live(PowerSettings::default())),
+            Ok(PowerLocked { locked: true })
+        );
+        let refusing = FakeBridge {
+            reject_with: Some("no display".into()),
+            ..FakeBridge::live(PowerSettings::default())
+        };
+        for bridge in [refusing, FakeBridge::offline()] {
+            assert_eq!(lock_with(&bridge).unwrap_err().kind, ErrorKind::Unavailable);
         }
     }
 
