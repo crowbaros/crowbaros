@@ -29,6 +29,7 @@ use crowbar_ui::{
 use gpui::{Context, Div, FocusHandle, ImageId, Role, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb};
 use std::{sync::Arc, time::Duration};
 
+const LOCK_NOW: f32 = 116.;
 const NOT_LOCKED: &str = "The desktop was not locked. Try again, or choose Lock Screen in the launcher.";
 const DISPLAY: (f32, f32) = (1920., 1080.);
 const CORNER: f32 = 8.;
@@ -236,13 +237,13 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .lock_screen
         .preview(sample, &name, state.preferences().lock_layout, tools);
     if stacked {
-        return header::stacked_header(page, preview, sample, lock_button(page, tools), tools)
+        return header::stacked_header(page, preview, sample, (lock_button(page, tools), LOCK_NOW), tools)
             .child(layout_field(page, tools))
             .when(page.controls.open, |header| {
                 header.child(header::adjustments(page, tools))
             });
     }
-    let buttons = tools.palette.text_size().grow(116.);
+    let buttons = tools.palette.text_size().grow(LOCK_NOW);
     let below = div()
         .flex()
         .flex_col()

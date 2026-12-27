@@ -42,6 +42,8 @@ const DIM_RAIL: f32 = 152.;
 const DIM_GAP: f32 = 6.;
 const DIM_VALUE: f32 = 34.;
 const SWITCHES: f32 = 236.;
+const CREATE: f32 = 146.;
+const ADJUST: f32 = 78.;
 const FOLLOWS: &str = "Follow desktop wallpaper";
 const DIM_STEP: u8 = 5;
 const DIM_SETTLES: Duration = Duration::from_millis(400);
@@ -244,7 +246,8 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     if page.controls.stacked {
         let sample = stacked_sample(width);
         let preview = page.appearance.desktop_sample(sample, tools);
-        return stacked_header(page, Some(preview), sample, create_button(page, false, tools), tools)
+        let button = (create_button(page, false, tools), CREATE);
+        return stacked_header(page, Some(preview), sample, button, tools)
             .when(page.controls.open, |header| header.child(adjustments(page, tools)));
     }
     let sample = side_sample(width);
@@ -252,7 +255,7 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     let roomy = column_width(sample, tools) >= text.grow(510.);
     let button = (
         create_button(page, roomy, tools),
-        text.grow(if roomy { 236. } else { 146. }),
+        text.grow(if roomy { 236. } else { CREATE }),
     );
     let preview = page.appearance.desktop_sample(sample, tools);
     side_by_side(page, Some(preview), sample, button, adjustments(page, tools), tools)
@@ -317,7 +320,7 @@ pub(super) fn stacked_header(
     page: &WallpapersPage,
     preview: Option<Stateful<Div>>,
     sample: f32,
-    button: Stateful<Div>,
+    (button, button_width): (Stateful<Div>, f32),
     tools: &Tools<'_, '_>,
 ) -> Div {
     let p = tools.palette;
@@ -328,7 +331,7 @@ pub(super) fn stacked_header(
         .gap(px(6.))
         .child(adjust_button(page, tools))
         .child(button);
-    let below = column < p.text_size().grow(224.);
+    let below = column < p.text_size().grow(ADJUST + button_width);
     let (inside, under) = if below {
         (None, Some(actions))
     } else {
@@ -340,8 +343,7 @@ pub(super) fn stacked_header(
             .min_w_0()
             .flex()
             .flex_col()
-            .justify_between()
-            .gap(px(4.))
+            .gap(px(12.))
             .child(name_block(page, (18., 24.), column, tools))
             .children(inside),
     );

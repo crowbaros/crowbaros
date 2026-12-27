@@ -547,6 +547,37 @@ fn the_controls_stand_right_below_the_name_on_both_tabs(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_folded_controls_stand_right_below_the_name_on_both_tabs(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    for (text, widths) in [(14, &[460., 620., 680., 900.][..]), (20, &[620., 900.])] {
+        let preferences = PreferenceEdits {
+            text_size: TextSize::new(text),
+            ..Default::default()
+        };
+        set(&account.paths, preferences);
+        crate::tree_tests::tests::notify(cx, &view);
+        for &width in widths {
+            resize(cx, width, 1000.);
+            for (tab, name) in [
+                ("Desktop", "Wallpaper: Signal Feather"),
+                ("Lock Screen", "Lock screen wallpaper: Signal Feather"),
+            ] {
+                click_control(cx, Role::Tab, tab);
+                let scale = f64::from(cx.update(|window, _| window.scale_factor()));
+                let tree = assert_window_tree(cx);
+                let bounds = |role, name: &str| tree.find(role, name).unwrap().bounds.unwrap();
+                let (name, adjust) = (bounds(Role::Heading, name), bounds(Role::Button, "Adjust"));
+                let gap = (adjust.y0 - name.y1) / scale;
+                assert!(
+                    (gap - 12.).abs() < 1. && (adjust.x0 - name.x0).abs() < 1.,
+                    "{gap} on {tab} at {width}, text {text}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn the_lock_screen_controls_stay_in_reach_in_small_windows_large_text_and_every_palette(cx: &mut TestAppContext) {
     let (account, view, cx) = open(cx);
     for (theme, text) in [
