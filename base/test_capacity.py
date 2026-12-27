@@ -112,7 +112,7 @@ class Decide(unittest.TestCase):
             jobs = sum(entry['jobs'] for entry in running)
             promised = sum(max(0, entry['memory'] - entry['used']) for entry in running)
             possible = [n for n in range(1, cpus + 1)
-                        if n + jobs <= cpus + capacity.share(cpus)
+                        if n + jobs <= cpus + max(1, cpus // 4)
                         and (free is None or promised + need.fixed + n * need.each <= free)]
             answer = decide(kind, '/a', None, Limits(cpus, free, None), running)
             self.assertEqual(answer.jobs, max(possible, default=None))
@@ -197,7 +197,7 @@ class Readings(unittest.TestCase):
         (self.leaf / 'memory.current').unlink()
         self.assertIsNone(self.read().memory_free)
 
-    def test_mapped_cache_cannot_also_spend_a_builds_reservation(self):
+    def test_mapped_files_do_not_also_count_as_memory_used_by_a_build(self):
         pages = 4 * GIB // os.sysconf('SC_PAGE_SIZE')
         for pid, parent in ((10, 1), (11, 10), (12, 1)):
             folder = self.proc / str(pid)
@@ -279,13 +279,16 @@ class Shared(unittest.TestCase):
             self.assertEqual(len(self.live()), 1)
         self.assertEqual(self.live(), [])
 
-    def test_a_machine_filled_by_other_work_delays_a_build_but_not_for_ever(self):
-        now = [0]
-        with self.reserve(limits=Limits(8, 0, 0.0), clock=lambda: now[0],
-                          sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
-            self.assertEqual(space.jobs, 1)
-            self.assertEqual(self.live()[0]['memory'], capacity.NEEDS['build'].fixed + capacity.NEEDS['build'].each)
-        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+    def test_only_outside_work_delays_the_first_request_for_at_most_a_minute(self):
+        for kind, jobs, expected in (('build', None, 1), ('build', 4, 4), ('guest', None, None)):
+            now = [0]
+            with self.subTest(kind=kind, jobs=jobs), self.reserve(
+                    kind, jobs=jobs, limits=Limits(8, 0, 0.0), clock=lambda: now[0],
+                    sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
+                self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+                self.assertEqual(space.jobs, expected)
+                need = capacity.NEEDS[kind]
+                self.assertEqual(self.live()[0]['memory'], need.fixed + need.each * (expected or 0))
         self.assertIn('starting anyway', self.said.getvalue())
 
     def test_work_inside_a_reservation_shares_it(self):
@@ -308,42 +311,56 @@ class Shared(unittest.TestCase):
     def test_even_a_build_already_in_line_leaves_the_next_opening_for_a_guest(self):
         ledger = capacity.Ledger(self.folder)
         holder = self.enterContext(self.reserve(jobs=8))
-        polls = []
+        pending = None
 
         def advance(delay):
-            polls.append(delay)
-            if len(polls) == 1:
+            nonlocal pending
+            self.assertEqual(delay, capacity.POLL)
+            if pending is None:
                 request = dict(self.live()[0], kind='guest', place='/b', name='b', active=False,
                                jobs=0, memory=GUEST_MEMORY)
                 path, file = ledger.add(request)
-                self.addCleanup(file.close)
+                pending = self.enterContext(capacity.Reservation(None, ledger, path, file))
                 holder.release()
             else:
-                self.assertEqual(len(polls), 2)
-                build, guest = self.live()
+                build, _ = self.live()
                 self.assertIn('guest in b', build['reason'])
-                (self.folder / guest['id']).unlink()
+                pending.release()
 
         with self.reserve(jobs=8, sleep=advance):
-            self.assertEqual(polls, [capacity.POLL, capacity.POLL])
+            self.assertEqual(len(self.live()), 1)
         self.assertEqual(self.live(), [])
 
     def test_a_guest_starts_on_the_first_poll_with_room_and_later_work_cannot_take_it(self):
         tight = Limits(12, 11 * GIB, 0.0)
         now = [0]
-        holder = self.enterContext(self.reserve(limits=tight))
+        holder = self.enterContext(self.reserve(limits=tight, place='/running'))
 
         def advance(delay):
-            now[0] += delay
-            if now[0] >= 3 * capacity.POLL:
+            now[0] += delay if now[0] else capacity.OUTSIDE_GRACE
+            if now[0] >= capacity.OUTSIDE_GRACE + 2 * capacity.POLL:
                 holder.release()
             with self.assertRaisesRegex(capacity.GaveUp, 'guest'):
                 self.reserve(limits=tight, wait=0)
+            with self.assertRaisesRegex(capacity.GaveUp, 'guest in b'):
+                self.reserve('guest', place='/c', limits=tight, wait=0)
 
-        with self.reserve('guest', limits=tight, clock=lambda: now[0], sleep=advance, wait=5):
-            self.assertEqual(now[0], 3 * capacity.POLL)
+        with self.reserve('guest', place='/b', limits=tight, clock=lambda: now[0], sleep=advance,
+                          wait=capacity.OUTSIDE_GRACE + 5):
+            self.assertEqual(now[0], capacity.OUTSIDE_GRACE + 2 * capacity.POLL)
             self.assertEqual(self.live()[0]['memory'], GUEST_MEMORY)
-        self.assertIn('build in', self.said.getvalue())
+        self.assertIn('build in running', self.said.getvalue())
+
+    def test_a_guest_regains_its_place_as_soon_as_its_checkout_is_free(self):
+        running = self.enterContext(self.reserve('guest', place='/a'))
+
+        def advance(delay):
+            running.release()
+            with self.assertRaisesRegex(capacity.GaveUp, 'guest in a'):
+                self.reserve(wait=0)
+
+        with self.reserve('guest', place='/a', sleep=advance, wait=5):
+            self.assertEqual(len(self.live()), 1)
 
     def test_new_guests_cannot_keep_passing_a_build_after_the_running_builds_end(self):
         tight = Limits(12, 11 * GIB, 0.0)
