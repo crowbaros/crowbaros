@@ -651,7 +651,7 @@ def run_theme_apps(session, theme):
 
 
 SETTINGS_PAGES = (
-    ('', 'displays'), ('0', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
+    ('', 'wallpapers'), ('0', 'displays'), ('00', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
     ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
 )
 
@@ -812,7 +812,10 @@ def studio_settings_pages_flow(session, settings, built):
 
 def check_settings_page(session, page, log_offset):
     log = session.app_log()[log_offset:]
-    if page == 'displays':
+    if page == 'wallpapers':
+        session.check('Settings Wallpapers page lists the wallpapers of the shipped themes',
+                      bool(re.search(r'STUDIO event=wallpapers-loaded count=[1-9]', log)))
+    elif page == 'displays':
         session.check('Settings Displays page loads live outputs from Fulcrum',
                       bool(re.search(r'STUDIO event=displays-loaded count=[1-9]', log)))
     elif page == 'windows':
