@@ -3431,8 +3431,8 @@ has `copy_id`, `copy_path`, `copy_source`, the `copy_branch` of a Git copy, and
 `why` when Lever chose the copy. Until the copy is made it has no path. Both
 clients say where a child that can write works: the project folder, its parent's
 copy or its own copy. Once a task has ended and every change that Lever knows of
-is in its own copy, they add **Its changes are in its own copy, not in the
-project.**
+is in its own copy, they add **This task changed its copy. See Saved results
+for the project.**
 
 For a [collaborating group](#task-messages), the first task carries
 `discussion` with a `revision`, ordered `messages` and a `limited` flag.
@@ -4046,9 +4046,10 @@ These belong to the whole request:
 A label is one line of up to 96 characters with no surrounding spaces or
 control characters. Any other field is refused.
 
-`files` restricts nothing. The child is told what they are, and Lever can
+`files` leaves the child’s access unchanged. The child is told what they are, and Lever can
 [warn about an overlap](#overlapping-edits) before either thread has edited
-anything.
+anything. Only reported edits within these paths can qualify for
+[automatic integration](#integrate-copies).
 
 The reply lists `tasks` in the order they were given. Each has its ID and
 either the child with the `access` and `mode` it got, or the `refusal`:
@@ -4281,9 +4282,9 @@ everything past 256 MiB of edited and untracked files, stay out of
 `lever-start`. `left_out` names them as too large to compare. A copy of a plain
 folder has none of this. Compare the two folders.
 
-**Bringing work back.** Lever brings nothing over and calls no work integrated.
-The parent or the person does it and runs the checks again in the project, since
-a check in the copy proves only the copy. Archiving, deleting or making a
+**Bringing work back.** [Compare and keep selected changes](#integrate-copies)
+from one or more copies. A check in a copy proves only the copy. Run the
+relevant check again in the original folder. Archiving, deleting or making a
 child independent leaves its copy in place. The person can [remove a finished
 copy or a group’s copies](#review-copies-remove-copies). Lever automatically
 clears a delegate’s copy only if no task took it.
@@ -4813,9 +4814,10 @@ delivery removes the answer, partial text and link. A delivered excerpt belongs
 to the parent's record.
 
 A task with [its own copy](#where-a-delegate-works) has `copy`. If its brief may
-have been sent, the message says that the changes are only there and how to see
-them. It asks the parent to bring over only what the request covers, to run the
-checks again and to tell the person what is still only in a copy. `note` says the
+have been sent, the message says where to inspect the changes. It asks the
+parent to leave alternatives to the person, [bring back](#integrate-copies)
+only what the request covers, check the combined result and tell the person
+what is still only in a copy. `note` says the
 same on the first page of [`task_result`](#the-agents-task-tools) once the task has ended.
 
 If a task failed or was refused, the message asks the parent to tell the
@@ -5160,7 +5162,7 @@ left](#passing-work-on). Native subagents cannot use the task tools. At the
 last level a thread keeps `task_result` and `cancel_task` for work it has
 given. A main session responding to the person can also propose
 [removing that work’s copies](#review-copies-remove-copies) with
-`remove_task_copies`. The authenticated
+`remove_task_copies`. A parent with Full access can [bring back eligible edits](#integrate-copies) with `integrate_task`. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -7171,6 +7173,75 @@ If Lever itself ends while it copies, its next start removes that folder. No
 operation falls back to working in the original. A copy can't start from an
 earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
+
+#### `integrate-copies`
+
+**Choose the work.** Open **Project copies** from the thread menu or
+**Manage copies** from **Choose where to work**. Select up to three copies
+of the same project folder. From a task or group, **Review copies** offers
+**Compare changes** directly. Use Tab and Shift+Tab to reach each change.
+Enter toggles **Keep**. **Preview** shows the combined edit against the
+project as it is now. Return to **Change selection** to revise it. Escape
+before **Apply selection** leaves everything in place, including the draft.
+
+The [terminal](client/README.md#keeping-changes-from-copies), drawer and
+verified parent use the same comparison and recovery store. The person
+and surface sockets take a `project` and an `action` object. The reply is
+`copy-integration` with a `type` and the fields below. A check uses the
+ordinary `project-script` reply.
+
+| Action type and fields | Result |
+| --- | --- |
+| `compare` with `copies` | `compared` names the original `destination`, each source copy, folder, thread and task where known, starting and current versions and selectable changes. An `incomplete` list leaves some files out. |
+| `preview` with the same `copies` and up to 64 `selected` change IDs | `preview` names the selected sources and shows each combined file, including conflicts and files already in place. Only a conflict-free change has a `digest`. |
+| `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied` or `interrupted`. |
+| `history` with optional `before` | `history` lists eight receipts at a time, newest first. Send its `before` value to continue. |
+| `review` with `point` | `review` includes the full receipt, whether the selected result is still `current`, whether the latest check still covers it (`check_current`), a fresh `recovery` preview and eligible saved checks with the project definition’s `revision`. |
+| `check` with `point`, `script` and `revision` | Runs that saved command in the actual destination under normal project action rules. Reopen the receipt for the run ID, status, exit code and whether the result changed. |
+| `recover` with `point` and the recovery digest as `preview` | A receipt marked `recovered` or `interrupted` lists the files `restored`. This restores only the files this application wrote, merging separate later edits where possible. |
+
+**What can change.** Lever saves a private starting snapshot before it
+publishes a copy, including the working files of a dirty Git project.
+For an older copy, `basis` identifies a saved first turn or a recorded
+Git starting revision. Changes before that first turn stay outside the
+comparison. Only the person can choose edits with either fallback.
+A copy without a trustworthy start stays available for inspection. The
+[comparison limits](#files-that-changed) apply. Lever shows up to 256
+edits and 256 KiB of details, with up to 8 KiB per edit. Text changes
+can be chosen separately. Binary and large files are whole-file choices
+with byte counts and digests. The full file determines identity even
+when the display is shortened. Edits that touch, competing replacements,
+incompatible starting files, links, changed permissions and unverified
+paths need review. Resolve conflicts in a copy and compare again.
+The copies, Git index and commits stay in place.
+
+**Who chooses.** Alternatives are the person’s choice. Only a verified
+parent with Full access and authority to act without a prompt can use
+`integrate_task` on one finished ordinary assignment it gave in this
+folder, while handling that request or its returned result. Give `task`
+to compare, add `selected` to preview, then add the
+digest as `preview` to apply. Lever checks the expected paths, reports of
+who edited them and the actual files before and after the turn. It holds
+back competing, continued, nested, promoted or uncertain work, deletions,
+executable files and settings that need the person. A separate
+`run_project_script` can name its own receipt’s `point` as `integration`
+with the action’s `expected_revision`. A passing check gives no permission
+to publish, commit, delete a copy or take another action.
+
+**After interruption.** Before the first swap Lever records the state
+about to change in `recovery.db`. It stages every file, then rechecks the
+selection and authority as it writes. Stop, disconnection or a late edit
+can leave some changes in place. Open **Saved results** before retrying.
+Review the files and the recovery preview. A conflict blocks recovery.
+Resuming an interrupted recovery skips files it already put back.
+The saved result survives a restart and removal of the source copies.
+Running a check is separate from applying. The receipt keeps the latest
+check and up to 16 `earlier_checks`, without command output. A current
+check needs a finished run, the same saved action and a matching snapshot
+of the destination’s files and Git state. Missing coverage, a changed
+dependency or an unfinished check leaves `check_current` false. Read
+`check.status` for success or failure. Restoring files cannot recall
+messages or undo effects of commands outside these files.
 
 #### `review-copies`, `remove-copies`
 

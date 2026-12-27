@@ -2868,12 +2868,21 @@ from what [Lever supports today](../lever/README.md#delegate).
   follows nothing new there, it [refuses the
   copy](../lever/README.md#what-refuses-a-copy). Codex gets the project's trust
   with the session. Never write it to the person's settings.
-- **What was done in a copy stays there.** Say so wherever a task shows what
-  changed. Lever brings nothing over and never calls work integrated, because it
-  can't know. Only the person can discard a finished copy. Compare the files a child
-  changed within its copy, and overlaps by full path, so two copies never
-  collide. Evidence compares the folder the work was given in, seen right before
-  the copy was read, since that is what moves on.
+- **Task evidence says where the work happened.** Compare the files a child
+  changed inside its copy and overlaps by full path. Evidence compares the
+  folder the work was given in, seen right before the copy was read. A task
+  result grants no right to bring edits back or discard a copy. Only the
+  person can discard one.
+- **One [operation](../lever/README.md#integrate-copies) brings back selected
+  changes.** The original registered project folder is the destination for
+  both independent and assigned copies. A parent may take only reversible,
+  conflict-free edits with current authority and unambiguous evidence for
+  its own assignment. The person chooses alternatives. Check the selected
+  inputs, destination and authority again before each write. A changed
+  selection needs another preview. The receipt identifies the sources,
+  selection, actual destination and recovery point even after the copies
+  are gone. A check in that destination uses the ordinary project action
+  path and records its own outcome. Applying an edit authorizes no further act.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
@@ -3080,8 +3089,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   from before each turn in [`recovery.db`](../lever/README.md#preview-recovery-point-and-restore-recovery-point),
   which only worker threads open, so saving a large project never holds up
   the service. The main database holds the ID of each turn's point, which
-  decides whether its files are kept. Every undo reads this one history and
-  goes through the same preview, conflict and restore steps.
+  decides whether its files are kept. The copy worker saves starting files
+  before publication. Keep those files with the copy. Integration saves the
+  state immediately before writing and keeps its receipt and recovery files
+  independently of turn retention. Both operations use the same file store,
+  conflict checks and staged, recoverable file swaps.
 
 ### Capabilities and specialized Models
 

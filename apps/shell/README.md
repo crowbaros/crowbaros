@@ -1585,8 +1585,16 @@ exercise the choices and verify which prompts reach the harness.
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
   task ends, as Lever learns more. If the thread has its own copy, Lever names every
-  known change and all are in it, the row adds **Its changes are in its own copy, not in the
-  project.** A copy that can’t be made leaves a refused row with the reason.
+  known change and all are in it, the row adds **This task changed its copy. See Saved results
+  for the project.** A copy that can’t be made leaves a refused row with the reason.
+  **Review copies** opens **Compare changes** for a task or group. In a
+  project thread, **More → Project copies** also offers independent copies
+  and **Saved results**. Select a copy or a change with Tab and Enter.
+  **Preview** shows the combined changes and any conflicts. Escape cancels
+  before **Apply selection** and restores the draft. **Review result**
+  shows the recovery point, saved checks and a fresh recovery preview.
+  [Applying, checking and recovering](../../lever/README.md#integrate-copies)
+  are separate decisions.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,
   such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.

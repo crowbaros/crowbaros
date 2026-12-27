@@ -29,7 +29,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
-| [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | Ten `drawer-copies-*.png` frames, the card's second answer by keyboard, rows, the header's tooltip, review and removal of a group, a refused copy, and Stop while a copy is made |
+| [Delegates in copies](#review-delegates-in-copies) | `lab/void/desktop_check.py --only delegate-copies` | The `drawer-copies-*.png` frames cover keyboard selection, cancellation, the applied result, a combined check, recovery, removal, a refused copy and Stop |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -733,10 +733,15 @@ Model. Open `drawer-copies-*.png` in order.
 | Input | Frame | What to look for |
 | --- | --- | --- |
 | Ask the parent to give a repair and a plan | 01 | The card names the project folder for both. **Allow in separate copies** stands between **Allow once** and **Decline**, with Alt+2. |
-| Alt+2 | 02 | Both rows say **Own copy**. The finished one names the file that its command changed, without a warning, and says that its changes are not in the project. |
+| Alt+2 | 02 | Both rows say **Own copy**. The finished one names the file that its command changed, without a warning, and directs you to saved results. |
 | Click the finished row | 03 | The header names the access and the copy. |
 | Point at **Own copy** in the header | 04 | The tooltip names the project, the copy's folder and branch, what it was made from and what it lacks. |
-| Escape. Let the plan end. Click **Review copies** | 04a | Each copy names its thread, disk use and branch. Only the repair names a unique file, `chapter.txt`. |
+| Escape. Let the plan end. Add the second version and edit the original. **Review copies → Compare changes**, Tab and Enter, **Preview** | 04a-0, 04a-1 | Keep nine from the repair and the gate from the other version. The project still has the later ticket instructions. |
+| Escape | 04a-2 | The parent and unsent draft return. The project still says noon. |
+| Repeat the selection. Shift+Tab, Enter | 04a-3, 04a-4 | **Apply selection** has focus. The result names the original folder, both copies and the recovery point. No project check has run. |
+| Enter on **Review result**. Tab and Enter on **Run check** | 04a-5, 04a-6 | Review the command and verify that the project check is reported separately. |
+| Escape. Add a sentence. **Review copies → Saved results → Review result**. Shift+Tab, Enter | 04a-7, 04a-8 | **Recover files** puts back the earlier time and place, keeping both later edits. |
+| Escape. Click **Review copies** | 04a | Each copy names its thread, disk use, branch and unique work in `chapter.txt`. |
 | Click **Review unique work** | 04b | Check the warning and the separate **Discard and remove** and **Keep** buttons. |
 | Escape. Repeat the review, click **Discard and remove**, then **Close** | 04c | Both tasks say **Copy removed**. Both results are still readable. |
 | Ask for a check of the project folder and for a copy to compare with a commit that isn't there. Alt+1 | 05 | The first row says **Project folder**. The second is refused with its reason and names no place. |
@@ -744,12 +749,15 @@ Model. Open `drawer-copies-*.png` in order.
 | Click **Stop** | 07 | The turn has stopped with no task and no longer names a copy. The draft is still there. |
 
 `results.json` has the checks on the files. The repair passes its check in the
-first copy and changes nothing else there. The other copy has exactly the
-project's files, the project keeps every byte, and the same check still fails
-in the project. Escape keeps both copies. Confirming the loss removes both,
-keeps the answers and directs a new message to a new thread. The refused
-and the stopped task send no brief and leave no
-copy. The route fails when the header shows no tooltip about the copy.
+first copy and changes nothing else there. The [selection check](scenarios/copy_integration.py)
+gives the second copy another time and meeting place. It verifies the
+same selections and saved check in the terminal, the intervening edits
+in the original, the unchanged Git index and both copies. After recovery
+the same ferry check fails again in the project. Escape keeps both copies.
+Confirming the loss removes both and keeps the saved selection, check and
+task answers. A new message goes to a new thread. The refused and the
+stopped task send no brief and leave no copy. The route fails when the
+header shows no tooltip about the copy.
 
 ### Review stopping a task group
 
