@@ -170,7 +170,7 @@ pub fn run() -> ExitCode {
     }
     match ended {
         Ok(Ended::Done) => ExitCode::SUCCESS,
-        Ok(Ended::Failed | Ended::Refused) => ExitCode::FAILURE,
+        Ok(Ended::Failed | Ended::Refused | Ended::ProjectChanged) => ExitCode::FAILURE,
         // 128 + SIGINT: conventional exit status for Ctrl-C interruption.
         Ok(Ended::Stopped) => ExitCode::from(130),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => ExitCode::from(130),

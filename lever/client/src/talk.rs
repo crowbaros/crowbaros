@@ -12,9 +12,9 @@ use crate::render::{
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
-    CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion,
-    RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches, THREAD_CHOICE,
-    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    CHOOSE_ACCESS, CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply,
+    RequestQuestion, RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches,
+    THREAD_CHOICE, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -202,6 +202,10 @@ fn send(
 fn deliver(lever: &mut Connection, req: &ClientRequest) -> Result<Reply> {
     lever.request(req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {
+            if matches!(req, ClientRequest::Send { expected_mode: Some(mode), .. } if mode == CHOOSE_ACCESS) {
+                eprintln!("crowbar-agent: Left before Lever answered. We could not confirm whether Lever accepted the message. Check again with the same key.");
+                return;
+            }
             eprintln!(
                 "crowbar-agent: Left before Lever answered. The message was sent, and the Agent may still answer it: `crowbar-agent --list` shows the thread if it began one, and `--resume` what became of it."
             );
@@ -217,10 +221,10 @@ fn after_delivery(
 ) -> Result<TurnOutcome> {
     if let Some(code) = refused(&reply) {
         return Ok(TurnOutcome {
-            ended: if *code == ErrorCode::Working {
-                Ended::Refused
-            } else {
-                Ended::Failed
+            ended: match code {
+                ErrorCode::Working => Ended::Refused,
+                ErrorCode::ProjectChanged => Ended::ProjectChanged,
+                _ => Ended::Failed,
             },
             selection: if thread.is_none()
                 && matches!(
@@ -1675,30 +1679,32 @@ fn lines(
         if line.trim().is_empty() {
             continue;
         }
-        if line.trim() == "/retry" {
-            last = match &thread {
+        last = if line.trim() == "/retry" {
+            match &thread {
                 Some(thread) => retry_in(lever, thread, &mut activity, project.as_mut())?,
                 None => nothing_to_retry(),
-            };
-            continue;
-        }
-        if let Some(destination) = project.as_mut() {
-            last = destination.send(lever, &mut thread, line, &mut activity)?;
-            continue;
-        }
-        if refresh_project && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
-        {
-            if ended != Ended::Failed {
-                return Ok(ended);
             }
-            last = ended;
-            continue;
-        }
-        let outcome = turn(lever, &mut thread, &selection, None, &line, &mut activity)?;
-        last = outcome.ended;
-        refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
-        if matches!(outcome.selection, NextSelection::Clear) {
-            selection = Selection::default();
+        } else if let Some(destination) = project.as_mut() {
+            destination.send(lever, &mut thread, line, &mut activity)?
+        } else {
+            if refresh_project
+                && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
+            {
+                if ended != Ended::Failed {
+                    return Ok(ended);
+                }
+                last = ended;
+                continue;
+            }
+            let outcome = turn(lever, &mut thread, &selection, None, &line, &mut activity)?;
+            refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
+            if matches!(outcome.selection, NextSelection::Clear) {
+                selection = Selection::default();
+            }
+            outcome.ended
+        };
+        if last == Ended::ProjectChanged {
+            return Ok(last);
         }
     }
 }

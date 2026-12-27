@@ -15,7 +15,7 @@ pub(super) fn check_access(request: &super::SendRequest, mode: &str) -> Result<(
 
 fn changed() -> RequestOutcome {
     error_outcome(
-        ErrorCode::ProjectError,
+        ErrorCode::ProjectChanged,
         "The project conversation changed. Open the project again and check where the message will go.",
     )
 }

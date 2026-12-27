@@ -450,18 +450,6 @@ impl Destination {
             let mut last = Ended::Done;
             follow(lever, &id, Some(&self.id), Typing::Waits, activity, &mut last)?.unwrap_or(last)
         } else {
-            if thread.is_some()
-                && matches!(
-                    reply,
-                    Reply::Error {
-                        code: ErrorCode::ProjectError,
-                        ..
-                    }
-                )
-            {
-                refused(&reply);
-                return Ok(Ended::Failed);
-            }
             let changed = matches!(
                 reply,
                 Reply::Error {
@@ -469,11 +457,14 @@ impl Destination {
                     ..
                 }
             );
-            if moved && changed {
+            if moved && changed && self.options.mode.as_deref().is_none_or(is_known_mode) {
                 eprintln!("No matching receipt. Open the project again to check the working folder before sending.");
                 return Ok(Ended::Failed);
             }
             let outcome = after_delivery(lever, thread, reply, activity)?;
+            if outcome.ended == Ended::ProjectChanged {
+                return Ok(outcome.ended);
+            }
             if changed && !self.interactive && self.options.instance.is_some() && self.options.mode.is_none() {
                 eprintln!("If the selected harness needs different access, choose it with --mode.");
             }

@@ -174,7 +174,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   its working folder changes, the open terminal leaves the conversation.
   Lever checks the folder or copy you saw on each send and retry, even
   when the conversation moves within the project. Open the project
-  again to check its destination. Deleting the thread
+  again to check its destination. A temporary folder check error leaves
+  the terminal open. Use `/resend` to try the same message and key again.
+  Deleting the thread
   or moving it to another project leaves the next conversation empty.
   A fresh key starts it on the next send.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the

@@ -7701,7 +7701,7 @@ Request:
   for a managed copy. Both paths must be absolute. A copy requires both its
   ID and its working path. Leave out `cwd` and `project`. Lever checks the
   place again after deferred work, including when a competing first send
-  joins the conversation. A mismatch returns `project-error` before sending
+  joins the conversation. A mismatch returns `project-changed` before sending
   or queuing anything. A move within the project keeps the conversation
   and its receipts. An accepted key still resolves after the move.
   Clients that omit `workspace` on an existing conversation rely on the
