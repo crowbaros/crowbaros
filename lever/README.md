@@ -7176,8 +7176,8 @@ yet, since Lever keeps none.
 
 #### `integrate-copies`
 
-**Choose the work.** Open **Project copies** from the thread menu or
-**Manage copies** from **Choose where to work**. Select up to three copies
+**Choose the work.** Open **Project copies** in the thread header or under
+**More**. In **Choose where to work**, use **Manage copies**. Select up to three copies
 of the same project folder. From a task or group, **Review copies** offers
 **Compare changes** directly. Use Tab and Shift+Tab to reach each change.
 Enter toggles **Keep**. **Preview** shows the combined edit against the

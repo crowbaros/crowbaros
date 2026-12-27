@@ -245,10 +245,17 @@ struct HeaderFork {
     action: Option<ThreadAction>,
 }
 
-/// Whether a thread's header has room for Fork, Act as root and Make a
-/// project as buttons of their own, not in a menu under More.
 pub(super) fn header_shows_actions(layout: Layout, beside_parent: bool, width: f32) -> bool {
     layout == Layout::Split && !beside_parent && width >= 600.
+}
+
+fn can_manage_copies(controller: &AgentRenderSnapshot) -> bool {
+    let state = &controller.state;
+    state.connected()
+        && state.thread_options_available()
+        && !state.in_side()
+        && !state.working()
+        && state.open_thread_summary().is_some_and(|row| row.project.is_some())
 }
 
 /// Why one of the header's further actions cannot be taken now.
@@ -872,7 +879,9 @@ impl AgentSurface {
         } else {
             0.
         };
-        let available = width - workspace_width - if root.is_some() { 56. } else { 0. };
+        let copies = show_actions && options.is_some() && can_manage_copies(controller);
+        let copies_width = if copies { style::CONTROL + 4. } else { 0. };
+        let available = width - workspace_width - copies_width - if root.is_some() { 56. } else { 0. };
         let narrow_thread = view == View::Thread && available < 272.;
         let inset = style::column_inset(width);
         let mut bar = div()
@@ -1194,6 +1203,17 @@ impl AgentSurface {
                 cx,
             ));
         }
+        if copies {
+            bar = bar.child(activate_button(
+                style::icon_button("agent-project-copies", "folder", "Project copies", true, p)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(tracked(&self.frame, "manage-copies".into(), false)),
+                |this, w, cx| {
+                    this.action(ThreadAction::WorkFolder(agent::controller::FolderAction::Manage), w, cx);
+                },
+                cx,
+            ));
+        }
         if options.is_some() && !show_actions && opening {
             bar = bar.child(div().flex_none().size(px(style::CONTROL)));
         } else if options.is_some() && !show_actions {
@@ -1320,9 +1340,7 @@ impl AgentSurface {
             self.header_fork(controller).is_some_and(|(_, enabled)| enabled),
             !state.thread_has_root_allowance() && state.connected(),
             state.connected() && state.can_make_project(),
-            state.connected()
-                && state.can_make_project()
-                && state.open_thread_summary().is_some_and(|row| row.project.is_some()),
+            can_manage_copies(controller),
         ]
     }
 
@@ -1410,9 +1428,6 @@ impl AgentSurface {
         }
     }
 
-    /// The further actions of a thread, under its header where the drawer is
-    /// too narrow to show each as its own control: forking it, letting it act
-    /// as root, and making it a project.
     pub(super) fn header_menu_layer(
         &self,
         controller: &AgentRenderSnapshot,

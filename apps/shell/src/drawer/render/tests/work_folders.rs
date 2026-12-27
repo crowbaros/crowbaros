@@ -648,6 +648,69 @@ fn removing_copies_from_the_keyboard_reviews_names_and_waits_for_a_second_decisi
 }
 
 #[gpui::test]
+fn a_wide_project_thread_reopens_saved_results_when_no_copy_remains(cx: &mut TestAppContext) {
+    use crate::agent::types::CopyResponse;
+    use crowbar_protocol::lever::{IntegrationAction, ReviewCopies};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = super::child_drawer(cx);
+    let (sender, commands) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(sender));
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(1280.), px(860.)));
+    win.update(|window, cx| window.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[{"id":"one","name":"Books","primary":"/work/Books"}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Read","project":"one","cwd":"/work/Books","mode":"full-access"}
+        ]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","mode":"full-access","turns":[
+            {"turn":1,"message":"Read","state":"done","answer":"Done."}
+        ]}),
+    );
+    assert!(!has(win, Role::Button, "More for this thread"));
+    focus_button(win, "Project copies");
+    win.simulate_keystrokes("enter");
+    let (key, target) = commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ManageCopies {
+                key,
+                target,
+                confirmation: None,
+            } => Some((key, target)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(&target, ReviewCopies::Project { project, .. } if project == "one"));
+    let review = serde_json::from_value(json!({"target":target, "copies":[]})).unwrap();
+    hear(
+        &view,
+        win,
+        AgentEvent::CopiesChecked {
+            key,
+            result: Ok(CopyResponse::Review(review)),
+        },
+    );
+    focus_button(win, "Saved results");
+    win.simulate_keystrokes("enter");
+    assert!(commands.try_iter().any(|command| matches!(command,
+        AgentCommand::Integrate { request, .. } if request.project == "one"
+            && matches!(request.action, IntegrationAction::History { before: None }))));
+}
+
+#[gpui::test]
 fn keyboard_copy_choices_do_not_apply_until_confirmed_and_recovery_uses_its_own_preview(cx: &mut TestAppContext) {
     use crate::agent::types::CopyResponse;
     use crowbar_protocol::lever::IntegrationAction as Action;
