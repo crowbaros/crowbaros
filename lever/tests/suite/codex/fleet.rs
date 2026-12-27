@@ -222,7 +222,7 @@ fn displayless_question_is_answered_once_at_its_verified_origin_after_reconnect(
     let owner = start(&a.0);
     let mut reader = start(&b.0);
     let pair = pair_machines(&owner, &reader);
-    assert_eq!(list(&owner), [pair.clone()]);
+    assert_eq!(list(&owner), std::slice::from_ref(&pair));
     reader.kill_and_wait();
     let reader = start(&b.0);
     assert_eq!(list(&reader), [pair.reversed()]);
