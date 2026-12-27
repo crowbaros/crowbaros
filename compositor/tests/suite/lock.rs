@@ -1052,6 +1052,32 @@ fn where_several_ask_as_the_session_locks_the_last_mapped_has_the_keyboard() {
 }
 
 #[test]
+fn the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard() {
+    const LOGGED_HERE: &str = "CROWBAR_LOCK_LOG_TEST";
+    if std::env::var_os(LOGGED_HERE).is_some() {
+        let mut room = Room::new(2);
+        crowbar_compositor::log::set_level(crowbar_compositor::log::Level::Info);
+        room.lock();
+        let surface = room.lock_surface(0, NONE);
+        eprintln!("no surface asks");
+        room.ask(surface, EXCLUSIVE);
+        assert_eq!(room.typed_into(), [surface.surface]);
+        return;
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "--test-threads=1"])
+        .arg("lock::the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard")
+        .env(LOGGED_HERE, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{log}");
+    let (before, after) = log.split_once("no surface asks").unwrap();
+    assert!(!before.contains("lock screen shown"), "{log}");
+    assert_eq!(after.matches("lock screen shown").count(), 1, "{log}");
+}
+
+#[test]
 fn a_recorder_that_is_stuck_keeps_every_display_blank_and_not_for_long() {
     let mut room = Room::new(3);
     let mut recorder = room.compositor.recorder();

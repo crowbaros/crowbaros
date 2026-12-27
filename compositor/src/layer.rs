@@ -344,9 +344,9 @@ impl State {
                 self.set_keyboard_focus(Some(surface));
             }
             self.refresh_keyboard_focus();
+            self.lock_layer_shown(surface);
         }
         if newly_mapped {
-            self.lock_layer_shown(surface);
             self.layer_shown(surface);
         }
         self.queue_redraw(output);

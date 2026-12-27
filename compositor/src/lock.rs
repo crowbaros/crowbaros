@@ -211,8 +211,8 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// A layer surface was shown. A lock screen shown while the session is
-    /// locked, and given the keyboard, says so in the log.
+    /// A layer surface was shown, or asks for other keys. A lock screen shown
+    /// while the session is locked, and given the keyboard, says so in the log.
     pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
         if self.locked()
             && !self.lock_screen_held()
