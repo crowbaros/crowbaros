@@ -97,15 +97,14 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
 }
 
 fn supplies_missing(message: &str, rows: &[PendingPackage]) -> bool {
-    let mut missing = message
+    let missing: Vec<_> = message
         .lines()
-        .filter_map(|line| line.strip_prefix("MISSING: "))
-        .peekable();
-    missing.peek().is_some()
-        && missing.all(|dependency| {
-            let name = dependency.split(['<', '>', '=']).next().unwrap_or_default();
-            rows.iter().any(|row| row.name == name)
-        })
+        .filter_map(|line| line.strip_prefix("MISSING: ").map(str::to_owned))
+        .collect();
+    !missing.is_empty()
+        && install_rows(&missing, false)
+            .and_then(|needed| pending_from(&needed, &HashMap::new()))
+            .is_ok_and(|needed| !needed.is_empty() && needed.iter().all(|row| rows.contains(row)))
 }
 
 fn only_missing_repository(message: &str) -> bool {

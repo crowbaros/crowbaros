@@ -1573,9 +1573,11 @@ Before anybody is asked, `software::plan_install` has XBPS say what the install
 would change. Every install, `software install` among them, goes by Void's list
 of packages as it is now, read in memory. A repository that does not answer is
 left out. If that leaves XBPS unable to find the package or a dependency,
-the list on disk can supply what is missing. A conflict from a repository
-that did answer stands even if the list on disk would allow the install.
-An app from its maker that needs a package is looked at before its download. The install stops as a `conflict` when a package that is there would
+the list on disk can supply what is missing. XBPS checks that the plan on
+disk includes the versions the missing dependencies need. A conflict from
+a repository that did answer stands even if the list on disk would allow the
+install. An app from its maker that needs a package is looked at before its
+download. The install stops as a `conflict` when a package that is there would
 get another version, since the system has to be updated first, or would make way
 for a new one. It stops the same way when XBPS finds that what is installed does not
 go with the new packages, or conflicts with one of them. One function,

@@ -346,7 +346,9 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let and_conflict = format!("{no_answer}\n{conflict}");
     let and_missing_dependency =
         format!("{no_answer}\nMISSING: lib>=0\nERROR: Transaction aborted due to unresolved dependencies.");
-    let with_library = format!("lib-1_1 install x86_64 https://repo.example.org 4000 1000\n{new}");
+    let library = "lib-1_1 install x86_64 https://repo.example.org 4000 1000\n";
+    let with_library = format!("{library}{new}");
+    let stale_library = and_missing_dependency.replace("lib>=0", "lib>=2_1");
     let and_unresolved = format!("{no_answer}\n{unresolved}");
     for (now, says, status, before, refusal) in [
         (new, "", 0, "", None),
@@ -358,6 +360,13 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, &*and_broken, 0, new, Some(broken)),
         ("", &*and_missing, 2, new, None),
         ("", &*and_missing_dependency, 19, &*with_library, None),
+        (
+            "",
+            &*stale_library,
+            19,
+            &*with_library,
+            Some("The system has to be updated first"),
+        ),
         (
             "",
             &*and_missing_dependency,
@@ -384,7 +393,13 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         void.machine.program(
             "xbps-install",
             &format!(
-                "case \"$*\" in\n  '-M -n -- '*) {says_now} ;;\n  '-n -- '*) printf '{before}' ;;\n  *) exit 9 ;;\nesac"
+                "case \"$*\" in
+  '-M -n -- '*) {says_now} ;;
+  '-n -- lib>=0') printf '{library}' ;;
+  '-n -- lib>=2_1') exit 2 ;;
+  '-n -- '*) printf '{before}' ;;
+  *) exit 9 ;;
+esac"
             ),
         );
         let told = void.answers(Answer::Yes);
