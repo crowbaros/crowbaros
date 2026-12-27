@@ -90,7 +90,10 @@ use `resolve` with the original key, including after restarting. A missing
 receipt means no acceptance was found yet. Retry only that message with
 the same key. An explicit edit as a new message is a separate operation.
 A retired key means the owner accepted the message and the thread is no
-longer available at this destination. Check the original machine.
+longer available at this destination. Check the original machine. Use
+**Edit as new** only if you intend to submit a separate message. A saved
+reply opens for local editing even while the owner is offline. Reopen
+its original thread when the owner returns to send the reply.
 
 ## Carry reviewed definitions
 

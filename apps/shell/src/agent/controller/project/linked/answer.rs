@@ -106,11 +106,16 @@ impl LinkedView {
                         return Ok(Some(peer.read(&target, None)));
                     }
                     ProjectReport::Retired { .. } => {
-                        return Err("The owner accepted this message. The thread was moved or deleted. Check it on that machine.".into());
+                        peer.receipt = Receipt::Retired;
+                        self.notice = Some("The owner accepted this message. The thread is no longer available here. Check it on the owning machine.".into());
                     }
                     ProjectReport::Unknown { .. } => {
-                        peer.can_revise = true;
-                        self.notice = Some("No receipt was found. Retry the same message with its original key, or edit it as a new message.".into());
+                        peer.receipt = Receipt::Missing;
+                        self.notice = Some(if peer.can_retry() {
+                            "No receipt was found. Retry the same message with its original key, or edit it as a new message."
+                        } else {
+                            "No receipt was found. Reopen the original thread before retrying."
+                        }.into());
                     }
                     ProjectReport::Stopping { target, turn } => {
                         self.notice = Some(format!(
@@ -156,7 +161,23 @@ impl LinkedProjects {
                 view.begin(self.serial, request, false, &mut effects);
             }
             Ok(None) => {}
-            Err(message) => view.fail(&pending.request, message),
+            Err(message) => {
+                if let Request::Visit { link, operation } = pending.request.as_ref()
+                    && let Operation::Open { target, .. } = operation.as_ref()
+                    && let LinkedPage::Threads(peer) = &mut view.page
+                    && &peer.link == link
+                    && peer.record.is_none()
+                    && self
+                        .drafts
+                        .iter()
+                        .any(|draft| draft.belongs_to(link) && draft.thread.as_ref() == Some(&target.thread))
+                {
+                    peer.saved_reply = Some(target.clone());
+                    peer.composing = true;
+                    focus(&mut effects);
+                }
+                view.fail(&pending.request, message);
+            }
         }
         effects
     }

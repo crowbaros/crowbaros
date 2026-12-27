@@ -15,8 +15,8 @@ pub(super) fn title(view: &LinkedView) -> String {
         LinkedPage::Threads(peer) => {
             let name = &peer.link.destination.pair.peer.name;
             match (peer.composing, &peer.record) {
-                (true, Some(_)) => format!("Reply on {name}"),
-                (true, None) => format!("New thread on {name}"),
+                (true, _) if peer.target().is_some() => format!("Reply on {name}"),
+                (true, _) => format!("New thread on {name}"),
                 (false, Some(record)) => format!("{} · {name}", record.thread.title),
                 _ => format!("{} on {name}", peer.link.name),
             }
@@ -391,6 +391,8 @@ impl Panel<'_, '_> {
                 format!("Reply to {} · {}", record.thread.title, record.thread.target.thread),
                 p,
             ));
+        } else if let Some(target) = peer.target() {
+            body = body.child(heading(format!("Draft reply to {}", target.thread), p));
         }
         if let Some(sent) = draft.and_then(|draft| draft.submitted.as_ref()) {
             body = body.child(line(choices(&sent.expected), p.muted, p)).child(line(
@@ -399,9 +401,11 @@ impl Panel<'_, '_> {
                 p,
             ));
             if !self.view.busy() {
-                let controls = if peer.can_revise {
+                let controls = if peer.can_revise() {
                     actions()
-                        .child(self.button("retry", "Retry message", Pick::Send))
+                        .when(peer.can_retry(), |g| {
+                            g.child(self.button("retry", "Retry message", Pick::Send))
+                        })
                         .child(self.button("revise", "Edit as new", Pick::Revise))
                 } else {
                     actions().child(self.button("resolve", "Check receipt", Pick::Resolve))
@@ -439,7 +443,7 @@ impl Panel<'_, '_> {
             );
         }
         let mut controls = actions();
-        if peer.record.is_none() {
+        if peer.target().is_none() {
             let label = if draft.is_some_and(|d| d.require_images) {
                 "Images required"
             } else {

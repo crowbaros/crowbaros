@@ -32,6 +32,13 @@ pub(crate) enum LinkedPage {
     Threads(Box<PeerThreads>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receipt {
+    Unchecked,
+    Missing,
+    Retired,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PeerThreads {
     pub(crate) link: LinkedProject,
@@ -43,7 +50,8 @@ pub(crate) struct PeerThreads {
     pub(crate) record: Option<PeerRecord>,
     pub(crate) accepted: Option<OwnedThread>,
     pub(crate) composing: bool,
-    pub(crate) can_revise: bool,
+    saved_reply: Option<OwnedThread>,
+    receipt: Receipt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +98,8 @@ impl PeerThreads {
             record: None,
             accepted: None,
             composing: false,
-            can_revise: false,
+            saved_reply: None,
+            receipt: Receipt::Unchecked,
         }
     }
 
@@ -225,7 +234,8 @@ impl LinkedView {
             }
             LinkedPage::Threads(peer) if peer.composing => {
                 peer.composing = false;
-                peer.can_revise = false;
+                peer.saved_reply = None;
+                peer.receipt = Receipt::Unchecked;
             }
             LinkedPage::Threads(peer) if peer.record.is_some() => peer.record = None,
             _ => self.page = LinkedPage::Machines,

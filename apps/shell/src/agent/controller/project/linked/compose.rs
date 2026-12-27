@@ -6,11 +6,25 @@ impl PeerThreads {
             let thread = &record.thread;
             return (!thread.waiting && thread.state != ThreadState::Working).then_some(&thread.start);
         }
+        if self.saved_reply.is_some() {
+            return None;
+        }
         self.start.as_ref()
     }
 
-    fn target(&self) -> Option<&OwnedThread> {
-        self.record.as_ref().map(|record| &record.thread.target)
+    pub(crate) fn target(&self) -> Option<&OwnedThread> {
+        self.record
+            .as_ref()
+            .map(|record| &record.thread.target)
+            .or(self.saved_reply.as_ref())
+    }
+
+    pub(crate) fn can_revise(&self) -> bool {
+        self.receipt != Receipt::Unchecked
+    }
+
+    pub(crate) fn can_retry(&self) -> bool {
+        self.receipt == Receipt::Missing && self.saved_reply.is_none()
     }
 
     fn here(&self, draft: &LinkedDraft) -> bool {
@@ -89,10 +103,11 @@ impl LinkedView {
             }
             LinkedAction::Resolve => {
                 let Some(sent) = &draft.submitted else { return };
+                peer.receipt = Receipt::Unchecked;
                 Operation::Resolve { key: sent.key.clone() }
             }
-            LinkedAction::Revise if peer.can_revise => {
-                peer.can_revise = false;
+            LinkedAction::Revise if peer.can_revise() => {
+                peer.receipt = Receipt::Unchecked;
                 draft.submitted = None;
                 focus(effects);
                 return;
@@ -113,10 +128,10 @@ impl LinkedView {
                     };
                     draft.submitted = Some(LinkedSubmission { key, expected });
                     saving = true;
-                } else if !peer.can_revise {
+                } else if !peer.can_retry() {
                     return;
                 }
-                peer.can_revise = false;
+                peer.receipt = Receipt::Unchecked;
                 let Some(sent) = draft.submitted.as_ref() else { return };
                 peer.message(draft, sent)
             }

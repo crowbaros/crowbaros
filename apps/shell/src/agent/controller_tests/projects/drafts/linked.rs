@@ -376,6 +376,87 @@ fn a_negative_receipt_retries_the_original_message_and_offline_results_are_incom
 }
 
 #[test]
+fn a_retired_receipt_can_only_be_edited_as_a_new_message() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    let (_, key) = submission(&mut ctrl);
+    let (serial, _) = request(&stored(&mut ctrl, &key, true));
+    quiet(&report(&mut ctrl, serial, ProjectReport::Retired { key: key.clone() }));
+    let peer = view(&ctrl).composer().unwrap();
+    assert!(peer.can_revise() && !peer.can_retry());
+    quiet(&pick(&mut ctrl, Pick::Send));
+    let draft = &ctrl.project().linked.drafts[0];
+    assert_eq!(draft.submitted.as_ref().unwrap().key, key);
+    assert_eq!(draft.text, "Read the last page");
+    quiet(&pick(&mut ctrl, Pick::Revise));
+    quiet(&pick(&mut ctrl, Pick::Edit("Read a new chapter".into())));
+    let effects = pick(&mut ctrl, Pick::Send);
+    quiet(&effects);
+    let saved = archive(&effects);
+    let sent = saved.linked[0].submitted.as_ref().unwrap();
+    assert_ne!(sent.key, key);
+    let (_, request) = request(&stored(&mut ctrl, &sent.key, true));
+    assert_eq!(
+        request,
+        Request::Visit {
+            link: link(),
+            operation: Box::new(Operation::Launch {
+                key: sent.key.clone(),
+                text: "Read a new chapter".into(),
+                expected: choices(),
+                require_images: false,
+            }),
+        }
+    );
+}
+
+#[test]
+fn an_offline_reply_draft_is_editable_but_never_becomes_a_new_launch() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Open("older".into())));
+    quiet(&report(
+        &mut ctrl,
+        serial,
+        ProjectReport::Opened {
+            thread: Box::new(thread()),
+            turns: vec![],
+            before: None,
+        },
+    ));
+    quiet(&pick(&mut ctrl, Pick::Compose));
+    quiet(&pick(&mut ctrl, Pick::Edit("Continue this thread".into())));
+    quiet(&pick(&mut ctrl, Pick::Back));
+    quiet(&pick(&mut ctrl, Pick::Back));
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Open("older".into())));
+    quiet(&report(
+        &mut ctrl,
+        serial,
+        ProjectReport::Unavailable {
+            reason: "Offline".into(),
+        },
+    ));
+    let peer = view(&ctrl).composer().unwrap();
+    assert_eq!(peer.target(), Some(&thread().target));
+    assert!(peer.start().is_none());
+    assert_eq!(
+        peer.draft(&ctrl.project().linked.drafts).unwrap().text,
+        "Continue this thread"
+    );
+    quiet(&pick(&mut ctrl, Pick::Edit("Continue this thread tomorrow".into())));
+    quiet(&pick(&mut ctrl, Pick::Send));
+    let saved = &ctrl.project().linked.drafts[0];
+    assert!(saved.submitted.is_none());
+    assert_eq!(saved.text, "Continue this thread tomorrow");
+    assert_eq!(saved.thread.as_deref(), Some("older"));
+    quiet(&pick(&mut ctrl, Pick::Back));
+    quiet(&pick(&mut ctrl, Pick::Compose));
+    let peer = view(&ctrl).composer().unwrap();
+    assert!(peer.target().is_none());
+    assert!(peer.draft(&ctrl.project().linked.drafts).is_none());
+}
+
+#[test]
 fn a_matching_local_thread_id_never_receives_the_remote_reply_stop_or_transcript() {
     let mut ctrl = restored();
     let mut local = listed_thread("older", "Read on", "/work/Books");
