@@ -101,6 +101,7 @@ fn two_goals_from_one_message_survive_a_reply_a_correction_a_lost_receipt_and_re
     let refused = book.call_as(TERMINAL, &stale);
     assert_eq!(refused["reply"], "error", "{refused}");
     assert_eq!(refused["request"], stale["key"]);
+    assert_eq!(refused["code"], "refused");
     assert_eq!(book.call(status.clone())["goals"], json!([references, edited]));
     let finished = book.call_as(TERMINAL, &finish)["goal"].clone();
     assert_eq!(finished["state"], "finished");
@@ -214,11 +215,17 @@ fn goal_reads_history_and_receipts_follow_the_live_conversation_through_restore_
     let requests = [status.clone(), history, add];
     let archive = json!({"op":"archive","thread":thread});
     assert_eq!(book.call(archive)["reply"], "archived");
+    let unavailable = book.call_as(DRAWER, &requests[2]);
+    assert_eq!(unavailable["code"], "project-changed");
+    assert_eq!(unavailable["request"], requests[2]["key"]);
     book.check_unavailable(&requests);
     assert_eq!(
         book.call(json!({"op":"archive","thread":thread,"archived":false}))["reply"],
         "archived"
     );
+    let restored = book.call_as(DRAWER, &requests[2]);
+    assert_eq!(restored["replayed"], true);
+    assert_eq!(restored["goal"], saved);
     assert_eq!(book.call(status.clone())["goals"], json!([saved]));
     let preview = book.call(json!({"op":"preview-project-archive","project":book.project}));
     let archive = book.call(json!({"op":"archive-project","project":book.project,"revision":preview["revision"]}));

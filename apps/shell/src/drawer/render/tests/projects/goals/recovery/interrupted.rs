@@ -9,7 +9,7 @@ fn failure(request: &str, code: &str) -> AgentEvent {
     parse_agent_event(&json!({"reply":"error","code":code,"request":request,"message":"Check the goal."})).unwrap()
 }
 
-fn retry_after_lost_reply(stowed: bool) {
+fn retry_after_lost_reply(stowed: bool, code: &str) {
     let mut agent = loaded();
     act(&mut agent, GoalAction::Add(2));
     let words = GoalWords {
@@ -33,7 +33,7 @@ fn retry_after_lost_reply(stowed: bool) {
     if stowed {
         close(&mut agent);
     }
-    let effects = agent.handle_event(failure(&original.key, "storage-error"));
+    let effects = agent.handle_event(failure(&original.key, code));
     let lookup = if stowed {
         assert!(effects.is_empty());
         read(act(&mut agent, GoalAction::Open))
@@ -42,7 +42,7 @@ fn retry_after_lost_reply(stowed: bool) {
     };
     assert_eq!(lookup.source_turn, Some(2));
     assert!(act(&mut agent, GoalAction::Retry).is_empty());
-    agent.handle_event(failure(lookup.request.as_ref().unwrap(), "storage-error"));
+    agent.handle_event(failure(lookup.request.as_ref().unwrap(), code));
     assert!(act(&mut agent, GoalAction::Retry).is_empty());
     assert!(act(&mut agent, GoalAction::Save(words.clone())).is_empty());
     let fresh = read(act(&mut agent, GoalAction::Reload));
@@ -66,12 +66,50 @@ fn retry_after_lost_reply(stowed: bool) {
 
 #[test]
 fn an_open_retry_keeps_the_original_request_through_an_unreadable_receipt() {
-    retry_after_lost_reply(false);
+    retry_after_lost_reply(false, "storage-error");
 }
 
 #[test]
 fn a_stowed_retry_keeps_the_original_request_through_an_unreadable_receipt() {
-    retry_after_lost_reply(true);
+    retry_after_lost_reply(true, "storage-error");
+}
+
+#[test]
+fn an_open_retry_keeps_the_same_key_when_the_conversation_is_archived_then_restored() {
+    retry_after_lost_reply(false, "project-changed");
+}
+
+#[test]
+fn a_stowed_retry_keeps_the_same_key_when_the_conversation_is_archived_then_restored() {
+    retry_after_lost_reply(true, "project-changed");
+}
+
+#[gpui::test]
+fn a_retry_shows_the_confirmed_draft_and_clears_the_old_alert_when_sent(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("n");
+    d.type_draft();
+    d.keys("ctrl-enter");
+    let original = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ChangeGoal(request) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    deliver_event(&d.view, d.win, failure(&original.key, "storage-error"));
+    assert!(!has(d.win, Role::Label, "Goal  Compare maps"));
+    d.receive(1);
+    assert!(has(d.win, Role::Alert, "Check the goal."));
+    assert!(has(d.win, Role::Label, "Goal  Compare maps"));
+    assert!(has(d.win, Role::Label, "Done when  Every label"));
+    assert!(has(d.win, Role::Label, "Stop when  Before printing"));
+    assert!(!has(d.win, Role::MultilineTextInput, "Goal"));
+    d.keys("enter");
+    assert!(has(d.win, Role::Status, "Saving goal…"));
+    assert!(!has(d.win, Role::Alert, "Check the goal."));
+    assert_eq!(d.change(), original.change);
 }
 
 #[test]
@@ -109,7 +147,12 @@ fn a_list_from_before_a_stowed_failure_cannot_confirm_a_retry() {
 
 #[test]
 fn a_definitive_refusal_releases_the_editor_after_reconfirmation() {
-    for stowed in [false, true] {
+    for (stowed, code) in [
+        (false, "invalid-request"),
+        (true, "invalid-request"),
+        (false, "refused"),
+        (true, "refused"),
+    ] {
         let mut agent = loaded();
         act(&mut agent, GoalAction::Add(2));
         let mut words = GoalWords {
@@ -120,7 +163,7 @@ fn a_definitive_refusal_releases_the_editor_after_reconfirmation() {
         if stowed {
             close(&mut agent);
         }
-        let effects = agent.handle_event(failure(&original.key, "invalid-request"));
+        let effects = agent.handle_event(failure(&original.key, code));
         let query = if stowed {
             read(act(&mut agent, GoalAction::Open))
         } else {
