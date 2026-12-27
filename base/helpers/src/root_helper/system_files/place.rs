@@ -30,6 +30,7 @@ pub(crate) fn is_beside(ran: &Path, program: &Path) -> bool {
     let (mut ran, mut program) = (ran.components(), program.components());
     let differs = ran.by_ref().zip(program.by_ref()).find(|(ran, program)| ran != program);
     differs.is_some_and(|(folder, _)| folder.as_os_str().as_bytes().starts_with(ASIDE.as_bytes()))
+        && ran.clone().next().is_some()
         && ran.as_path() == program.as_path()
 }
 

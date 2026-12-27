@@ -310,6 +310,7 @@ pub(crate) mod tests {
             ("/opt/.crowbar-any/app", false),
             ("/opt/.crowbar-any/bin/app/app", false),
             ("/opt/.crowbar-any", false),
+            ("/opt/App/bin/.crowbar-any", false),
             ("/opt/Other/bin/app", false),
             ("/home/.crowbar-any/bin/app", false),
             ("/home/opt/.crowbar-any/bin/app", false),
