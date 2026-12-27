@@ -1,7 +1,8 @@
 use super::*;
-use crowbar_protocol::lever::IntegrationCheck;
+use crowbar_protocol::lever::{IntegrationCheck, ProjectScriptStatus};
 
 const PAGE: usize = 8;
+const MAX_RESOLVED: i64 = 32;
 
 fn read(value: String) -> Result<IntegrationReceipt> {
     serde_json::from_str(&value).map_err(|_| lost("Lever couldn’t read this recovery point. Keep the copies."))
@@ -13,13 +14,21 @@ fn encoded(receipt: &IntegrationReceipt) -> Result<String> {
 
 pub(super) fn history(book: &Book, project: &str, before: Option<&str>) -> Result<IntegrationResult> {
     let mut query = book.conn.prepare(
-        "SELECT receipt FROM integrations WHERE project=?1
+        "SELECT receipt,EXISTS(SELECT 1 FROM points WHERE parent=integrations.point
+              AND (ended=0 OR id<>('apply-'||integrations.point)))
+         FROM integrations WHERE project=?1
          AND (?2 IS NULL OR number<(SELECT number FROM integrations WHERE project=?1 AND point=?2))
          ORDER BY number DESC LIMIT ?3",
     )?;
     let mut receipts = Vec::new();
-    for row in query.query_map(params![project, before, PAGE as i64 + 1], |row| row.get(0))? {
-        let mut receipt = read(row?)?;
+    for row in query.query_map(params![project, before, PAGE as i64 + 1], |row| {
+        Ok((row.get(0)?, row.get::<_, bool>(1)?))
+    })? {
+        let (raw, pending) = row?;
+        let mut receipt = read(raw)?;
+        if pending && !receipt.state.resolved() {
+            receipt.state = IntegrationState::Interrupted;
+        }
         for change in &mut receipt.selected {
             change.detail.clear();
         }
@@ -79,13 +88,31 @@ fn begin(book: &mut Book, receipt: &IntegrationReceipt, preview: &str, scope: &S
 }
 
 fn save(book: &Book, receipt: &IntegrationReceipt) -> Result<()> {
-    if book.conn.execute(
+    let tx = book.conn.unchecked_transaction()?;
+    if tx.execute(
         "UPDATE integrations SET receipt=?3 WHERE project=?1 AND point=?2",
         params![receipt.project, receipt.point, encoded(receipt)?],
     )? != 1
     {
         return Err(missing());
     }
+    if receipt.state.resolved() {
+        tx.execute("DELETE FROM points WHERE parent=?1 AND ended", [&receipt.point])?;
+        tx.execute(
+            "DELETE FROM points WHERE id IN (
+               SELECT point FROM integrations WHERE project=?1
+                 AND receipt->>'$.state' IN ('recovered','unchanged')
+                 AND NOT EXISTS(SELECT 1 FROM points child WHERE child.parent=integrations.point AND child.ended=0)
+               ORDER BY number DESC LIMIT -1 OFFSET ?2
+             )",
+            params![receipt.project, MAX_RESOLVED],
+        )?;
+        tx.execute(
+            "DELETE FROM contents WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.digest=contents.digest)",
+            [],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -160,7 +187,7 @@ impl Job {
     ) -> Result<IntegrationResult> {
         let destination = self.plan.destination()?;
         let root = scope(destination);
-        let places = Places::open(Path::new(&destination.path), &root, &root, &self.plan.registered)?;
+        let places = Places::for_integration(&root, &self.plan.registered)?;
         if !permit()
             || !self.reports_current()
             || !selection.matches(&self.plan)
@@ -195,17 +222,29 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let done = restore.run_checked(book, &places, |path, clear| {
+        let result = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit()
                 && self.reports_current()
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
                 && advance_expected(&mut selection.expected, &restore, path)
-        })?;
+        });
+        let done = match result {
+            Ok(done) => done,
+            Err(error) => {
+                if matches!(book.point(&restore.id), Ok(None)) {
+                    receipt.state = IntegrationState::Unchanged;
+                    save(book, &receipt)?;
+                }
+                return Err(error);
+            }
+        };
         receipt.written = done.restored;
         receipt.left = done.left;
-        if receipt.left.is_empty() && same(&receipt, &places) {
+        if receipt.written.is_empty() {
+            receipt.state = IntegrationState::Unchanged;
+        } else if receipt.left.is_empty() && same(&receipt, &places) {
             receipt.state = IntegrationState::Applied;
         }
         save(book, &receipt)?;
@@ -232,29 +271,32 @@ impl Job {
                 "A file is unavailable. Check the project folders before recovering this change.",
             ));
         }
-        let places = Places::open(
-            Path::new(&receipt.destination.path),
-            &root,
-            &root,
-            &self.plan.registered,
-        )?;
+        let places = Places::for_integration(&root, &self.plan.registered)?;
         let mut changes = book.changes(&original(point))?;
-        if receipt.state == IntegrationState::Interrupted {
+        if receipt.state.resolved() {
+            changes.clear();
+        } else {
             let completed = restored(book, point)?;
             if receipt.written.is_empty() {
                 receipt.written = changes.iter().map(|file| file.path.clone()).collect();
                 receipt.left.retain(|path| !receipt.written.contains(path));
+                if receipt.written.is_empty() {
+                    receipt.state = IntegrationState::Unchanged;
+                } else if receipt.left.is_empty() && completed.is_empty() && same(&receipt, &places) {
+                    receipt.state = IntegrationState::Applied;
+                }
+                save(book, &receipt)?;
             }
             if !completed.is_empty() {
                 changes.retain(|change| !completed.contains(&change.path));
                 receipt.restored = completed.into_iter().collect();
-                if changes.is_empty() {
-                    receipt.state = IntegrationState::Recovered;
-                }
+                receipt.state = if changes.is_empty() {
+                    IntegrationState::Recovered
+                } else {
+                    IntegrationState::Interrupted
+                };
+                save(book, &receipt)?;
             }
-            save(book, &receipt)?;
-        } else if receipt.state == IntegrationState::Recovered {
-            changes.clear();
         }
         let current = receipt.state == IntegrationState::Applied && same(&receipt, &places);
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
@@ -294,7 +336,7 @@ impl Job {
         let digest = fingerprint((point, receipt.state, &head, &stamps));
         let mut expected = stamps.into_iter().map(|(path, now, _)| (path, now)).collect();
         let mut recovery = preview(&receipt.destination, files, digest);
-        if receipt.state == IntegrationState::Recovered {
+        if receipt.state.resolved() {
             recovery.digest = None;
         }
         let IntegrationAction::Recover { preview, .. } = &self.action else {
@@ -341,8 +383,6 @@ impl Job {
             folders: BTreeMap::new(),
             wanted,
         };
-        receipt.state = IntegrationState::Interrupted;
-        save(book, &receipt)?;
         let done = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit()
@@ -350,10 +390,16 @@ impl Job {
                 && unchanged(&expected, &places)
                 && advance_expected(&mut expected, &restore, path)
         })?;
+        if done.restored.is_empty() {
+            return Err(lost(
+                "No files were restored. Review the saved result before trying again.",
+            ));
+        }
         receipt.restored.extend(done.restored);
         if done.left.is_empty() && unchanged(&expected, &places) && compare::head(&receipt.destination)? == head {
             receipt.state = IntegrationState::Recovered;
         } else {
+            receipt.state = IntegrationState::Interrupted;
             receipt
                 .left
                 .extend(done.left.into_iter().filter(|path| !receipt.written.contains(path)));
@@ -378,6 +424,11 @@ impl Check {
         let book = self.keeper.open()?;
         let mut receipt = get(&book, &run.project, &self.point)?;
         if receipt.state != IntegrationState::Applied
+            || book.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM points WHERE parent=?1 AND (id<>?2 OR ended=0))",
+                params![self.point, original(&self.point)],
+                |row| row.get::<_, bool>(0),
+            )?
             || &receipt.destination != destination
             || run.cwd != destination.path
             || run.setup
@@ -388,8 +439,7 @@ impl Check {
         }
         let root = scope(destination);
         let files = project_files(destination, &self.registered);
-        let changed = !Places::open(Path::new(&destination.path), &root, &root, &self.registered)
-            .is_ok_and(|places| same(&receipt, &places))
+        let changed = !Places::for_integration(&root, &self.registered).is_ok_and(|places| same(&receipt, &places))
             || run.status.finished() && receipt.check.as_ref().is_none_or(|check| check.files != files);
         if changed && !run.status.finished() {
             return Err(stale());
@@ -402,19 +452,24 @@ impl Check {
                 receipt.earlier_checks.remove(0);
             }
         }
+        let invalidated = changed && run.status == ProjectScriptStatus::Succeeded;
         receipt.check = Some(IntegrationCheck {
             files,
             run: run.run_id.clone(),
             name: run.name.clone(),
             script: run.script_id.clone(),
             revision: self.revision.clone(),
-            status: run.status,
+            status: if invalidated {
+                ProjectScriptStatus::Failed
+            } else {
+                run.status
+            },
             exit_code: run.exit_code,
             at: self.at,
             changed,
         });
         save(&book, &receipt)?;
-        if changed {
+        if invalidated {
             return Err(stale());
         }
         Ok(())

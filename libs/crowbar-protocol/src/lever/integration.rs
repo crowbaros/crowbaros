@@ -129,6 +129,13 @@ pub enum IntegrationState {
     Applied,
     Interrupted,
     Recovered,
+    Unchanged,
+}
+
+impl IntegrationState {
+    pub fn resolved(self) -> bool {
+        matches!(self, Self::Recovered | Self::Unchanged)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +178,7 @@ impl IntegrationReceipt {
         match self.state {
             IntegrationState::Interrupted => "Interrupted · review recovery",
             IntegrationState::Recovered => "Recovered",
+            IntegrationState::Unchanged => "No files changed",
             IntegrationState::Applied => match &self.check {
                 None => "Applied · no project check",
                 Some(check) if check.changed => "Applied · files changed during the check",

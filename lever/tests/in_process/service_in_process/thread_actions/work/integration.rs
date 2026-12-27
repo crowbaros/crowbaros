@@ -187,6 +187,15 @@ fn unclaimed_edits_or_promotion_never_allow_the_parent_to_take_work() {
 
 #[test]
 fn stop_after_a_check_is_recorded_cannot_reverse_its_delivered_outcome() {
+    check_stop(false);
+}
+
+#[test]
+fn stop_during_a_check_is_delivered_and_recorded_as_stopped() {
+    check_stop(true);
+}
+
+fn check_stop(early: bool) {
     let mut work = working(project(FULL));
     let parent = work.parent.clone();
     let (child, _) = work.child_of(&parent, "assignment", &proposed());
@@ -243,6 +252,23 @@ fn stop_after_a_check_is_recorded_cannot_reverse_its_delivered_outcome() {
         std::thread::sleep(Duration::from_millis(1));
     };
     assert!(run.is_string());
+    if early {
+        let stop = by_person(pair, &json!({"op":"cancel-project-script","run_id":run}));
+        assert_eq!(stop["reply"], "ok", "{stop}");
+        let finished = project_reply(&mut pair.service, &mut pair.log, TOOL);
+        assert_eq!(finished["ok"], false, "{finished}");
+        let delivered: Value = serde_json::from_str(finished["text"].as_str().unwrap()).unwrap();
+        assert_eq!(delivered["status"], "stopped", "{delivered}");
+        let review = by_person(
+            pair,
+            &json!({
+                "op":"integrate-copies","project":project,"action":{"type":"review","point":saved["point"]}
+            }),
+        );
+        assert_eq!(review["receipt"]["check"]["run"], run);
+        assert_eq!(review["receipt"]["check"]["status"], delivered["status"]);
+        return;
+    }
     fs::write(pair.project.join("../release-check"), "").unwrap();
     let db = rusqlite::Connection::open(pair._dir.0.join("state/recovery.db")).unwrap();
     loop {

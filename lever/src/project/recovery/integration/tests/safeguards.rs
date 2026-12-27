@@ -124,35 +124,8 @@ fn a_passing_check_with_a_hardlinked_input_cannot_certify_later_changes_through_
     let alias = kit.state.join("other");
     fs::write(&alias, b"first").unwrap();
     fs::hard_link(&alias, kit.root.join("dependency")).unwrap();
-    let check = Check {
-        keeper: kit.keeper.clone(),
-        point: applied.point.clone(),
-        parent: None,
-        registered: kit.plan.registered.clone(),
-        revision: kit.plan.project.revision().unwrap(),
-        at: 6,
-    };
-    let mut run = ProjectScriptRun {
-        run_id: "test".into(),
-        project: "p".into(),
-        script_id: "book".into(),
-        name: "Check book".into(),
-        command: "grep first dependency".into(),
-        cwd: applied.destination.path.clone(),
-        thread_id: None,
-        setup: false,
-        status: Status::Starting,
-        elapsed_ms: 0,
-        stdout: String::new(),
-        stderr: String::new(),
-        stdout_truncated: false,
-        stderr_truncated: false,
-        stdout_omitted_bytes: 0,
-        stderr_omitted_bytes: 0,
-        exit_code: None,
-        signal: None,
-        diagnostic: None,
-    };
+    let (check, mut run) = checking(&kit, &applied);
+    run.command = "grep first dependency".into();
     check.record(&run, &applied.destination).unwrap();
     assert_eq!(fs::read(kit.root.join("dependency")).unwrap(), b"first");
     run.status = Status::Succeeded;

@@ -91,12 +91,7 @@ fn receipt(saved: &IntegrationReceipt, p: Palette) -> Div {
                 .unwrap_or(&saved.destination_revision)
         ))
         .children(saved.sources.iter().map(|from| source(from, p)))
-        .children(
-            saved
-                .parent
-                .as_ref()
-                .map(|parent| format!("Applied by parent {parent}")),
-        );
+        .children(saved.parent.as_ref().map(|parent| format!("Parent thread {parent}")));
     if let Some(check) = &saved.check {
         body = body.child(format!("{} · {} · {}", check.name, check.run, check.status.label()));
     }
@@ -187,7 +182,7 @@ impl AgentSurface {
                 (format!("Preview ({})", selection.selected.len()), Choice::Preview)
             }
             Some(View::Preview(shown)) => ("Apply selection".into(), Choice::Apply(shown.digest.clone()?)),
-            Some(View::Receipt(saved)) if saved.state != IntegrationState::Recovered => {
+            Some(View::Receipt(saved)) if !saved.state.resolved() => {
                 ("Review result".into(), Choice::Review(saved.point.clone()))
             }
             Some(View::Review { receipt, recovery, .. }) => (
@@ -319,7 +314,7 @@ impl AgentSurface {
                     }
                     list = list.child(actions);
                 }
-                if saved.state != IntegrationState::Recovered {
+                if !saved.state.resolved() {
                     list = list.child(section("Recovery preview", p).child(preview(recovery, p)));
                 }
                 list = list.child(limits(saved.other_acts));

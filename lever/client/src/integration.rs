@@ -133,7 +133,7 @@ fn receipt(row: &IntegrationReceipt, full: bool) {
         source(from);
     }
     if let Some(parent) = &row.parent {
-        println!("Applied by parent {}", plain(parent));
+        println!("Parent thread {}", plain(parent));
     }
     if let Some(check) = &row.check {
         println!(
@@ -205,7 +205,7 @@ fn show(result: &IntegrationResult) -> Ended {
                 plain(&row.project),
                 plain(&row.point)
             );
-            if row.state == IntegrationState::Interrupted {
+            if matches!(row.state, IntegrationState::Interrupted | IntegrationState::Unchanged) {
                 return Ended::Failed;
             }
         }
@@ -246,7 +246,7 @@ fn show(result: &IntegrationResult) -> Ended {
             if !checks.is_empty() {
                 println!("A check runs a shell command. Its effects can reach outside the project.");
             }
-            if row.state != IntegrationState::Recovered {
+            if !row.state.resolved() {
                 println!("\nRecovery preview");
                 preview(recovery, "--recover");
             }

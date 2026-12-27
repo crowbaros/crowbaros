@@ -106,29 +106,27 @@ fn parts(before: Option<&Found>, after: Option<&Found>) -> Vec<(String, Option<m
     vec![(detail(before, after), None)]
 }
 
-fn personal(path: &str, file: &File, source: &Source, evidence: &BTreeMap<String, Change>) -> Option<String> {
+fn personal(
+    file: &File,
+    source: &Source,
+    evidence: &BTreeMap<String, Change>,
+    protected: &BTreeSet<&'static str>,
+) -> Option<String> {
+    let path = &file.path;
     if file.after.is_none() {
         return Some("Only you can select a deletion. Recovery keeps the file.".into());
     }
     if Path::new(path)
         .components()
         .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+        || Path::new(path)
+            .ancestors()
+            .any(|part| protected.iter().any(|name| part.ends_with(name)))
         || file.after.is_some_and(|entry| entry.mode & 0o111 != 0)
         || file.original.is_some_and(|entry| entry.mode & 0o111 != 0)
         || matches!(
             Path::new(path).file_name().and_then(std::ffi::OsStr::to_str),
-            Some(
-                "AGENTS.md"
-                    | "CLAUDE.md"
-                    | "GEMINI.md"
-                    | "Makefile"
-                    | "Cargo.toml"
-                    | "build.rs"
-                    | "package.json"
-                    | "pyproject.toml"
-                    | "Justfile"
-                    | "justfile"
-            )
+            Some("Makefile" | "Cargo.toml" | "build.rs" | "package.json" | "pyproject.toml" | "Justfile" | "justfile")
         )
     {
         return Some("Review this executable, instruction or settings file yourself.".into());
@@ -180,7 +178,7 @@ impl Comparison {
     pub(super) fn read(book: &mut Book, plan: &Plan) -> Result<Self> {
         let destination = plan.destination()?;
         let scope = scope(destination);
-        let places = Places::open(Path::new(&destination.path), &scope, &scope, &plan.registered)?;
+        let places = Places::for_integration(&scope, &plan.registered)?;
         let mut comparison = Self {
             shown: CopyComparison {
                 destination: destination.clone(),
@@ -195,7 +193,7 @@ impl Comparison {
             remaining: MAX_DETAILS,
         };
         for (index, item) in plan.sources.iter().enumerate() {
-            comparison.add(book, index, item, &places, &plan.registered)?;
+            comparison.add(book, index, item, &places, plan)?;
         }
         if plan.parent.is_some() {
             if comparison.shown.incomplete {
@@ -218,8 +216,9 @@ impl Comparison {
         index: usize,
         source: &Source,
         destination: &Places<'_>,
-        registered: &[String],
+        plan: &Plan,
     ) -> Result<()> {
+        let registered = &plan.registered;
         let copy = &source.copy;
         copies::verify_launch(copy)?;
         let (saved, basis) = match book.point(&start_id(copy))? {
@@ -275,7 +274,7 @@ impl Comparison {
         });
         self.shown.incomplete |= current.is_partial() || saved.partial;
         self.shown.other_acts = self.shown.other_acts.saturating_add(source.other_acts);
-        let original = Places::open(Path::new(&copy.working.path), &working, &working, registered)?;
+        let original = Places::for_integration(&working, registered)?;
         let evidence = if basis.is_none() {
             evidence(book, source)?
         } else {
@@ -339,7 +338,7 @@ impl Comparison {
             } else {
                 None
             };
-            let needs_person = personal(path, &file, source, &evidence);
+            let needs_person = personal(&file, source, &evidence, &plan.protected);
             let edits = if unavailable {
                 vec![(UNAVAILABLE.to_owned(), None)]
             } else {
@@ -423,7 +422,7 @@ impl Comparison {
         }
         let destination = &self.shown.destination;
         let root = scope(destination);
-        let places = Places::open(Path::new(&destination.path), &root, &root, &plan.registered)?;
+        let places = Places::for_integration(&root, &plan.registered)?;
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
         for (path, sources) in grouped {
             let now = contents(places.look(path))?;
@@ -517,7 +516,7 @@ impl File {
     fn keep(&self, plan: &Plan, base: Option<&Found>, chosen: &BTreeSet<&String>) -> Result<Option<Found>> {
         let copy = &plan.sources[self.source].copy;
         let root = scope(&copy.working);
-        let places = Places::open(Path::new(&copy.working.path), &root, &root, &plan.registered)?;
+        let places = Places::for_integration(&root, &plan.registered)?;
         let now = places.look(&self.path);
         if !now.matches(self.after) {
             return Err(stale());
@@ -551,7 +550,7 @@ impl Selection {
                 let copy = &source.copy;
                 copies::verify_launch(copy)?;
                 let root = scope(&copy.working);
-                let places = Places::open(Path::new(&copy.working.path), &root, &root, &plan.registered)?;
+                let places = Places::for_integration(&root, &plan.registered)?;
                 if head(&copy.working)? != self.heads[index]
                     || self
                         .reads

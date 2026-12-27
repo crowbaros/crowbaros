@@ -129,9 +129,15 @@ fn an_unstarted_recovery_keeps_the_applied_result_and_can_be_retried() {
         let View::Receipt(saved) = kit.run(kit.all()) else {
             panic!()
         };
+        let (check, mut run) = checking(&kit, &saved);
+        check.record(&run, &saved.destination).unwrap();
+        run.status = Status::Succeeded;
+        run.exit_code = Some(0);
+        check.record(&run, &saved.destination).unwrap();
+        let (saved, preview, _) = kit.review(&saved.point);
         let recover = Act::Recover {
             point: saved.point.clone(),
-            preview: kit.review(&saved.point).1.digest.unwrap(),
+            preview: preview.digest.unwrap(),
         };
         if !stop {
             short_write();
@@ -145,6 +151,15 @@ fn an_unstarted_recovery_keeps_the_applied_result_and_can_be_retried() {
         let (after, preview, current) = kit.review(&saved.point);
         assert_eq!(saved, after);
         assert!(current);
+        assert!(matches!(
+            kit.run(Act::Review {
+                point: saved.point.clone()
+            }),
+            View::Review {
+                check_current: true,
+                ..
+            }
+        ));
         assert!(preview.digest.is_some());
         assert_eq!(fs::read(kit.root.join("page")).unwrap(), b"new version");
         no_debris(&kit);

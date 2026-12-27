@@ -60,6 +60,7 @@ pub(crate) struct Plan {
     pub(crate) registered: Vec<String>,
     pub(crate) sources: Vec<Source>,
     pub(crate) parent: Option<String>,
+    pub(crate) protected: BTreeSet<&'static str>,
 }
 
 pub(crate) struct Job {

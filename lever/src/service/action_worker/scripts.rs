@@ -3,7 +3,7 @@ use crate::actions::project::{Printed, Script};
 use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_RUNNING: usize = 4;
@@ -13,6 +13,7 @@ pub(super) struct Running {
     printed: Printed,
     pub(super) turn: Option<u64>,
     cancel: Arc<AtomicBool>,
+    stopped: Arc<OnceLock<bool>>,
     updates: mpsc::Receiver<(ProjectScriptRun, Printed)>,
 }
 
@@ -23,8 +24,12 @@ impl Drop for Running {
 }
 
 impl Running {
-    pub(super) fn cancel(&self) {
+    pub(super) fn cancel(&self) -> bool {
+        if !*self.stopped.get_or_init(|| true) {
+            return false;
+        }
         self.cancel.store(true, Ordering::Release);
+        true
     }
 
     pub(super) fn matches(&self, thread: &str, turn: Option<u64>) -> bool {
@@ -100,11 +105,13 @@ impl PendingActions {
             .ok_or(failed)?;
         let (tx, updates) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(OnceLock::new());
         let entry = Running {
             current: script.run.clone(),
             printed: Printed::default(),
             turn,
             cancel: cancel.clone(),
+            stopped: stopped.clone(),
             updates,
         };
         std::thread::Builder::new()
@@ -128,16 +135,16 @@ impl PendingActions {
                         let _ = wake.write_all(&[1]);
                     }
                 });
-                if let Some(check) = check {
-                    if cancel.load(Ordering::Acquire) && finished.0.status == ProjectScriptStatus::Succeeded {
-                        finished.0.status = ProjectScriptStatus::Stopped;
-                    }
-                    if check.record(&finished.0, &destination).is_err() {
-                        finished.0.status = ProjectScriptStatus::Failed;
-                        finished.0.diagnostic = Some(
-                            "The files changed or Lever couldn’t save this check. Review the result again.".into(),
-                        );
-                    }
+                if *stopped.get_or_init(|| false) && finished.0.status == ProjectScriptStatus::Succeeded {
+                    finished.0.status = ProjectScriptStatus::Stopped;
+                    finished.0.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
+                }
+                if let Some(check) = check
+                    && check.record(&finished.0, &destination).is_err()
+                {
+                    finished.0.status = ProjectScriptStatus::Failed;
+                    finished.0.diagnostic =
+                        Some("The files changed or Lever couldn’t save this check. Review the result again.".into());
                 }
                 let _ = tx.send(finished);
                 let _ = wake.write_all(&[1]);
@@ -151,8 +158,7 @@ impl PendingActions {
         let Some(entry) = self.scripts.values().find(|entry| entry.current.run_id == id) else {
             return false;
         };
-        entry.cancel();
-        true
+        entry.cancel()
     }
 
     pub(in crate::service) fn cancel_scripts(&self) {
@@ -189,10 +195,6 @@ impl PendingActions {
                             "The action worker ended without a result. Check the destination before retrying.".into(),
                         );
                     }
-                }
-                if entry.cancel.load(Ordering::Acquire) && entry.current.status == ProjectScriptStatus::Succeeded {
-                    entry.current.status = ProjectScriptStatus::Stopped;
-                    entry.current.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
                 }
                 updates.push((peer, entry.current.clone(), entry.printed.clone()));
                 if entry.current.status.finished() {

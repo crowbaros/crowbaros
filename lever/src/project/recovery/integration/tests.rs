@@ -90,6 +90,7 @@ impl Kit {
             .unwrap();
         }
         let plan = Plan {
+            protected: crate::guidance::project_inputs(crate::factory::ALL_HARNESS_SPECS),
             registered: vec![project.primary.identity.clone()],
             project,
             sources,
@@ -350,7 +351,7 @@ fn no_late_edit_or_other_authority_can_use_a_preview() {
         })
         .unwrap();
     let View::Receipt(receipt) = late else { panic!() };
-    assert_eq!(receipt.state, IntegrationState::Interrupted);
+    assert_eq!(receipt.state, IntegrationState::Unchanged);
     assert_eq!(receipt.left, ["page"]);
     assert_eq!(fs::read(&path).unwrap(), b"just now");
     assert!(kit.review(&receipt.point).1.digest.is_none());
@@ -380,7 +381,7 @@ fn a_late_source_edit_or_change_to_an_already_current_selection_stops_the_first_
             })
             .unwrap();
         let View::Receipt(receipt) = result else { panic!() };
-        assert_eq!(receipt.state, IntegrationState::Interrupted);
+        assert_eq!(receipt.state, IntegrationState::Unchanged);
         assert_eq!(receipt.left, ["a"]);
         assert!(receipt.written.is_empty());
         assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"left");
@@ -658,22 +659,16 @@ fn only_an_assigned_reported_edit_with_matching_turn_evidence_can_be_selected_by
     assert!(kit.job(Act::Compare { copies: kit.copies() }).run(|| true).is_err());
 }
 
-#[test]
-fn the_check_belongs_to_the_actual_destination_and_cannot_claim_changed_files() {
-    let mut kit = Kit::new(&[("text", b"before")], 1);
-    kit.edit(0, "text", "after");
-    let View::Receipt(applied) = kit.run(kit.all()) else {
-        panic!()
-    };
+fn checking(kit: &Kit, applied: &IntegrationReceipt) -> (Check, ProjectScriptRun) {
     let check = Check {
         keeper: kit.keeper.clone(),
         point: applied.point.clone(),
         parent: None,
         registered: kit.plan.registered.clone(),
-        revision: "r".into(),
+        revision: kit.plan.project.revision().unwrap(),
         at: 6,
     };
-    let mut run = ProjectScriptRun {
+    let run = ProjectScriptRun {
         run_id: "test".into(),
         project: "p".into(),
         script_id: "book".into(),
@@ -694,6 +689,17 @@ fn the_check_belongs_to_the_actual_destination_and_cannot_claim_changed_files() 
         signal: None,
         diagnostic: None,
     };
+    (check, run)
+}
+
+#[test]
+fn the_check_belongs_to_the_actual_destination_and_cannot_claim_changed_files() {
+    let mut kit = Kit::new(&[("text", b"before")], 1);
+    kit.edit(0, "text", "after");
+    let View::Receipt(applied) = kit.run(kit.all()) else {
+        panic!()
+    };
+    let (check, mut run) = checking(&kit, &applied);
     assert!(check.record(&run, &kit.plan.sources[0].copy.working).is_err());
     check.record(&run, &applied.destination).unwrap();
     run.status = Status::Failed;
@@ -713,7 +719,9 @@ fn the_check_belongs_to_the_actual_destination_and_cannot_claim_changed_files() 
     run.exit_code = Some(0);
     assert!(check.record(&run, &applied.destination).is_err());
     let (saved, view, current) = kit.review(&applied.point);
-    assert!(saved.check.unwrap().changed);
+    let changed = saved.check.unwrap();
+    assert!(changed.changed);
+    assert_eq!(changed.status, Status::Failed);
     assert!(!current);
     assert!(view.digest.is_none());
     assert!(view.files[0].conflict.is_some());

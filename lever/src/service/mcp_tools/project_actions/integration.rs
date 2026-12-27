@@ -149,6 +149,7 @@ pub(super) fn prepare(
         project,
         sources,
         parent,
+        protected: crate::guidance::project_inputs(crate::factory::ALL_HARNESS_SPECS),
         registered: registered(service)?,
     })))
 }
@@ -203,9 +204,9 @@ impl Running {
             if text.len() > 64 * 1024 || !task_scope(service.secret_files(), thread, &value) {
                 return respond(refused(PERSON), true);
             }
-            let interrupted =
-                matches!(&result, IntegrationResult::Receipt(saved) if saved.state == IntegrationState::Interrupted);
-            mcp_result(!interrupted, text, None)
+            let incomplete =
+                matches!(&result, IntegrationResult::Receipt(saved) if saved.state != IntegrationState::Applied);
+            mcp_result(!incomplete, text, None)
         } else {
             WireReply::CopyIntegration(Box::new(result)).into()
         };

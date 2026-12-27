@@ -1594,6 +1594,9 @@ exercise the choices and verify which prompts reach the harness.
   **Preview** shows the combined changes and any conflicts. Escape cancels
   before **Apply selection** and restores the draft. **Review result**
   shows the recovery point, saved checks and a fresh recovery preview.
+  After Stop, open **Saved results** to see which files changed. **No files
+  changed** means there is nothing to recover. If recovery stopped before
+  the first file, the earlier result and checks remain available.
   [Applying, checking and recovering](../../lever/README.md#integrate-copies)
   are separate decisions.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)

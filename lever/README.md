@@ -7194,7 +7194,7 @@ ordinary `project-script` reply.
 | --- | --- |
 | `compare` with `copies` | `compared` names the original `destination`, each source copy, folder, thread and task where known, starting and current versions and selectable changes. An `incomplete` list leaves some files out. |
 | `preview` with the same `copies` and up to 64 `selected` change IDs | `preview` names the selected sources and shows each combined file, including conflicts and files already in place. Only a conflict-free change has a `digest`. |
-| `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied` or `interrupted`. |
+| `apply` with the same lists and that digest as `preview` | `receipt` identifies the recovery `point`, sources, selected edits, original folder and resulting version, files written and files left. The state is `applied`, `interrupted` or `unchanged`. |
 | `history` with optional `before` | `history` lists eight receipts at a time, newest first. Send its `before` value to continue. |
 | `review` with `point` | `review` includes the full receipt, whether the selected result is still `current`, whether the latest check still covers it (`check_current`), a fresh `recovery` preview and eligible saved checks with the project definition’s `revision`. |
 | `check` with `point`, `script` and `revision` | Runs that saved command in the actual destination under normal project action rules. Reopen the receipt for the run ID, status, exit code and whether the result changed. |
@@ -7211,8 +7211,13 @@ edits and 256 KiB of details, with up to 8 KiB per edit. Text changes
 can be chosen separately. Binary and large files are whole-file choices
 with byte counts and digests. The full file determines identity even
 when the display is shortened. Edits that touch, competing replacements,
-incompatible starting files, links, changed permissions and unverified
-paths need review. Resolve conflicts in a copy and compare again.
+incompatible starting files, links, extended attributes, changed
+permissions and unverified paths need review. A file with unsupported
+attributes stays out of the selection. Other edits remain available.
+When Git rewrites a private copy file with ordinary read permissions,
+Lever compares its contents and keeps the destination's own mode.
+Changing whether a file can run or giving others write access blocks it.
+Resolve conflicts in a copy and compare again.
 The copies, Git index and commits stay in place.
 
 **Who chooses.** Alternatives are the person’s choice. Only a verified
@@ -7223,7 +7228,8 @@ to compare, add `selected` to preview, then add the
 digest as `preview` to apply. Lever checks the expected paths, reports of
 who edited them and the actual files before and after the turn. It holds
 back competing, continued, nested, promoted or uncertain work, deletions,
-executable files and settings that need the person. A separate
+executable files, project instructions and harness settings, including
+those in subfolders. A separate
 `run_project_script` can name its own receipt’s `point` as `integration`
 with the action’s `expected_revision`. A passing check gives no permission
 to publish, commit, delete a copy or take another action.
@@ -7232,14 +7238,18 @@ to publish, commit, delete a copy or take another action.
 about to change in `recovery.db`. It stages every file, then rechecks the
 selection and authority as it writes. Stop, disconnection or a late edit
 can leave some changes in place. Open **Saved results** before retrying.
-Review the files and the recovery preview. A conflict blocks recovery.
-Resuming an interrupted recovery skips files it already put back.
+Review the files and the recovery preview. **No files changed** means
+there is nothing to put back. A conflict blocks recovery. Stopping before
+the first file goes back keeps the earlier result and check. Resuming an
+interrupted recovery skips files it already put back.
 The saved result survives a restart and removal of the source copies.
 Running a check is separate from applying. The receipt keeps the latest
 check and up to 16 `earlier_checks`, without command output. A current
 check needs a finished run, the same saved action and a matching snapshot
-of the destination’s files and Git state. Missing coverage, a changed
-dependency or an unfinished check leaves `check_current` false. Read
+of the destination’s files and Git state. Missing coverage, including
+skipped hard links, a changed dependency or an unfinished check leaves
+`check_current` false. After Lever has decided the outcome, Stop can no
+longer change it. Read
 `check.status` for success or failure. Restoring files cannot recall
 messages or undo effects of commands outside these files.
 
@@ -8355,17 +8365,28 @@ can use these requests, for a thread in its original project and outside the
 archive.
 
 Lever keeps the files in `recovery.db` in its state folder, readable by this
-account alone. It keeps the 32 newest points of each project and up to 1 GiB
-of contents, and drops the oldest first. It keeps no point when that would
-leave less than 512 MiB free, and says so in its log without naming files.
-Deleting a thread deletes its points. The
-paths it reported editing stay, without its name, so that a file it and another
+account alone. It keeps up to 32 turn points per project and drops the
+oldest turns first when their contents exceed 1 GiB. It keeps the newest
+point and any turn with an unfinished restore. Lever declines a starting
+snapshot that would leave less than 512 MiB free. Deleting a thread
+deletes its turn points. The paths it reported editing stay, without its
+name, so that a file it and another
 turn both changed is still `shared`. They go when no turn with a recovery point
 is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
 made again gets the permissions it had, or is private when Lever doesn't know
 them or stopped before the restore was done. A folder that the turn made stays,
 empty.
+
+The database also holds the starting snapshots of managed copies and
+the [results of bringing changes back](#integrate-copies). These are
+separate from the turn limits. Lever keeps a starting snapshot while
+its copy is present. It keeps the backups for each application that can
+still be recovered, even after deleting the thread or removing the copy.
+Those backups have no automatic expiry and can take more than 1 GiB.
+After recovery Lever releases the backups, keeping contents that other
+points still need. Each project keeps its 32 newest receipts for recovered
+applications and attempts that changed no files.
 
 #### `read-text`
 
