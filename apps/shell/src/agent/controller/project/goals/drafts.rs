@@ -125,10 +125,11 @@ impl GoalDrafts {
     pub(super) fn begin(&mut self, panel: &mut GoalsPanel, edit: GoalEdit) {
         let prior = self.0.iter().position(|draft| {
             draft.belongs_to(panel)
-                && draft
-                    .edit
-                    .as_ref()
-                    .is_some_and(|saved| saved.target == edit.target && saved.source.turn == edit.source.turn)
+                && draft.edit.as_ref().is_some_and(|saved| {
+                    saved.target == edit.target
+                        && saved.source.turn == edit.source.turn
+                        && (!panel.ready || saved.confirmed(&panel.rows, panel.latest.as_ref()))
+                })
         });
         panel.error = None;
         if let Some(index) = prior {
