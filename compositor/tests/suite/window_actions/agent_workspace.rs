@@ -166,3 +166,45 @@ fn a_drawer_visit_restores_a_minimized_window_and_keeps_the_keyboard() {
     compositor.key(KEY_A, false);
     assert_eq!(keys_heard(&mut drawer), vec![KEY_A, KEY_A]);
 }
+
+#[test]
+fn the_numbered_shortcut_returns_to_a_popped_out_agent_after_a_child_visit_hides_it() {
+    const KEY_4: u32 = 5;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut child = open_threads_window(&mut harness, "one", "First");
+    let mut person = person(&compositor);
+    let first = id_of(&mut person, "First");
+    assert_eq!(person.show_workspace(4).unwrap(), Answer::Done);
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    shell.bind(fulcrum_wire::protocol::wayland::wl_output::NAME, 4).unwrap();
+    let agent = shell
+        .open_toplevel("Agent", AGENT_APP_ID, (360, 480), 0xff18_2430)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    assert!(shell.take_event(agent.surface, "enter").is_some());
+    shell.take_keys().unwrap();
+    let visit = format!(
+        r#"{{"op":"arrange_agent_workspace","action":"visit","thread":"one","window":"{first}","workspace":4,"visiting":null}}"#
+    );
+    assert_eq!(reply(&mut control, &visit), r#"{"reply":"ok"}"#);
+    assert!(snapshot(&mut control).contains(r#""visiting":"one""#));
+    shell.roundtrip().unwrap();
+    assert!(shell.take_event(agent.surface, "leave").is_some());
+    assert!(shell.take_keys().unwrap().contains(&crowbar_probe::KeyEvent::Leave));
+    compositor.chord(&[KEY_LEFTMETA, KEY_4]);
+    let back = snapshot(&mut control);
+    assert!(
+        back.contains(r#""visiting":null"#) && back.contains(r#""workspace":4,"#),
+        "{back}"
+    );
+    shell.roundtrip().unwrap();
+    assert!(shell.take_event(agent.surface, "enter").is_some());
+    assert_eq!(reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert_eq!(keys_heard(&mut shell), vec![KEY_A, KEY_A]);
+    assert!(keys_heard(&mut child).is_empty());
+}
