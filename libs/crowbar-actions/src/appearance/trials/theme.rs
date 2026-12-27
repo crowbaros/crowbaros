@@ -4,16 +4,11 @@ use crate::{
     ActionError,
     appearance::{
         AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change, revision,
-        selection::{Picture, Selection},
+        selection::{Edits, Picture, Selection},
     },
 };
 use crowbar_protocol::launcher::EditPreview;
-use crowbar_theme::{
-    ActiveTheme, Theme,
-    preferences::PreferenceEdits,
-    store::SavedAppearance,
-    wallpaper::{self, SetupEdits},
-};
+use crowbar_theme::{ActiveTheme, Theme, store::SavedAppearance, wallpaper};
 use std::sync::Arc;
 
 struct Edit {
@@ -256,6 +251,6 @@ impl ThemeTrial {
                 "The theme or the desktop changed during the preview. Choose the theme again.",
             ));
         }
-        selection.publish(paths, lock, &PreferenceEdits::default(), SetupEdits::default())
+        selection.publish(paths, lock, Edits::default())
     }
 }

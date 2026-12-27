@@ -3,10 +3,13 @@
 use super::types::{Appearance, AppearancePaths};
 use super::{
     AppReport, projection,
-    revision::{AppearanceRevision, store_error},
+    revision::{AppearanceRevision, same_lock_wallpaper, store_error},
 };
 use crate::error::ActionError;
-use crowbar_theme::{ActiveTheme, store::AppearanceLock};
+use crowbar_theme::{
+    ActiveTheme,
+    store::{AppearanceLock, SavedAppearance},
+};
 
 /// The saved desktop after a change.
 #[derive(Clone, Debug)]
@@ -19,6 +22,8 @@ pub struct SaveResult {
     /// The choice is saved, and some application settings could not be updated.
     pub theme_sync_warning: Option<String>,
     pub applications: AppReport,
+    /// What the change did to the lock screen, in words for the person. None if it did nothing there.
+    pub lock_screen_change: Option<String>,
 }
 
 /// Read the person's current appearance settings (`appearance get`).
@@ -33,12 +38,21 @@ pub fn get(paths: &AppearancePaths) -> Result<Appearance, ActionError> {
 /// Restore the embedded design without a catalog, GUI or running launcher.
 pub fn reset(paths: &AppearancePaths) -> Result<SaveResult, ActionError> {
     let from_agent = crate::root_helper::thread_id_from_env().is_some();
-    let lock = paths.theme_store().reset_appearance(from_agent).map_err(store_error)?;
-    Ok(finish(paths, lock, true, true))
+    let store = paths.theme_store();
+    let before = store.display_appearance().ok();
+    let lock = store.reset_appearance(from_agent).map_err(store_error)?;
+    Ok(finish(paths, lock, before.as_ref(), true, true))
 }
 
-pub(super) fn finish(paths: &AppearancePaths, lock: AppearanceLock, changed: bool, reload: bool) -> SaveResult {
+pub(super) fn finish(
+    paths: &AppearancePaths,
+    lock: AppearanceLock,
+    before: Option<&SavedAppearance>,
+    changed: bool,
+    reload: bool,
+) -> SaveResult {
     let saved = lock.current().clone();
+    let lock_screen_change = before.and_then(|before| lock_screen_change(before, &saved));
     let applications = projection::project(paths, lock, reload);
     let store = paths.theme_store();
     SaveResult {
@@ -50,5 +64,22 @@ pub(super) fn finish(paths: &AppearancePaths, lock: AppearanceLock, changed: boo
             .warning()
             .map(|message| format!("Appearance saved. {message}")),
         applications,
+        lock_screen_change,
     }
+}
+
+fn lock_screen_change(before: &SavedAppearance, after: &SavedAppearance) -> Option<String> {
+    let adjusted = |saved: &SavedAppearance| saved.lock_wallpaper().map(|own| own.setup.adjustments);
+    let wallpaper = match (before.lock_wallpaper(), after.lock_wallpaper()) {
+        (None, Some(_)) => Some("The lock screen has its own wallpaper now."),
+        (Some(_), None) => Some("The lock screen follows the desktop wallpaper again."),
+        _ if !same_lock_wallpaper(before, after) => Some("The lock screen shows another wallpaper."),
+        _ if adjusted(before) != adjusted(after) => Some("The lock screen wallpaper is shown with other adjustments."),
+        _ => None,
+    };
+    let layout = after.preferences().lock_layout;
+    let layout = (before.preferences().lock_layout != layout)
+        .then(|| format!("The lock screen layout is {} now.", layout.label()));
+    let parts: Vec<_> = wallpaper.map(str::to_owned).into_iter().chain(layout).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }

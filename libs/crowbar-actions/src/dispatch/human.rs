@@ -12,7 +12,9 @@ use crate::appearance::library::{
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
-use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo, WallpaperList};
+use crate::appearance::{
+    AppReport, Appearance, LockScreenAppearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo, WallpaperList,
+};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -234,9 +236,29 @@ fn wallpaper_list(list: &WallpaperList) -> String {
         if !entry.themes.is_empty() {
             let _ = write!(line, "  {}", entry.themes.join(", ").escape_debug());
         }
+        if list.lock_screen.as_ref() == Some(&entry.wallpaper) {
+            line.push_str("  (lock screen)");
+        }
         lines.push(line);
     }
     lines.join("\n")
+}
+
+fn lock_wallpaper(shown: &LockScreenAppearance, origin: &Value) -> Vec<String> {
+    let mut lines = vec![
+        format!("lock-wallpaper: {}", shown.wallpaper),
+        format!("lock-wallpaper-origin: {}", origin.as_str().unwrap_or_default()),
+        format!(
+            "lock-wallpaper-choice: {}",
+            shown.wallpaper_choice.as_deref().unwrap_or("none").escape_debug()
+        ),
+        format!("lock-fit: {}", shown.wallpaper_adjustments.fit.label()),
+        format!("lock-dim: {}%", shown.wallpaper_adjustments.dim.percent()),
+        format!("lock-tint: {}", shown.wallpaper_adjustments.tint),
+    ];
+    let revision = shown.wallpaper_revision.as_ref();
+    lines.extend(revision.map(|revision| format!("lock-wallpaper-revision: {revision}")));
+    lines
 }
 
 fn preview(info: &TrialInfo) -> String {
@@ -310,6 +332,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("wallpaper-fit: {}", app.wallpaper_adjustments.fit.label()),
                     format!("wallpaper-dim: {}%", app.wallpaper_adjustments.dim.percent()),
                     format!("wallpaper-tint: {}", app.wallpaper_adjustments.tint),
+                    format!("lock-layout: {}", app.lock_screen.layout),
+                    format!("lock-follows-desktop: {}", app.lock_screen.follows_desktop),
                     format!("interface-font: {}", app.typography.interface),
                     format!("monospace-font: {}", app.typography.monospace),
                     format!("text-size: {}", app.text_size),
@@ -323,6 +347,12 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("changed-by-agent: {}", app.changed_by_agent),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
+                if !app.lock_screen.follows_desktop {
+                    lines.extend(lock_wallpaper(
+                        &app.lock_screen,
+                        &output["lock_screen"]["wallpaper_origin"],
+                    ));
+                }
                 lines.extend(
                     app.apps
                         .iter()
@@ -351,6 +381,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     for warning in warnings.iter().filter_map(Value::as_str) {
                         lines.push(format!("warning: {}", warning.escape_debug()));
                     }
+                }
+                if let Some(change) = output["lock_screen_change"].as_str() {
+                    lines.push(change.to_owned());
                 }
                 if let Ok(report) = serde_json::from_value::<AppReport>(output["applications"].clone())
                     && let Some(notice) = report.restart_notice()

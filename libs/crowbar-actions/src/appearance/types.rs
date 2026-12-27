@@ -11,10 +11,11 @@ use crowbar_theme::{
     color::Rgb,
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
+    lock_screen::{LockScreenLayout, LockWallpaper},
     store::{AppSupport, Application, SavedAppearance, ThemeOrigin},
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, Typography},
-    wallpaper::{Adjustments, Origin, Plain, Setup},
+    wallpaper::{Adjustments, Dim, Fit, Info, Origin, Plain, Setup, SetupEdits},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -53,7 +54,57 @@ pub enum WallpaperKind {
     Ambiguous,
 }
 
-/// The saved desktop: the applied theme, its wallpaper and the preferences for every theme.
+impl WallpaperKind {
+    fn of(setup: &Setup, pixels: Option<&Info>) -> Self {
+        match pixels.map(|info| info.origin) {
+            None if setup.plain.is_some() => Self::Plain,
+            None => Self::BuiltIn,
+            Some(Origin::Bundled) => Self::Bundled,
+            Some(Origin::Personal) => Self::Personal,
+            Some(Origin::Ambiguous) => Self::Ambiguous,
+        }
+    }
+}
+
+fn choice(setup: &Setup) -> Option<String> {
+    let plain = |kind| match kind {
+        Plain::Solid => "@solid".to_owned(),
+        Plain::Gradient => "@gradient".to_owned(),
+    };
+    let source = || setup.source.as_ref().map(ToString::to_string);
+    setup.plain.map(|shown| plain(shown.kind)).or_else(source)
+}
+
+/// How the lock screen is laid out and the wallpaper on show there. While it follows the desktop,
+/// that is the desktop's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockScreenAppearance {
+    pub layout: LockScreenLayout,
+    pub follows_desktop: bool,
+    pub wallpaper: Wallpaper,
+    pub wallpaper_origin: WallpaperKind,
+    pub wallpaper_revision: Option<String>,
+    /// What `wallpaper set` takes to show this wallpaper again. None for pixels without a file.
+    pub wallpaper_choice: Option<String>,
+    pub wallpaper_adjustments: Adjustments,
+}
+
+impl LockScreenAppearance {
+    fn own(layout: LockScreenLayout, own: &LockWallpaper, pixels: Option<&Info>) -> Self {
+        Self {
+            layout,
+            follows_desktop: false,
+            wallpaper: own.builtin,
+            wallpaper_origin: WallpaperKind::of(&own.setup, pixels),
+            wallpaper_revision: pixels.map(|info| info.revision.clone()),
+            wallpaper_choice: choice(&own.setup),
+            wallpaper_adjustments: own.setup.adjustments,
+        }
+    }
+}
+
+/// The saved desktop: the applied theme, its wallpaper, the preferences for every theme and the lock
+/// screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub revision: u64,
@@ -76,6 +127,7 @@ pub struct Appearance {
     /// removed since. None for pixels without a file.
     pub wallpaper_choice: Option<String>,
     pub wallpaper_adjustments: Adjustments,
+    pub lock_screen: LockScreenAppearance,
     pub visuals: StyleSettings,
     pub typography: Typography,
     pub text_size: TextSize,
@@ -95,6 +147,24 @@ impl Appearance {
         let display = saved.display_colors();
         let selected_background = identity.selected_background().map(str::to_owned);
         let pixels = saved.wallpaper_info();
+        let wallpaper_origin = WallpaperKind::of(saved.wallpaper(), pixels);
+        let wallpaper_revision = pixels.map(|info| info.revision.clone());
+        let wallpaper_choice = choice(saved.wallpaper()).or_else(|| {
+            let name = selected_background.as_ref()?;
+            Some(format!("{}/{name}", saved.theme_id()))
+        });
+        let lock_screen = match saved.lock_wallpaper() {
+            Some(own) => LockScreenAppearance::own(preferences.lock_layout, &own, saved.lock_wallpaper_info()),
+            None => LockScreenAppearance {
+                layout: preferences.lock_layout,
+                follows_desktop: true,
+                wallpaper: saved.builtin_wallpaper(),
+                wallpaper_origin,
+                wallpaper_revision: wallpaper_revision.clone(),
+                wallpaper_choice: wallpaper_choice.clone(),
+                wallpaper_adjustments: saved.wallpaper().adjustments,
+            },
+        };
         Self {
             revision: saved.revision(),
             theme_id: identity.theme_id,
@@ -107,31 +177,15 @@ impl Appearance {
             contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
             background: identity.background,
             background_revision: identity.background_revision,
-            selected_background: selected_background.clone(),
+            selected_background,
             wallpaper: saved.builtin_wallpaper(),
-            wallpaper_origin: match pixels.map(|info| info.origin) {
-                None if saved.wallpaper().plain.is_some() => WallpaperKind::Plain,
-                None => WallpaperKind::BuiltIn,
-                Some(Origin::Bundled) => WallpaperKind::Bundled,
-                Some(Origin::Personal) => WallpaperKind::Personal,
-                Some(Origin::Ambiguous) => WallpaperKind::Ambiguous,
-            },
-            wallpaper_revision: pixels.map(|info| info.revision.clone()),
+            wallpaper_origin,
+            wallpaper_revision,
             wallpaper_pinned: saved.wallpaper_pinned(),
             custom_wallpaper: pixels.is_some(),
-            wallpaper_choice: match saved.wallpaper() {
-                Setup { plain: Some(plain), .. } => Some(match plain.kind {
-                    Plain::Solid => "@solid".into(),
-                    Plain::Gradient => "@gradient".into(),
-                }),
-                Setup {
-                    source: Some(source), ..
-                } => Some(source.to_string()),
-                _ => selected_background
-                    .as_ref()
-                    .map(|name| format!("{}/{name}", saved.theme_id())),
-            },
+            wallpaper_choice,
             wallpaper_adjustments: saved.wallpaper().adjustments,
+            lock_screen,
             visuals: preferences.visuals,
             typography: preferences.typography,
             text_size: preferences.text_size,
@@ -214,10 +268,62 @@ pub struct ThemeApplyArgs {
     pub trial_id: Option<String>,
 }
 
+/// Whose wallpaper an action changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WallpaperTarget {
+    #[default]
+    Desktop,
+    Lock,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallpaperSetArgs {
     pub background: String,
+    #[serde(default)]
+    pub target: WallpaperTarget,
+}
+
+/// Typed arguments for `wallpaper adjust`. At least one choice must be specified.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperAdjustArgs {
+    #[serde(default)]
+    pub target: WallpaperTarget,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fit: Option<Fit>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dim: Option<Dim>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tint: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub keep: Option<bool>,
+}
+
+impl From<WallpaperAdjustArgs> for SetupEdits {
+    fn from(args: WallpaperAdjustArgs) -> Self {
+        let WallpaperAdjustArgs {
+            fit, dim, tint, keep, ..
+        } = args;
+        Self { fit, dim, tint, keep }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,11 +334,16 @@ pub struct WallpaperNextArgs {}
 #[serde(deny_unknown_fields)]
 pub struct WallpaperPinArgs {
     pub path: PathBuf,
+    #[serde(default)]
+    pub target: WallpaperTarget,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WallpaperFollowArgs {}
+pub struct WallpaperFollowArgs {
+    #[serde(default)]
+    pub target: WallpaperTarget,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeEntry {
@@ -263,6 +374,47 @@ fn settings_edits<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwn
         return Err(serde::de::Error::custom("Supply at least one setting to change."));
     }
     serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+/// How `appearance set` shows the lock screen's own wallpaper. What it leaves out stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockAdjustments {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fit: Option<Fit>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dim: Option<Dim>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tint: Option<bool>,
+}
+
+impl LockAdjustments {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<LockAdjustments> for SetupEdits {
+    fn from(LockAdjustments { fit, dim, tint }: LockAdjustments) -> Self {
+        Self {
+            fit,
+            dim,
+            tint,
+            keep: None,
+        }
+    }
 }
 
 /// Typed arguments for `appearance set`. At least one field must be specified.
@@ -317,6 +469,25 @@ pub struct AppearanceSetArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub reduced_motion: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_layout: Option<LockScreenLayout>,
+    /// What `wallpaper set` takes, or `@desktop` to follow the desktop.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_wallpaper: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "LockAdjustments::is_empty",
+        deserialize_with = "settings_edits"
+    )]
+    pub lock_adjustments: LockAdjustments,
     #[serde(
         default,
         deserialize_with = "deserialize_some",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod live;
+mod lock_screen;
 mod trials;
 mod wallpapers;
 
@@ -163,6 +164,11 @@ fn every_reader_returns_the_defaults_without_creating_files() {
         "wallpaper_pinned": false, "custom_wallpaper": false,
         "wallpaper_choice": "nullkeel-dark/signal-feather.png",
         "wallpaper_adjustments": {"fit": "fill", "dim": 0, "tint": false},
+        "lock_screen": {
+            "layout": "centered", "follows_desktop": true, "wallpaper": "signal-feather",
+            "wallpaper_origin": "built-in", "wallpaper_revision": null, "wallpaper_choice": "nullkeel-dark/signal-feather.png",
+            "wallpaper_adjustments": {"fit": "fill", "dim": 0, "tint": false}
+        },
         "visuals": {
             "style": "crowbar", "density": "comfortable", "corners": "inherit", "frame_border": "inherit",
             "bar_and_dock": "inherit"
@@ -904,7 +910,7 @@ fn a_theme_prepared_before_other_changes_keeps_them_and_a_new_pinned_picture() {
     let lock = revision::lock(&fx.paths).unwrap();
     assert!(staged.is_current(&store, &lock));
     let saved = staged
-        .publish(&fx.paths, lock, &PreferenceEdits::default(), Default::default())
+        .publish(&fx.paths, lock, selection::Edits::default())
         .unwrap()
         .appearance;
     assert!(!saved.reduced_motion);

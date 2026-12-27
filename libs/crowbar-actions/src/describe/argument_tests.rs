@@ -7,8 +7,8 @@ use crate::appearance::library::{
 use crate::appearance::{
     AppearanceChange, AppearanceGetArgs, AppearanceResetArgs, AppearanceSetArgs, AppearanceSyncArgs,
     AppearanceUndoArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs,
-    WallpaperAddArgs, WallpaperFollowArgs, WallpaperListArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs,
-    WallpaperSetArgs,
+    WallpaperAddArgs, WallpaperAdjustArgs, WallpaperFollowArgs, WallpaperListArgs, WallpaperNextArgs, WallpaperPinArgs,
+    WallpaperRemoveArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::bluetooth::{BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -43,7 +43,6 @@ use crate::windows::{
     WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
     WorkspacesShowArgs,
 };
-use crowbar_theme::wallpaper::SetupEdits;
 use serde::de::DeserializeOwned;
 use serde_json::Map;
 
@@ -202,7 +201,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::WallpaperList => args_type::<WallpaperListArgs>(),
         ActionId::WallpaperAdd => args_type::<WallpaperAddArgs>(),
         ActionId::WallpaperRemove => args_type::<WallpaperRemoveArgs>(),
-        ActionId::WallpaperAdjust => args_type::<SetupEdits>(),
+        ActionId::WallpaperAdjust => args_type::<WallpaperAdjustArgs>(),
     }
 }
 

@@ -5,7 +5,7 @@ use crate::ActionError;
 use crowbar_theme::{
     Theme, ThemeStore, images,
     preferences::PreferenceEdits,
-    store::{AppearanceLock, DesktopChange, SavedAppearance, WallpaperEdit, releases::ReleaseRef},
+    store::{AppearanceLock, DesktopChange, LockEdit, SavedAppearance, WallpaperEdit, releases::ReleaseRef},
     wallpaper::{self, Plain, SetupEdits, Source},
 };
 use sha2::{Digest, Sha256};
@@ -31,6 +31,36 @@ pub enum WallpaperChange {
 impl From<String> for WallpaperChange {
     fn from(name: String) -> Self {
         match name.as_str() {
+            "@solid" => Self::Plain(Plain::Solid),
+            "@gradient" => Self::Plain(Plain::Gradient),
+            _ => name.parse().map_or(Self::Background(name), Self::Picture),
+        }
+    }
+}
+
+/// What the lock screen shows. A lock screen that followed the desktop starts from the desktop's fit,
+/// dim and tint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockWallpaperChange {
+    /// Show what the desktop shows, now and after each change of the desktop.
+    FollowDesktop,
+    /// Keep what is on show when the desktop changes. This starts from a copy of what the desktop
+    /// shows, so nothing visible changes. A lock screen with its own wallpaper keeps it.
+    Own,
+    /// A background of the theme this change applies, or of the applied one, by filename.
+    Background(String),
+    /// The person's own picture, without a record of where it came from.
+    Personal(PersonalPicture),
+    /// Any wallpaper of [`wallpapers`](super::wallpapers()).
+    Picture(Source),
+    /// The applied theme's colors, drawn without a picture. They stay when the theme changes.
+    Plain(Plain),
+}
+
+impl From<String> for LockWallpaperChange {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "@desktop" => Self::FollowDesktop,
             "@solid" => Self::Plain(Plain::Solid),
             "@gradient" => Self::Plain(Plain::Gradient),
             _ => name.parse().map_or(Self::Background(name), Self::Picture),
@@ -91,10 +121,44 @@ pub(super) enum Picture {
     Keep,
     Builtin,
     Background(Background),
+    Chosen(Chosen),
+}
+
+pub(super) enum Chosen {
     Personal(PersonalPicture),
     Listed(Box<Theme>, Source, Background),
     Own(Source, PersonalPicture),
     Plain(Plain),
+}
+
+impl Chosen {
+    fn read(paths: &AppearancePaths, store: &ThemeStore, source: &Source) -> Result<Self, ActionError> {
+        let Source::Theme { id, file } = source else {
+            return Ok(Self::Own(
+                source.clone(),
+                PersonalPicture::read(&paths.own_wallpaper(source)?)?,
+            ));
+        };
+        let theme = listed(store, id)?;
+        let background = Background::stage(store, &theme, file)?;
+        Ok(Self::Listed(Box::new(theme), source.clone(), background))
+    }
+
+    fn is_unchanged(&self, store: &ThemeStore) -> bool {
+        match self {
+            Self::Listed(theme, _, background) => {
+                store.get_theme(&theme.id).as_ref() == Some(theme.as_ref()) && background.is_unchanged(store, theme)
+            }
+            _ => true,
+        }
+    }
+}
+
+enum LockScreen {
+    Keep,
+    FollowDesktop,
+    Own,
+    Chosen(Chosen),
 }
 
 pub(super) fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
@@ -120,12 +184,22 @@ pub(super) fn own_background<'a>(saved: &SavedAppearance, theme: &'a Theme) -> O
     usual_background(saved, theme).filter(|_| !left_alone)
 }
 
+/// The choices of a change that need no preparation.
+#[derive(Default)]
+pub(super) struct Edits {
+    pub(super) preferences: PreferenceEdits,
+    pub(super) setup: SetupEdits,
+    pub(super) lock_setup: SetupEdits,
+}
+
 /// What a change will show, prepared from the saved desktop before the writer is taken.
 pub(super) struct Selection {
     pub(super) saved: SavedAppearance,
     /// The theme to apply, or none to leave the applied one.
     pub(super) theme: Option<Theme>,
     pub(super) picture: Picture,
+    lock_screen: LockScreen,
+    lock_background_of: Option<String>,
 }
 
 impl Selection {
@@ -139,9 +213,9 @@ impl Selection {
         let saved = store.display_appearance().map_err(revision::store_error)?;
         let theme = theme.map(|id| listed(&store, id)).transpose()?;
         let picture = match (wallpaper, &theme) {
-            (Some(WallpaperChange::Personal(picture)), _) => Picture::Personal(picture.clone()),
-            (Some(WallpaperChange::Plain(kind)), _) => Picture::Plain(*kind),
-            (Some(WallpaperChange::Picture(source)), _) => chosen(paths, &store, source)?,
+            (Some(WallpaperChange::Personal(picture)), _) => Picture::Chosen(Chosen::Personal(picture.clone())),
+            (Some(WallpaperChange::Plain(kind)), _) => Picture::Chosen(Chosen::Plain(*kind)),
+            (Some(WallpaperChange::Picture(source)), _) => Picture::Chosen(Chosen::read(paths, &store, source)?),
             (None, None) => Picture::Keep,
             (None, Some(theme)) if keep || stays(&saved, Some(&theme.id)) => Picture::Keep,
             (None, Some(theme)) if draws_its_picture(&store, &saved, theme) => Picture::Keep,
@@ -158,13 +232,53 @@ impl Selection {
                 own_picture(&store, &saved, &applied, wallpaper)?
             }
         };
-        Ok(Self { saved, theme, picture })
+        Ok(Self {
+            saved,
+            theme,
+            picture,
+            lock_screen: LockScreen::Keep,
+            lock_background_of: None,
+        })
+    }
+
+    pub(super) fn with_lock_screen(
+        mut self,
+        paths: &AppearancePaths,
+        change: Option<&LockWallpaperChange>,
+    ) -> Result<Self, ActionError> {
+        let store = paths.theme_store();
+        self.lock_screen = match change {
+            None => LockScreen::Keep,
+            Some(LockWallpaperChange::FollowDesktop) => LockScreen::FollowDesktop,
+            Some(LockWallpaperChange::Own) => LockScreen::Own,
+            Some(LockWallpaperChange::Personal(picture)) => LockScreen::Chosen(Chosen::Personal(picture.clone())),
+            Some(LockWallpaperChange::Plain(kind)) => LockScreen::Chosen(Chosen::Plain(*kind)),
+            Some(LockWallpaperChange::Picture(source)) => LockScreen::Chosen(Chosen::read(paths, &store, source)?),
+            Some(LockWallpaperChange::Background(file)) => {
+                let id = match &self.theme {
+                    Some(theme) => theme.id.clone(),
+                    None => {
+                        let applied = self.saved.theme_id().to_owned();
+                        self.lock_background_of = Some(applied.clone());
+                        applied
+                    }
+                };
+                let source = Source::Theme { id, file: file.clone() };
+                LockScreen::Chosen(Chosen::read(paths, &store, &source)?)
+            }
+        };
+        Ok(self)
     }
 
     /// Whether the saved desktop and the theme's files are still those this was prepared from.
     pub(super) fn is_current(&self, store: &ThemeStore, lock: &AppearanceLock) -> bool {
-        if let Picture::Listed(theme, _, background) = &self.picture
-            && (store.get_theme(&theme.id).as_ref() != Some(theme.as_ref()) || !background.is_unchanged(store, theme))
+        let is_unchanged = |chosen: &Chosen| chosen.is_unchanged(store);
+        if matches!(&self.picture, Picture::Chosen(chosen) if !is_unchanged(chosen))
+            || matches!(&self.lock_screen, LockScreen::Chosen(chosen) if !is_unchanged(chosen))
+            || self
+                .lock_background_of
+                .as_ref()
+                .is_some_and(|id| id != lock.current().theme_id())
         {
             return false;
         }
@@ -191,12 +305,12 @@ impl Selection {
         &self,
         paths: &AppearancePaths,
         mut lock: AppearanceLock,
-        edits: &PreferenceEdits,
-        setup: SetupEdits,
+        edits: Edits,
     ) -> Result<SaveResult, ActionError> {
-        let preferences = (!edits.is_empty()).then(|| {
-            let mut preferences = *lock.current().preferences();
-            edits.apply(&mut preferences);
+        let before = lock.current().clone();
+        let preferences = (!edits.preferences.is_empty()).then(|| {
+            let mut preferences = *before.preferences();
+            edits.preferences.apply(&mut preferences);
             preferences
         });
         let wallpaper = match &self.picture {
@@ -206,27 +320,47 @@ impl Selection {
                 name: &background.name,
                 pixels: &background.pixels,
             },
-            Picture::Personal(picture) => WallpaperEdit::Personal(&picture.0),
-            Picture::Listed(_, source, background) => WallpaperEdit::Picture {
-                source,
-                pixels: &background.pixels,
+            Picture::Chosen(chosen) => match chosen {
+                Chosen::Personal(picture) => WallpaperEdit::Personal(&picture.0),
+                Chosen::Listed(_, source, background) => WallpaperEdit::Picture {
+                    source,
+                    pixels: &background.pixels,
+                },
+                Chosen::Own(source, picture) => WallpaperEdit::Picture {
+                    source,
+                    pixels: &picture.0,
+                },
+                Chosen::Plain(kind) => WallpaperEdit::Plain(*kind),
             },
-            Picture::Own(source, picture) => WallpaperEdit::Picture {
-                source,
-                pixels: &picture.0,
+        };
+        let lock_screen = match &self.lock_screen {
+            LockScreen::Keep => LockEdit::Keep,
+            LockScreen::FollowDesktop => LockEdit::FollowDesktop,
+            LockScreen::Own => LockEdit::Own,
+            LockScreen::Chosen(chosen) => match chosen {
+                Chosen::Personal(picture) => LockEdit::Personal(&picture.0),
+                Chosen::Listed(_, source, background) => LockEdit::Picture {
+                    source,
+                    pixels: &background.pixels,
+                },
+                Chosen::Own(source, picture) => LockEdit::Picture {
+                    source,
+                    pixels: &picture.0,
+                },
+                Chosen::Plain(kind) => LockEdit::Plain(*kind),
             },
-            Picture::Plain(kind) => WallpaperEdit::Plain(*kind),
         };
         let changed = lock
             .publish(DesktopChange {
                 theme: self.theme.as_ref(),
                 wallpaper,
-                setup,
+                setup: edits.setup,
                 preferences,
-                ..DesktopChange::default()
+                lock: lock_screen,
+                lock_setup: edits.lock_setup,
             })
             .map_err(revision::store_error)?;
-        Ok(finish(paths, lock, changed, false))
+        Ok(finish(paths, lock, Some(&before), changed, false))
     }
 }
 
@@ -235,18 +369,6 @@ pub(super) fn stays(saved: &SavedAppearance, theme: Option<&str>) -> bool {
     let bundled = |info: &wallpaper::Info| info.origin == wallpaper::Origin::Bundled;
     let is_own = shown.source.is_none() && saved.wallpaper_info().is_none_or(bundled);
     shown.keep || shown.plain.is_some() || (theme == Some(saved.theme_id()) && !is_own)
-}
-
-fn chosen(paths: &AppearancePaths, store: &ThemeStore, source: &Source) -> Result<Picture, ActionError> {
-    let Source::Theme { id, file } = source else {
-        return Ok(Picture::Own(
-            source.clone(),
-            PersonalPicture::read(&paths.own_wallpaper(source)?)?,
-        ));
-    };
-    let theme = listed(store, id)?;
-    let background = Background::stage(store, &theme, file)?;
-    Ok(Picture::Listed(Box::new(theme), source.clone(), background))
 }
 
 fn listed(store: &ThemeStore, id: &str) -> Result<Theme, ActionError> {
