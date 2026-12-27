@@ -19,6 +19,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
+| [Paired assignments](#review-paired-assignments) | `lab/void/project_gallery.py --paired-tasks` | Two machines with the same name, a partial result, a pending decision, Stop and the assigned thread |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
 | [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
@@ -459,6 +460,25 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review paired assignments
+
+Run `lab/void/project_gallery.py --paired-tasks` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+The records are synthetic. This route uses no pairing or network.
+Inspect the 40 numbered captures in sets of five. In Dark and then Light,
+check the 360 px drawer at default and large text, then the 760 px split
+view and 1024 px window at large text.
+
+1. Check the completed answer, **Awaiting confirmation** and **Waiting
+   for you**. Both machines are called Desk. The short IDs distinguish
+   them. No row should link to a local thread with the same ID.
+2. Read “Check the second attempt” in the parent draft. Shift+Tab should
+   move focus to a local control and preserve the draft.
+3. In the fourth frame, check that the result remains and both unfinished
+   tasks say **Stop requested**. The group should still say **Stopping group**.
+4. In the last frame, check the source machine in the assigned thread
+   and its read-only access. Check that longer labels fit or wrap.
 
 ### Review delegated work
 

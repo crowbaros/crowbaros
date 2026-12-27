@@ -340,15 +340,33 @@ impl<'a> AskingDelegate<'a> {
     }
 }
 
-pub(super) fn task_title(task: &TaskSummary) -> String {
-    let title = task
-        .purpose
+fn purpose(task: &TaskSummary) -> String {
+    task.purpose
         .clone()
-        .unwrap_or_else(|| format!("Task {}", task.position + 1));
+        .unwrap_or_else(|| format!("Task {}", task.position + 1))
+}
+
+pub(super) fn task_title(task: &TaskSummary) -> String {
+    let title = purpose(task);
     match task.fleet.as_deref() {
         Some(fleet) => format!("{} · {title}", fleet.location()),
         None => title,
     }
+}
+
+pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
+    let fleet = task.fleet.as_deref()?;
+    let mut label = fleet.location();
+    let action = match fleet.status()? {
+        FleetTaskState::Question => "Answer with fleet decide",
+        FleetTaskState::Stopping => "Send or check Stop with fleet sync",
+        FleetTaskState::Unsent => "Start with fleet sync",
+        FleetTaskState::Unconfirmed => "Check with fleet sync",
+        FleetTaskState::Working if task.independent => "Independent",
+        _ => return Some(label),
+    };
+    let _ = write!(label, " · {action}");
+    Some(label)
 }
 
 pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool, parent: Option<&str>) -> String {
@@ -1055,11 +1073,18 @@ impl AgentSurface {
             && tasks.iter().any(TaskSummary::can_stop_group)
             && let Some(thread) = parent.thread()
         {
+            let help = if tasks.iter().any(|task| {
+                task.active_and_attached() && task.fleet.as_deref().and_then(FleetTaskView::status).is_some()
+            }) {
+                "Cancel the report and request Stop. Use fleet sync for each paired task to send Stop and check the result. Independent threads keep working."
+            } else {
+                "Stop unfinished work in this group and cancel its report. Independent threads keep working."
+            };
             heading = heading.child(
                 self.stop_button(
                     parent,
                     Some("Stop group"),
-                    "Stop unfinished work in this group and cancel its report. Independent threads keep working.",
+                    help,
                     AgentIntent::StopGroup {
                         parent: thread.into(),
                         group: first.group.clone(),
@@ -1399,6 +1424,7 @@ impl AgentSurface {
             .as_ref()
             .is_some_and(|e| e.task == task.id && evidence::stale(e));
         let title = task_title(task);
+        let paired_note = paired_task_note(task);
         let warning = task.dispatch_warning().map(|text| {
             if task.child.is_none() && remote.is_none() {
                 format!("Child unavailable. {text}")
@@ -1418,6 +1444,7 @@ impl AgentSurface {
         let delegates = delegates_line(task, activity);
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
+            Activity::Waiting if remote.is_some() => String::new(),
             _ if remote.is_some() && !matches!(activity, Activity::Independent | Activity::Waiting) => {
                 status.to_owned()
             }
@@ -1500,6 +1527,9 @@ impl AgentSurface {
         if let Some(fleet) = task.fleet.as_deref() {
             let _ = write!(label, " · {}", fleet.details());
         }
+        if let Some(note) = &paired_note {
+            let _ = write!(label, " · {note}");
+        }
         if let Some(delegates) = &delegates {
             let _ = write!(label, " · {delegates}");
         }
@@ -1576,7 +1606,7 @@ impl AgentSurface {
             (None, place_mark)
         };
         let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
-        let may_wrap = whole_place.is_some();
+        let may_wrap = whole_place.is_some() || remote.is_some();
         let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if remote.is_some()
@@ -1607,7 +1637,7 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::UI))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
-                    .child(title),
+                    .child(if paired_note.is_some() { purpose(task) } else { title }),
             )
             .when(activity == Activity::Waiting, |row| {
                 row.child(
@@ -1743,7 +1773,7 @@ impl AgentSurface {
                     .child(work)
                     .child(status),
             );
-        let body = if [&warning, &delegates, &why, &reason, &retry, &progress]
+        let body = if [&paired_note, &warning, &delegates, &why, &reason, &retry, &progress]
             .iter()
             .any(|line| line.is_some())
             || !files.is_empty()
@@ -1758,6 +1788,7 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
+                    .children(paired_note)
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
                     .children(delegates.map(|text| div().debug_selector(|| "task-delegates".into()).child(text)))
                     .children(why)

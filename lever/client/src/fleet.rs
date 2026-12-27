@@ -561,6 +561,53 @@ mod tests {
     }
 
     #[test]
+    fn paired_tasks_require_an_exact_target_and_one_to_three_complete_members() {
+        let desk = "A".repeat(43);
+        let at = "127.0.0.1:4200";
+        let machine = MachineId(desk.clone());
+        assert!(matches!(read(&["fleet","accept",&desk,"owner",at]),
+            Ok(Command::Fleet(Action::Peer(id,Operation::Accept(thread,_)))) if id==machine && thread=="owner"));
+        assert!(matches!(read(&["fleet","targets",&desk,at]),
+            Ok(Command::Fleet(Action::Peer(id,Operation::Targets(_)))) if id==machine));
+        let mut words = vec!["fleet", "assign", "parent", "1", "draft"];
+        assert!(read(&words).is_err());
+        for count in 1..=4 {
+            words.extend([
+                &desk,
+                at,
+                "owner",
+                "work",
+                "example",
+                "high",
+                "commands",
+                "Check this draft",
+            ]);
+            if count <= 3 {
+                assert!(
+                    matches!(read(&words), Ok(Command::Fleet(Action::Task(tasks::Command::Assign(thread,1,key,members))))
+                    if thread=="parent" && key=="draft" && members.len()==count)
+                );
+                assert!(read(&words[..words.len() - 1]).is_err());
+                let mut changed = words.clone();
+                changed[words.len() - 2] = "parent";
+                assert!(read(&changed).is_err());
+                changed[words.len() - 2] = "commands";
+                changed[words.len() - 8] = "Desk";
+                assert!(read(&changed).is_err());
+            } else {
+                assert!(read(&words).is_err());
+            }
+        }
+        for action in ["sync", "stop", "decide"] {
+            assert!(matches!(
+                read(&["fleet", action, "parent", "task", at]),
+                Ok(Command::Fleet(Action::Task(_)))
+            ));
+            assert!(read(&["fleet", action, "task", at]).is_err());
+        }
+    }
+
+    #[test]
     fn numbered_answers_keep_the_order_of_the_choices_the_person_made() {
         let question = FleetQuestion {
             header: None,

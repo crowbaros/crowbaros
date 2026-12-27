@@ -441,12 +441,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => r.get("work_folder")?,
     };
     let mut waiting = r.get::<_, bool>("waiting_for_person")? || below.waiting();
-    if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing { state, independent, .. }) = fleet.as_deref_mut() {
+    if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing {
+        state,
+        independent,
+        unconfirmed,
+        ..
+    }) = fleet.as_deref_mut()
+    {
         use crowbar_protocol::lever::FleetTaskState;
         if ended.is_none() && r.get::<_, bool>("stopping")? && !*independent {
             *state = FleetTaskState::Stopping;
         }
-        waiting |= matches!(state, FleetTaskState::Question | FleetTaskState::LocalDecision);
+        waiting |= !*unconfirmed && matches!(state, FleetTaskState::Question | FleetTaskState::LocalDecision);
     }
     Ok(TaskSummary {
         fleet,

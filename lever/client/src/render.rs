@@ -1972,6 +1972,42 @@ mod tests {
     }
 
     #[test]
+    fn paired_tasks_announce_their_owner_and_preserve_stop_uncertainty_and_partial_results() {
+        use super::{TaskSummary, task_line};
+        use serde_json::json;
+        for (state, unconfirmed, shown) in [
+            ("question", false, "Waiting for you"),
+            ("question", true, "Awaiting confirmation"),
+            ("stopping", true, "Stop requested"),
+            ("stopped", false, "Stopped"),
+            ("done", false, "Done"),
+        ] {
+            let member: TaskSummary = serde_json::from_value(json!({
+                "id":"member","group":"first","turn":1,"position":0,"access":"commands","started":2,
+                "state":if matches!(state,"stopped"|"done") {state} else {"working"},
+                "instance":"work","model":"example","mode":"read-only+never",
+                "excerpt":(state=="done").then_some("Checked the draft."),
+                "fleet":{"direction":"outgoing","machine":{"id":"abcdefgh1234","name":"Desk"},
+                    "thread":"anchor","child":{"thread":"parent","turn":3},"state":state,"unconfirmed":unconfirmed,
+                    "limits":{"status":"available","capacity":{"active":1,"available":2,"limit":3}}}
+            }))
+            .unwrap();
+            let line = task_line(&member, None);
+            for part in [
+                shown,
+                "Desk · abcdefgh1234",
+                "child parent turn 3",
+                "1 of 3 places in use",
+                "Read-only commands",
+            ] {
+                assert!(line.contains(part), "{line}");
+            }
+            assert!(!line.contains("child unavailable"));
+            assert_eq!(line.matches("Checked the draft.").count(), usize::from(state == "done"));
+        }
+    }
+
+    #[test]
     fn show_task_skips_reprinting_when_only_activity_changes() {
         use super::{Answer, TaskState, TaskSummary, ThreadActivity};
         let mut activity = ThreadActivity::default();

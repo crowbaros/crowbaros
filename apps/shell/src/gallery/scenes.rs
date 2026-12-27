@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod copies;
 mod nested;
+mod paired;
 
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
@@ -2011,6 +2012,9 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "delegates"
         | "delegates-done"
+        | "delegates-paired"
+        | "delegates-paired-stop"
+        | "delegate-paired-child"
         | "delegates-failed"
         | "delegates-retrying"
         | "delegates-retry-spent"
@@ -2358,6 +2362,9 @@ fn delegates(name: &str) -> Scene {
     .into_iter()
     .enumerate()
     {
+        if name == "delegate-paired-child" && id != "restart" {
+            continue;
+        }
         let (instance, harness, model) = if id == "limit" {
             ("claude-code", "Claude Code", "Claude Opus 5.5")
         } else {
@@ -2404,7 +2411,7 @@ fn delegates(name: &str) -> Scene {
             DelegateAccess::FilesOnly
         };
         let parent = TaskParent {
-            fleet: None,
+            fleet: (name == "delegate-paired-child").then(paired::source),
             access,
             mode: String::new(),
             independent: false,
@@ -2458,7 +2465,7 @@ fn delegates(name: &str) -> Scene {
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         ask.tasks.push(TaskSummary {
-            fleet: None,
+            fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
@@ -2556,6 +2563,10 @@ fn delegates(name: &str) -> Scene {
             project_limit: None,
             needs: None,
         });
+        if matches!(name, "delegates-paired" | "delegates-paired-stop") {
+            paired::assignment(ask.tasks.last_mut().unwrap(), name == "delegates-paired-stop");
+            continue;
+        }
         if failed && status == "failed" {
             let mut work = turn(
                 1,
@@ -2573,6 +2584,7 @@ fn delegates(name: &str) -> Scene {
         } else if ((matches!(
             name,
             "delegate-child"
+                | "delegate-paired-child"
                 | "delegate-brief"
                 | "delegate-brief-whole"
                 | "delegate-child-retrying"
