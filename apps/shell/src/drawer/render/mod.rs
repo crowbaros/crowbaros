@@ -314,6 +314,36 @@ fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
         })
 }
 
+fn workspace_notice(message: &'static str, column: f32, p: Palette) -> Div {
+    div().absolute().top(px(4.)).left_0().right_0().child(
+        div()
+            .id("workspace-notice")
+            .role(Role::Alert)
+            .aria_label(message)
+            .w(px(column - 2. * style::GUTTER))
+            .mx_auto()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_none().pt(px(1.)).child(icon("alert", p.warning(), 16.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.text))
+                    .child(message),
+            ),
+    )
+}
+
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focus.is_focused(window) {
@@ -413,6 +443,7 @@ impl Render for AgentSurface {
             self.scroll.composer_tools = false;
             self.unwrapped_code.clear();
             self.copied_code = None;
+            self.workspace_feedback = Default::default();
             self.clear_live_tails();
             self.live_rows().borrow_mut().clear();
             self.reset_selection_for_thread_change(window, cx);
@@ -1402,6 +1433,9 @@ impl Render for AgentSurface {
                                 .child(self.newest_button(state.working() && !state.waiting(), composing, p, cx)),
                         )
                     })
+                    .when_some(self.workspace_feedback.notice.filter(|_| in_thread), |area, message| {
+                        area.child(workspace_notice(message, column, p))
+                    })
             })
             .children(notice)
             .children(closing_in_thread)
@@ -1666,7 +1700,7 @@ impl Render for AgentSurface {
                         && let Some(thread) = agent.state().thread()
                         && let Some(target) = this.workspace_target(thread, w, cx)
                     {
-                        this.switch_workspace(thread, target, cx);
+                        this.switch_workspace(thread.to_owned(), target, cx);
                         cx.stop_propagation();
                     }
                     return;

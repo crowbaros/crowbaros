@@ -508,6 +508,7 @@ pub(crate) struct AgentSurface {
     pub(crate) rename_blur: Option<Subscription>,
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
+    workspace_feedback: workspace::Feedback,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
@@ -800,6 +801,7 @@ impl AgentSurface {
             _rename_sub: rename_sub,
             rename_blur: None,
             question_advance_task: None,
+            workspace_feedback: workspace::Feedback::default(),
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             quotes,
             _input_sub: input_sub,
@@ -1436,36 +1438,8 @@ impl AgentSurface {
         crate::agent_workspaces::thread_has_windows(snapshot, thread).then_some(WorkspaceTarget::Agent)
     }
 
-    fn switch_workspace(&self, thread: &str, target: WorkspaceTarget, cx: &App) {
-        let m = self.model.read(cx);
-        let request = match target {
-            WorkspaceTarget::Agent => compositor::Request::Show { thread: thread.into() },
-            WorkspaceTarget::Personal(_) => {
-                let Some(visited) = m.snapshot.visiting.as_deref() else {
-                    return;
-                };
-                compositor::Request::arrange(
-                    crowbar_protocol::lever::WorkspaceAction::Return,
-                    visited,
-                    None,
-                    &m.snapshot,
-                )
-            }
-        };
-        m.compositor.agent_workspace_requests(vec![request]);
-    }
-
     fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {
         &self.model.read(cx).snapshot
-    }
-
-    fn use_task_workspace(&self, choice: &workspace::Choice, cx: &App) {
-        let m = self.model.read(cx);
-        if choice.requests(&m.snapshot).is_some() && choice.assignment.matches(&m.agent.render_snapshot()) {
-            let choice = choice.clone();
-            m.compositor
-                .checked_workspace_requests(move |snapshot| choice.requests(snapshot));
-        }
     }
 
     pub(crate) fn near_bottom(&self) -> bool {

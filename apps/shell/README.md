@@ -2730,7 +2730,9 @@ press **Super+4** or choose **4** in the bar to return. **Super+L** brings
 a hidden Agent window back with the keyboard.
 **Bring here** moves just that window to your workspace and returns you
 there. The child still owns it. The parent needs its own share to see or use
-what’s inside.
+what’s inside. If the window changes hands, closes or the desktop stops
+answering, a brief notice explains what went wrong. Your draft and reading
+position stay in place.
 After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,

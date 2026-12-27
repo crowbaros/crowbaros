@@ -826,7 +826,9 @@ impl AgentSurface {
             button,
             move |this, window, cx| {
                 if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, window, cx) == Some(target) {
-                    this.switch_workspace(&thread, target, cx);
+                    this.switch_workspace(thread.clone(), target, cx);
+                } else {
+                    this.workspace_result(None, cx);
                 }
             },
             cx,

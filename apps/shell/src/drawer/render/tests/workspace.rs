@@ -106,7 +106,20 @@ fn recheck(peer: &mut UnixStream, desktop: &Snapshot) {
 
 fn workspace_alert(win: &mut VisualTestContext, message: &str) {
     let start = Instant::now();
-    while !has(win, Role::Alert, message) {
+    loop {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if let Some((_, node)) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Alert && n.label() == Some(message))
+        {
+            let bounds = node.bounds().unwrap();
+            let (size, scale) = win.update(|w, _| (w.viewport_size(), f64::from(w.scale_factor())));
+            assert!(bounds.width() > 0. && bounds.height() > 0.);
+            assert!(bounds.x0 >= 0. && bounds.x1 <= f64::from(f32::from(size.width)) * scale);
+            assert!(bounds.y0 >= 0. && bounds.y1 <= f64::from(f32::from(size.height)) * scale);
+            return;
+        }
         assert!(start.elapsed() < PATIENCE, "Missing workspace alert: {message}");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -182,6 +195,7 @@ fn a_popped_out_visit_names_the_global_way_back_before_the_window_can_disappear(
 fn a_changed_owner_or_an_unavailable_desktop_explains_why_visit_failed(cx: &mut TestAppContext) {
     let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
     win.run_until_parked();
+    assert!(!has(win, Role::Label, "Press Super+4 to return."));
     let changed = "The window or workspace changed. Check the task and try again.";
     let unavailable = "The desktop is unavailable. Try again.";
     let visit = "task-workspace:right";
@@ -379,8 +393,7 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
     model.update(cx, |m, _| {
         m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
         m.snapshot = live.clone();
-        let mut parent = versions();
-        parent["turns"][0]["answer"] = json!("Read.");
+        let parent = short_parent();
         m.agent.handle_event(parse_agent_event(&children()).unwrap());
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("one".into())));
         for event in [
@@ -420,6 +433,14 @@ fn task_workspace_regression_wide_drawer_returns_from_a_sibling_even_after_its_l
         );
         if empty {
             click_drawer_control(&view, win, "agent-workspace");
+            expect(
+                &mut peer,
+                arrangement("return", None, Some("two")),
+                json!({"reply":"error","message":"the workspace changed"}),
+            );
+            workspace_alert(win, "Couldn’t return to your workspace. Try again.");
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+            click_drawer_control(&view, win, "agent-workspace");
         } else {
             win.simulate_keystrokes("ctrl-shift-w");
         }
@@ -436,9 +457,7 @@ fn task_workspace_regression_the_chosen_minimized_window_is_identified(cx: &mut 
     model.update(cx, |m, _| {
         m.snapshot = desktop();
         m.snapshot.clients[0].minimized = true;
-        let mut parent = versions();
-        parent["turns"][0]["answer"] = json!("Read.");
-        for event in [children(), parent] {
+        for event in [children(), short_parent()] {
             m.agent.handle_event(parse_agent_event(&event).unwrap());
         }
     });
