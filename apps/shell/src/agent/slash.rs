@@ -548,7 +548,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     if let Some(capacity) = state.delegate_capacity() {
         menu.title = Some(
             if capacity.available > 0 && capacity.project.is_some_and(|budget| budget.available() == 0) {
-                "Delegates · Waiting for a project place".into()
+                "Project full · New tasks will wait".into()
             } else {
                 format!("Delegates · {} of {} free", capacity.available, capacity.limit)
             },

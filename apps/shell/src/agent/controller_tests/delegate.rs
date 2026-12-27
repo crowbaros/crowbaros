@@ -663,6 +663,33 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
 }
 
 #[test]
+fn the_picker_warns_that_new_tasks_will_wait_before_any_work_is_given() {
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
+    for (active, queued, title) in [
+        (2, 0, "Project full · New tasks will wait"),
+        (1, 1, "Project full · New tasks will wait"),
+        (1, 0, "Delegates · 3 of 3 free"),
+    ] {
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
+            key: ctrl.state().delegate_targets_key(),
+            capacity: Some(
+                serde_json::from_value(serde_json::json!({
+                    "limit":3, "active":0, "available":3,
+                    "project":{"limit":2,"active":active,"queued":queued}
+                }))
+                .unwrap(),
+            ),
+            targets: sample_delegate_targets(),
+        });
+        assert_eq!(ctrl.menu().unwrap().title.as_deref(), Some(title));
+        assert!(ctrl.render_snapshot().staged_delegate.is_none());
+    }
+}
+
+#[test]
 fn refreshing_an_open_picker_cannot_change_the_access_under_the_highlight() {
     let mut ctrl = connected_parent_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
