@@ -17,6 +17,7 @@ impl Programs {
 
     pub(crate) fn keep_for_the_person(&mut self, client: ClientId) {
         self.person_only.insert(client);
+        self.waiting.retain(|waiting| *waiting != client);
     }
 
     pub(crate) fn ask_about(&mut self, client: ClientId) {
@@ -25,7 +26,7 @@ impl Programs {
         }
     }
 
-    pub(crate) fn is_waiting(&self, client: ClientId) -> bool {
+    fn is_waiting(&self, client: ClientId) -> bool {
         self.waiting.contains(&client)
     }
 

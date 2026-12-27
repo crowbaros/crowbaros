@@ -78,6 +78,13 @@ pub struct ToplevelRequests {
     pub(crate) idle_output: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ProgramKnown {
+    NotAsked,
+    Asked,
+    Told,
+}
+
 pub(crate) struct XdgSurface {
     pub client: ClientId,
     pub object: u32,
@@ -104,7 +111,7 @@ pub(crate) struct XdgSurface {
     /// The size sent in the last toplevel configure.
     pub(crate) sent_size: Option<(i32, i32)>,
     pub mapped: bool,
-    pub(crate) program_told: bool,
+    pub(crate) program: ProgramKnown,
 }
 
 impl XdgSurface {

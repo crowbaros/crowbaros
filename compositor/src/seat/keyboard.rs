@@ -186,7 +186,7 @@ mod tests {
             modes::Mode,
             surface::{Current, Pending, Role, Surface},
             windows::Window,
-            xdg::{ToplevelRequests, XdgRole, XdgSurface},
+            xdg::{ProgramKnown, ToplevelRequests, XdgRole, XdgSurface},
         },
     };
 
@@ -248,7 +248,7 @@ mod tests {
                 sent_mode: None,
                 sent_size: None,
                 mapped: true,
-                program_told: true,
+                program: ProgramKnown::Told,
             },
         );
         state.windows.push(Window {

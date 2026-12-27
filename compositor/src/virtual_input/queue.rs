@@ -44,13 +44,21 @@ impl State {
         }
     }
 
-    fn keyboard_not_given(&mut self, thread: &str, event: &VirtualEvent) {
-        let VirtualEvent::GiveKeyboard { window, .. } = event else {
-            return;
+    pub(crate) fn keyboard_lost_in_order(&mut self, thread: &str) {
+        let _ = self.enqueue_for_thread(thread.to_string(), VirtualEvent::KeyboardLost);
+    }
+
+    fn keyboard_was_meant_for_another(&self, thread: &str, event: &VirtualEvent) -> bool {
+        let Some(st) = self.agent_input.thread(thread) else {
+            return false;
         };
-        let has_it = self.agent_input.thread(thread).and_then(|st| st.keyboard_window);
-        if has_it != parse_window_id(window) {
-            self.agent_keyboard_in_no_window(thread);
+        match event {
+            VirtualEvent::GiveKeyboard { window, .. } => st.keyboard_window != parse_window_id(window),
+            VirtualEvent::Button { pressed: true, .. } => {
+                st.pointer_aim.is_some() && st.keyboard_window != st.pointer_aim
+            }
+            VirtualEvent::KeyboardLost => true,
+            _ => false,
         }
     }
 
@@ -78,21 +86,22 @@ impl State {
             },
             (_, event) => event,
         };
-        if queue.pointer_lost
+        let is_nowhere = queue.pointer_lost
             && matches!(
                 event,
                 VirtualEvent::Button { pressed: true, .. } | VirtualEvent::Scroll { .. }
-            )
-        {
-            self.virtual_input.note_dropped(1);
-            return false;
-        }
-        if queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release() {
+            );
+        let is_past_the_bound = queue.events.len() >= MAX_QUEUED_VIRTUAL_EVENTS && !event.is_release();
+        if is_nowhere || is_past_the_bound {
             if matches!(event, VirtualEvent::Motion(_)) {
                 queue.pointer_lost = true;
             }
+            if event.moves_the_keyboard() {
+                queue.lose_keyboard();
+            }
             self.virtual_input.note_dropped(1);
             self.refuse_give_keyboard(&event, "busy", "too many virtual events are waiting");
+            self.run_virtual_queue(id);
             return false;
         }
         // Clear `pointer_lost` only on absolute moves since relative deltas remain offset by dropped moves.
@@ -126,7 +135,11 @@ impl State {
             };
             let thread = queue.thread.clone();
             let motion = matches!(event, VirtualEvent::Motion(_));
-            match self.run_virtual_event(id, &thread, event) {
+            let ran = self.run_virtual_event(id, &thread, &event);
+            if self.keyboard_was_meant_for_another(&thread, &event) {
+                self.agent_keyboard_in_no_window(&thread);
+            }
+            match ran {
                 Ran::InFlight => {
                     if let Some(queue) = self.virtual_input.queue_mut(id) {
                         queue.waiting = true;
@@ -158,8 +171,16 @@ impl State {
     }
 
     /// Runs one event through the Agent's pointer. A refusal drops it.
-    fn run_virtual_event(&mut self, queue: u64, thread: &str, event: VirtualEvent) -> Ran {
+    fn run_virtual_event(&mut self, queue: u64, thread: &str, event: &VirtualEvent) -> Ran {
         let reply = AgentOpReplyTarget::Virtual { queue };
+        let st = self.agent_input.thread(thread);
+        let grabbed = st.and_then(|st| st.held_buttons.first().map(|&(window, _)| window));
+        let aim = match *event {
+            VirtualEvent::Motion(PointerAt::Desktop(x, y)) => grabbed.or_else(|| self.virtual_window_at((x, y))),
+            VirtualEvent::Motion(_) => grabbed.or(st.and_then(|st| st.keyboard_window)),
+            _ => st.and_then(|st| st.pointer_aim),
+        };
+        self.agent_input.aim_thread_pointer(thread, aim);
         // Serialize one op at a time per thread, except releases which only undo prior input.
         if !event.is_release() && self.agent_input.has_pending_paced_for_thread(thread) {
             if matches!(event, VirtualEvent::Motion(_))
@@ -169,35 +190,31 @@ impl State {
                 queue.pointer_lost = true;
             }
             self.refuse_give_keyboard(
-                &event,
+                event,
                 "busy",
                 "another paced input op is already in flight for this thread",
             );
-            self.keyboard_not_given(thread, &event);
             return self.virtual_dropped("busy", "another paced op is in flight for this thread");
         }
         let st = self.agent_input.thread(thread);
         let pointer_window = st.and_then(|st| st.pointer_window);
         let pointer_pos = st.and_then(|st| st.pointer_pos);
         let keyboard_window = st.and_then(|st| st.keyboard_window);
-        let grabbed = st.and_then(|st| st.held_buttons.first().map(|&(window, _)| window));
-        let result = match event {
+        let result = match *event {
+            VirtualEvent::KeyboardLost => return Ran::Done(None),
             VirtualEvent::GiveKeyboard { ref window, reply } => {
                 let result = self.agent_input_give_keyboard_op(thread, window);
-                if result.is_err() {
-                    self.keyboard_not_given(thread, &event);
-                }
                 if let Some(reply) = reply {
                     self.finish_agent_op(reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
                 }
                 Some(result)
             }
-            VirtualEvent::Key(key) => {
+            VirtualEvent::Key(ref key) => {
                 let Some(window) = keyboard_window else {
                     return self.virtual_dropped("not_found", "no window has the thread's Agent's keyboard");
                 };
                 let pressed = matches!(key.key, Some((_, true)));
-                let result = self.agent_input_virtual_key_op(thread, &window_id(window), &key);
+                let result = self.agent_input_virtual_key_op(thread, &window_id(window), key);
                 // Force-release agent keys even if the op is refused so keys cannot stay stuck.
                 if let (Some((evdev, false)), Err(_)) = (key.key, &result) {
                     self.force_release_agent_key(thread, window, evdev);
@@ -244,9 +261,8 @@ impl State {
                 result
             }
             VirtualEvent::Motion(PointerAt::Desktop(x, y)) => {
-                let target = grabbed.or_else(|| self.virtual_window_at((x, y)));
-                self.leave_virtual_pointer(thread, pointer_window, target);
-                let Some(window) = target else {
+                self.leave_virtual_pointer(thread, pointer_window, aim);
+                let Some(window) = aim else {
                     self.virtual_pointer_in_no_window(thread, pointer_window);
                     return self.virtual_dropped("not_found", "no window of an app is there");
                 };

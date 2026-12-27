@@ -10,6 +10,7 @@ use crate::{
     model::{
         control::ControlConnection,
         ids::{ClientId, SurfaceId},
+        xdg::ProgramKnown,
     },
 };
 
@@ -67,12 +68,17 @@ impl State {
     }
 
     pub(crate) fn is_program_told(&self, window: SurfaceId) -> bool {
-        !self.controls.has_authority() || self.xdg_surface(window).is_some_and(|xdg| xdg.program_told)
+        !self.controls.has_authority()
+            || self
+                .xdg_surface(window)
+                .is_some_and(|xdg| xdg.program == ProgramKnown::Told)
     }
 
     pub(crate) fn ask_program_of(&mut self, client: ClientId) {
-        self.controls.programs_mut().ask_about(client);
-        self.ask_next_program();
+        if !self.controls.programs().is_person_only(client) {
+            self.controls.programs_mut().ask_about(client);
+            self.ask_next_program();
+        }
     }
 
     pub(crate) fn authority_tells_programs(&mut self, connection: u64) {
@@ -87,15 +93,21 @@ impl State {
         if is_the_persons {
             log::info!("client {client}: only the person may use its windows");
             self.controls.programs_mut().keep_for_the_person(client);
-        } else if !self.controls.programs().is_waiting(client) {
-            for window in self.toplevels_of(client) {
-                if let Some(xdg) = self.find_xdg_mut(window) {
-                    xdg.program_told = true;
-                }
-            }
+        } else {
+            self.program_goes_from(client, ProgramKnown::Asked, ProgramKnown::Told);
         }
         self.ask_next_program();
         Ok(is_the_persons.then_some(client))
+    }
+
+    fn program_goes_from(&mut self, client: ClientId, from: ProgramKnown, to: ProgramKnown) {
+        for window in self.toplevels_of(client) {
+            if let Some(xdg) = self.find_xdg_mut(window)
+                && xdg.program == from
+            {
+                xdg.program = to;
+            }
+        }
     }
 
     pub(crate) fn forget_program(&mut self, client: ClientId) {
@@ -103,9 +115,10 @@ impl State {
     }
 
     fn ask_next_program(&mut self) {
-        while let Some((teller, client)) = self.controls.programs_mut().next_question() {
-            if let Some(client) = self.client(client) {
+        while let Some((teller, asked)) = self.controls.programs_mut().next_question() {
+            if let Some(client) = self.client(asked) {
                 let pid = client.pid.unwrap_or(0);
+                self.program_goes_from(asked, ProgramKnown::NotAsked, ProgramKnown::Asked);
                 self.answer_authority(teller, &format!(r#"{{"reply":"process","pid":{pid}}}"#));
                 return;
             }

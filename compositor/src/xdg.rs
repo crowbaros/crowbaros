@@ -29,7 +29,7 @@ use crate::{
     model::{
         ids::{ClientId, PositionerId, SurfaceId},
         surface::Role,
-        xdg::{Positioner, ToplevelRequests, XdgRole, XdgSurface},
+        xdg::{Positioner, ProgramKnown, ToplevelRequests, XdgRole, XdgSurface},
     },
 };
 
@@ -204,7 +204,7 @@ impl State {
                         sent_mode: None,
                         sent_size: None,
                         mapped: false,
-                        program_told: false,
+                        program: ProgramKnown::NotAsked,
                     },
                 );
                 Ok(())

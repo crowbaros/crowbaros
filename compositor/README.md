@@ -1005,7 +1005,8 @@ arrange is unchanged. Today 1Password is the one such app.
 - Fulcrum asks each time a client makes a window, before the client can show it. So a
   process that connected and then became the program is caught at the program's first
   window. An answer counts for the windows its client had when it was asked. A client once
-  told of as `person_only` stays so until it goes, in all its windows.
+  told of as `person_only` stays so until it goes, in all its windows, and is not asked
+  about again.
 - **Input never waits for an answer.** Until a window's program is told, a thread's op there
   is refused `unavailable` at once, a virtual event is dropped, and `grant_share` refuses
   `use_window`. The answer mostly comes before the window shows. While the authority is
@@ -1013,8 +1014,8 @@ arrange is unchanged. Today 1Password is the one such app.
 - `person_only` comes before `not_shared`, so that no thread is led to ask for a share.
   `grant_share` and `grant_shares` refuse `use_window` for such a window. A `use_display`
   share leaves the window out.
-- `wait` sends the app nothing, so none of this holds for it. It needs the use share it
-  needs in any window.
+- `wait` sends the app nothing. With the use share it needs in any window, it is never
+  refused for this.
 - When a client turns out to be one while a thread uses its window, the use ends there, and
   so do the use shares of its windows. The app hears the Agent's pointer and keyboard leave,
   and not the release of a button or key, which could finish a click. The thread's clipboard
@@ -1349,8 +1350,13 @@ is offered the first three, without the shares), Fulcrum offers:
     go where they were aimed. The window is entered with the first key, and
     a key held down in the window that had the keyboard is let go there. The
     keyboard leaves a window when the thread's use of it ends, and stays
-    through a hold, a stop, or the lock. When another window is refused it,
-    the keyboard is in no window, so the keys meant for that one are dropped.
+    through a hold, a stop, or the lock. When another window was to have it
+    and does not get it, the keyboard is in no window, so the keys meant for
+    that one are dropped. That holds for a `give_keyboard` that is refused,
+    for `activate` on a handle whose window has closed, and for a virtual
+    pointer's press that is dropped, and also where it is not known which
+    window was meant. A press over no app's window leaves the keyboard where
+    it is.
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
@@ -1402,7 +1408,8 @@ is offered the first three, without the shares), Fulcrum offers:
     either kind of pointer, and the release goes there too. A move that is
     refused, at once or partway through its glide, leaves the Agent's pointer
     in no window, so the click after it is dropped. A press gives its window
-    the Agent's keyboard. A pointer made with no output finds the window with
+    the Agent's keyboard, and one that is dropped leaves it as a refused
+    `give_keyboard` does. A pointer made with no output finds the window with
     the Agent's keyboard when each motion runs, so a `give_keyboard` sent
     before it counts.
 - **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`): the windows `ext_foreign_toplevel_list_v1` lists, for tools

@@ -51,6 +51,7 @@ pub(crate) enum FocusHolder {
 pub(crate) struct AgentThread {
     pub(crate) pointer_window: Option<SurfaceId>,
     pub(crate) pointer_pos: Option<(i32, i32)>,
+    pub(crate) pointer_aim: Option<SurfaceId>,
     pub(crate) drag_press: Option<(SurfaceId, u32)>,
     /// Pointer buttons currently pressed by `pointer_button(pressed)` on a
     /// window (`(toplevel_window, evdev_button)`), so cancellation paths
@@ -782,7 +783,14 @@ impl AgentInput {
         let moved = st.pointer_window != Some(surface) || st.pointer_pos != Some(pos);
         st.pointer_window = Some(surface);
         st.pointer_pos = Some(pos);
+        st.pointer_aim = Some(surface);
         moved
+    }
+
+    pub(crate) fn aim_thread_pointer(&mut self, thread: &str, window: Option<SurfaceId>) {
+        if let Some(st) = self.threads.get_mut(thread) {
+            st.pointer_aim = window;
+        }
     }
 
     /// Sets or clears `thread`'s Agent keyboard window.

@@ -2451,6 +2451,165 @@ fn keys_after_a_give_keyboard_dropped_while_levers_op_runs_do_not_go_to_the_wind
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Aimed {
+    AtTheOtherWindow,
+    AtTheOtherWindowOnceItsShareEnded,
+    AtTheOtherWindowAsItCloses,
+    AtTheOtherWindowsHandleOnceItClosed,
+    AtTheOtherWindowWhileLeversOpRuns,
+    AtTheOtherWindowJustBeforeLeversOpBegan,
+    AtTheOtherWindowPastTheBound,
+    GivePastTheBound,
+    AtTheSameWindowHeldByThePerson,
+    AtNoWindow,
+}
+
+fn typed_after(aimed: Aimed) -> [usize; 2] {
+    let mut desk = desk();
+    let (mut other_app, other_id) = two_shared(&mut desk);
+    let ctx = context(&mut desk.lever);
+    let work = ctx.window_by_title("Work").unwrap().clone();
+    let other = ctx.window_by_title("Other").unwrap().clone();
+    let display = ctx.displays.values().next().unwrap().clone();
+    let socket = desk.lever.create_thread_socket("t-v").unwrap();
+    let mut hands = Hands::connect(&socket.path);
+    let mut lever_ops = common::agent_ops::ThreadOpsClient::connect(&socket.path).unwrap();
+    let output = hands.client.bind("wl_output", 4).unwrap();
+    let manager = hands.client.bind(zwlr_foreign_toplevel_manager_v1::NAME, 3).unwrap();
+    let seat = hands.client.bind("wl_seat", 5).unwrap();
+    hands.client.roundtrip().unwrap();
+    assert_ne!(manager, 0);
+    let handle = hands
+        .client
+        .events
+        .iter()
+        .find(|event| {
+            event.interface == zwlr_foreign_toplevel_handle_v1::NAME
+                && event.name == "title"
+                && matches!(event.args.first(), Some(Arg::String(Some(title))) if title == "Other")
+        })
+        .unwrap()
+        .object;
+    let extent = (display.width as u32, display.height as u32);
+    let at = |x: i32, y: i32| ((x - display.x) as u32, (y - display.y) as u32);
+    let on_other = at(other.x + other.width - 15, other.y + other.height - 15);
+    let pointer = hands.pointer(Some(output));
+    let keyboard = hands.keyboard();
+    assert_eq!(hands.give_keyboard(&desk.work_id), None);
+    hands.tap(keyboard, KEY_A);
+    drained(&desk.compositor);
+    match aimed {
+        Aimed::AtTheOtherWindow => {
+            hands.move_to(pointer, on_other, extent);
+            hands.click(pointer);
+        }
+        Aimed::AtTheOtherWindowOnceItsShareEnded => {
+            desk.lever.revoke_thread_shares("t-v").unwrap();
+            context(&mut desk.lever);
+            hands.move_to(pointer, on_other, extent);
+            hands.click(pointer);
+            drained(&desk.compositor);
+            grant_use(&desk.compositor, &mut desk.control, "t-v", &desk.work_id);
+        }
+        Aimed::AtTheOtherWindowAsItCloses => {
+            hands.move_to(pointer, on_other, extent);
+            pointer_until(&mut other_app, "enter");
+            drained(&desk.compositor);
+            drop(std::mem::replace(&mut other_app, desk.compositor.app()));
+            until_gone(&mut desk.lever, "Other");
+            hands.click(pointer);
+        }
+        Aimed::AtTheOtherWindowsHandleOnceItClosed => {
+            drop(std::mem::replace(&mut other_app, desk.compositor.app()));
+            until_gone(&mut desk.lever, "Other");
+            hands
+                .client
+                .request(
+                    handle,
+                    zwlr_foreign_toplevel_handle_v1::Request::Activate { seat: ObjectId(seat) },
+                )
+                .unwrap();
+        }
+        Aimed::AtTheOtherWindowWhileLeversOpRuns => {
+            let op = lever_ops.start_text(&desk.work_id, &"b".repeat(20), 0).unwrap();
+            lever_ops.roundtrip().unwrap();
+            hands.move_to(pointer, on_other, extent);
+            hands.click(pointer);
+            lever_ops.wait_op(op, Duration::from_secs(5)).unwrap();
+        }
+        Aimed::AtTheOtherWindowJustBeforeLeversOpBegan => {
+            for _ in 0..10 {
+                hands.tap(keyboard, KEY_A);
+            }
+            hands.move_to(pointer, on_other, extent);
+            hands.click(pointer);
+            let waiting = desk.compositor.with(|state| state.virtual_events_waiting());
+            assert!(waiting > 3, "{waiting}");
+            let op = lever_ops.start_text(&desk.work_id, &"b".repeat(20), 0).unwrap();
+            assert!(lever_ops.wait_op(op, Duration::from_secs(5)).unwrap().is_done());
+        }
+        Aimed::AtTheOtherWindowPastTheBound | Aimed::GivePastTheBound => {
+            fill_queue(&mut hands, keyboard);
+            refill_in_the_next_write(&mut hands, keyboard);
+            let dropped = desk.compositor.with(|state| state.virtual_events_dropped());
+            if aimed == Aimed::GivePastTheBound {
+                assert_eq!(hands.give_keyboard(&other_id), Some(crowbar_agent_op_v1::reason::BUSY));
+            } else {
+                hands.move_to(pointer, on_other, extent);
+                hands.click(pointer);
+            }
+            assert!(desk.compositor.with(|state| state.virtual_events_dropped()) > dropped);
+        }
+        Aimed::AtTheSameWindowHeldByThePerson => {
+            desk.compositor
+                .with(|state| state.set_human_hold_duration(Duration::from_millis(300)));
+            desk.compositor.click(work.x + 15, work.y + 15);
+            hands.move_to(pointer, at(work.x + 15, work.y + 15), extent);
+            hands.click(pointer);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Aimed::AtNoWindow => {
+            hands.move_to(pointer, (extent.0 / 2, extent.1 - 2), extent);
+            hands.click(pointer);
+        }
+    }
+    drained(&desk.compositor);
+    desk.work.take_keys().unwrap();
+    hands.tap(keyboard, KEY_ESC);
+    drained(&desk.compositor);
+    settle();
+    [&mut desk.work, &mut other_app].map(|app| presses(&app.take_keys().unwrap(), KEY_ESC))
+}
+
+fn until_gone(lever: &mut LeverWayland, title: &str) {
+    let deadline = Instant::now() + WAIT;
+    while context(lever).window_by_title(title).is_some() {
+        assert!(Instant::now() < deadline, "{title} stayed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn keys_after_a_window_was_chosen_for_them_go_there_or_nowhere_and_stay_when_none_was() {
+    std::thread::scope(|scope| {
+        for (aimed, reached) in [
+            (Aimed::AtTheOtherWindow, [0, 1]),
+            (Aimed::AtTheOtherWindowOnceItsShareEnded, [0, 0]),
+            (Aimed::AtTheOtherWindowAsItCloses, [0, 0]),
+            (Aimed::AtTheOtherWindowsHandleOnceItClosed, [0, 0]),
+            (Aimed::AtTheOtherWindowWhileLeversOpRuns, [0, 0]),
+            (Aimed::AtTheOtherWindowJustBeforeLeversOpBegan, [0, 0]),
+            (Aimed::AtTheOtherWindowPastTheBound, [0, 0]),
+            (Aimed::GivePastTheBound, [0, 0]),
+            (Aimed::AtTheSameWindowHeldByThePerson, [1, 0]),
+            (Aimed::AtNoWindow, [1, 0]),
+        ] {
+            scope.spawn(move || assert_eq!(typed_after(aimed), reached, "{aimed:?}"));
+        }
+    });
+}
+
 #[test]
 fn a_keymap_is_sent_only_when_every_keyboard_of_the_app_can_take_it() {
     let mut desk = desk();

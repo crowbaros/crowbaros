@@ -613,6 +613,79 @@ fn keys_after_a_window_that_was_refused_the_keyboard_go_to_no_window() {
     assert_eq!(heard(&mut desk.other), [""; 0]);
 }
 
+fn typed_after_a_click(authority: Authority, told: Told, on_the_keeper: bool) -> [usize; 2] {
+    let mut desk = Desk::new(authority, told);
+    let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+    let clicked = if on_the_keeper { &keeper } else { &other };
+    desk.the_person_uses(clicked);
+    if authority == Authority::UseAlways {
+        assert_eq!(desk.grant("use_window", "allowance", &other), OK);
+    }
+    assert_eq!(desk.hands.give_keyboard(&other), None);
+    desk.virtually(Virtual::PointerOnTheDisplay, clicked);
+    heard(&mut desk.other);
+    heard(&mut desk.keeper);
+    let keyboard = desk.hands.keyboard();
+    desk.hands.tap(keyboard, KEY_ALPHA);
+    drained(&desk.compositor);
+    thread::sleep(SOON);
+    [pressed(&mut desk.other).len(), pressed(&mut desk.keeper).len()]
+}
+
+#[test]
+fn keys_after_a_click_go_to_the_window_clicked_and_to_none_when_the_click_was_refused() {
+    thread::scope(|scope| {
+        for authority in [Authority::Yolo, Authority::UseAlways, Authority::UseDisplay] {
+            for told in [
+                Told::AnotherProgram,
+                Told::Never,
+                Told::AtItsFirstWindow,
+                Told::AtALaterWindow,
+            ] {
+                scope.spawn(move || {
+                    let reached = if told == Told::AnotherProgram { [0, 2] } else { [0, 0] };
+                    assert_eq!(
+                        typed_after_a_click(authority, told, true),
+                        reached,
+                        "{authority:?} {told:?}"
+                    );
+                    assert_eq!(
+                        typed_after_a_click(authority, told, false),
+                        [2, 0],
+                        "{authority:?} {told:?}"
+                    );
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn keys_after_a_click_go_to_no_window_when_the_app_became_the_persons_with_the_pointer_in_it() {
+    let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
+    let (keeper, other) = (desk.keeper_id.clone(), desk.other_id.clone());
+    desk.the_person_uses(&keeper);
+    assert_eq!(desk.hands.give_keyboard(&other), None);
+    let place = desk.harness.lever.desktop_context().unwrap().clone();
+    let display = place.displays.values().next().unwrap();
+    let place = &place.windows[&keeper];
+    let pointer = desk.hands.pointer(Some(desk.output));
+    desk.hands.move_to(
+        pointer,
+        ((place.x + 60) as u32, (place.y + 60) as u32),
+        (display.width as u32, display.height as u32),
+    );
+    until_heard(&mut desk.keeper, "wl_pointer.enter");
+    desk.becomes_person_only();
+    desk.hands.click(pointer);
+    let keyboard = desk.hands.keyboard();
+    desk.hands.tap(keyboard, KEY_ALPHA);
+    drained(&desk.compositor);
+    thread::sleep(SOON);
+    assert_eq!(pressed(&mut desk.keeper), [""; 0]);
+    assert_eq!(pressed(&mut desk.other), [""; 0]);
+}
+
 #[test]
 fn a_press_held_when_the_program_becomes_one_only_the_person_may_use_is_never_let_go_into_a_click() {
     let mut desk = Desk::new(Authority::Yolo, Told::AnotherProgram);
@@ -1046,35 +1119,71 @@ fn a_use_goes_on_while_the_helper_is_away_and_a_new_window_is_used_once_it_is_ba
 }
 
 #[test]
-fn an_answer_says_nothing_of_a_window_the_program_opened_after_the_question() {
-    for person_only in [false, true] {
+fn an_answer_counts_for_the_windows_there_when_it_was_asked_and_for_no_later_one() {
+    for (helper_restarts, person_only) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut desk = Desk::new(Authority::Yolo, Told::Never);
-        let keeper = desk.keeper_id.clone();
-        let mut again = Control::at(&desk.authority);
-        again.send(r#"{"op":"tell_programs"}"#);
-        assert!(again.message().starts_with(PROCESS));
-        desk.keeper
-            .open_toplevel("Second", "foot", (300, 200), 0xff80_4020)
-            .unwrap();
-        let context = desk.harness.lever.desktop_context().unwrap();
-        let second = context.window_by_title("Second").unwrap().id.clone();
-        assert!(
-            again
-                .ask(r#"{"op":"program","person_only":false}"#)
-                .starts_with(PROCESS)
-        );
-        for window in [&keeper, &second] {
-            let key = desk.start(Op::Key, window);
-            assert_eq!(desk.outcome(key).reason_str(), Some("unavailable"));
+        let mut windows = vec![desk.keeper_id.clone()];
+        let mut teller = Control::at(&desk.authority);
+        teller.send(r#"{"op":"tell_programs"}"#);
+        assert!(teller.message().starts_with(PROCESS));
+        for told in 1..=5 {
+            let title = format!("Later {told}");
+            desk.keeper
+                .open_toplevel(&title, "foot", (300, 200), 0xff80_4020)
+                .unwrap();
+            let context = desk.harness.lever.desktop_context().unwrap();
+            windows.push(context.window_by_title(&title).unwrap().id.clone());
+            assert!(
+                teller
+                    .ask(r#"{"op":"program","person_only":false}"#)
+                    .starts_with(PROCESS)
+            );
+            for (at, window) in windows.iter().enumerate() {
+                let key = desk.start(Op::Key, window);
+                let expected = (at >= told).then_some("unavailable");
+                assert_eq!(desk.outcome(key).reason_str(), expected, "window {at}, answer {told}");
+            }
         }
-        assert_eq!(pressed(&mut desk.keeper), [""; 0]);
-        again.send(&format!(r#"{{"op":"program","person_only":{person_only}}}"#));
-        desk.compositor.with(|_| ());
-        for window in [&keeper, &second] {
+        if helper_restarts {
+            teller = Control::at(&desk.authority);
+            teller.send(r#"{"op":"tell_programs"}"#);
+            assert!(teller.message().starts_with(PROCESS));
+        }
+        teller.send(&format!(r#"{{"op":"program","person_only":{person_only}}}"#));
+        until(|| {
+            let key = desk.start(Op::Key, &windows[5]);
+            desk.outcome(key).reason_str() != Some("unavailable")
+        });
+        for window in &windows {
             let key = desk.start(Op::Key, window);
             let expected = person_only.then_some("person_only");
             assert_eq!(desk.outcome(key).reason_str(), expected);
         }
+    }
+}
+
+#[test]
+fn a_program_told_as_one_only_the_person_uses_is_never_asked_about_again() {
+    let mut desk = Desk::new(Authority::Yolo, Told::Never);
+    let mut teller = Control::at(&desk.authority);
+    teller.send(r#"{"op":"tell_programs"}"#);
+    assert!(teller.message().starts_with(PROCESS));
+    let mut opens = |title: &str| {
+        desk.keeper
+            .open_toplevel(title, "foot", (300, 200), 0xff80_4020)
+            .unwrap();
+        desk.keeper.roundtrip().unwrap();
+    };
+    opens("While it is asked about");
+    teller.send(r#"{"op":"program","person_only":true}"#);
+    desk.compositor.with(|_| ());
+    opens("Later");
+    assert_eq!(teller.frame_within(SOON), None);
+    let context = desk.harness.lever.desktop_context().unwrap().clone();
+    for title in [KEEPER, "While it is asked about", "Later"] {
+        let window = context.window_by_title(title).unwrap().id.clone();
+        let key = desk.start(Op::Key, &window);
+        assert_eq!(desk.outcome(key).reason_str(), Some("person_only"), "{title}");
     }
 }
 
