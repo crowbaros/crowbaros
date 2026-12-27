@@ -338,7 +338,13 @@ impl Service {
     /// changing nothing of its session.
     pub(super) fn queueable_turn(&self, thread_id: &str) -> bool {
         self.turns.working_turn(thread_id).is_some_and(|active| {
-            active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
+            active.stop_asked.is_none()
+                && match &active.dispatch {
+                    TurnDispatch::HarnessStarted { waiting, .. } => {
+                        waiting.as_ref().is_some_and(|prompt| prompt.stop_asked.is_none())
+                    }
+                    _ => true,
+                }
         }) && !self.session_change_pending(thread_id)
     }
 
