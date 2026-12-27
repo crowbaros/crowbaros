@@ -1573,6 +1573,7 @@ impl ClaudeHarness {
                 self.caller.init(value, prompted);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
+                    self.reset_main_stream();
                     self.own_turn = OwnTurn::Starting;
                     self.begin_own_turn(events);
                 }
@@ -2088,7 +2089,6 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.forget_context_request();
         self.api_failure = super::failure::ApiFailure::default();
-        self.reset_main_stream();
         events.push(HarnessEvent::OwnTurnBegan {
             thread_id,
             message: self.schedule.heading(),
