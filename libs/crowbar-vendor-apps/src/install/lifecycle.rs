@@ -691,7 +691,7 @@ pub(crate) fn remove_app(
     }
     let mut links = launcher::Links::default();
     let removed = remove_files(cx, name, &record, &mut links, out);
-    links.refresh(out);
+    links.refresh(&cx.home, out);
     let (removed_creates, removed_desktop_files) = removed.map_err(ActionError::io)?;
     if removed_desktop_files > 0 {
         out.out_line(&format!(
@@ -756,10 +756,8 @@ fn remove_files(
             ));
             continue;
         }
-        let (removed, folder) = cx.home.remove(path)?;
-        if let Some(dir) = folder {
-            links.changed(Path::new(path), dir);
-        }
+        let removed = cx.home.remove(path)?;
+        links.changed(Path::new(path));
         if removed {
             out.out_line(&format!("Removed ~/{path}, which {name}'s install step made."));
             removed_creates.push(path.clone());

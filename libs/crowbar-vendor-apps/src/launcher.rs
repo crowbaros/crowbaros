@@ -107,6 +107,7 @@ pub(crate) fn remove(home: &Home, recorded: &[PathBuf], links: &mut Links) -> Re
             continue;
         }
         let (folder, name) = split(relative)?;
+        links.changed(relative);
         let Some(dir) = beneath::dir(home.root(), folder, false)? else {
             continue;
         };
@@ -116,51 +117,48 @@ pub(crate) fn remove(home: &Home, recorded: &[PathBuf], links: &mut Links) -> Re
             None => {}
             Some(_) => continue,
         }
-        links.changed(relative, dir);
     }
     Ok(removed)
 }
 
-pub(crate) fn is_entry(relative: &Path) -> bool {
-    relative.parent() == Some(Path::new(PERSONAL_APPLICATIONS))
-        && relative.extension().is_some_and(|ext| ext == "desktop")
-}
-
 #[derive(Default)]
-pub(crate) struct Links(Option<beneath::Dir>);
+pub(crate) struct Links(bool);
 
 impl Links {
-    pub(crate) fn changed(&mut self, relative: &Path, dir: beneath::Dir) {
-        if is_entry(relative)
-            && let Some(name) = relative.file_name()
-            && matches!(dir.kind(name), None | Some(beneath::Kind::File))
-        {
-            self.0 = Some(dir);
-        }
+    pub(crate) fn changed(&mut self, relative: &Path) {
+        self.0 |=
+            relative.starts_with(PERSONAL_APPLICATIONS) && relative.extension().is_some_and(|ext| ext == "desktop");
     }
 
-    pub(crate) fn refresh(self, out: &Output<'_>) {
-        if let Some(dir) = self.0 {
-            refresh_links(&dir, out);
+    pub(crate) fn refresh(self, home: &Home, out: &Output<'_>) {
+        if !self.0 {
+            return;
+        }
+        let problem = match beneath::dir(home.root(), Path::new(PERSONAL_APPLICATIONS), false) {
+            Ok(Some(dir)) => refresh_links(&dir),
+            Ok(None) => return,
+            Err(error) => Some(error),
+        };
+        if let Some(problem) = problem {
+            out.err_line(&format!(
+                "crowbar vendor-apps: could not refresh app links ({problem}). To try again, run update-desktop-database ~/{PERSONAL_APPLICATIONS}."
+            ));
         }
     }
 }
 
-fn refresh_links(dir: &beneath::Dir, out: &Output<'_>) {
+fn refresh_links(dir: &beneath::Dir) -> Option<String> {
     let mut command = Command::new("/usr/bin/update-desktop-database");
     command
         .env_clear()
         .current_dir(dir.through(".".as_ref()))
         .args(["--quiet", "."]);
-    let problem = match crate::exec::output_within(&mut command, Duration::from_secs(5)) {
-        Ok(Some(result)) if result.status.success() => return,
-        Ok(Some(result)) => result.status.to_string(),
-        Ok(None) => "it took too long".into(),
-        Err(error) => error.to_string(),
-    };
-    out.err_line(&format!(
-        "crowbar vendor-apps: could not refresh app links ({problem}). To try again, run update-desktop-database ~/{PERSONAL_APPLICATIONS}."
-    ));
+    match crate::exec::output_within(&mut command, Duration::from_secs(5)) {
+        Ok(Some(result)) if result.status.success() => None,
+        Ok(Some(result)) => Some(result.status.to_string()),
+        Ok(None) => Some("it took too long".into()),
+        Err(error) => Some(error.to_string()),
+    }
 }
 
 /// The entry's path, as the person reads it, from the app's files.
@@ -226,7 +224,7 @@ mod tests {
         assert_eq!(opened.stdout, format!("{link}\n").as_bytes());
         let mut links = Links::default();
         assert_eq!(remove(&home, std::slice::from_ref(&files[0].0), &mut links).unwrap(), 1);
-        links.refresh(&Output::Discard);
+        links.refresh(&home, &Output::Discard);
         assert!(!open().status.success());
         let cache = fs::read_to_string(home.applications().join("mimeinfo.cache")).unwrap();
         assert!(!cache.contains("notes.desktop"), "{cache}");

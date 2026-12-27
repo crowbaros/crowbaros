@@ -447,30 +447,23 @@ fn split(path: &str) -> (&Path, &OsStr) {
 fn clean_up(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
     let mut links = launcher::Links::default();
-    for entry in entries
-        .iter()
-        .filter(|e| e.had || launcher::is_entry(Path::new(&e.path)))
-    {
+    for entry in entries {
         let Some(kind) = entry.taken() else {
             continue;
         };
+        links.changed(Path::new(&entry.path));
+        if !entry.had {
+            continue;
+        }
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
-            Some(dir) => {
-                let removed = if entry.had {
-                    remove(kind, &dir, &backup_name(name)).map(|_| ())
-                } else {
-                    Ok(())
-                };
-                links.changed(Path::new(&entry.path), dir);
-                removed
-            }
+            Some(dir) => remove(kind, &dir, &backup_name(name)).map(|_| ()),
             None => Ok(()),
         }) {
             problems.push(e);
         }
     }
-    links.refresh(out);
+    links.refresh(home, out);
     if let Err(e) = home.drop_backup(app) {
         problems.push(e);
     }
@@ -498,6 +491,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<Stri
             ));
             continue;
         };
+        links.changed(Path::new(&entry.path));
         let (folder, name) = split(&entry.path);
         let dir = match beneath::dir(home.root(), folder, false) {
             Ok(Some(dir)) => dir,
@@ -528,17 +522,15 @@ fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<Stri
         };
         if let Err(e) = result {
             problems.push(e);
-        } else {
-            links.changed(Path::new(&entry.path), dir);
         }
     }
-    links.refresh(out);
     // Keep the backup and journal until every taken path has been restored cleanly.
     if problems.is_empty()
         && let Err(e) = home.put_back(app)
     {
         problems.push(e);
     }
+    links.refresh(home, out);
     if problems.is_empty()
         && let Err(e) = home
             .apps_dir()
