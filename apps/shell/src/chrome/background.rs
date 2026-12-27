@@ -354,7 +354,7 @@ fn picture_for_layer(
 
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        lock::follow_artwork(&self.model, window, cx);
+        lock::follow_window(&self.model, Some(self.display_id), window, cx);
         let shown = self.shown.take();
         let m = self.model.read(cx);
         let desktop = div().relative().size_full().overflow_hidden().bg(rgb(UNDRAWN));

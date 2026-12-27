@@ -6,7 +6,7 @@ mod person;
 mod session;
 mod view;
 
-pub(crate) use look::{follow_artwork, prepare};
+pub(crate) use look::{follow_window, prepare};
 pub(crate) use person::person_label;
 
 use crate::{

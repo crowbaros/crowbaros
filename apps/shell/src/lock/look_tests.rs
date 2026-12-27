@@ -6,7 +6,7 @@ use crate::{
     model::Model,
     tests::test_model,
     theme::Wallpaper,
-    theme_catalog::{Update, fallback},
+    theme_catalog::{Recovery, Update, fallback},
     ui::asset,
     wallpaper::{CustomWallpaper, RenderedWallpaper, native::Native},
 };
@@ -84,6 +84,39 @@ fn start(cx: &mut TestAppContext) -> Entity<Model> {
     model
 }
 
+fn screen(id: u64, logical: (f32, f32), physical: (i32, i32), cx: &TestAppContext) {
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(logical.0), px(logical.1)));
+    let physical = size(DevicePixels(physical.0), DevicePixels(physical.1));
+    cx.simulate_display_geometry_change(DisplayId::new(id), bounds, Some(physical));
+}
+
+fn at_scale(window: AnyWindowHandle, logical: (f32, f32), scale: f32, cx: &mut TestAppContext) {
+    cx.simulate_window_scale_factor_change(window, scale);
+    cx.simulate_window_resize(window, size(px(logical.0), px(logical.1)));
+}
+
+fn own_artwork() -> (RenderedWallpaper, Update) {
+    let art = OriginalArtwork {
+        family: "ember".into(),
+        theme_id: "ember".into(),
+        file: "lava-glass.webp".into(),
+    };
+    let mut own = picture(5, [30, 20, 20]);
+    own.info.origin = Origin::Bundled;
+    own.original = Some(art.clone());
+    let mut choice = update(Some(picture(1, [12, 16, 24])), Some(own.clone()));
+    let mut setup = adjusted(Fit::Fill, 0, false);
+    setup.source = Some(Source::Theme {
+        id: art.theme_id,
+        file: art.file,
+    });
+    active(&mut choice).lock_screen.wallpaper = Some(LockWallpaper {
+        setup,
+        ..LockWallpaper::default()
+    });
+    (own, choice)
+}
+
 fn show(model: &Entity<Model>, update: &Update, cx: &mut TestAppContext) {
     cx.update(|cx| {
         apply_appearance(model, update.clone(), cx);
@@ -93,7 +126,13 @@ fn show(model: &Entity<Model>, update: &Update, cx: &mut TestAppContext) {
 }
 
 fn ready(model: &Entity<Model>, cx: &TestAppContext) -> Face {
-    model.read_with(cx, |m, _| m.lock_faces.face(DISPLAY).cloned()).unwrap()
+    ready_at(model, DISPLAY, cx)
+}
+
+fn ready_at(model: &Entity<Model>, display: (f32, f32), cx: &TestAppContext) -> Face {
+    model
+        .read_with(cx, |m, _| m.lock_faces.face(display, 2. * display.0).cloned())
+        .unwrap()
 }
 
 fn shown(face: &Face) -> Option<gpui::ImageId> {
@@ -241,7 +280,7 @@ fn a_picture_that_cannot_be_read_gives_way_to_the_desktops(cx: &mut TestAppConte
 fn it_is_plain_until_the_appearance_arrives_and_finished_from_its_first_frame_after_that(cx: &mut TestAppContext) {
     let model = start(cx);
     let window = lock(&model, cx);
-    assert!(model.read_with(cx, |m, _| m.lock_faces.face(DISPLAY).is_none()));
+    assert!(model.read_with(cx, |m, _| m.lock_faces.face(DISPLAY, 2560.).is_none()));
     let canvas = ActiveTheme::fallback().colors.canvas;
     let quads = cx.update_window(window, |_, window, _| window.painted_quads()).unwrap();
     assert_eq!(quads[0].background.as_solid(), Some(gpui::rgb(canvas).into()));
@@ -254,6 +293,87 @@ fn it_is_plain_until_the_appearance_arrives_and_finished_from_its_first_frame_af
     assert!(model.read_with(cx, |m, _| m.lock.is_none()));
     lock(&model, cx);
     assert_eq!(shown(&ready(&model, cx)), shown(&made));
+}
+
+#[gpui::test]
+fn its_first_frame_has_the_wallpaper_at_every_scale(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+    let background = cx.windows()[0];
+    let night = picture(1, [12, 16, 24]);
+    show(&model, &update(Some(night.clone()), None), cx);
+    let physical = (1920, 1080);
+    for (scale, logical) in [
+        (1.5, (1280., 720.)),
+        (1.25, (1536., 864.)),
+        (1.75, (1097., 617.)),
+        (1., (1920., 1080.)),
+        (2.5, (768., 432.)),
+        (3., (640., 360.)),
+    ] {
+        let rounded_up = f32::ceil(scale);
+        screen(1, (1920. / rounded_up, 1080. / rounded_up), physical, cx);
+        at_scale(background, logical, scale, cx);
+        cx.run_until_parked();
+        cx.update(|cx| set_lock_screen(&model, true, cx));
+        let window = model.read_with(cx, |m, _| m.lock.unwrap());
+        at_scale(window, logical, scale, cx);
+        assert!(draws(window, &night.image, cx), "at {scale}");
+        cx.update(|cx| set_lock_screen(&model, false, cx));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn displays_of_one_size_and_different_scales_each_have_their_own_picture(cx: &mut TestAppContext) {
+    let model = start(cx);
+    let logical = (112., 48.);
+    cx.simulate_display_added(DisplayId::new(7), None);
+    for (sharp, plain) in [(1, 7), (7, 1)] {
+        screen(sharp, logical, (224, 96), cx);
+        screen(plain, logical, (112, 48), cx);
+        cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
+        for background in cx.windows() {
+            let on = cx
+                .update_window(background, |_, window, cx| window.display(cx).unwrap().id())
+                .unwrap();
+            let scale = if on == DisplayId::new(sharp) { 2. } else { 1. };
+            at_scale(background, logical, scale, cx);
+        }
+        show(&model, &own_artwork().1, cx);
+        let native = |across, down| {
+            let size = size(DevicePixels(across), DevicePixels(down));
+            model.read_with(cx, |m, _| m.lock_native.image(size)).unwrap()
+        };
+        let (large, small) = (native(224, 96), native(112, 48));
+        for (scale, image, other) in [(2., &large, &small), (1., &small, &large)] {
+            cx.update(|cx| set_lock_screen(&model, true, cx));
+            let window = model.read_with(cx, |m, _| m.lock.unwrap());
+            at_scale(window, logical, scale, cx);
+            assert!(draws(window, image, cx));
+            assert!(!draws(window, other, cx));
+            cx.update(|cx| set_lock_screen(&model, false, cx));
+        }
+    }
+}
+
+#[gpui::test]
+fn without_a_face_it_has_the_saved_colors_during_a_preview(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| cx.set_global(Recovery::default()));
+    let saved = update(Some(picture(1, [12, 16, 24])), None);
+    show(&model, &saved, cx);
+    let mut trial = update(Some(picture(2, [250, 250, 245])), None);
+    trial.saved.trial_sequence = Some(7);
+    trial.saved.catalog.active = ActiveTheme::from_theme(&builtin_theme("warm-paper").unwrap(), None);
+    show(&model, &trial, cx);
+    let canvas = |m: &Model| m.themes.as_ref().unwrap().active.colors.canvas;
+    assert_ne!(
+        model.read_with(cx, |m, _| canvas(m)),
+        saved.saved.catalog.active.colors.canvas
+    );
+    let plain = model.read_with(cx, |m, cx| super::look::plain(m, (640., 360.), cx));
+    assert_eq!(plain.palette.canvas, saved.saved.catalog.active.colors.canvas);
 }
 
 #[gpui::test]
@@ -287,30 +407,12 @@ fn a_still_lock_screen_draws_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn its_own_original_artwork_is_drawn_at_the_displays_size(cx: &mut TestAppContext) {
     let model = start(cx);
-    let small = size(DevicePixels(112), DevicePixels(48));
-    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(DISPLAY.0), px(DISPLAY.1)));
-    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(small));
+    let (small, display) = (size(DevicePixels(112), DevicePixels(48)), (56., 24.));
+    screen(1, display, (112, 48), cx);
     cx.update(|cx| crate::chrome::open_backgrounds(&model, cx));
-    let art = OriginalArtwork {
-        family: "ember".into(),
-        theme_id: "ember".into(),
-        file: "lava-glass.webp".into(),
-    };
-    let mut own = picture(5, [30, 20, 20]);
-    own.info.origin = Origin::Bundled;
-    own.original = Some(art.clone());
-    let mut choice = update(Some(picture(1, [12, 16, 24])), Some(own.clone()));
-    let mut setup = adjusted(Fit::Fill, 0, false);
-    setup.source = Some(Source::Theme {
-        id: art.theme_id,
-        file: art.file,
-    });
-    active(&mut choice).lock_screen.wallpaper = Some(LockWallpaper {
-        setup,
-        ..LockWallpaper::default()
-    });
+    let (own, mut choice) = own_artwork();
     show(&model, &choice, cx);
-    let drawn = ready(&model, cx).wallpaper.image.unwrap().0;
+    let drawn = ready_at(&model, display, cx).wallpaper.image.unwrap().0;
     assert_eq!(drawn.size(0), small);
     let native: Arc<_> = model.read_with(cx, |m, _| m.lock_native.image(small)).unwrap();
     assert!(Arc::ptr_eq(&drawn, &native));
@@ -323,5 +425,5 @@ fn its_own_original_artwork_is_drawn_at_the_displays_size(cx: &mut TestAppContex
         .adjustments
         .fit = Fit::Center;
     show(&model, &choice, cx);
-    assert_eq!(shown(&ready(&model, cx)), Some(own.image.id));
+    assert_eq!(shown(&ready_at(&model, display, cx)), Some(own.image.id));
 }

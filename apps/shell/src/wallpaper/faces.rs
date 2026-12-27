@@ -6,8 +6,21 @@ use crowbar_ui::{
     SampleWallpaper, UiPalette,
     lock_screen::{Face, Geometry},
 };
-use gpui::RenderImage;
-use std::sync::Arc;
+use gpui::{DevicePixels, DisplayId, Pixels, RenderImage, Size};
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Screen {
+    pub(crate) logical: (f32, f32),
+    pub(crate) physical: Size<DevicePixels>,
+}
+
+impl Screen {
+    pub(crate) fn new(logical: Size<Pixels>, physical: Size<DevicePixels>) -> Option<Self> {
+        let logical = (f32::from(logical.width).round(), f32::from(logical.height).round());
+        (logical.0 >= 1. && logical.1 >= 1. && physical.width.0 > 0).then_some(Self { logical, physical })
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Wanted {
@@ -20,6 +33,14 @@ pub(crate) struct Wanted {
 impl Wanted {
     pub(crate) fn face(self) -> Face {
         Face::new(self.geometry, self.palette, self.style, self.wallpaper)
+    }
+
+    fn fits(&self, geometry: &Geometry, wallpaper: &SampleWallpaper) -> bool {
+        near(self.geometry.display, geometry.display) && self.wallpaper.display == wallpaper.display
+    }
+
+    fn fits_face(&self, face: &Face) -> bool {
+        self.fits(&face.geometry, &face.wallpaper)
     }
 
     fn is(&self, face: &Face) -> bool {
@@ -36,6 +57,7 @@ fn near(one: (f32, f32), other: (f32, f32)) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Faces {
+    screens: HashMap<DisplayId, Screen>,
     wanted: Vec<Wanted>,
     ready: Vec<Face>,
     running: bool,
@@ -43,21 +65,28 @@ pub(crate) struct Faces {
 }
 
 impl Faces {
+    pub(crate) fn measure(&mut self, display: DisplayId, screen: Screen) -> bool {
+        self.screens.insert(display, screen) != Some(screen)
+    }
+
+    pub(crate) fn screen(&self, display: DisplayId) -> Option<Screen> {
+        self.screens.get(&display).copied()
+    }
+
     pub(crate) fn want(&mut self, wanted: Vec<Wanted>) {
         self.waiting = None;
         self.wanted.clear();
         for next in wanted {
-            let display = next.geometry.display;
-            if !self.wanted.iter().any(|kept| near(kept.geometry.display, display)) {
+            if !self
+                .wanted
+                .iter()
+                .any(|kept| kept.fits(&next.geometry, &next.wallpaper))
+            {
                 self.wanted.push(next);
             }
         }
         let wanted = &self.wanted;
-        self.ready.retain(|face| {
-            wanted
-                .iter()
-                .any(|kept| near(kept.geometry.display, face.geometry.display))
-        });
+        self.ready.retain(|face| wanted.iter().any(|kept| kept.fits_face(face)));
     }
 
     pub(crate) fn wait_for(&mut self, artwork: Wallpaper) {
@@ -83,14 +112,10 @@ impl Faces {
 
     pub(crate) fn finish(&mut self, face: Face) -> Vec<Arc<RenderImage>> {
         self.running = false;
-        if !self.wanted.iter().any(|wanted| wanted.is(&face)) {
+        let Some(wanted) = self.wanted.iter().find(|wanted| wanted.is(&face)) else {
             return Vec::new();
-        }
-        let display = face.geometry.display;
-        let gone: Vec<_> = self
-            .ready
-            .extract_if(.., |old| near(old.geometry.display, display))
-            .collect();
+        };
+        let gone: Vec<_> = self.ready.extract_if(.., |old| wanted.fits_face(old)).collect();
         self.ready.push(face);
         gone.iter()
             .flat_map(Self::images)
@@ -104,7 +129,11 @@ impl Faces {
         picture.into_iter().chain(face.backing.image())
     }
 
-    pub(crate) fn face(&self, display: (f32, f32)) -> Option<&Face> {
-        self.ready.iter().find(|face| near(face.geometry.display, display))
+    pub(crate) fn face(&self, display: (f32, f32), pixels_across: f32) -> Option<&Face> {
+        let away = |face: &Face| (face.wallpaper.display.unwrap_or_default() - pixels_across).abs();
+        self.ready
+            .iter()
+            .filter(|face| near(face.geometry.display, display))
+            .min_by(|one, other| away(one).total_cmp(&away(other)))
     }
 }

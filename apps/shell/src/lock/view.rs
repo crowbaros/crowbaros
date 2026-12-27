@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    look::{self, follow_artwork, prepare},
+    look::{follow_window, plain},
     session::Session,
 };
 use crate::{model::Model, ui::Unlock};
@@ -41,16 +41,13 @@ impl LockScreen {
     }
 
     fn face(&self, window: &mut Window, cx: &mut Context<Self>) -> Face {
-        follow_artwork(&self.model, window, cx);
+        let on = window.display(cx).map(|display| display.id());
+        follow_window(&self.model, on, window, cx);
         let viewport = window.viewport_size();
         let display = (f32::from(viewport.width), f32::from(viewport.height));
         let model = self.model.read(cx);
-        let ready = model.lock_faces.face(display).cloned();
-        if ready.as_ref().is_none_or(|face| face.geometry.display != display) {
-            let model = self.model.clone();
-            cx.defer(move |cx| prepare(&model, cx));
-        }
-        ready.unwrap_or_else(|| look::plain(self.model.read(cx), display))
+        let ready = model.lock_faces.face(display, display.0 * window.scale_factor());
+        ready.cloned().unwrap_or_else(|| plain(model, display, cx))
     }
 
     fn password(&self, face: &Face, entry: Entry, cx: &mut Context<Self>) -> AnyElement {

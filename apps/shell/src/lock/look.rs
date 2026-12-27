@@ -3,21 +3,24 @@
 use crate::{
     model::Model,
     theme::Wallpaper,
+    theme_catalog::Recovery,
     ui::asset,
-    wallpaper::{RenderedWallpaper, faces::Wanted},
+    wallpaper::{
+        RenderedWallpaper,
+        faces::{Screen, Wanted},
+    },
 };
-use crowbar_theme::wallpaper::{Ground, Setup, Veil};
+use crowbar_theme::{
+    ActiveTheme,
+    style::SurfaceStyle,
+    wallpaper::{Ground, Setup, Veil},
+};
 use crowbar_ui::{
     SampleWallpaper, UiPalette,
     lock_screen::{Face, Geometry},
 };
-use gpui::{App, DevicePixels, Entity, ImgResourceLoader, RenderImage, Size, Window, px};
-use std::sync::Arc;
-
-struct Display {
-    logical: (f32, f32),
-    physical: Size<DevicePixels>,
-}
+use gpui::{App, DevicePixels, DisplayId, Entity, ImgResourceLoader, PlatformDisplay, RenderImage, Size, Window, px};
+use std::{rc::Rc, sync::Arc};
 
 struct Choice {
     wallpaper: SampleWallpaper,
@@ -45,7 +48,7 @@ fn choice(
             ground,
             fit: setup.adjustments.fit,
             veil,
-            display: Some(physical.width.0 as f32),
+            display: None,
             arriving: None,
         },
     }
@@ -99,42 +102,44 @@ fn load(choices: Vec<Choice>, cx: &mut App) -> Result<SampleWallpaper, Wallpaper
     Ok(SampleWallpaper::default())
 }
 
-fn displays(model: &Entity<Model>, cx: &mut App) -> Vec<Display> {
-    let mut found = Vec::new();
-    if let Some(window) = model.read(cx).lock {
-        let _ = window.update(cx, |_, window, cx| {
-            let size = window.viewport_size();
-            let physical = window.display(cx).and_then(|display| display.physical_size());
-            found.push(Display {
-                logical: (size.width.into(), size.height.into()),
-                physical: physical.unwrap_or_else(|| size.to_device_pixels(window.scale_factor())),
-            });
-        });
-    }
-    for display in cx.displays() {
-        let size = display.bounds().size;
-        found.push(Display {
-            logical: (size.width.into(), size.height.into()),
-            physical: display
-                .physical_size()
-                .unwrap_or_else(|| size.map(|edge| DevicePixels((edge / px(1.)) as i32))),
-        });
-    }
-    found.retain(|display| display.logical.0 >= 1. && display.logical.1 >= 1. && display.physical.width.0 > 0);
-    found
+fn physical(display: &dyn PlatformDisplay) -> Size<DevicePixels> {
+    let logical = display.bounds().size;
+    display
+        .physical_size()
+        .unwrap_or_else(|| logical.map(|edge| DevicePixels((edge / px(1.)) as i32)))
 }
 
-fn geometry(m: &Model, display: (f32, f32)) -> Geometry {
-    let layout = m
-        .themes
-        .as_ref()
-        .map_or_default(|catalog| catalog.active.lock_screen.layout);
-    Geometry::new(layout, display, m.time_format)
+fn screens(m: &Model, cx: &App) -> Vec<Screen> {
+    let screen = |display: Rc<dyn PlatformDisplay>| {
+        let physical = physical(&*display);
+        let measured = m.lock_faces.screen(display.id());
+        measured
+            .filter(|screen| screen.physical == physical)
+            .or_else(|| Screen::new(display.bounds().size, physical))
+    };
+    cx.displays().into_iter().filter_map(screen).collect()
 }
 
-pub(crate) fn plain(m: &Model, display: (f32, f32)) -> Face {
-    let palette = m.palette();
-    Face::plain(geometry(m, display), palette.ui, palette.style)
+fn geometry(active: &ActiveTheme, m: &Model, display: (f32, f32)) -> Geometry {
+    Geometry::new(active.lock_screen.layout, display, m.time_format)
+}
+
+fn style(active: &ActiveTheme) -> SurfaceStyle {
+    active.contrast.surface_style(active.visuals)
+}
+
+pub(crate) fn plain(m: &Model, display: (f32, f32), cx: &App) -> Face {
+    let active = if m.trial_sequence.is_some() && cx.has_global::<Recovery>() {
+        m.committed_appearance(cx).saved.catalog.active
+    } else {
+        let shown = m.themes.as_ref().map(|catalog| catalog.active.clone());
+        shown.unwrap_or_else(ActiveTheme::fallback)
+    };
+    Face::plain(
+        geometry(&active, m, display),
+        UiPalette::from_active(&active),
+        style(&active),
+    )
 }
 
 pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
@@ -142,22 +147,23 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
         return;
     }
     let (mut wanted, mut waiting) = (Vec::new(), None);
-    for display in displays(model, cx) {
-        let wallpaper = match load(choices(model.read(cx), display.physical), cx) {
+    for screen in screens(model.read(cx), cx) {
+        let mut wallpaper = match load(choices(model.read(cx), screen.physical), cx) {
             Ok(wallpaper) => wallpaper,
             Err(artwork) => {
                 waiting = Some(artwork);
                 break;
             }
         };
+        wallpaper.display = Some(screen.physical.width.0 as f32);
         let m = model.read(cx);
         let Some(active) = m.themes.as_ref().map(|catalog| &catalog.active) else {
             return;
         };
         wanted.push(Wanted {
-            geometry: geometry(m, display.logical),
+            geometry: geometry(active, m, screen.logical),
             palette: UiPalette::from_active(active),
-            style: active.contrast.surface_style(active.visuals),
+            style: style(active),
             wallpaper,
         });
     }
@@ -192,12 +198,18 @@ fn make_next(model: &Entity<Model>, cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn follow_artwork(model: &Entity<Model>, window: &mut Window, cx: &mut App) {
-    let Some(artwork) = model.read(cx).lock_faces.waiting() else {
-        return;
-    };
-    let loaded = window.use_asset::<ImgResourceLoader>(&asset(artwork.asset_name()).into(), cx);
-    if loaded.is_some() {
+pub(crate) fn follow_window(model: &Entity<Model>, display: Option<DisplayId>, window: &mut Window, cx: &mut App) {
+    let display = display.and_then(|id| cx.find_display(id));
+    let measured = display.is_some_and(|display| {
+        Screen::new(window.viewport_size(), physical(&*display))
+            .is_some_and(|screen| model.update(cx, |m, _| m.lock_faces.measure(display.id(), screen)))
+    });
+    let loaded = model.read(cx).lock_faces.waiting().is_some_and(|artwork| {
+        window
+            .use_asset::<ImgResourceLoader>(&asset(artwork.asset_name()).into(), cx)
+            .is_some()
+    });
+    if measured || loaded {
         let model = model.clone();
         cx.defer(move |cx| prepare(&model, cx));
     }
