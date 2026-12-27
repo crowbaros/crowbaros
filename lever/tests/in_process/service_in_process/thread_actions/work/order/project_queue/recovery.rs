@@ -2,7 +2,7 @@ use super::*;
 
 const FREE: &str = "opencode/sample-free";
 
-fn remove(working: &mut Working) {
+pub(super) fn remove(working: &mut Working) {
     let id = working.text("SELECT project_id FROM threads WHERE id=?1", &working.parent);
     let removed = by_person(&mut working.pair, &json!({"op":"remove-project","project":id}));
     assert_eq!(removed["reply"], "ok", "{removed}");
@@ -205,4 +205,106 @@ fn the_person_can_return_saved_results_without_a_project_place_or_a_choice() {
             "1"
         );
     }
+}
+
+fn changed_before_prompt(assignment: Value) {
+    let model = assignment["model"].as_str().unwrap().to_owned();
+    let mut plan = limited(&[assign("fake"), assignment]);
+    assert_eq!(plan.row(1)["project_limit"], 1);
+    plan.finish(0, "Ready.");
+    let child = plan.started(1);
+    let outer = overlap(&mut plan.working);
+    choose(&mut plan.working, &outer);
+    let mode = plan.working.text("SELECT mode FROM threads WHERE id=?1", &child);
+    open_on(&mut plan.working, &child, &child, &mode, &model);
+    assert!(plan.working.prompt_in(&child, 1).is_none());
+    assert_eq!(plan.working.turn_state(&child, 1), "failed");
+    assert!(
+        !plan
+            .working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| { matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child) })
+    );
+}
+
+#[test]
+fn a_queued_reader_checks_the_original_project_before_its_first_prompt() {
+    changed_before_prompt(asks("opencode", "files-only"));
+}
+
+#[test]
+fn a_queued_writer_checks_the_original_project_before_its_first_prompt() {
+    changed_before_prompt(assign("fake"));
+}
+
+#[test]
+fn an_automatic_retry_checks_the_original_project_before_its_first_prompt() {
+    let mut plan = limited(&[assign("fake"), assign("fake")]);
+    plan.finish(0, "Ready.");
+    let child = plan.started(1);
+    let mut working = plan.working;
+    working.child.clone_from(&child);
+    let pause = Duration::from_secs(600);
+    let pair = &mut working.pair;
+    pair.service.set_start_again_after(pause);
+    offer_high(pair, "child");
+    drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &child, "child", FULL);
+    let mut working = super::super::super::starts::fail_folder_check(working, 1);
+    let outer = overlap(&mut working);
+    choose(&mut working, &outer);
+    working.pair.service.start_again_after(pause * 4, &mut working.pair.log);
+    assert!(working.open(1, FULL).is_none());
+    assert_eq!(working.turn_state(&child, 1), "failed");
+    assert!(
+        !working
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|call| { matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child) })
+    );
+}
+
+fn mark_missing(working: &Working) {
+    working
+        .pair
+        .db
+        .execute_batch(
+            "UPDATE projects SET visibility='missing';
+         UPDATE project_folders SET missing=1;",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_restored_folder_keeps_its_project_queue_before_the_next_scan() {
+    let mut plan = limited(&[assign("fake"), assign("fake")]);
+    plan.open(0);
+    plan.waits(1);
+    mark_missing(&plan.working);
+    plan.ends(0, "Ready.", TurnOutcome::Done);
+    plan.until("the next task is checked", |plan| {
+        plan.child(1).is_some() || plan.row(1).get("ended").is_some()
+    });
+    assert!(plan.child(1).is_some(), "{}", plan.row(1));
+    plan.open(1);
+    let other = plan.working.pair.target.clone();
+    assert_eq!(
+        capacity(&mut plan.working, &other)["project"],
+        json!({"limit":1,"active":1,"queued":0})
+    );
+    assert_eq!(give_to(&mut plan.working, &other, "next")["project_limit"], 1);
+}
+
+#[test]
+fn a_restored_folder_allows_recovery_before_the_next_scan() {
+    let (mut working, reader) = interrupted();
+    let top = working.parent.clone();
+    mark_missing(&working);
+    working.sends_again(&top, &reader);
+    working.opens(&reader, 2, FREE);
+    assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
 }

@@ -3686,6 +3686,24 @@ fn a_project_queue_has_an_identity_and_reason_without_changing_the_assignment() 
 }
 
 #[test]
+fn a_queued_copy_names_the_current_step_without_losing_its_project_limit() {
+    for limit in DelegationSettings::ACTIVE {
+        let mut row = json!({"access":"parent","mode":"full-access","id":"entry","group":"g","turn":1,"position":0,
+            "state":"starting","instance":"i","model":"m","started":1,"project_limit":limit,"copy":{}});
+        let waiting: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(waiting.wait_status(), Some(project_wait(limit)));
+        row["copy"]["preparing"] = json!(true);
+        let making: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(making.wait_status().as_deref(), Some("Preparing its copy"));
+        assert!(making.waits_to_start() && making.can_stop_group() && making.supersedes(&waiting));
+        assert_eq!(serde_json::to_value(&making).unwrap(), row);
+        row["needs"] = json!("unlock");
+        let blocked: TaskSummary = serde_json::from_value(row).unwrap();
+        assert!(blocked.wait_status().unwrap().contains("Unlock"));
+    }
+}
+
+#[test]
 fn a_held_group_can_be_closed_while_a_task_waits_but_not_while_one_works() {
     let held = held_assignment();
     let mut other = held.clone();
