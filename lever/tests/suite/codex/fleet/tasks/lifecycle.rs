@@ -233,6 +233,9 @@ fn an_unreachable_deleted_destination_can_be_closed_without_guessing_what_happen
     owner.release(1);
     owner.wait_for("done", 1);
     drop(route);
+    let assigned = owner.tasks();
+    let child = assigned[0]["child"]["thread"].as_str().unwrap();
+    delete(&mut owner, child);
     let destination = owner.thread.clone();
     delete(&mut owner, &destination);
     rejected(&mut origin.person, sync(&origin.thread, &tasks[0], address, false));
