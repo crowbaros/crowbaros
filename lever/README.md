@@ -6652,7 +6652,7 @@ read of the project list, including hidden namesakes.
 ```
 
 ```json
-{"reply":"projects","projects":[{"id":"p-book","name":"Book","primary":"/work/Book"}]}
+{"reply":"projects","home":"/home/crowbar","projects":[{"id":"p-book","name":"Book","primary":"/work/Book"}]}
 ```
 
 The goal operations carry their own `version` inside the version 1
