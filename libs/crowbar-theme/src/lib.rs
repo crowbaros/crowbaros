@@ -18,6 +18,7 @@ pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
 mod json;
+mod lock_layout;
 pub mod lock_screen;
 mod names;
 pub mod preferences;

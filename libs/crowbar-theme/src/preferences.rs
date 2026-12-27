@@ -6,7 +6,7 @@ use crate::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
     json::present,
-    lock_screen::LockScreenLayout,
+    lock_layout::LockScreenLayout,
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
@@ -15,23 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// A name given for a wallpaper that is none of the built-in ones.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidName(String);
-
-impl InvalidName {
-    pub(crate) fn new(message: String) -> Self {
-        Self(message)
-    }
-}
-
-impl fmt::Display for InvalidName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for InvalidName {}
+pub use crate::names::InvalidName;
 
 /// Built-in CrowbarOS wallpaper choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +89,7 @@ impl FromStr for Wallpaper {
             "signal-feather" => Ok(Self::SignalFeather),
             "nightwatch" => Ok(Self::Nightwatch),
             "quiet-signal" => Ok(Self::QuietSignal),
-            other => Err(InvalidName(format!(
+            other => Err(InvalidName::new(format!(
                 "Invalid wallpaper '{other}'. Expected one of: signal-feather, nightwatch, quiet-signal."
             ))),
         }

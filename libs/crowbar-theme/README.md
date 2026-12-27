@@ -297,7 +297,7 @@ own background, so it no longer stays when `keep` goes off.
 
 ### Lock screen
 
-[`LockScreenLayout`](src/lock_screen.rs) is `centered`, `left`, `split` or
+[`LockScreenLayout`](src/lock_layout.rs) is `centered`, `left`, `split` or
 `minimal`. It is one of the desktop-wide preferences, `lock_layout`.
 
 The lock screen follows the desktop while the record has no `lock_wallpaper`: it

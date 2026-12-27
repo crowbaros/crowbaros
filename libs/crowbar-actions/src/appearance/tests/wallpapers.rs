@@ -12,8 +12,8 @@ use crate::{
 };
 use crowbar_theme::{
     builtin,
-    store::SavedAppearance,
-    wallpaper::{Dim, Fit, Plain, SetupEdits, Source},
+    store::{DesktopChange, LockEdit, SavedAppearance},
+    wallpaper::{Dim, Fit, Origin, Plain, SetupEdits, Source},
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -459,6 +459,33 @@ fn the_list_names_the_wallpaper_on_the_desktop_only_while_it_has_it() {
     apply(&fx.paths, &show("@added/Mine.png")).unwrap();
     remove_wallpaper(&fx.paths, &own).unwrap();
     assert_eq!(shown(), None);
+}
+
+#[test]
+fn a_new_picture_never_takes_the_name_of_one_the_lock_screen_still_shows() {
+    let fx = Fixture::new();
+    let own = fx.add("Dune.png", &ONE_BLUE_PIXEL_PNG);
+    let pixels = Origin::Personal.encode(1, 1, [7; 16], &[7; 4]).unwrap();
+    let publish = |lock| {
+        let change = DesktopChange {
+            lock,
+            ..DesktopChange::default()
+        };
+        let mut writer = fx.paths.theme_store().lock_appearance().unwrap();
+        assert!(writer.publish(change).unwrap());
+    };
+    publish(LockEdit::Picture {
+        source: &own,
+        pixels: &pixels,
+    });
+    remove_wallpaper(&fx.paths, &own).unwrap();
+    assert_eq!(
+        fx.add("Dune.png", &ONE_ORANGE_PIXEL_PNG),
+        Source::Added("Dune-2.png".into())
+    );
+    publish(LockEdit::FollowDesktop);
+    publish(LockEdit::Own);
+    assert_eq!(fx.add("Dune.png", &ONE_BLUE_PIXEL_PNG), own);
 }
 
 #[test]
