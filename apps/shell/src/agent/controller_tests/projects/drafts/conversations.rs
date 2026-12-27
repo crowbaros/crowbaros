@@ -394,3 +394,83 @@ fn a_receipt_after_a_move_or_deletion_clears_the_accepted_message_and_keeps_only
     no_replay(&ctrl.handle_event(reply));
     assert_eq!(ctrl.current_draft(), "Keep this thought");
 }
+
+#[test]
+fn reading_a_project_conversation_does_not_probe_another_harness_until_the_picker_opens() {
+    let mut ctrl = restored();
+    let mut running = status(true, true);
+    running.harness_ids.push("other".into());
+    running.harnesses.push("Other".into());
+    ctrl.handle_event(AgentEvent::Status(running));
+    ctrl.handle_event(rows(true));
+    let mut opened = opened();
+    let AgentEvent::Resumed(record) = &mut opened else {
+        unreachable!()
+    };
+    record.instance = Some("other".into());
+    let mut effects = act(&mut ctrl, conversation());
+    effects.extend(ctrl.handle_event(opened));
+    effects.extend(ctrl.handle_intent(AgentIntent::DrawerClosed));
+    effects.extend(ctrl.handle_intent(AgentIntent::DrawerOpened));
+    assert_eq!(ctrl.state().active_instance(), Some("other"));
+    assert_eq!(ctrl.state().thread(), Some("main"));
+    no_replay(&effects);
+    assert!(!has_command(&effects, |c| matches!(
+        c,
+        AgentCommand::FetchModes { .. } | AgentCommand::FetchEfforts { .. }
+    )));
+    let picker = ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(has_command(&picker, |c| matches!(c,
+        AgentCommand::FetchModes { instance: Some(id), scope, .. }
+            if id == "other" && scope.cwd.as_deref() == Some("/work/Books")
+    )));
+}
+
+#[test]
+fn returning_to_a_project_conversation_from_focus_or_a_settled_draft_keeps_its_guard() {
+    for receipt in [false, true] {
+        let mut ctrl = restored();
+        if receipt {
+            act(&mut ctrl, conversation());
+            ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+            ctrl.handle_intent(AgentIntent::DraftChanged("Check the index".into()));
+            let drafts = archive(&ctrl.handle_intent(AgentIntent::Enter));
+            ctrl.handle_event(saved_event(&drafts, true));
+            ctrl.handle_event(AgentEvent::Disconnected);
+            ctrl.handle_event(connected(true));
+            ctrl.handle_event(rows(true));
+            act(&mut ctrl, ThreadAction::List);
+            no_replay(&ctrl.handle_event(AgentEvent::DraftResolved {
+                key: drafts.key().unwrap().into(),
+                thread: Some("main".into()),
+            }));
+        } else {
+            ctrl.handle_event(rows(true));
+            act(&mut ctrl, conversation());
+            ctrl.handle_event(opened());
+            act(&mut ctrl, ThreadAction::FocusProject(Some("one".into())));
+        }
+        let back = act(&mut ctrl, ThreadAction::BackFromList);
+        no_replay(&back);
+        assert!(
+            has_command(&back, |cmd| matches!(cmd,
+                AgentCommand::SelectConversation { thread, project } if thread == "main" && project == "one"
+            )),
+            "receipt {receipt}: {back:?}"
+        );
+        ctrl.handle_event(opened());
+        no_replay(&ctrl.handle_event(moved()));
+        assert!(ctrl.state().list_view());
+        assert!(ctrl.state().thread().is_none());
+    }
+}
+
+#[test]
+fn new_in_the_same_project_leaves_an_empty_conversation_draft_independent() {
+    let mut ctrl = restored();
+    act(&mut ctrl, conversation());
+    let original = active(&ctrl);
+    no_replay(&act(&mut ctrl, ThreadAction::NewInProject("one".into())));
+    assert!(!ctrl.render_snapshot().conversation_draft);
+    assert_ne!(active(&ctrl), original);
+}

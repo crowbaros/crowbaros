@@ -1209,3 +1209,27 @@ fn an_answer_for_a_thread_never_archives_the_project_that_took_its_place() {
     assert_eq!(reply["request"], Value::Null);
     desk.is_kept();
 }
+
+#[test]
+fn joining_a_project_conversation_from_a_first_draft_cancels_the_pending_archive() {
+    let mut desk = Desk::with(NOW, &[]);
+    let folder = desk.dir.0.join("project");
+    let project = desk.asks(DRAWER, json!({"op":"open-project","path":folder}))["project"].clone();
+    let message = |key: &str| {
+        json!({
+            "op":"send","project":project,"conversation":project,"cwd":folder,"draft_key":key,"text":key
+        })
+    };
+    let sent = desk.asks(ELSEWHERE, message("Read"));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    desk.thread = sent["thread"].as_str().unwrap().to_owned();
+    desk.has(&[NOTES]);
+    desk.waits("archive");
+    desk.shows(&[NAMED], false);
+    let accepted = desk.asks(ELSEWHERE, message("Continue"));
+    assert_eq!(accepted["reply"], "queued", "{accepted}");
+    assert_eq!(accepted["thread"], desk.thread);
+    assert_eq!(desk.closing(), Value::Null);
+    desk.has(&[]);
+    desk.is_kept();
+}

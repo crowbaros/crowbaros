@@ -484,3 +484,63 @@ fn only_a_person_with_a_project_folder_and_message_key_can_start_a_conversation(
     assert!(book.rows().is_empty());
     book.assert_no_work();
 }
+
+#[test]
+fn project_access_is_checked_against_the_mode_seen_by_the_sender_before_acceptance() {
+    for exists in [true, false] {
+        let mut book = Book::open();
+        let mut message = if exists {
+            let id = book.idle();
+            json!({"op":"send","thread":id,"conversation":book.project,"draft_key":"later","text":"Review"})
+        } else {
+            book.first(2, "Review")
+        };
+        message["expected_mode"] = json!("full-access");
+        let result = book.call_as(TERMINAL, &message);
+        assert_eq!(result["code"], "invalid-mode", "{result}");
+        assert!(result["message"].as_str().unwrap().contains("access"));
+        assert_eq!(book.rows().len(), usize::from(exists));
+        book.assert_no_work();
+        message["expected_mode"] = json!("ask-first");
+        let result = book.call_as(TERMINAL, &message);
+        assert_eq!(result["reply"], "sent", "{result}");
+        assert_eq!(book.rows()[0]["mode"], "ask-first");
+        message["expected_mode"] = json!("full-access");
+        assert_eq!(book.call_as(TERMINAL, &message)["reply"], "draft-resolved");
+    }
+}
+
+#[test]
+fn project_receipts_distinguish_a_withdrawn_or_dropped_message_from_a_delivered_one() {
+    for stopped in [false, true] {
+        let mut book = Book::open();
+        let sent = book.call(book.first(1, "Review"));
+        let mut follow = book.first(2, "Check");
+        let waiting = book.call_as(TERMINAL, &follow);
+        assert_eq!(waiting["reply"], "queued", "{waiting}");
+        assert_eq!(waiting["thread"], sent["thread"]);
+        let command = if stopped {
+            json!({"op":"stop","thread":sent["thread"]})
+        } else {
+            json!({"op":"unqueue","thread":sent["thread"],"queued":waiting["queued"]})
+        };
+        let result = book.call(command);
+        assert_ne!(result["reply"], "error", "{result}");
+        let reply = book.call_as(TERMINAL, &follow);
+        assert_eq!(reply["reply"], "error", "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("new key"), "{reply}");
+        let receipt = book.call(json!({"op":"resolve-draft","key":follow["draft_key"]}));
+        assert!(receipt["thread"].is_null() && receipt["retired"] != true, "{receipt}");
+        drop(book.svc);
+        let (svc, harness, log, _) = build_service(&book.dir, full_capabilities(), None);
+        book.svc = svc;
+        book.harness = harness;
+        book.log = log;
+        assert_eq!(book.call_as(TERMINAL, &follow)["reply"], "error");
+        assert_eq!(book.rows()[0]["turns"], 1);
+        book.assert_no_work();
+        follow["draft_key"] = json!("fresh");
+        let again = book.call_as(TERMINAL, &follow);
+        assert_eq!(again["reply"], "sent", "{again}");
+    }
+}

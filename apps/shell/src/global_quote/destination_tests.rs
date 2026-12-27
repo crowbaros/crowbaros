@@ -1483,3 +1483,40 @@ fn the_quote_window_follows_the_text_size_without_overlap_or_clipping(cx: &mut T
         assert!(model.read_with(cx, |m, _| m.active_popover.is_none()), "{stop}");
     }
 }
+
+#[gpui::test]
+fn shared_conversation_folders_identify_and_filter_each_project_by_its_primary_folder(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    model.update(cx, |m, _| {
+        for event in [
+            json!({"event":"projects","projects":[
+                {"id":"book","name":"Book","primary":"/north/Book","folders":["/shared"]},
+                {"id":"notes","name":"Book","primary":"/south/Book","folders":["/shared"]}
+            ]}),
+            json!({"event":"threads","threads":[
+                {"thread":"a","project":"book","conversation":true,"cwd":"/shared"},
+                {"thread":"b","project":"notes","conversation":true,"cwd":"/shared"}
+            ]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let (model, mut win) = open_quote(model, cx);
+    win.simulate_keystrokes("ctrl-p");
+    win.simulate_input("conversation");
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    for root in ["north", "south"] {
+        let name = format!("Project conversation in Book, /{root}/Book · /shared");
+        assert!(tree.find(Role::ListBoxOption, &name).is_some(), "{name}");
+    }
+    win.simulate_input(" /south/Book");
+    win.simulate_keystrokes("enter ctrl-enter");
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("b"));
+        assert_eq!(m.agent.staged_conversation("b"), Some("notes"));
+        assert_eq!(m.agent.staged_quotes_for_key("a"), 0);
+        assert!(!m.agent.state().sending());
+    });
+}

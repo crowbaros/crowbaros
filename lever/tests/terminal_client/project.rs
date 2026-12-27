@@ -243,3 +243,157 @@ fn a_terminal_leaves_the_conversation_when_its_thread_moves_away() {
     assert!(old.out.is_empty(), "{old:?}");
     assert_eq!(only_thread(&lab), thread);
 }
+
+fn project_connection(lab: &Lab, args: &[&str]) -> (Running, UnixStream) {
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let client = Running::start(lab.agent(args));
+    let (mut connection, _) = listener.accept().unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut connection), json!({"version":1}));
+    write_framed(&mut connection, &json!({"version":1}));
+    (client, connection)
+}
+
+#[test]
+fn the_terminal_holds_a_project_message_until_the_person_has_seen_the_folders_configured_access() {
+    let lab = Lab::empty();
+    let (mut client, mut connection) = project_connection(&lab, &["project", "Book"]);
+    for (op, reply) in [
+        (
+            "projects",
+            json!({"reply":"projects","projects":[{"id":"book","name":"Book","primary":"/book"}]}),
+        ),
+        ("list", json!({"reply":"list","threads":[]})),
+        (
+            "check-work-folder",
+            json!({"reply":"work-folder","project":"book","folder":"/book"}),
+        ),
+        (
+            "instances",
+            json!({"reply":"instances","instances":[
+                {"kind":"codex","id":"fixture","name":"Fixture","program":"harness","enabled":true,"state":"signed-in"}
+            ]}),
+        ),
+    ] {
+        assert_eq!(read_framed(&mut connection)["op"], op);
+        write_framed(&mut connection, &reply);
+    }
+    client.wait_for_err("Access  Harness settings");
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "Check the references").unwrap();
+    let offer = json!({"reply":"models","instance":"fixture","supported":true,
+        "default":"writer","models":[{"id":"writer","name":"Writer"}],
+        "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]});
+    let check = read_framed(&mut connection);
+    assert_eq!(check["op"], "models");
+    assert_eq!(check["cwd"], "/book");
+    write_framed(&mut connection, &offer);
+    client.wait_for_err("Access  Full access");
+    client.wait_for_err("/resend");
+    assert!(!client.err.lock().unwrap().contains("--key"));
+    writeln!(input, "/resend").unwrap();
+    let mut send = read_framed(&mut connection);
+    if send["op"] == "models" {
+        write_framed(&mut connection, &offer);
+        send = read_framed(&mut connection);
+    }
+    assert_eq!(send["op"], "send");
+    assert_eq!(send["text"], "Check the references");
+    assert_eq!(send["expected_mode"], "unrestricted");
+    write_framed(&mut connection, &json!({"reply":"sent","thread":"t-1","turn":1}));
+    write_framed(&mut connection, &json!({"event":"done","thread":"t-1","turn":1}));
+    drop(input);
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn a_terminal_reviews_project_access_changed_in_the_drawer_before_sending_again() {
+    let lab = books();
+    let mut query = person(&lab);
+    let folder = lab.directory.join("home/Notes");
+    assert_eq!(
+        query(json!({"op":"open-project","path":folder}))["reply"],
+        "project-saved"
+    );
+    let begun = lab.run(&["project", "Notes", "--mode", "ask-first", "the index"], "");
+    assert_eq!(begun.status, 0, "{begun:?}");
+    let thread = only_thread(&lab);
+    let mut client = Running::start(lab.agent(&["project", "Notes"]));
+    client.wait_for_out("Read the index");
+    client.wait_for_err("Access  Ask first");
+    let changed = query(json!({"op":"set-mode","thread":thread,"mode":"full-access"}));
+    assert_eq!(changed["reply"], "mode-set", "{changed}");
+    client.wait_for_err("Access  Full access");
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "the ending").unwrap();
+    client.wait_for_err("/resend");
+    assert_eq!(person(&lab)(json!({"op":"list"}))["threads"][0]["turns"], 1);
+    writeln!(input, "/resend").unwrap();
+    drop(input);
+    client.wait_for_out("Read the ending");
+    assert_eq!(client.ended(), 0);
+    let row = &person(&lab)(json!({"op":"list"}))["threads"][0];
+    assert_eq!(row["turns"], 2);
+    assert_eq!(row["mode"], "full-access");
+}
+
+#[test]
+fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
+    let lab = books();
+    let folder = lab.directory.join("home/Notes");
+    let saved = person(&lab)(json!({"op":"open-project","path":folder}));
+    let id = saved["project"].as_str().unwrap();
+    let relay = Lab::empty();
+    let (mut client, mut connection) =
+        project_connection(&relay, &["project", "Notes", "--copy", "current", "--model", "writer"]);
+    let mut input = client.child.stdin.take().unwrap();
+    writeln!(input, "the index").unwrap();
+    let mut service = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    service.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_framed(&mut service, &json!({"version":1}));
+    assert_eq!(read_framed(&mut service)["version"], 1);
+    loop {
+        let ask = read_framed(&mut connection);
+        write_framed(&mut service, &ask);
+        let reply = read_framed(&mut service);
+        assert_ne!(reply["reply"], "error", "{reply}");
+        write_framed(&mut connection, &reply);
+        if ask["op"] == "send" {
+            assert_eq!(ask["model"], "writer");
+            break;
+        }
+    }
+    loop {
+        let event = read_framed(&mut service);
+        write_framed(&mut connection, &event);
+        if event["event"] == "done" {
+            break;
+        }
+    }
+    client.wait_for_out("Read the index");
+    writeln!(input, "the ending").unwrap();
+    let second = read_framed(&mut connection);
+    assert_eq!(second["op"], "send");
+    assert!(second["model"].is_null() && second["workspace"].is_null());
+    let accepted = person(&lab)(second.clone());
+    assert_eq!(accepted["reply"], "sent", "{accepted}");
+    drop(connection);
+    drop(input);
+    assert_ne!(client.ended(), 0);
+    let key = second["draft_key"].as_str().unwrap();
+    let stderr = client.err.lock().unwrap();
+    let hint = stderr
+        .lines()
+        .find(|s| s.contains(&format!("project {id} --key {key}")))
+        .unwrap();
+    assert!(
+        !hint.contains("same options") && hint.contains("same message"),
+        "{hint}"
+    );
+    let replay = lab.run(&["project", id, "--key", key, "the ending"], "");
+    assert_eq!(replay.status, 0, "{replay:?}");
+    assert!(replay.err.contains("already accepted"), "{replay:?}");
+    assert_eq!(person(&lab)(json!({"op":"list"}))["threads"][0]["turns"], 2);
+}
