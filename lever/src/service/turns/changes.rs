@@ -1,9 +1,11 @@
-use crate::project::history::{self, Comparison, Snapshot, TIME_LIMITS};
+use crate::project::history::{self, Comparison, Large, Snapshot, TIME_LIMITS};
+use crate::project::recovery::{Ending, Keeper, Start};
 use crate::service::wire::unix_now;
 use crate::store::ChangeTarget;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::task::Poll;
@@ -51,9 +53,9 @@ impl<T: Send + 'static> Worker<T> {
 }
 
 enum Phase {
-    Starting(Worker<Snapshot>),
-    Watching(Snapshot),
-    Finishing(Worker<(Comparison, i64)>),
+    Starting(Worker<(Snapshot, Large)>),
+    Watching(Arc<Snapshot>),
+    Finishing(Worker<(Comparison, i64, Ending)>),
     Unavailable,
 }
 
@@ -70,13 +72,34 @@ impl Phase {
 struct Capture {
     turn: u64,
     target: ChangeTarget,
+    /// The recovery point to keep, and when the turn began.
+    point: Option<(String, i64)>,
     phase: Phase,
+}
+
+impl Capture {
+    fn keep_ending(
+        &self,
+        keeper: Option<&Keeper>,
+        (comparison, at, ending): (Comparison, i64, Ending),
+    ) -> (Comparison, i64) {
+        if let (Some(keeper), Some((point, _))) = (keeper, &self.point) {
+            keeper.save_end(point.clone(), ending);
+        }
+        (comparison, at)
+    }
+}
+
+struct Keeping {
+    keeper: Keeper,
+    failures: Receiver<String>,
 }
 
 #[derive(Default)]
 pub(super) struct History {
     active: HashMap<String, Capture>,
     workers: Arc<()>,
+    keeping: Option<Keeping>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) held_for_test: bool,
 }
@@ -89,6 +112,31 @@ pub(super) struct Finished {
 }
 
 impl History {
+    /// Starts keeping recovery points in Lever's state folder.
+    pub(super) fn keeper(&mut self, state: &Path) -> Option<&Keeper> {
+        if self.keeping.is_none() {
+            let (keeper, failures) = Keeper::start(state)?;
+            self.keeping = Some(Keeping { keeper, failures });
+        }
+        self.keeping.as_ref().map(|keeping| &keeping.keeper)
+    }
+
+    pub(super) fn keeps(&self) -> bool {
+        self.keeping.is_some()
+    }
+
+    pub(super) fn keeping_failures(&self) -> Vec<String> {
+        self.keeping
+            .as_ref()
+            .map_or_default(|keeping| keeping.failures.try_iter().collect())
+    }
+
+    pub(super) fn prune(&self, live: BTreeSet<String>) {
+        if let Some(keeping) = &self.keeping {
+            keeping.keeper.prune(live);
+        }
+    }
+
     pub(super) fn waits(&self) -> impl Iterator<Item = (RawFd, Instant)> {
         self.active.values().filter_map(|entry| entry.phase.wait())
     }
@@ -112,6 +160,7 @@ impl History {
         thread: &str,
         turn: u64,
         target: ChangeTarget,
+        point: Option<(String, i64)>,
         identities: Option<Vec<String>>,
     ) -> bool {
         let slots = self
@@ -125,14 +174,24 @@ impl History {
         {
             let scope = target.scope.clone();
             Worker::start(&self.workers, move || {
-                history::capture(&scope, &identities, TIME_LIMITS)
+                let mut snapshot = history::capture(&scope, &identities, TIME_LIMITS);
+                let large = snapshot.take_large();
+                (snapshot, large)
             })
             .map_or(Phase::Unavailable, Phase::Starting)
         } else {
             Phase::Unavailable
         };
         let pending = phase.wait().is_some();
-        self.active.insert(thread.into(), Capture { turn, target, phase });
+        self.active.insert(
+            thread.into(),
+            Capture {
+                turn,
+                target,
+                point,
+                phase,
+            },
+        );
         pending
     }
 
@@ -153,9 +212,10 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let after = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut after = history::capture(&scope, &identities, TIME_LIMITS);
                 let compared_at = unix_now();
-                let mut comparison = history::compare(before, after, TIME_LIMITS);
+                let mut comparison = history::compare(&before, &after, TIME_LIMITS);
+                let ending = Ending::new(&before, &mut after);
                 for (_, patch) in &mut comparison.files {
                     if let Some(text) = patch
                         && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)
@@ -164,7 +224,7 @@ impl History {
                         comparison.incomplete = true;
                     }
                 }
-                (comparison, compared_at)
+                (comparison, compared_at, ending)
             }) {
                 self.active.insert(
                     thread.into(),
@@ -191,15 +251,30 @@ impl History {
         }
         let now = Instant::now();
         let mut finished = Vec::new();
+        let keeper = self.keeping.as_ref().map(|keeping| &keeping.keeper);
         self.active.retain(|thread, capture| {
             match &capture.phase {
                 Phase::Starting(worker) => {
                     if let Poll::Ready(result) = worker.poll(now) {
-                        capture.phase = result.map_or(Phase::Unavailable, Phase::Watching);
+                        capture.phase = result.map_or(Phase::Unavailable, |(snapshot, large)| {
+                            let snapshot = Arc::new(snapshot);
+                            if let (Some(keeper), Some((point, at))) = (keeper, &capture.point) {
+                                keeper.save_start(Start {
+                                    point: point.clone(),
+                                    project: capture.target.project.clone(),
+                                    at: *at,
+                                    scope: capture.target.scope.clone(),
+                                    snapshot: snapshot.clone(),
+                                    large,
+                                });
+                            }
+                            Phase::Watching(snapshot)
+                        });
                     }
                 }
                 Phase::Finishing(worker) => {
                     if let Poll::Ready(result) = worker.poll(now) {
+                        let result = result.map(|result| capture.keep_ending(keeper, result));
                         finished.push(Finished {
                             thread: thread.clone(),
                             turn: capture.turn,
@@ -217,21 +292,29 @@ impl History {
     }
 
     pub(super) fn close(&mut self) -> Vec<Finished> {
-        self.active
+        let keeper = self.keeping.as_ref().map(|keeping| &keeping.keeper);
+        let finished = self
+            .active
             .drain()
             .filter_map(|(thread, capture)| {
-                let Phase::Finishing(worker) = capture.phase else {
+                let Phase::Finishing(worker) = &capture.phase else {
                     return None;
                 };
                 let remaining = worker.until.saturating_duration_since(Instant::now());
+                let result = worker.answer.recv_timeout(remaining).ok();
+                let result = result.map(|result| capture.keep_ending(keeper, result));
                 Some(Finished {
                     thread,
                     turn: capture.turn,
                     target: capture.target,
-                    result: worker.answer.recv_timeout(remaining).ok(),
+                    result,
                 })
             })
-            .collect()
+            .collect();
+        if let Some(keeper) = keeper {
+            keeper.settled();
+        }
+        finished
     }
 }
 

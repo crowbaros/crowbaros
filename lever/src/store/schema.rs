@@ -12,6 +12,12 @@ pub(super) fn file_name(version: u32, schema: &str) -> String {
     format!("lever-v{version}-{}.sqlite", &digest[..8])
 }
 
+const RECOVERY_POINTS: &str = "CREATE TABLE IF NOT EXISTS recovery_points (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    point TEXT NOT NULL UNIQUE
+)";
+
 fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     if tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))? {
@@ -30,6 +36,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(failed)?;
     create_if_empty(conn).map_err(failed)?;
+    conn.execute_batch(RECOVERY_POINTS).map_err(failed)?;
 
     recover_tasks(conn, now)?;
     conn.execute_batch(&format!(

@@ -5,7 +5,7 @@ use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -43,7 +43,17 @@ pub(crate) struct TimeLimits {
     compare: Duration,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl TimeLimits {
+    pub(crate) const fn new(capture: Duration, hash: Duration) -> Self {
+        Self {
+            capture,
+            hash,
+            compare: Duration::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Scope {
     pub(crate) cwd: String,
     pub(crate) folders: Vec<Folder>,
@@ -57,7 +67,7 @@ pub(crate) struct Comparison {
     pub(crate) files: Vec<(ChangedFile, Option<String>)>,
 }
 
-enum Contents {
+pub(crate) enum Contents {
     Text(String),
     WatcherProbe(&'static str),
     Binary([u8; 32]),
@@ -65,7 +75,7 @@ enum Contents {
 }
 
 impl Contents {
-    fn text(&self) -> Option<&str> {
+    pub(crate) fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
             Self::WatcherProbe(text) => Some(text),
@@ -73,7 +83,7 @@ impl Contents {
         }
     }
 
-    fn digest(&self) -> [u8; 32] {
+    pub(crate) fn digest(&self) -> [u8; 32] {
         match self {
             Self::Text(text) => Sha256::digest(text.as_bytes()).into(),
             Self::WatcherProbe(text) => Sha256::digest(text.as_bytes()).into(),
@@ -93,10 +103,54 @@ impl Contents {
 #[derive(Default)]
 pub(crate) struct Snapshot {
     ancestors: Vec<Folder>,
-    files: BTreeMap<PathBuf, Contents>,
-    skipped: BTreeSet<PathBuf>,
+    pub(crate) files: BTreeMap<PathBuf, Contents>,
+    pub(crate) modes: BTreeMap<PathBuf, u32>,
+    pub(crate) skipped: BTreeSet<PathBuf>,
     incomplete: bool,
     stopped: bool,
+    large: Large,
+}
+
+/// Contents that a comparison knows only by their digest.
+pub(crate) type Large = HashMap<[u8; 32], Vec<u8>>;
+
+impl Snapshot {
+    pub(crate) fn take_large(&mut self) -> Large {
+        std::mem::take(&mut self.large)
+    }
+
+    pub(crate) fn is_partial(&self) -> bool {
+        self.incomplete || self.stopped
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    pub(crate) fn covers(&self, path: &Path) -> bool {
+        !path.ancestors().any(|part| self.skipped.contains(part))
+    }
+}
+
+fn kind_of_change(before: &Snapshot, after: &Snapshot, path: &Path) -> Option<ChangeKind> {
+    match (before.files.get(path), after.files.get(path)) {
+        (None | Some(Contents::WatcherProbe(_)), None | Some(Contents::WatcherProbe(_))) => None,
+        (Some(left), Some(right)) if !left.same(right) => Some(ChangeKind::Modified),
+        (None, Some(_)) if !before.stopped => Some(ChangeKind::Added),
+        (Some(_), None) if !after.stopped => Some(ChangeKind::Deleted),
+        _ => None,
+    }
+}
+
+/// Every path that differs between two snapshots which both cover it.
+pub(crate) fn changed_paths<'a>(before: &'a Snapshot, after: &'a Snapshot) -> BTreeSet<&'a Path> {
+    before
+        .files
+        .keys()
+        .chain(after.files.keys())
+        .map(PathBuf::as_path)
+        .filter(|path| kind_of_change(before, after, path).is_some() && before.covers(path) && after.covers(path))
+        .collect()
 }
 
 struct Scan<'a> {
@@ -354,7 +408,9 @@ impl Scan<'_> {
                 }
                 let contents = self.read_file(&file, len, full, meta.uid())?;
                 unchanged(&file, &meta)?;
-                self.snapshot.files.insert(self.relative(full), contents);
+                let relative = self.relative(full);
+                self.snapshot.modes.insert(relative.clone(), meta.mode() & 0o777);
+                self.snapshot.files.insert(relative, contents);
             }
             _ => return Ok(false),
         }
@@ -395,6 +451,7 @@ impl Scan<'_> {
         self.hashed += len;
         let mut hash = Sha256::new();
         hash.update(&bytes);
+        bytes.reserve_exact(len - bytes.len());
         let mut buffer = [0u8; 16 * 1024];
         if let Some(n) = tail {
             buffer[..n].copy_from_slice(&bytes[bytes.len() - n..]);
@@ -412,6 +469,7 @@ impl Scan<'_> {
             let chunk = &mut buffer[carry..end];
             file.read_exact(chunk)?;
             hash.update(&*chunk);
+            bytes.extend_from_slice(chunk);
             if tail.is_some() {
                 tail = utf8_tail(&buffer[..end]);
                 if let Some(n) = tail {
@@ -422,6 +480,7 @@ impl Scan<'_> {
         }
         self.hash_left = self.hash_left.saturating_sub(start.elapsed());
         let digest = hash.finalize().into();
+        self.snapshot.large.insert(digest, bytes);
         Ok(if tail == Some(0) {
             Contents::Digest(digest)
         } else {
@@ -430,11 +489,11 @@ impl Scan<'_> {
     }
 }
 
-pub(crate) fn compare(before: Snapshot, after: Snapshot, limits: TimeLimits) -> Comparison {
+pub(crate) fn compare(before: &Snapshot, after: &Snapshot, limits: TimeLimits) -> Comparison {
     let deadline = Instant::now() + limits.compare;
     let mut result = Comparison {
-        ancestors: after.ancestors,
-        incomplete: before.incomplete || after.incomplete || before.stopped || after.stopped,
+        ancestors: after.ancestors.clone(),
+        incomplete: before.is_partial() || after.is_partial(),
         files: Vec::new(),
     };
     let mut path_bytes = 0;
@@ -447,17 +506,10 @@ pub(crate) fn compare(before: Snapshot, after: Snapshot, limits: TimeLimits) -> 
         }
         let old = before.files.get(path);
         let new = after.files.get(path);
-        let kind = match (old, new) {
-            (None | Some(Contents::WatcherProbe(_)), None | Some(Contents::WatcherProbe(_))) => continue,
-            (Some(left), Some(right)) if !left.same(right) => ChangeKind::Modified,
-            (None, Some(_)) if !before.stopped => ChangeKind::Added,
-            (Some(_), None) if !after.stopped => ChangeKind::Deleted,
-            _ => continue,
+        let Some(kind) = kind_of_change(before, after, path) else {
+            continue;
         };
-        if path
-            .ancestors()
-            .any(|p| before.skipped.contains(p) || after.skipped.contains(p))
-        {
+        if !before.covers(path) || !after.covers(path) {
             result.incomplete = true;
             continue;
         }

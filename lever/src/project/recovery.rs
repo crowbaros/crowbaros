@@ -1,0 +1,398 @@
+//! Recovery points: what a project held when a turn began and what the turn
+//! left, kept so that the person can put the turn's files back without losing
+//! what anyone did since.
+
+mod keep;
+mod merge;
+mod restore;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use keep::{Ending, Keeper, Start};
+
+use super::ProjectError;
+use super::history::{self, Scope, TimeLimits};
+use crowbar_protocol::lever::{
+    ChangeKind, RecoveredFiles, RecoveryConflict, RecoveryFile, RecoveryOutcome, RecoveryPreview, RecoveryRecord,
+};
+use keep::{Book, Entry, Point, lost, storage};
+use restore::{Found, Now, Places, Restore, Wanted};
+use sha2::{Digest as _, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Duration;
+
+const MAX_FILES: usize = 1000;
+const MAX_NOT_COVERED: usize = 64;
+const MAX_MERGED: usize = 512 * 1024;
+const LOOK_LIMITS: TimeLimits = TimeLimits::new(Duration::from_secs(3), Duration::from_secs(1));
+
+/// Who reported edits, by full path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reported {
+    pub(crate) own: BTreeSet<String>,
+    pub(crate) during: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) since: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) other_acts: u32,
+}
+
+#[derive(Clone)]
+pub(crate) enum Act {
+    Preview,
+    Restore { digest: String, include: BTreeSet<String> },
+}
+
+#[derive(Clone)]
+pub(crate) struct RecoveryJob {
+    pub(crate) keeper: Keeper,
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) project: String,
+    pub(crate) point: String,
+    pub(crate) restore: Option<String>,
+    pub(crate) scope: Scope,
+    pub(crate) registered: Vec<String>,
+    pub(crate) reported: Reported,
+    pub(crate) act: Act,
+    pub(crate) now: i64,
+}
+
+pub(crate) enum Recovery {
+    Preview(Box<RecoveryPreview>),
+    Done(Box<RecoveredFiles>),
+}
+
+enum Then {
+    Kept(Option<Entry>),
+    Joined(String),
+}
+
+struct Planned {
+    shown: RecoveryFile,
+    now: Option<Entry>,
+    then: Then,
+}
+
+struct Plan {
+    files: Vec<Planned>,
+    preview: RecoveryPreview,
+}
+
+struct Candidate {
+    path: String,
+    before: Option<Entry>,
+    after: Option<Option<Entry>>,
+}
+
+fn joined(book: &Book, now: &Found, before: Entry, after: Entry) -> rusqlite::Result<Option<String>> {
+    let text = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|text| text.len() <= MAX_MERGED && !text.contains('\0'))
+    };
+    let (Some(before), Some(after)) = (book.contents(&before.digest)?, book.contents(&after.digest)?) else {
+        return Ok(None);
+    };
+    Ok((|| {
+        merge::merge(&text(after)?, &text(now.bytes.clone())?, &text(before)?)
+    })())
+}
+
+impl RecoveryJob {
+    pub(crate) fn restores(&self) -> bool {
+        matches!(self.act, Act::Restore { .. })
+    }
+
+    fn candidates(&self, book: &Book, point: &Point) -> Result<(Vec<Candidate>, bool, BTreeSet<String>), ProjectError> {
+        let mut missing: BTreeSet<_> = point
+            .missing
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if point.ended {
+            let changes = book.changes(&point.id).map_err(|error| storage(&error))?;
+            let candidates = changes
+                .into_iter()
+                .map(|change| Candidate {
+                    path: change.path,
+                    before: change.before,
+                    after: Some(change.after),
+                })
+                .collect();
+            return Ok((candidates, point.partial, missing));
+        }
+        let now = history::capture(&self.scope, &self.registered, LOOK_LIMITS);
+        let before = book.starting(&point.id).map_err(|error| storage(&error))?;
+        let covered = |path: &str| {
+            let path = Path::new(path);
+            now.covers(path) && !path.ancestors().any(|part| point.missing.contains(part))
+        };
+        let mut candidates: BTreeMap<String, Candidate> = BTreeMap::new();
+        for (path, entry) in &before {
+            let same = match now.files.get(Path::new(path)) {
+                Some(contents) => contents.digest() == entry.digest,
+                None => now.is_stopped(),
+            };
+            if !same && covered(path) {
+                let (path, before) = (path.clone(), Some(*entry));
+                candidates.insert(
+                    path.clone(),
+                    Candidate {
+                        path,
+                        before,
+                        after: None,
+                    },
+                );
+            }
+        }
+        for path in now.files.keys().filter_map(|path| path.to_str()) {
+            if !point.stopped && !before.contains_key(path) && covered(path) {
+                let path = path.to_owned();
+                candidates.insert(
+                    path.clone(),
+                    Candidate {
+                        path,
+                        before: None,
+                        after: None,
+                    },
+                );
+            }
+        }
+        missing.extend(now.skipped.iter().map(|path| path.to_string_lossy().into_owned()));
+        Ok((
+            candidates.into_values().collect(),
+            point.partial || now.is_partial(),
+            missing,
+        ))
+    }
+
+    fn planned(&self, book: &Book, places: &Places<'_>, base: &Path, file: Candidate) -> rusqlite::Result<Planned> {
+        let now = places.look(&file.path);
+        let full = base.join(&file.path).to_string_lossy().into_owned();
+        let reported = if self.restore.is_some() {
+            &Reported::default()
+        } else {
+            &self.reported
+        };
+        let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(&full).cloned().unwrap_or_default();
+        let (during, since) = (named(&reported.during), named(&reported.since));
+        let kept = file.before.map_or(Ok(true), |before| book.has(&before.digest))?;
+        let who = if file.after.is_none() {
+            Some(RecoveryConflict::Interrupted)
+        } else if !during.is_empty() {
+            Some(RecoveryConflict::Shared)
+        } else if self.restore.is_none() && !reported.own.contains(&full) {
+            Some(RecoveryConflict::Unattributed)
+        } else {
+            None
+        };
+        let mut then = Then::Kept(file.before);
+        let (outcome, conflict) = if matches!(now, Now::Unusable) {
+            (RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable))
+        } else if now.holds(file.before) {
+            (RecoveryOutcome::Unchanged, None)
+        } else if !kept {
+            (RecoveryOutcome::Conflict, Some(RecoveryConflict::NotKept))
+        } else {
+            let as_left = match file.after {
+                Some(after) => now.holds(after),
+                None => since.is_empty() && during.is_empty(),
+            };
+            let settled = |outcome| match who {
+                Some(conflict) => (RecoveryOutcome::Conflict, Some(conflict)),
+                None => (outcome, None),
+            };
+            if as_left {
+                settled(RecoveryOutcome::Restores)
+            } else {
+                let text = match (&now, file.before, file.after.flatten()) {
+                    (Now::File(now), Some(before), Some(after)) => joined(book, now, before, after)?,
+                    _ => None,
+                };
+                match text {
+                    Some(text) => {
+                        then = Then::Joined(text);
+                        settled(RecoveryOutcome::KeepsLaterEdits)
+                    }
+                    None => (RecoveryOutcome::Conflict, Some(RecoveryConflict::ChangedSince)),
+                }
+            }
+        };
+        let kind = match (file.before, file.after) {
+            (None, _) => ChangeKind::Added,
+            (Some(_), Some(None)) => ChangeKind::Deleted,
+            (Some(_), None) if matches!(now, Now::Absent) => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        Ok(Planned {
+            shown: RecoveryFile {
+                path: file.path,
+                kind,
+                outcome,
+                conflict,
+                threads: during.union(&since).cloned().collect(),
+            },
+            now: now.entry(),
+            then,
+        })
+    }
+
+    fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
+        let base = point.base()?;
+        let (candidates, incomplete, missing) = self.candidates(book, point)?;
+        let mut files = candidates
+            .into_iter()
+            .map(|file| self.planned(book, places, base, file))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| storage(&error))?;
+        files.sort_by_key(|file| file.shown.outcome == RecoveryOutcome::Unchanged);
+        let more = files.len().saturating_sub(MAX_FILES) as u32;
+        files.truncate(MAX_FILES);
+        let mut hash = Sha256::new();
+        hash.update(&point.id);
+        for file in &files {
+            let then = match &file.then {
+                Then::Kept(entry) => entry.map(|entry| entry.digest),
+                Then::Joined(text) => Some(Sha256::digest(text).into()),
+            };
+            hash.update(format!("{:?}", (&file.shown, file.now, then)));
+        }
+        let restores = book.restores(&self.point).map_err(|error| storage(&error))?;
+        let preview = RecoveryPreview {
+            thread: self.thread.clone(),
+            turn: self.turn,
+            restore: self.restore.clone(),
+            at: point.at,
+            folders: point.scope.folders.iter().map(|folder| folder.path.clone()).collect(),
+            base: base.to_string_lossy().into_owned(),
+            digest: hash.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect(),
+            stale: false,
+            files: files.iter().map(|file| file.shown.clone()).collect(),
+            more,
+            incomplete,
+            not_covered_count: missing.len() as u32,
+            not_covered: missing.into_iter().take(MAX_NOT_COVERED).collect(),
+            other_acts: if self.restore.is_none() {
+                self.reported.other_acts
+            } else {
+                0
+            },
+            restores: restores
+                .into_iter()
+                .map(|(id, at, files, interrupted)| RecoveryRecord {
+                    id,
+                    at,
+                    files,
+                    interrupted,
+                })
+                .collect(),
+        };
+        Ok(Plan { files, preview })
+    }
+
+    fn wanted(&self, book: &Book, places: &Places<'_>, plan: Plan) -> Result<Vec<Wanted>, ProjectError> {
+        let Act::Restore { include, .. } = &self.act else {
+            return Ok(Vec::new());
+        };
+        for path in include {
+            let shown = plan
+                .files
+                .iter()
+                .map(|file| &file.shown)
+                .find(|file| file.path == *path);
+            let allowed = shown.is_some_and(|file| file.conflict.is_none_or(RecoveryConflict::can_be_included));
+            if !allowed {
+                return Err(ProjectError::Invalid(format!(
+                    "{path} can’t be put back from here. Look at the preview again. Nothing was changed."
+                )));
+            }
+        }
+        let chosen = |file: &Planned| match file.shown.outcome {
+            RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits => true,
+            RecoveryOutcome::Unchanged => false,
+            RecoveryOutcome::Conflict => include.contains(&file.shown.path),
+        };
+        let changed = || lost("A file changed while Lever was reading it. Look again. Nothing was changed.");
+        plan.files
+            .into_iter()
+            .filter(chosen)
+            .map(|file| {
+                let now = match places.look(&file.shown.path) {
+                    Now::File(found) if Some(found.entry) == file.now => Some(found),
+                    Now::Absent if file.now.is_none() => None,
+                    _ => return Err(changed()),
+                };
+                let then = match file.then {
+                    Then::Kept(None) => None,
+                    Then::Kept(Some(entry)) => {
+                        let bytes = book
+                            .contents(&entry.digest)
+                            .map_err(|error| storage(&error))?
+                            .ok_or_else(|| lost("The earlier contents could not be read. Nothing was changed."))?;
+                        Some(Found { bytes, entry })
+                    }
+                    Then::Joined(text) => Some(Found {
+                        entry: Entry {
+                            digest: Sha256::digest(&text).into(),
+                            mode: file.now.map_or(0o644, |now| now.mode),
+                        },
+                        bytes: text.into_bytes(),
+                    }),
+                };
+                Ok(Wanted {
+                    path: file.shown.path,
+                    now,
+                    then,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn run(self) -> Result<Recovery, ProjectError> {
+        if !self.keeper.settled() {
+            return Err(lost("Lever is still keeping this turn’s files. Try again shortly."));
+        }
+        let restoring = self.keeper.restoring.clone();
+        let _restoring = restoring.lock();
+        let mut book = self.keeper.open()?;
+        restore::settle(&mut book)?;
+        let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
+        let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
+        let point = book.point(wanted_point)?.ok_or_else(missing)?;
+        if self.restore.is_some() && point.parent.as_deref() != Some(&self.point) {
+            return Err(missing());
+        }
+        let places = Places::open(point.base()?, &point.scope, &self.scope, &self.registered)?;
+        let plan = self.plan(&book, &point, &places)?;
+        let Act::Restore { digest, .. } = &self.act else {
+            return Ok(Recovery::Preview(Box::new(plan.preview)));
+        };
+        if *digest != plan.preview.digest {
+            return Ok(Recovery::Preview(Box::new(RecoveryPreview {
+                stale: true,
+                ..plan.preview
+            })));
+        }
+        let wanted = self.wanted(&book, &places, plan)?;
+        let mut done = restore::Done::default();
+        let id = crate::sys::random_hex(12);
+        if !wanted.is_empty() {
+            let restore = Restore {
+                id: id.clone(),
+                project: &self.project,
+                parent: &self.point,
+                at: self.now,
+                scope: &point.scope,
+                wanted,
+            };
+            done = restore.run(&mut book, &places)?;
+        }
+        Ok(Recovery::Done(Box::new(RecoveredFiles {
+            thread: self.thread,
+            turn: self.turn,
+            restore: (!done.restored.is_empty()).then_some(id),
+            restored: done.restored,
+            left: done.left,
+        })))
+    }
+}

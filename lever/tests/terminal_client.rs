@@ -1677,6 +1677,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_project_made = find_reply("project-made");
     let reply_launched = find_reply("thread-launched");
     let reply_folder = find_reply("work-folder");
+    let reply_preview = find_reply("recovery-preview");
+    let reply_recovered = find_reply("recovered-files");
+    let restore = blocks
+        .iter()
+        .find(|v| v["op"] == "restore-recovery-point")
+        .unwrap()
+        .clone();
     let reply_list = find_reply("list");
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
@@ -1726,7 +1733,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..40 {
+        for turn_case in 0..42 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1900,6 +1907,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     assert_eq!(confirmed, promotion);
                     ops_ref.lock().unwrap().insert("promote".into());
                     write_framed(&mut stream, &reply_ok);
+                }
+                (40, "preview-recovery-point") => write_framed(&mut stream, &reply_preview),
+                (41, "restore-recovery-point") => {
+                    assert_eq!(req, restore);
+                    write_framed(&mut stream, &reply_recovered);
                 }
                 (35, "check-work-folder") => {
                     assert_eq!(
@@ -2315,6 +2327,41 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let stopped = lab.run(&["stop-command", "t-01a2b3c4d5e6", "act-0123456789ab"], "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
     assert_eq!(stopped.err, "Asked the Agent to stop the command.\n");
+    let before = ["files-before", "t-01a2b3c4d5e6", "40"];
+    let seen = lab.run(&before, "");
+    assert_eq!(seen.status, 0, "{seen:?}");
+    assert!(
+        seen.out.contains(
+            "  chapter.txt  put back
+"
+        ) && seen.out.contains("  map.png  stays: "),
+        "{seen:?}"
+    );
+    let digest = "5f0c2a9be1d44c07a3b1f2e6d8c97a10";
+    assert!(
+        seen.out.contains(&format!(
+            "--restore {digest}
+"
+        )),
+        "{seen:?}"
+    );
+    let args = [&before[..], &["--restore", digest, "--include", "map.png"]].concat();
+    let done = lab.run(&args, "");
+    assert_eq!(done.status, 0, "{done:?}");
+    assert!(
+        done.out.contains(
+            "Put back  map.png
+"
+        ),
+        "{done:?}"
+    );
+    assert!(
+        done.out.contains(
+            "--undo 9c1d5e7f3a2b4c6d8e0f1a2b
+"
+        ),
+        "{done:?}"
+    );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

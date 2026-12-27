@@ -726,7 +726,12 @@ fn what_a_delegate_in_a_copy_changes_is_compared_in_that_copy_alone() {
     }
     let started = "DELETE FROM promotions; DELETE FROM tasks WHERE child_thread='a'";
     store.conn.execute_batch(started).unwrap();
-    assert!(store.change_target("a", 1).unwrap().is_none());
+    let alone = store.change_target("a", 1).unwrap().unwrap();
+    assert!(!alone.compared);
+    assert_ne!(
+        alone.scope.folders.first().map(|folder| &folder.path),
+        Some(&folder().cwd)
+    );
     copies.tree.close();
 }
 

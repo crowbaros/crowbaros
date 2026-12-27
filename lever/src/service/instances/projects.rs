@@ -870,9 +870,14 @@ impl PendingProject {
     fn creating(&self) -> bool {
         match &self.request {
             Some((_, ProjectCheck::Folders(FolderJob::Create { .. }))) => true,
+            Some((_, ProjectCheck::Folders(FolderJob::Recovery(job)))) => job.restores(),
             Some((_, ProjectCheck::Make(pending))) => pending.caller.is_none(),
             _ => false,
         }
+    }
+
+    fn restoring(&self) -> bool {
+        matches!(&self.request, Some((_, ProjectCheck::Folders(FolderJob::Recovery(_)))))
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -908,6 +913,7 @@ impl PendingProject {
         let pending = matches!(result, Err(TryRecvError::Empty));
         let timed_out = !self.matching() && self.deadline().is_some_and(|deadline| now >= deadline);
         if pending && timed_out && self.creating() {
+            let restoring = self.restoring();
             if let Some((peer, _)) = &mut self.request
                 && let Some(peer_id) = peer.take()
             {
@@ -915,7 +921,11 @@ impl PendingProject {
                     peer_id,
                     message: error_reply(
                         ErrorCode::ProjectError,
-                        "Lever is still preparing the folder. Check the project list before retrying.",
+                        if restoring {
+                            "Lever is still putting files back. Look at the preview again before retrying."
+                        } else {
+                            "Lever is still preparing the folder. Check the project list before retrying."
+                        },
                     ),
                     subscribe: None,
                 });

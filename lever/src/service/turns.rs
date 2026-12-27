@@ -2,6 +2,7 @@
 
 mod changes;
 mod instructions;
+mod recovery;
 mod retries;
 mod rows;
 
@@ -2995,12 +2996,15 @@ impl Service {
         let Some(target) = self.change_target(thread, turn, log) else {
             return false;
         };
-        if let Err(error) = self.record().begin_changes(&target) {
+        if target.compared
+            && let Err(error) = self.record().begin_changes(&target)
+        {
             store_failed(log, error.message());
             return false;
         }
+        let point = self.begin_recovery_point(&target, log);
         let identities = self.registered_identities(log);
-        self.turns.changes.start(thread, turn, target, identities)
+        self.turns.changes.start(thread, turn, target, point, identities)
     }
 
     pub(super) fn change_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
@@ -3029,6 +3033,9 @@ impl Service {
         else {
             return Vec::new();
         };
+        if !target.compared {
+            return Vec::new();
+        }
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
@@ -3073,6 +3080,7 @@ impl Service {
     }
 
     pub(super) fn advance_changes(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        self.settle_recovery_points(log);
         let mut events: Vec<_> = self
             .turns
             .changes

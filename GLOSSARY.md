@@ -182,6 +182,10 @@ _Avoid_: API, endpoint, tool call
 A writable copy of a project, or of the whole system, that belongs to one thread, where the Agent tries a change and can throw it away. In a copy of the system the Agent acts as root with no ask.
 _Avoid_: Sandbox, container, scratch space
 
+**Recovery point**:
+The files of a project, or of its copy, as they were before one turn, kept so that the person can put back what the turn changed.
+_Avoid_: Snapshot, checkpoint, backup
+
 **Wait**:
 A thread's standing by for something that happens on the machine: a window opens, a process ends, a service starts or fails, a notification comes, a file in its project changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. A Stop holds every wait until the person's next message, and keeps it.
 _Avoid_: Trigger, hook, subscription

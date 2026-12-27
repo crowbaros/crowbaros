@@ -340,6 +340,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::CheckWorkFolder(_)
+        | ClientRequest::PreviewRecoveryPoint(_)
+        | ClientRequest::RestoreRecoveryPoint(_)
         | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
@@ -1186,6 +1188,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "create-project-copy" | "project-copies" | "check-work-folder" | "cancel-project-copy" | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");
+            };
+            request
+        }
+        "preview-recovery-point" | "restore-recovery-point" => {
+            let Ok(request) = serde_json::from_value(value.clone()) else {
+                return refused("Check the thread, turn, preview and files.");
             };
             request
         }

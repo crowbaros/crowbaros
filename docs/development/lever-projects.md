@@ -371,7 +371,8 @@ stops all Agent work.
   including intended uncommitted edits. Show exclusions for sensitive
   or generated material. Where available, offer a clean revision, branch,
   latest remote default branch, existing copy or earlier recovery point.
-  Earlier recovery points wait for [#1579](https://github.com/crowbaros/crowbaros/issues/1579).
+  Lever keeps [recovery points](../../lever/README.md#preview-recovery-point-and-restore-recovery-point).
+  A copy can't start from one yet.
   Reveal worktree and branch details for Git. Support ordinary folders too.
 - **P33. Bring work back.** Inspect changes, compare and try versions,
   then **Keep**, **Combine**, **Continue working** or **Discard**. Show

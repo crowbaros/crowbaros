@@ -20,6 +20,10 @@ crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
 crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
 crowbar-agent notes PROJECT forget NOTE --expect REV
+crowbar-agent files-before THREAD TURN [--undo RESTORE]
+                                       # which files can go back to before a turn
+crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--include FILE]...
+                                       # put them back as that preview showed
 crowbar-agent copies PROJECT [--folder DIR]
                                        # show who works in a project's folder, what a copy
                                        # can start from and the copies there are

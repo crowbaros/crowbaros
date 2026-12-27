@@ -334,6 +334,7 @@ impl Service {
                 return outcome;
             }
         };
+        self.prune_recovery_points(log);
         self.flush_retired_allowances();
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
