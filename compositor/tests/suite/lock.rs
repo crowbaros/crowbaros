@@ -13,6 +13,7 @@ use std::{
 use common::{
     Compositor, WAIT, another_uid,
     control::{Control, VERSION},
+    dice::Dice,
     own_uid,
 };
 use crowbar_compositor::{
@@ -1020,6 +1021,12 @@ fn a_recorder_that_is_stuck_keeps_every_display_blank_and_not_for_long() {
     room.lock_surface(1, NONE);
     loop {
         let shown = [room.shows(0), room.shows(1), room.shows(2)];
+        if locked.elapsed() < LOCK_SCREEN_HELD_WITHIN {
+            assert!(
+                shown.iter().all(|colors| *colors == [LOCKED_BACKGROUND]),
+                "a display did not wait for the recorder: {shown:x?}"
+            );
+        }
         if shown == [[COLORS[0]], [COLORS[1]], [LOCKED_BACKGROUND]] {
             break;
         }
@@ -1055,17 +1062,6 @@ fn unlock_gives_the_window_the_keyboard_back_with_lock_surfaces_still_there() {
     assert_eq!(room.typed_into(), [room.window]);
 }
 
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 16) % sides as u64) as usize
-    }
-}
-
 #[derive(Clone, Copy)]
 struct LockSurface {
     layer: LayerWindow,
@@ -1080,9 +1076,11 @@ impl LockSurface {
 }
 
 fn walk(seed: u64, steps: usize) {
-    let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut dice = Dice::seeded(seed);
     let mut room = Room::new(2);
     let launcher = room.open(0, "crowbaros-launcher", EXCLUSIVE, LAUNCHER);
+    room.shell.keys();
+    room.app.keys();
     let mut displays: Vec<Option<LockSurface>> = vec![None, None];
     let mut closed: Vec<LayerWindow> = Vec::new();
     let mut locked = false;
@@ -1090,9 +1088,12 @@ fn walk(seed: u64, steps: usize) {
     let mut had_the_keys = None;
     let mut taken = String::new();
     for _ in 0..steps {
-        let at = dice.roll(displays.len());
-        let keyboard = [NONE, EXCLUSIVE, EXCLUSIVE, keyboard_interactivity::ON_DEMAND][dice.roll(4)];
+        let at = dice.roll(displays.len() as i32) as usize;
+        let keyboard = [NONE, EXCLUSIVE, EXCLUSIVE, keyboard_interactivity::ON_DEMAND][dice.roll(4) as usize];
         let before = displays[at];
+        let was_locked = locked;
+        let keyboard_on = room.shell.keyboard_on;
+        let mut keys_due = Vec::new();
         let mut chosen = false;
         let did = match (dice.roll(12), before) {
             (0..=2, None) => {
@@ -1155,6 +1156,11 @@ fn walk(seed: u64, steps: usize) {
             (11, _) => {
                 held = !held;
                 room.compositor.key(KEY_B, held);
+                let key = KeyEvent::Key {
+                    key: KEY_B,
+                    pressed: held,
+                };
+                keys_due.extend(keyboard_on.map(|surface| (surface, key)));
                 format!("held {held}")
             }
             _ => {
@@ -1166,6 +1172,17 @@ fn walk(seed: u64, steps: usize) {
         };
         taken = format!("{taken}, {did}");
         let context = format!("on walk {seed} after{taken}");
+        assert_eq!(room.app.keys(), [], "the app heard the keyboard {context}");
+        let heard = room.shell.keys();
+        assert!(
+            !(was_locked && locked) || heard.iter().all(|(surface, _)| *surface != launcher.surface),
+            "the launcher heard the keyboard while locked: {heard:?} {context}"
+        );
+        let keys: Vec<_> = heard
+            .into_iter()
+            .filter(|(_, event)| matches!(event, KeyEvent::Key { .. }))
+            .collect();
+        assert_eq!(keys, keys_due, "{context}");
         let into = room.typed_into();
         assert!(into.len() <= 1, "two surfaces heard a key: {into:?} {context}");
         let has_the_keys = into.first().copied();
