@@ -928,7 +928,9 @@ mod tests {
                     let placed = turn.reply_videos().within(&turn.answer);
                     assert_eq!(placed.len(), 2);
                     assert_eq!(placed[0].caption(), "Launch times by day");
-                    assert!(turn.work_pictures(None, &turn.acts).is_empty());
+                    let work = turn.work_pictures(None, &turn.acts);
+                    assert_eq!(work.len(), 1);
+                    assert!(work[0].in_reply);
                 }
                 "viewed-image" | "viewed-images" | "viewed-image-removed" | "viewed-image-full" => {
                     let turn = &state.turns()[0];
