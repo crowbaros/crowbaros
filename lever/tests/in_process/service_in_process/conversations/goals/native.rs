@@ -22,16 +22,20 @@ fn stop(book: &mut Book, thread: &str, goal: &Value) {
     assert_eq!(reply["goal"]["state"], "stopped", "{reply}");
 }
 
+fn compare(book: &mut Book, thread: &str, goal: &Value) {
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, thread, 2);
+    let other = book.goal_work(thread, goal, "continue", "Compare endings");
+    let sent = book.call_as(TERMINAL, &other);
+    assert_eq!(sent["turn"], 3, "{sent}");
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 3);
+    book.harness.take_calls();
+}
+
 #[test]
 fn goal_native_work_a_helper_timeout_spares_the_other_goals_active_turn() {
     let (mut book, thread, [first, second]) = working();
     book.harness.push_event(task_helper(&thread, "working"));
-    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    let other = book.goal_work(&thread, &second, "continue", "Compare endings");
-    let sent = book.call_as(TERMINAL, &other);
-    assert_eq!(sent["turn"], 3, "{sent}");
-    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
-    book.harness.take_calls();
+    compare(&mut book, &thread, &second);
     stop(&mut book, &thread, &first);
     assert_eq!(task_cancellations(&book.harness), ["helper"]);
     book.svc.on_wake(&mut book.log);
@@ -42,6 +46,41 @@ fn goal_native_work_a_helper_timeout_spares_the_other_goals_active_turn() {
     let history = book.call(json!({"op":"resume","thread":thread}));
     assert_eq!(history["turns"][2]["state"], "done");
     assert_eq!(history["turns"][2]["answer"], "ok-3");
+}
+
+#[test]
+fn goal_native_work_a_turn_timeout_waits_for_another_goals_helper() {
+    let (mut book, thread, [_, second]) = working();
+    book.harness.push_event(task_helper(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    stop(&mut book, &thread, &second);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    book.svc.on_wake(&mut book.log);
+    assert!(!book.harness.take_calls().contains(&RecordedCall::KilledTree));
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][0]["scope"]["background"], 1, "{status}");
+    book.harness.push_event(task_helper(&thread, "done"));
+    book.svc.on_harness_readable(&mut book.log);
+    book.svc.on_wake(&mut book.log);
+    assert!(book.harness.take_calls().contains(&RecordedCall::KilledTree));
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][1]["subagents"][0]["state"], "done");
+    assert_eq!(history["turns"][2]["state"], "stopped");
+}
+
+#[test]
+fn goal_native_work_a_session_job_survives_the_timeout_until_a_thread_stop() {
+    let (mut book, thread, [first, _]) = working();
+    let job = json!({"wait":"w-scheduled","thread":thread,"on":"session","what":"Claude Code job"});
+    book.harness
+        .set_session_wait(Some(serde_json::from_value(job).unwrap()));
+    stop(&mut book, &thread, &first);
+    book.svc.on_wake(&mut book.log);
+    assert!(!book.harness.take_calls().contains(&RecordedCall::KilledTree));
+    let waits = json!({"op":"waits","thread":thread});
+    assert_eq!(book.call(waits.clone())["waits"][0]["wait"], "w-scheduled");
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+    assert_eq!(book.call(waits)["waits"], json!([]));
 }
 
 #[test]
@@ -72,24 +111,49 @@ fn goal_native_work_includes_a_background_command_after_its_helper_finishes() {
     assert!(task_cancellations(&book.harness).is_empty());
 }
 
-#[test]
-fn goal_native_work_stops_a_command_first_reported_in_the_background_after_done() {
-    let (mut book, thread, [first, _]) = working();
-    let act = |state: &str| HarnessEvent::Act {
-        thread_id: thread.clone(),
+fn command(thread: &str, state: &str) -> HarnessEvent {
+    HarnessEvent::Act {
+        thread_id: thread.into(),
         harness_call_id: "check".into(),
         is_new: state == "working",
         kind: Some("command".into()),
         title: Some("Check the index".into()),
         state: Some(state.into()),
         detail: None,
-    };
-    book.harness.push_event(act("working"));
+    }
+}
+
+#[test]
+fn goal_native_work_stops_a_command_first_reported_in_the_background_after_done() {
+    let (mut book, thread, [first, _]) = working();
+    book.harness.push_event(command(&thread, "working"));
     book.svc.on_harness_readable(&mut book.log);
     stop(&mut book, &thread, &first);
     assert_eq!(task_cancellations(&book.harness), ["book"]);
     finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
-    book.harness.push_event(act("background"));
+    book.harness.push_event(command(&thread, "background"));
     book.svc.on_harness_readable(&mut book.log);
     assert_eq!(book.harness.take_stopped_commands(), ["check"]);
+}
+
+#[test]
+fn goal_native_work_a_late_background_update_keeps_its_original_turn_while_another_goal_works() {
+    let (mut book, thread, [first, second]) = working();
+    book.harness.push_event(command(&thread, "working"));
+    compare(&mut book, &thread, &second);
+    stop(&mut book, &thread, &first);
+    book.harness
+        .push_events([command(&thread, "background"), command(&thread, "background")]);
+    book.svc.on_harness_readable(&mut book.log);
+    assert_eq!(book.harness.take_stopped_commands(), ["check"]);
+    assert!(task_cancellations(&book.harness).is_empty());
+    book.svc.on_wake(&mut book.log);
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][1]["scope"]["turn"], 3, "{status}");
+    assert_eq!(status["goals"][1]["scope"]["background"], 0);
+    book.harness.push_event(command(&thread, "stopped"));
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 3);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][1]["acts"][0]["state"], "stopped");
+    assert_eq!(history["turns"][2]["answer"], "ok-3");
 }
