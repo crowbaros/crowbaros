@@ -2822,9 +2822,6 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendPlan, RequestOutcome> {
-        let woken = parsed
-            .requested_thread
-            .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
         let Some(tid) = parsed.requested_thread else {
             let project = self.checked_start_for_send(request)?;
             let instance_id = parsed
@@ -2947,6 +2944,15 @@ impl Service {
         conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
+        let running = self.turns.harness_turn_to_take_over(tid);
+        let woken = running.filter(|&turn| {
+            matches!(origin, SendOrigin::Client(_))
+                && request.conversation.as_ref().is_none_or(|send| send.goal.is_none())
+                && matches!(
+                    self.recorded().goal_turn(tid, turn),
+                    Ok(crate::store::GoalTurn::Unscoped)
+                )
+        });
         let busy = if woken.is_some() {
             self.session_change_pending(tid)
         } else {
@@ -3315,7 +3321,7 @@ impl Service {
             }
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
-                && self.queueable_turn(tid)
+                && (self.queueable_turn(tid) || running.is_some() && !self.session_change_pending(tid))
             {
                 return Err(self.queue_message(
                     client,

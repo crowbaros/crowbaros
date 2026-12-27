@@ -69,7 +69,7 @@ pub(super) fn still_running(tasks: RunningTasks) -> String {
 impl Service {
     pub(super) fn tell_working_parents(&mut self, log: &mut Log) {
         for parent in self.working_parents_to_tell() {
-            let Some((turn, session)) = self.steerable_turn(&parent) else {
+            let Some((turn, session)) = self.steerable_prompt(&parent) else {
                 continue;
             };
             if !self.hears_now(&parent, turn) {
@@ -114,7 +114,7 @@ impl Service {
 
     fn notice_for(&mut self, parent: &str, turn: u64) -> Result<Option<PendingNotice>, String> {
         let record = self.recorded();
-        let untold = record.untold_tasks(parent)?;
+        let untold = record.untold_tasks(parent, turn)?;
         let mut comparing = false;
         let mut tasks = Vec::new();
         if let Some(meta) = record.meta(parent)?.filter(|meta| !meta.needs_history) {

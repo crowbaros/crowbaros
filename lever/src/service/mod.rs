@@ -899,6 +899,7 @@ impl Service {
         for delegate in service.store.attached_delegates().unwrap_or_default() {
             service.turns.remember_delegate(delegate);
         }
+        service.rearm_queues_after_goal_stop();
         service
     }
 

@@ -63,12 +63,17 @@ impl Service {
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
     pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
-        let active = self.turns.working_turn(thread_id)?;
-        if active.stop_asked.is_some()
-            || !matches!(
-                self.recorded().goal_turn(thread_id, active.turn),
+        self.steerable_prompt(thread_id).filter(|(turn, _)| {
+            matches!(
+                self.recorded().goal_turn(thread_id, *turn),
                 Ok(crate::store::GoalTurn::Unscoped)
             )
+        })
+    }
+
+    pub(super) fn steerable_prompt(&self, thread_id: &str) -> Option<(u64, String)> {
+        let active = self.turns.working_turn(thread_id)?;
+        if active.stop_asked.is_some()
             || self.session_change_pending(thread_id)
             || self.compacting(thread_id, active.turn)
         {

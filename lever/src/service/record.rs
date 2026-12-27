@@ -1265,8 +1265,8 @@ impl<'a> Recorded<'a> {
         self.store.group_results(target)
     }
 
-    pub(super) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
-        self.store.untold_tasks(parent)
+    pub(super) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
+        self.store.untold_tasks(parent, turn)
     }
 
     pub(super) fn has_alternative(&self, child: &str) -> Result<bool, String> {

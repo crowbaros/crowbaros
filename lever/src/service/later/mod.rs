@@ -125,16 +125,32 @@ impl Service {
         }
     }
 
+    pub(super) fn queue_can_follow(&self, thread: &str, turn: u64, state: &TurnState) -> bool {
+        matches!(state, TurnState::Done | TurnState::Failed)
+            || *state == TurnState::Stopped
+                && self.recorded().goal_closed(thread, turn)
+                && !self.recorded().work_stop_pending(thread)
+                && self.allows_machine_turns(thread)
+    }
+
     fn queued_drainable(&self, thread_id: &str) -> bool {
-        !self.recorded().archived(thread_id).unwrap_or(false)
+        matches!(self.recorded().archived(thread_id), Ok(false))
             && self.recorded().has_queued(thread_id)
-            && self
-                .recorded()
-                .latest_turn(thread_id)
-                .ok()
-                .flatten()
-                .is_none_or(|(_, state, _)| matches!(state, TurnState::Done | TurnState::Failed))
+            && self.recorded().latest_turn(thread_id).is_ok_and(|latest| {
+                latest.is_none_or(|(turn, state, _)| self.queue_can_follow(thread_id, turn, &state))
+            })
             && !self.recorded().waits_for_retry(thread_id)
+    }
+
+    pub(super) fn rearm_queues_after_goal_stop(&mut self) {
+        for thread in self.recorded().queued_threads().unwrap_or_default() {
+            if matches!(
+                self.recorded().latest_turn(&thread),
+                Ok(Some((_, TurnState::Stopped, _)))
+            ) {
+                self.rearm_thread_for_runnable_instance(&thread);
+            }
+        }
     }
 
     /// Re-arms pending waits and queued messages for `thread_id` once its

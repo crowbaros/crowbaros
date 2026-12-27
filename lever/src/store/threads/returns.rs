@@ -67,15 +67,15 @@ pub(crate) struct ResultRead {
 }
 
 impl Store {
-    pub(crate) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
+    pub(crate) fn untold_tasks(&self, parent: &str, turn: u64) -> Result<Vec<UntoldTask>, String> {
         let failed = |e| format!("could not read results to announce: {e}");
         self.conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND {TO_TELL} ORDER BY g.seq,t.position"
+                 WHERE g.parent_thread=?1 AND {SAME_ORIGIN} AND {TO_TELL} ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?
-            .query_map([parent], |row| {
+            .query_map(params![parent, turn as i64], |row| {
                 Ok(UntoldTask {
                     task: task_summary(row)?,
                     cwd: row.get("work_folder")?,

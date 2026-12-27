@@ -56,7 +56,7 @@ fn groups_that_report_together_stay_together_and_none_is_announced_twice() {
     drop(db);
     for now in [20, 21] {
         let store = Store::open(&path, now).unwrap();
-        assert!(store.untold_tasks("parent").unwrap().is_empty());
+        assert!(store.untold_tasks("parent", 2).unwrap().is_empty());
         let tasks = store.task_history("parent", None).unwrap().tasks;
         assert_eq!(tasks.len(), 2);
         assert!(tasks.iter().all(|task| task.report == TaskReport::Group));
@@ -71,7 +71,7 @@ fn groups_that_report_together_stay_together_and_none_is_announced_twice() {
     let store = Store::open(&path, 22).unwrap();
     let later = give(&store, "later");
     finish(&store, "later");
-    assert_eq!(store.untold_tasks("parent").unwrap().len(), 1);
+    assert_eq!(store.untold_tasks("parent", 2).unwrap().len(), 1);
     store.heard_of("parent", 2, &[&later]).unwrap();
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -881,7 +881,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         }
 
         let untold = store
-            .untold_tasks("parent")
+            .untold_tasks("parent", 2)
             .unwrap()
             .iter()
             .any(|untold| untold.task.id == tasks[0]);

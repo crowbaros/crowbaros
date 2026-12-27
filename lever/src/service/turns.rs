@@ -3540,12 +3540,7 @@ impl Service {
         self.settle_captures(thread_id, Some(turn), self.in_harness_batch);
         self.turns.shares_mut().turn_ended(thread_id, turn);
         self.end_turn_in_fulcrum(thread_id);
-        let record = self.recorded();
-        let goes_on = matches!(state, TurnState::Done | TurnState::Failed)
-            || state == TurnState::Stopped
-                && !record.stop_stands(thread_id)
-                && !record.work_stop_pending(thread_id)
-                && record.goal_closed(thread_id, turn);
+        let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
