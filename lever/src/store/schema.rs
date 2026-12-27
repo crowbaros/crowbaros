@@ -288,12 +288,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TRIGGER held_group_change AFTER UPDATE OF delivery,on_hold,needs_decision,recovery_version ON main.task_groups
          WHEN OLD.delivery='held' OR NEW.delivery='held'
          BEGIN
-             INSERT OR IGNORE INTO changed_threads VALUES (NEW.parent_thread);
+             INSERT INTO changed_threads VALUES (NEW.parent_thread) ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER held_result_change AFTER UPDATE OF ended_at,read_turn,return_turn,decided ON main.tasks
          BEGIN
-             INSERT OR IGNORE INTO changed_threads
-             SELECT parent_thread FROM task_groups WHERE delivery='held' AND (id=NEW.group_id OR within_task=NEW.id);
+             INSERT INTO changed_threads
+             SELECT parent_thread FROM task_groups WHERE delivery='held' AND (id=NEW.group_id OR within_task=NEW.id)
+             ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER parent_activity AFTER UPDATE OF delivery ON main.task_groups
          WHEN OLD.delivery='collecting' AND NEW.delivery<>'collecting'
