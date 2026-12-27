@@ -1590,12 +1590,14 @@ fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx:
         (wallpaper::decode(&bytes).unwrap().0, bytes)
     };
     let (private, next) = (made(1), made(2));
-    for (own, locked_before, last) in [
-        (false, false, 4),
-        (false, true, 4),
-        (true, false, 4),
-        (true, true, 4),
-        (false, false, 0),
+    for (own, locked_before, last, preview) in [
+        (false, false, 4, false),
+        (false, true, 4, false),
+        (true, false, 4, false),
+        (true, true, 4, false),
+        (false, false, 0, false),
+        (false, false, 4, true),
+        (false, true, 4, true),
     ] {
         let service = Service::new();
         let (heard, news) = mpsc::channel();
@@ -1659,7 +1661,16 @@ fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx:
         select(&mut selection, &next.0);
         selection.revision = last;
         selection.catalog.active.colors = warm_paper().colors;
-        event(&mut stream, 3, last);
+        if preview {
+            event(&mut stream, 3, last);
+            service.reply(&Appearance {
+                trial_sequence: Some(1),
+                wallpaper: None,
+                ..selection.clone()
+            });
+            assert_eq!(news.recv_timeout(TIMEOUT).unwrap(), News::Saved);
+        }
+        event(&mut stream, 4, last);
         service.reply(&selection);
         let mut held = ask(&next.0);
         assert_eq!(news.recv_timeout(TIMEOUT).unwrap(), News::Saved);
@@ -1685,7 +1696,13 @@ fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx:
         let canvas = gpui::rgb(warm_paper().colors.canvas).into();
         assert_eq!(quads[0].background.as_solid(), Some(canvas));
         picture(&mut held, &next.1);
-        settle(cx, take(&watcher), last);
+        let mut arrived = take(&watcher);
+        while arrived.saved.trial_sequence.is_some() {
+            settle(cx, arrived, last);
+            assert_eq!(shown(cx), None);
+            arrived = take(&watcher);
+        }
+        settle(cx, arrived, last);
         assert_eq!(shown(cx), Some(2));
         cx.update(|cx| set_lock_screen(&model, false, cx));
     }

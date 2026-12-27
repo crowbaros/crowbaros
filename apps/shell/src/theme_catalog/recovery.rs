@@ -12,7 +12,7 @@ enum Outcome {
     Unconfirmed,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct SavedLook {
     pub(crate) revision: u64,
     pub(crate) active: ActiveTheme,
@@ -110,10 +110,12 @@ impl Recovery {
         if !state.accepts(read.revision) || revision.is_some_and(|last| read.revision != 0 && read.revision < last) {
             return false;
         }
-        if let Some(next) = SavedLook::next(last, read) {
-            state.look = Some(next);
-        }
-        revision.is_some_and(|last| last != read.revision)
+        let Some(next) = SavedLook::next(last, read) else {
+            return false;
+        };
+        let replaced = last.is_some_and(|last| *last != next);
+        state.look = Some(next);
+        replaced
     }
 
     pub(crate) fn saved_look(&self) -> Option<SavedLook> {
@@ -378,6 +380,7 @@ mod tests {
             (read(6, Some(2), 9, 3), true, 1, 3),
             (read(5, None, 8, 8), false, 1, 3),
             (read(6, None, 1, 3), false, 1, 3),
+            (read(7, Some(3), 9, 3), true, 1, 3),
             (read(7, None, 4, 3), true, 4, 3),
         ] {
             assert_eq!(gate.learn(&next), newer);
