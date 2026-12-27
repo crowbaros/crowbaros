@@ -382,6 +382,7 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
         ],
     );
     assert!(library.join(".git/modules/dep/HEAD").exists());
+    git(&library.join("dep"), &["branch", "worktrees/topic"]);
     assert_eq!(git(root, &["status", "--porcelain"]), "");
     assert_eq!(work(&copy), (vec![], vec![]));
     let decision = approved(&[&copy]);
@@ -399,6 +400,43 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
     );
     assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
     assert_eq!(git(&other, &["show", "HEAD:page"]), "original");
+}
+
+#[test]
+fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "/build/\n");
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    let cache = root.join("build/cache.git");
+    git(
+        root,
+        &[
+            "clone",
+            "--bare",
+            "-q",
+            fixture.source.to_str().unwrap(),
+            cache.to_str().unwrap(),
+        ],
+    );
+    let decision = approved(&[&copy]);
+    let linked = fixture.root.join("external");
+    git(&cache, &["worktree", "add", "-q", "--detach", linked.to_str().unwrap()]);
+    put(&linked, "page", "private work");
+    let commit = save(&linked, "only in this worktree");
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    let check = inspect(plan(&[&copy]).review);
+    assert!(
+        check.review.copies[0]
+            .blocked
+            .as_ref()
+            .is_some_and(|s| s.contains("worktree")),
+        "{check:?}"
+    );
+    assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(git(&linked, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&linked, &["show", "HEAD:page"]), "private work");
 }
 
 #[test]
