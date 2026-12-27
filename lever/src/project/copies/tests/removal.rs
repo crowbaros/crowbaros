@@ -508,8 +508,11 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
     };
     put(&registration, "commondir", format!("{pointer}\n"));
     protected();
+    fs::rename(registration.join(&alias), registration.join(format!("{alias} "))).unwrap();
+    put(&registration, "commondir", format!("{pointer} \n"));
+    protected();
     put(&registration, "commondir", "../..\n");
-    fs::remove_file(registration.join(&alias)).unwrap();
+    fs::remove_file(registration.join(format!("{alias} "))).unwrap();
     for name in ["objects", "refs"] {
         let original = cache.join(name);
         let saved = root.join("build").join(format!("saved-{name}"));

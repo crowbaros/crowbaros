@@ -33,34 +33,55 @@ struct Worktrees {
     entry: bool,
 }
 
-fn reference_named_commondir(dir: &File, names: &[OsString]) -> Result<bool> {
-    let file = under(dir, Path::new("commondir"), INSPECT)?;
-    let before = file.metadata()?;
-    if !before.is_file() {
-        return Ok(false);
+fn git_entry(dir: &File, name: impl AsRef<OsStr>) -> Result<Option<Stat>> {
+    match statat(dir, name.as_ref(), AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
     }
-    let mut prefix = Vec::new();
-    File::open(pinned(&file))?.take(256).read_to_end(&mut prefix)?;
-    unchanged(&file, &before)?;
-    let id = prefix.split(u8::is_ascii_whitespace).next().unwrap_or_default();
-    Ok(matches!(id.len(), 40 | 64)
-        && id.iter().all(u8::is_ascii_hexdigit)
-        && !names.iter().any(|name| prefix.starts_with(name.as_bytes())))
 }
 
-fn has_git_folders(dir: &File) -> Result<bool> {
-    for name in ["objects", "refs"] {
-        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat)
-                if matches!(
-                    FileType::from_raw_mode(stat.st_mode),
-                    FileType::Directory | FileType::Symlink
-                ) => {}
-            Ok(_) | Err(Errno::NOENT) => return Ok(false),
-            Err(error) => return Err(error.into()),
+fn reference_named_commondir(dir: &File) -> Result<bool> {
+    let file = under(dir, Path::new("commondir"), INSPECT)?;
+    let before = file.metadata()?;
+    if !before.is_file() || before.len() > 4096 {
+        return Ok(false);
+    }
+    let mut contents = Vec::new();
+    File::open(pinned(&file))?
+        .take(before.len() + 1)
+        .read_to_end(&mut contents)?;
+    unchanged(&file, &before)?;
+    if contents.len() as u64 != before.len() || contents.contains(&0) {
+        return Ok(false);
+    }
+    let Some(line) = contents.strip_suffix(b"\n") else {
+        return Ok(false);
+    };
+    if line.last().is_some_and(u8::is_ascii_whitespace) {
+        return Ok(false);
+    }
+    let id = line.split(u8::is_ascii_whitespace).next().unwrap_or_default();
+    if !matches!(id.len(), 40 | 64) || !id.iter().all(u8::is_ascii_hexdigit) {
+        return Ok(false);
+    }
+    let first = line.split(|&b| b == b'/').next().unwrap_or_default();
+    Ok(first.len() <= 255 && git_entry(dir, OsStr::from_bytes(first))?.is_none())
+}
+
+fn registry(dir: &File, at: &Path) -> Result<Option<u64>> {
+    let Some(worktrees) = git_entry(dir, "worktrees")? else {
+        return Ok(None);
+    };
+    if !at.ends_with(".git") {
+        for name in ["objects", "refs"] {
+            let kind = git_entry(dir, name)?.map(|stat| FileType::from_raw_mode(stat.st_mode));
+            if !matches!(kind, Some(FileType::Directory | FileType::Symlink)) {
+                return Ok(None);
+            }
         }
     }
-    Ok(true)
+    Ok(Some(worktrees.st_ino))
 }
 
 struct Walk {
@@ -195,15 +216,14 @@ impl Walk {
             self.ignores.read(dir, at)?;
         }
         let names = self.names(dir)?;
-        let has = |name: &str| names.iter().any(|entry| entry == name);
         let registered = worktrees.entry
-            && has("commondir")
-            && (has("gitdir") || has("HEAD"))
-            && !reference_named_commondir(dir, &names)?;
+            && git_entry(dir, "commondir")?.is_some()
+            && (git_entry(dir, "gitdir")?.is_some() || git_entry(dir, "HEAD")?.is_some())
+            && !reference_named_commondir(dir)?;
         if registered || !names.is_empty() && self.needed_by_git(at) {
             return Err(failure(super::OTHER_GIT_WORK));
         }
-        let repository = has("worktrees") && (at.ends_with(".git") || has_git_folders(dir)?);
+        let registry = registry(dir, at)?;
         for name in names {
             if Instant::now() >= self.until {
                 return Err(failure(UNCHECKED));
@@ -217,7 +237,7 @@ impl Walk {
             let kind = FileType::from_raw_mode(stat.st_mode);
             let folder = kind == FileType::Directory;
             let child = Worktrees {
-                registry: repository && name == "worktrees",
+                registry: registry == Some(stat.st_ino),
                 entry: worktrees.registry,
             };
             if (child.entry || child.registry) && kind == FileType::Symlink {
