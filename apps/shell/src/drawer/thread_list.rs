@@ -225,6 +225,12 @@ impl ThreadMenu {
                 copy: can_copy,
                 link: can_link,
                 is_reply,
+                goal: (point.message == ForkMessage::Message
+                    && row.conversation
+                    && agent::controller::goal_conversation(state, agent.project())
+                        .is_some_and(|(_, thread)| thread == row.thread)
+                    && agent::controller::goal_message(state, point.turn).is_some())
+                .then(|| agent.can_open_project_panel()),
                 note,
             });
         }

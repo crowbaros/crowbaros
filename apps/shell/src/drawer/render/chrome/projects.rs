@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, GoalsPanel, ProjectFormState, ProjectPanel};
 use crate::drawer::{ProjectCursor, review_gate::Reading, run_output::stay_at_end};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 mod actions;
 mod archive;
 mod clone;
+mod goals;
 mod linked;
 mod moves;
 mod new_folder;
@@ -238,7 +239,7 @@ fn project_items(
         pick: Pick::Action(action),
     };
     match &proj.panel {
-        ProjectPanel::Closed | ProjectPanel::Clone(_) | ProjectPanel::Notes(_) => Vec::new(),
+        ProjectPanel::Closed | ProjectPanel::Clone(_) | ProjectPanel::Goals(_) | ProjectPanel::Notes(_) => Vec::new(),
         ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. } => {
             let destination = |project: Option<&ProjectSummary>| {
                 if matches!(proj.panel, ProjectPanel::Launch { .. }) {
@@ -694,8 +695,30 @@ impl AgentSurface {
             );
         }
         let changes = self.change_view_button(controller, column, p, cx);
-        let compact = column < 320. || (changes.is_some() && column < 420.);
+        let goals = agent::controller::goal_conversation(state, proj).is_some();
+        let compact =
+            column < 320. || (changes.is_some() && column < 420.) || (goals && column < f32::from(p.grow(480.)));
         let mut tail = bar.child(div().flex_1());
+        if goals {
+            let action = ThreadAction::Goal(agent::controller::GoalAction::Open);
+            let hint = "Project goals (Ctrl+Shift+G)";
+            tail = tail.child(
+                self.button("project-goals", "", action, enabled, p, cx)
+                    .flex_none()
+                    .px(px(7.))
+                    .gap(px(5.))
+                    .aria_label("Project goals")
+                    .aria_description("Read and manage goals in this conversation")
+                    .aria_keyshortcuts("Control+Shift+G")
+                    .aria_expanded(proj.goals().is_some())
+                    .when_else(
+                        column < f32::from(p.grow(320.)),
+                        |button| button.child(icon("clipboard", p.text, 14.)),
+                        |button| button.child("Goals"),
+                    )
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hint, p)).into()),
+            );
+        }
         if let Some(thread) = state.movable_thread() {
             let label = "Move conversation or start fresh from an excerpt";
             tail = tail.child(
@@ -812,6 +835,8 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
+            (ProjectStep::Goals, ProjectPanel::Goals(panel)) => goals::title(panel, proj),
+            (ProjectStep::Goals, _) => "Goals".into(),
             (_, ProjectPanel::Notes(kept)) => {
                 let name = proj.get(&kept.project).map_or("this project", |p| p.name.as_str());
                 notes::title(&proj.note_drafts, name)
@@ -835,7 +860,8 @@ impl AgentSurface {
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = linked.is_some()
-            || !matches!(step, ProjectStep::Sources | ProjectStep::Notes)
+            || !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
+            || proj.goals().is_some_and(GoalsPanel::back)
             || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(
@@ -862,7 +888,10 @@ impl AgentSurface {
         let mut bar = div()
             .w_full()
             .h(p.grow(44.))
-            .when(acting || linked.is_some(), Styled::flex_none)
+            .when(
+                acting || step == ProjectStep::Goals || linked.is_some(),
+                Styled::flex_none,
+            )
             .pl(px(if back { 6. } else { 14. }))
             .pr(px(6.))
             .flex()
@@ -911,15 +940,25 @@ impl AgentSurface {
             .children(machines)
             .children(stop)
             .child(
-                style::icon_button("agent-project-close", "close", "Close projects", true, p)
-                    .child(tracked(&self.frame, "project-close".into(), false))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.action(ThreadAction::CancelMakeProject, w, cx);
-                    }))
-                    .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        this.action(ThreadAction::CancelMakeProject, w, cx);
-                    })),
+                style::icon_button(
+                    "agent-project-close",
+                    "close",
+                    if step == ProjectStep::Goals {
+                        "Close goals"
+                    } else {
+                        "Close projects"
+                    },
+                    true,
+                    p,
+                )
+                .child(tracked(&self.frame, "project-close".into(), false))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.action(ThreadAction::CancelMakeProject, w, cx);
+                }))
+                .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::CancelMakeProject, w, cx);
+                })),
             );
         let mut card = div()
             .id("agent-project")
@@ -937,7 +976,10 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
-                if !this.thread_menu_open() && !this.editing_note(cx) {
+                if !this.thread_menu_open()
+                    && !this.editing_note(cx)
+                    && this.goals_panel(cx).is_none_or(|g| g.edit.is_none())
+                {
                     this.action(ThreadAction::CancelMakeProject, w, cx);
                 }
             }))
@@ -1261,6 +1303,11 @@ impl AgentSurface {
                     .child(rows)
                     .when(!pointer_moved, |card| card.child(self.wait_for_project_pointer(cx)));
             }
+            ProjectStep::Goals => {
+                if let Some(panel) = proj.goals() {
+                    card = card.children(goals::panel(self, controller, panel, p, window, cx));
+                }
+            }
             ProjectStep::Notes => {
                 if let ProjectPanel::Notes(kept) = &proj.panel {
                     card = card.children(notes::panel(self, controller, kept, p, window, cx));
@@ -1575,6 +1622,7 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
+            ProjectStep::Goals => proj.goals().map_or(&["Esc close"][..], goals::shortcuts),
             ProjectStep::Notes => proj
                 .notes()
                 .map_or(&["Esc close"], |kept| notes::shortcuts(kept, &proj.note_drafts)),
@@ -1582,6 +1630,14 @@ impl AgentSurface {
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
         let shortcuts = (!tight).then(|| {
+            let resume = proj.goals().is_some_and(|goals| {
+                goals.ready && goals.edit.is_none() && goals.history.is_none() && !goals.retry && !goals.saving()
+            }) && proj.has_goal_drafts();
+            let shortcuts = resume
+                .then_some("D resume draft")
+                .into_iter()
+                .chain(shortcuts.iter().copied())
+                .collect::<Vec<_>>();
             div()
                 .id("project-shortcuts")
                 .role(Role::Label)

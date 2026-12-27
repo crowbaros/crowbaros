@@ -405,6 +405,7 @@ pub(crate) enum AgentEvent {
     CloneChecked(u64, Result<ClonePlan, crowbar_actions::git::CloneRefusal>),
     CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::git::CloneRefusal>),
     ProjectSaved(Option<String>),
+    Goals(GoalsEvent),
     Notes(NotesEvent),
     ProjectMade {
         thread: String,
@@ -689,6 +690,8 @@ pub(crate) enum AgentCommand {
     },
     RestoreThread(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
+    ProjectGoals(crowbar_protocol::lever::ProjectGoals),
+    ChangeGoal(Box<crowbar_protocol::lever::ChangeGoal>),
     Notes(NotesCommand),
     RememberThread(ThreadSource),
     SelectConversation {
@@ -946,6 +949,21 @@ impl AgentEvent {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GoalsEvent {
+    Page(crowbar_protocol::lever::GoalPage),
+    Saved(Box<crowbar_protocol::lever::GoalChanged>),
+    Changed {
+        project: String,
+        thread: String,
+    },
+    Failed {
+        request: String,
+        message: String,
+        unconfirmed: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

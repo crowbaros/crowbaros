@@ -4,7 +4,7 @@ use super::{
     Visit, draft_key,
 };
 use crate::agent::types::{
-    AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
+    AgentCommand, AgentEvent, ErrorCode, GoalsEvent, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
 };
 
 impl AgentController {
@@ -815,6 +815,7 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
+                self.project.check_goals(&self.state, true, &mut effects);
                 if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
@@ -848,6 +849,28 @@ impl AgentController {
             }
             AgentEvent::FilesEdited => {
                 self.composer.files_edited();
+                return effects;
+            }
+            AgentEvent::Goals(event) => {
+                self.project.hear_goals(event, &self.state, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: Some(request),
+                message,
+                code,
+            } if request.starts_with("goals-") || self.project.goal_save_pending(&request) => {
+                let message = if matches!(code, ErrorCode::ProjectChanged) && self.project.goal_save_pending(&request) {
+                    "The conversation was unavailable when Lever checked this save.".into()
+                } else {
+                    message
+                };
+                let failed = GoalsEvent::Failed {
+                    request,
+                    message,
+                    unconfirmed: matches!(code, ErrorCode::StorageError | ErrorCode::ProjectChanged),
+                };
+                self.project.hear_goals(failed, &self.state, &mut effects);
                 return effects;
             }
             AgentEvent::Notes(event) => {
@@ -1088,6 +1111,7 @@ impl AgentController {
         let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
         let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
         let activity = matches!(event, AgentEvent::Activity { .. } | AgentEvent::Lifecycle { .. });
+        let wait_changed = matches!(event, AgentEvent::WaitChanged { .. });
         if listing && !self.drawer_up {
             self.in_hand.update_results(&self.state, &event);
         }
@@ -1110,6 +1134,13 @@ impl AgentController {
             self.leave_conversation(&mut effects);
         } else if missing_thread {
             self.state.enter_list_view();
+        }
+        let refresh_goals = connected || listing || activity || wait_changed || turn_ended || turn_update;
+        if refresh_goals || is_disconnected || leaving_thread {
+            self.project.check_goals(&self.state, refresh_goals, &mut effects);
+        }
+        if listing {
+            self.project.retain_goal_owners(&self.state);
         }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);

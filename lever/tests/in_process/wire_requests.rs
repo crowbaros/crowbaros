@@ -69,6 +69,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectGoals(_)
+        | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::LinkedProject(_)
         | ClientRequest::KeepNote(_)
@@ -437,6 +439,27 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archive: "one".into(),
             request: None,
         },
+        ClientRequest::ProjectGoals(crowbar_protocol::lever::ProjectGoals {
+            version: 1,
+            project: "p-book".into(),
+            thread: thread(),
+            goal: None,
+            source_turn: Some(1),
+            after: None,
+            request: None,
+        }),
+        ClientRequest::ChangeGoal(Box::new(crowbar_protocol::lever::ChangeGoal {
+            version: 1,
+            project: "p-book".into(),
+            thread: thread(),
+            key: "1".repeat(32),
+            change: crowbar_protocol::lever::GoalChange::Add {
+                turn: 1,
+                text: "Check the references".into(),
+                done_when: None,
+                stop_when: None,
+            },
+        })),
         ClientRequest::ProjectNotes(FindNotes {
             project: "p-book".into(),
             search: Some("sqlite".into()),

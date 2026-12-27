@@ -275,6 +275,23 @@ impl AgentController {
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
+            ThreadAction::Goal(action) => {
+                if action.opens() {
+                    if !self.can_open_project_panel() {
+                        return false;
+                    }
+                    self.shares.close_share_menu();
+                    self.fetches.picker_put_away();
+                    self.state.clear_error();
+                }
+                let taken = self
+                    .project
+                    .goal_action(action, &self.state, || self.composer.operation_key(), effects);
+                if taken {
+                    effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                }
+                return taken;
+            }
             ThreadAction::Note(action) => {
                 if action.opens() {
                     if !self.can_open_project_panel() {

@@ -1,3 +1,5 @@
+pub(crate) mod goals;
+
 use super::{
     ClientRequest, Connection, Ended, NextSelection, Reply, Result, Selection, ThreadActivity, Typing, after_delivery,
     deliver, follow, lines, plain, refused,
@@ -515,14 +517,14 @@ impl Destination {
     }
 }
 
-pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<Ended> {
+fn resolve(lever: &mut Connection, query: &str) -> Result<Option<(ProjectSummary, Option<ThreadSummary>)>> {
     let reply = lever.request(&ClientRequest::Projects { watch: false })?;
     let Reply::Projects { projects, hidden, .. } = reply else {
         refused(&reply);
-        return Ok(Ended::Failed);
+        return Ok(None);
     };
-    let Some(project) = choose(&projects, &hidden, options.project.as_deref().unwrap_or_default()) else {
-        return Ok(Ended::Failed);
+    let Some(project) = choose(&projects, &hidden, query) else {
+        return Ok(None);
     };
     let reply = lever.request(&ClientRequest::List {
         watch: false,
@@ -530,9 +532,16 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
     })?;
     let Reply::List { threads } = reply else {
         refused(&reply);
+        return Ok(None);
+    };
+    Ok(Some((project.clone(), project.conversation(&threads).cloned())))
+}
+
+pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<Ended> {
+    let Some((project, conversation)) = resolve(lever, options.project.as_deref().unwrap_or_default())? else {
         return Ok(Ended::Failed);
     };
-    let row = project.conversation(&threads);
+    let row = conversation.as_ref();
     let message = options.message.take();
     let mut destination = Destination {
         id: project.id.clone(),

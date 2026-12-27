@@ -41,6 +41,7 @@ pub(crate) enum ProjectError {
     Storage(String),
     SourceChanged(String),
     Changed(&'static str),
+    Refused(&'static str),
 }
 
 impl ProjectError {
@@ -54,6 +55,7 @@ impl ProjectError {
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Ambiguous | Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Changed(_) => ErrorCode::ProjectChanged,
+            Self::Refused(_) => ErrorCode::Refused,
             Self::MissingFolder(_) | Self::Filesystem(_) | Self::SourceChanged(_) => ErrorCode::ProjectError,
         }
     }
@@ -62,7 +64,7 @@ impl ProjectError {
         match self {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
             Self::Ambiguous => "Several projects match. Choose one by its project ID.",
-            Self::Changed(msg) => msg,
+            Self::Changed(msg) | Self::Refused(msg) => msg,
             Self::Invalid(msg)
             | Self::MissingFolder(msg)
             | Self::Filesystem(msg)

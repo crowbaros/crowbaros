@@ -219,6 +219,14 @@ impl Service {
             Err(outcome) => outcome,
         };
         match op {
+            "project-goals" | "change-goal" => {
+                let mut outcome = outcome;
+                let field = if op == "change-goal" { "key" } else { "request" };
+                if let Some(key) = value[field].as_str().filter(|s| crate::project::copies::valid_id(s)) {
+                    outcome.reply = outcome.reply.map(|reply| reply.for_request(key.to_owned()));
+                }
+                outcome
+            }
             "archive" | "delete" => {
                 let mut outcome = outcome;
                 if let Some(thread) = value.get("thread").and_then(Value::as_str) {
@@ -342,6 +350,8 @@ impl Service {
                     ..
                 }
                 | ClientRequest::UpdateProject(_)
+                | ClientRequest::ProjectGoals(_)
+                | ClientRequest::ChangeGoal(_)
                 | ClientRequest::ProjectNotes(_)
                 | ClientRequest::KeepNote(_)
                 | ClientRequest::ForgetNote(_)
@@ -643,6 +653,8 @@ impl Service {
                 request,
             } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.update_project(peer_id, is_person, change),
+            ClientRequest::ProjectGoals(query) => self.project_goals(query, log),
+            ClientRequest::ChangeGoal(request) => self.change_goal(&request, is_person, log),
             ClientRequest::ProjectNotes(query) => self.person_notes(query, log),
             ClientRequest::KeepNote(request) => self.keep_note(request, log),
             ClientRequest::ForgetNote(request) => self.forget_note(request, log),

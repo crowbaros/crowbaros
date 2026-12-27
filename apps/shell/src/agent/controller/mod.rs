@@ -46,6 +46,7 @@ pub(crate) use fetches::should_reset_offer_on_menu_close;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
+pub(crate) use project::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
 pub(crate) use project::{LinkedPage, LinkedView, PeerThreads};
 pub(crate) use project::{NoteDrafts, NoteEdit, NotesPanel, notes_project};
 #[cfg(test)]
