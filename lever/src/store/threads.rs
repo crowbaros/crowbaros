@@ -454,6 +454,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => r.get("work_folder")?,
     };
     let mut waiting = r.get::<_, bool>("waiting_for_person")? || below.waiting();
+    let mut group_stopped = r.get::<_, bool>("stopped")?;
     if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing {
         state,
         independent,
@@ -462,6 +463,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     }) = fleet.as_deref_mut()
     {
         use crowbar_protocol::lever::FleetTaskState;
+        group_stopped |= r.get::<_, String>("delivery")? == "suppressed";
         if ended.is_none() && r.get::<_, bool>("stopping")? && !*independent {
             *state = FleetTaskState::Stopping;
         }
@@ -503,7 +505,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         excerpt: single_line_preview(r.get(19)?),
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
-        group_stopped: r.get("stopped")?,
+        group_stopped,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
         overlaps: overlaps(r.get("overlaps")?, &folder).map_err(|error| {

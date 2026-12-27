@@ -89,7 +89,8 @@ impl Store {
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
                  LEFT JOIN waiting_tasks w ON w.task=t.id LEFT JOIN fleet_outbox f ON f.task=t.id
                  WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
-                   AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')",
+                   AND (t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')
+                        OR f.task IS NOT NULL AND t.stop_scope IS NOT NULL AND NOT (f.summary->>'$.independent'))",
                 params![parent, group],
                 |row| {
                     Ok(RunningTasks {
