@@ -200,6 +200,19 @@ pub(crate) fn line(source: &str) -> Line {
     out
 }
 
+pub(crate) fn unavailable_picture(label: &str, path: &str) -> Block {
+    let mut line = Line::default();
+    line.push(
+        label,
+        &Look {
+            link: Some(path.replace('%', "%25").replace('#', "%23").replace('?', "%3F")),
+            ..Look::default()
+        },
+    );
+    line.push(" · Couldn’t read this picture.", &Look::default());
+    Block::Paragraph(line)
+}
+
 fn label_end(source: &str) -> Option<usize> {
     let mut code = 0;
     let mut bytes = source.bytes().enumerate().skip(1).peekable();
@@ -395,7 +408,9 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     None => at += run.max(1),
                 }
             }
-            b'[' => {
+            b'[' | b'!' if rest.starts_with('[') || rest.starts_with("![") => {
+                let image = rest.starts_with('!');
+                let rest = &rest[usize::from(image)..];
                 let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
                     let source = &rest[mid + 2..];
@@ -406,7 +421,10 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     } else {
                         without_angle_brackets(destination.trim())
                     };
-                    (!label.is_empty()
+                    let web_image = image && crowbar_protocol::launcher::web_url_host(target).is_some();
+                    let label = if web_image && label.is_empty() { target } else { label };
+                    ((!image || web_image)
+                        && !label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.trim().is_empty()
                         && !source[..end].contains('\n')
@@ -427,10 +445,12 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                                 range: start..out.text.len(),
                                 look: inner,
                             });
+                        } else if image {
+                            out.push(label, &inner);
                         } else {
                             inline(label, &inner, out);
                         }
-                        at += len;
+                        at += len + usize::from(image);
                         plain_from = at;
                     }
                     None => at += 1,
@@ -1127,6 +1147,27 @@ mod tests {
             assert_eq!(read.text, source);
             assert!(read.spans.is_empty());
         }
+    }
+
+    #[test]
+    fn a_web_picture_is_a_link_even_with_no_description() {
+        let url = "https://example.org/images/chart.png";
+        for (alt, expected) in [("Trend", "Trend"), ("", url)] {
+            let read = line(&format!("![{alt}]({url})"));
+            assert_eq!(read.text, expected);
+            assert_eq!(read.spans[0].look.link.as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_picture_explains_the_link_and_keeps_its_literal_filename() {
+        let path = "captures/10%20#1.png";
+        let Block::Paragraph(line) = unavailable_picture("Growth", path) else {
+            panic!()
+        };
+        assert_eq!(line.text, "Growth · Couldn’t read this picture.");
+        let target = line.spans[0].look.link.as_deref().unwrap();
+        assert_eq!(file::resolve(target, Some("/work")), Some(format!("/work/{path}")));
     }
 
     #[test]

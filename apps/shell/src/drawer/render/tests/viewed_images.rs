@@ -635,3 +635,67 @@ fn a_long_row_decodes_once_and_leaves_the_window_when_it_is_no_longer_shown(cx: 
     }
     assert_eq!(left(&mut drawer), drawn.min(128));
 }
+
+#[gpui::test]
+fn an_embedded_picture_keeps_its_frame_and_opens_the_threads_copy(cx: &mut TestAppContext) {
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
+
+    let embed = "![Launch times](/a/one.png)";
+    let pending = json!({"id":"media-1","at":0,"name":"one.png","picture":{"state":"pending"}});
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Show the chart","answer":embed,
+        "videos":[pending]});
+    let mut ready = pending;
+    ready["picture"] = look(1, "viewed-a", Some("one.png"))["viewed_images"][0].clone();
+    ready["picture"]["state"] = json!("kept");
+    let event = json!({"event":"video","thread":"thread","turn":1,"video":ready});
+    let label = "View full size, Launch times";
+    for (width, theme) in [
+        (360., nullkeel_dark()),
+        (360., nullkeel_light()),
+        (1024., nullkeel_light()),
+    ] {
+        let mut drawer = open(cx, width, &turn);
+        drawer.model.update(drawer.win, |m, _| {
+            m.themes = Some(crate::theme_catalog::showing(&theme));
+        });
+        drawer.view.update(drawer.win, |_, cx| cx.notify());
+        drawer.win.run_until_parked();
+        let bounds = |drawer: &mut Drawer<'_>| {
+            super::projects::control_bounds(&drawer.view, drawer.win, "picture:media-1").unwrap()
+        };
+        let reserved = bounds(&mut drawer);
+        assert!(reserved.left() >= px(0.) && reserved.right() <= px(width) && reserved.size.height > px(100.));
+        drawer.event(parse_agent_event(&event).unwrap());
+        assert_eq!(bounds(&mut drawer), reserved);
+        assert_eq!(drawer.thumbnails(), [label]);
+        focus_button(drawer.win, label);
+        drawer.keys("enter");
+        assert_eq!(drawer.asked(), ["viewed-a"]);
+        drawer.answer("viewed-a", kept(640, 400), false);
+        assert_eq!(drawer.larger(), LargerPicture::Shown);
+        assert_eq!(drawer.keys("escape").as_deref(), Some(label));
+        click_drawer_control(&drawer.view, drawer.win, "picture:media-1");
+        assert_eq!(drawer.asked(), ["viewed-a"]);
+    }
+}
+
+#[gpui::test]
+fn only_the_kept_picture_moves_out_of_the_work_row_and_unreadable_and_web_pictures_are_links(cx: &mut TestAppContext) {
+    let first = look(1, "viewed-a", Some("one.png"));
+    let second = look(2, "viewed-b", Some("one.png"));
+    let mut picture = first["viewed_images"][0].clone();
+    picture["state"] = json!("kept");
+    let answer = "![Broken](/a/bad.png)\n\n![Chart](/a/one.png)\n\n![Remote](https://example.org/remote.png)";
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Show the chart","answer":answer,
+        "acts":[first, second], "videos":[
+            {"id":"media-1","at":0,"name":"bad.png","picture":{"state":"unavailable"}},
+            {"id":"media-2","at":answer.find("![Chart]"),"name":"one.png","picture":picture}]});
+    let mut drawer = open(cx, 360., &turn);
+    assert!(drawer.has(Role::Link, "Open Broken, /a/bad.png"));
+    assert!(drawer.has(Role::Link, "Open Remote, example.org"));
+    assert_eq!(
+        drawer.thumbnails(),
+        ["View full size, one.png, 1 of 1", "View full size, Chart"]
+    );
+    assert!(drawer.asked().is_empty());
+}
