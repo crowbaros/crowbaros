@@ -8,13 +8,42 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Selection {
     Thread(String),
+    Conversation { thread: String, project: String },
     Draft(String),
 }
 
 impl Selection {
+    pub(crate) fn for_thread(thread: &str, project: Option<&str>) -> Self {
+        match project {
+            Some(project) => Self::Conversation {
+                thread: thread.to_owned(),
+                project: project.to_owned(),
+            },
+            None => Self::Thread(thread.to_owned()),
+        }
+    }
+
+    pub(crate) fn thread(&self) -> Option<&str> {
+        match self {
+            Self::Thread(thread) | Self::Conversation { thread, .. } => Some(thread),
+            Self::Draft(_) => None,
+        }
+    }
+
+    pub(crate) fn conversation(&self) -> Option<&str> {
+        match self {
+            Self::Conversation { project, .. } => Some(project),
+            _ => None,
+        }
+    }
+
     pub(crate) fn open(&self) -> ThreadAction {
         match self {
             Self::Thread(id) => ThreadAction::Open(id.clone()),
+            Self::Conversation { thread, project } => ThreadAction::OpenConversation {
+                thread: thread.clone(),
+                project: project.clone(),
+            },
             Self::Draft(id) => ThreadAction::OpenDraft(id.clone()),
         }
     }
@@ -27,8 +56,6 @@ pub(crate) struct DrawerHistory {
     pub(crate) places: VecDeque<(String, ReadingPlace)>,
     pub(crate) focused: Option<String>,
     pub(crate) selected: Option<Selection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) conversation: Option<String>,
     pub(crate) last: HashMap<String, Selection>,
     manual: Option<Vec<String>>,
     recent: Vec<String>,

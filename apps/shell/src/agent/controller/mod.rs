@@ -127,10 +127,10 @@ impl AgentController {
         controller.in_hand.history.clone_from(&drafts.history);
         if !drafts.listed
             && drafts.active.is_none()
-            && let (Some(Selection::Thread(id)), Some(project)) =
-                (&drafts.history.selected, &drafts.history.conversation)
+            && let Some(Selection::Conversation { thread, project }) = &drafts.history.selected
         {
-            controller.in_hand.conversation = Some((id.clone(), project.clone()));
+            controller.fetches.reading_history = true;
+            controller.in_hand.conversation = Some((thread.clone(), project.clone()));
         }
         if let Some(active) = drafts
             .active
@@ -217,7 +217,7 @@ impl AgentController {
     pub(crate) fn selected_project(&self) -> Option<&str> {
         let id = if self.state.list_view() {
             match self.in_hand.history.selected.as_ref()? {
-                Selection::Thread(id) => id.as_str(),
+                Selection::Thread(id) | Selection::Conversation { thread: id, .. } => id.as_str(),
                 Selection::Draft(id) => {
                     return self
                         .composer

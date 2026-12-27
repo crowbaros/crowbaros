@@ -399,10 +399,12 @@ pub(super) fn start_with_stream_clone(
     let prefer_draft = drafts.is_some_and(|d| d.active.is_some() || d.listed);
     let initial_thread = if prefer_draft {
         None
-    } else if let Some(super::controller::Selection::Thread(id)) = drafts.and_then(|d| d.history.selected.as_ref()) {
+    } else if let Some(selection) = drafts.and_then(|d| d.history.selected.as_ref())
+        && let Some(id) = selection.thread()
+    {
         Some(ThreadSource::for_thread(
-            id.clone(),
-            drafts.and_then(|d| d.history.conversation.clone()),
+            id.to_owned(),
+            selection.conversation().map(str::to_owned),
         ))
     } else {
         load_saved_thread(state_path.as_deref()).map(ThreadSource::Conversation)

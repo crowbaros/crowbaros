@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use super::project::same_destination;
 use super::types::{
     AgentEffect, DiscardedDraft, DraftIntake, DraftPlace, DraftWorkspace, NewStagedQuote, QuoteSource, QuoteTarget,
-    RecheckDraft, SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
+    RecheckDraft, Selection, SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -69,7 +69,7 @@ pub(super) struct Composer {
     next_unsent_id: u64,
     empty_drafts: Vec<UnsentThreadDraft>,
     retired_unsent: HashSet<String>,
-    sent_unsent_threads: HashMap<String, String>,
+    sent_unsent_threads: HashMap<String, Selection>,
 }
 
 impl Composer {
@@ -183,8 +183,12 @@ impl Composer {
         }
     }
 
-    pub(super) fn thread_for_sent_draft(&self, id: &str) -> Option<&str> {
-        self.sent_unsent_threads.get(id).map(String::as_str)
+    pub(super) fn sent_destination(&self, id: &str) -> Option<&Selection> {
+        self.sent_unsent_threads.get(id)
+    }
+
+    fn thread_for_sent_draft(&self, id: &str) -> Option<&str> {
+        self.sent_destination(id).and_then(Selection::thread)
     }
 
     pub(super) fn matches_draft_target(&self, state: &AgentState, target_key: &str) -> bool {
@@ -1102,8 +1106,8 @@ impl Composer {
             return;
         }
         if !new_thread_key.is_empty() {
-            self.sent_unsent_threads
-                .insert(key.to_string(), new_thread_key.to_string());
+            let sent = Selection::for_thread(new_thread_key, self.conversation_project(key));
+            self.sent_unsent_threads.insert(key.to_string(), sent);
         } else {
             self.retired_unsent.insert(key.to_string());
         }

@@ -66,7 +66,9 @@ impl AgentController {
         }
 
         if !self.fetches.reading_history {
-            self.fetches.prefetch_offer(&mut self.state, effects);
+            if self.in_hand.conversation.is_none() && !self.composer.in_conversation_draft() {
+                self.fetches.prefetch_offer(&mut self.state, effects);
+            }
             self.fetches.ask_for_open_picker(&mut self.state, effects);
             self.fetches.ask_for_menu(&mut self.state, menu.as_ref(), effects);
         }

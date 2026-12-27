@@ -405,7 +405,13 @@ impl AgentController {
                     .iter()
                     .find(|t| !t.archived && t.thread == id)
                     .and_then(|t| t.project.as_deref());
-                (Some(Selection::Thread(id.into())), project)
+                let guarded = self
+                    .in_hand
+                    .conversation
+                    .as_ref()
+                    .filter(|(thread, _)| thread == id)
+                    .map(|(_, project)| project.as_str());
+                (Some(Selection::for_thread(id, guarded)), project)
             } else {
                 let draft = self
                     .composer
@@ -427,12 +433,6 @@ impl AgentController {
                     history.visit(id);
                 }
             }
-            history.conversation = self
-                .in_hand
-                .conversation
-                .as_ref()
-                .filter(|(id, _)| self.state.thread() == Some(id))
-                .map(|(_, project)| project.clone());
             history.selected = selection;
         }
     }
@@ -694,7 +694,6 @@ impl AgentController {
         }
         self.in_hand.leave_thread();
         self.in_hand.history.selected = None;
-        self.in_hand.history.conversation = None;
         self.state.select_thread(None);
         self.state.enter_list_view();
         self.state
@@ -1454,8 +1453,8 @@ impl AgentController {
         }
         let mut effects = self.update_intent(intent);
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
-            (Some(super::Selection::Thread(id)), Some(current)) if id == current &&
-                self.in_hand.history.conversation.as_ref() == self.in_hand.conversation.as_ref().map(|(_, project)| project))
+            (Some(selection), Some(current)) if selection.thread() == Some(current) &&
+                selection.conversation() == self.in_hand.conversation.as_ref().map(|(_, project)| project.as_str()))
         {
             self.keep_selection();
         }
@@ -2308,14 +2307,19 @@ impl AgentController {
     }
 
     fn forget_ended_thread(&mut self, thread: &str, deleted: bool, effects: &mut Vec<AgentEffect>) {
-        let ended = super::Selection::Thread(thread.into());
         if self.in_hand.conversation_for(thread).is_some() {
             self.in_hand.conversation = None;
         }
-        self.in_hand.history.last.retain(|_, row| *row != ended);
-        if self.in_hand.history.selected.as_ref() == Some(&ended) {
+        self.in_hand.history.last.retain(|_, row| row.thread() != Some(thread));
+        if self
+            .in_hand
+            .history
+            .selected
+            .as_ref()
+            .and_then(super::Selection::thread)
+            == Some(thread)
+        {
             self.in_hand.history.selected = None;
-            self.in_hand.history.conversation = None;
         }
         self.forget_quote_window(thread);
         self.composer.forget_quote(thread);

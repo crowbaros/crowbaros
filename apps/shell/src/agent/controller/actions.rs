@@ -173,6 +173,9 @@ impl AgentController {
                     .last
                     .get(&id)
                     .filter(|selection| match selection {
+                        Selection::Conversation { thread, project } => {
+                            project == &id && self.matches_conversation(project, thread)
+                        }
                         Selection::Thread(key) => self
                             .state
                             .threads()
@@ -191,7 +194,6 @@ impl AgentController {
                 self.in_hand.before_list = Some(last.as_ref().map_or(ThreadAction::List, Selection::open));
                 let history = &mut self.in_hand.history;
                 history.selected = last;
-                history.conversation = None;
                 history.visit(&id);
                 history.focused = Some(id);
                 return true;
@@ -626,6 +628,7 @@ impl AgentController {
                     && !self.state.list_view()
                     && !self.composer.has_current_content(&self.state)
                     && !self.state.in_side()
+                    && !self.composer.in_conversation_draft()
                     && same
                     && !self.state.needs_first_run_card()
                 {
@@ -1880,6 +1883,7 @@ impl AgentController {
         self.composer.notices = Default::default();
         self.state.select_thread(Some(source.thread().to_owned()));
         if let ThreadSource::Project { thread, project } = &source {
+            self.fetches.reading_history = true;
             self.in_hand.conversation = Some((thread.clone(), project.clone()));
         }
         self.in_hand.wait_until_opened();
@@ -1947,16 +1951,15 @@ impl AgentController {
         let thread = match previous {
             ThreadAction::Open(id) => id.as_str(),
             ThreadAction::OpenDraft(id) => {
-                if let Some(thread) = self.composer.thread_for_sent_draft(id) {
-                    thread
-                } else {
-                    return self
-                        .composer
-                        .unsent_threads
-                        .iter()
-                        .any(|d| d.id == *id && !self.project.draft_in_archive(d))
-                        .then(|| previous.clone());
+                if let Some(sent) = self.composer.sent_destination(id) {
+                    return self.previous_destination(&sent.open());
                 }
+                return self
+                    .composer
+                    .unsent_threads
+                    .iter()
+                    .any(|d| d.id == *id && !self.project.draft_in_archive(d))
+                    .then(|| previous.clone());
             }
             ThreadAction::OpenConversation { project, thread } => {
                 return self.matches_conversation(project, thread).then(|| previous.clone());

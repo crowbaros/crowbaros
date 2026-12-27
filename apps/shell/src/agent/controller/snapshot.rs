@@ -308,8 +308,7 @@ impl AgentController {
             unsent_threads,
             focused_project: self.in_hand.history.focused.clone(),
             selected_thread: match (self.state.list_view(), &self.in_hand.history.selected) {
-                (true, Some(Selection::Thread(id))) => Some(id.clone()),
-                (true, _) => None,
+                (true, selected) => selected.as_ref().and_then(Selection::thread).map(str::to_owned),
                 _ => self.state.thread().map(str::to_owned),
             },
             active_unsent: match (self.state.list_view(), &self.in_hand.history.selected) {

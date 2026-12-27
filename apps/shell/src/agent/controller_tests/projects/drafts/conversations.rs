@@ -234,7 +234,10 @@ fn the_guard_survives_the_list_a_visit_and_a_restart_but_a_direct_link_keeps_its
     ctrl.handle_event(rows(true));
     let opened_project = act(&mut ctrl, conversation());
     let saved = archive(&opened_project);
-    assert_eq!(saved.history.conversation.as_deref(), Some("one"));
+    assert_eq!(
+        saved.history.selected.as_ref().and_then(|row| row.conversation()),
+        Some("one")
+    );
     let mut ctrl = AgentController::restore(saved, 42);
     let AgentEvent::Resumed(resumed) = opened() else {
         unreachable!()
@@ -273,7 +276,13 @@ fn the_guard_survives_the_list_a_visit_and_a_restart_but_a_direct_link_keeps_its
     ));
     no_replay(&ctrl.handle_event(opened()));
     let direct = act(&mut ctrl, ThreadAction::Open("main".into()));
-    assert!(archive(&direct).history.conversation.is_none());
+    assert!(
+        archive(&direct)
+            .history
+            .selected
+            .as_ref()
+            .is_some_and(|row| row.conversation().is_none())
+    );
     assert!(has_command(
         &direct,
         |c| matches!(c, AgentCommand::Select {thread: Some(id)} if id == "main")
@@ -302,7 +311,7 @@ fn a_moved_conversation_leaves_the_list_in_view_and_does_not_take_a_followup_to_
         let left = ctrl.handle_event(event);
         no_replay(&left);
         let saved = archive(&left);
-        assert!(saved.listed && saved.history.conversation.is_none() && saved.history.selected.is_none());
+        assert!(saved.listed && saved.history.selected.is_none());
         assert!(has_command(&left, |c| matches!(
             c,
             AgentCommand::Select { thread: None }
