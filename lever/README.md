@@ -6027,8 +6027,9 @@ Reply:
   waits for the person, while a delegate that has ended its turn can't answer until
   the person decides about [interrupted work below it](#passing-work-on), or while a
   task this thread gave [`needs`](#tasks) the person to start.
-- `result_on_hold` is true on the thread that owns a held result after its own
-  assignment ends or when there was no assignment. It is omitted for results
+- `result_on_hold` is true when the person can resume work or return results
+  on the owning thread and its own assignment has ended or it had none.
+  It is omitted while a move to another harness is pending and for results
   that still come automatically. An open assignment that waits for your
   decision goes on showing `waiting`. The drawer counts each owner once
   and can take you to it even when its row is folded into another thread.

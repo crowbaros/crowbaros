@@ -15,6 +15,7 @@ pub(super) const RESULT_ON_HOLD: &str = "EXISTS (
     SELECT 1 FROM task_groups h CROSS JOIN tasks m ON m.group_id=h.id
     CROSS JOIN task_arrivals a ON a.task=m.id
     WHERE h.parent_thread=t.id AND h.delivery='held' AND NOT h.stopped AND h.recovery_version>0
+      AND (t.session_instance IS NULL OR t.session_instance=t.harness_instance)
       AND NOT EXISTS (SELECT 1 FROM tasks owner WHERE owner.id=h.within_task AND owner.ended_at IS NULL)
       AND m.ended_at IS NOT NULL AND m.state<>'refused' AND a.arrival='on-hold'
       AND (EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=m.id)

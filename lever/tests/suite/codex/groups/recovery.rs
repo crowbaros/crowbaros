@@ -82,6 +82,7 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
     assert_eq!(event["task"]["child"]["turn"], 2, "{event}");
     wait_until("the second prompt", || dir.0.join("ready-2").exists());
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 2\n");
+    assert!(terminal(&dir.0, &lever, &["--list"], "", true).contains("(result on hold)"));
     let stale = call(&mut peer, one);
     assert_eq!(stale["code"], "refused");
     assert_eq!(stale["request"], held[1]["group"]);
