@@ -464,6 +464,10 @@ impl<'a> Recorded<'a> {
         self.store.goal_turn(thread, turn)
     }
 
+    pub(super) fn goal_closed(&self, thread: &str, turn: u64) -> bool {
+        matches!(self.goal_turn(thread, turn), Ok(crate::store::GoalTurn::Closed))
+    }
+
     pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
         self.check_goal_owner(&query.project, &query.thread)?;
         self.store.project_goals(query, idle)
@@ -838,6 +842,7 @@ impl<'a> Recorded<'a> {
     /// person's next message, or that turn works and was asked to stop.
     pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
         self.turns.stop_held(thread_id)
+            || self.goal_closed(thread_id, turn)
             || self
                 .turns
                 .working_turn(thread_id)
@@ -971,7 +976,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
-        if self.turns.stop_held(thread_id) {
+        if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
             return Some(Instant::now());
         }
         if let Some(active) = self.turns.working_turn(thread_id) {

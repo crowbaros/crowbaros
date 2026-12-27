@@ -3507,7 +3507,7 @@ impl Service {
             || state == TurnState::Stopped
                 && !record.stop_stands(thread_id)
                 && !record.work_stop_pending(thread_id)
-                && matches!(record.goal_turn(thread_id, turn), Ok(crate::store::GoalTurn::Closed));
+                && record.goal_closed(thread_id, turn);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
@@ -3679,12 +3679,9 @@ impl Service {
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id)
-            || meta.latest_turn.is_some_and(|turn| {
-                matches!(
-                    self.recorded().goal_turn(thread_id, turn),
-                    Ok(crate::store::GoalTurn::Closed)
-                )
-            });
+            || meta
+                .latest_turn
+                .is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
         let separate = held || ends_its_own_turns;
         let Ok(turn) = self
             .record()

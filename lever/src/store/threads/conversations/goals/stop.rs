@@ -12,7 +12,7 @@ const WORK: &str = "WITH work AS (
         SELECT id,thread_id FROM queued WHERE state='queued'
           AND (goal=?1 OR goal_source IN (SELECT id FROM work))),
     groups AS (
-        SELECT g.id,g.parent_thread,g.delivery FROM work w JOIN task_groups g
+        SELECT g.id,g.parent_thread FROM work w JOIN task_groups g
           ON g.parent_thread=w.thread AND g.parent_turn=w.turn
         WHERE NOT g.stopped AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
             SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
@@ -34,7 +34,10 @@ impl Store {
                     (SELECT count(*) FROM attached WHERE child_thread IS NOT NULL),
                     (SELECT count(*) FROM attached WHERE child_thread IS NULL),
                     (SELECT count(*) FROM waits WHERE goal_source IN (SELECT id FROM work)),
-                    (SELECT count(*) FROM groups WHERE delivery IN ('ready','held')),
+                    (SELECT count(*) FROM groups g WHERE EXISTS (
+                        SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
+                         WHERE t.group_id=g.id AND t.ended_at IS NOT NULL AND t.state<>'refused'
+                           AND a.arrival IN ('next','on-hold'))),
                     (SELECT count(*) FROM work w JOIN root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
                     (SELECT count(*) FROM work w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
                        WHERE a.state='background') +
