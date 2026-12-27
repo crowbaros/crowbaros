@@ -829,7 +829,7 @@ impl Peer {
         };
 
         let process = self.process.filter(|process| {
-            value["op"] != "fleet"
+            !matches!(value["op"].as_str(), Some("fleet" | "linked-project"))
                 || matches!(
                     crowbar_ipc::cgroup::caller_for_peer_under(
                         &self.stream,
