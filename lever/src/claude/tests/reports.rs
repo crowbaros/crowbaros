@@ -145,6 +145,98 @@ fn report_without_access(h: &mut ClaudeHarness) {
 }
 
 #[test]
+fn goal_shutdown_a_finished_run_and_its_stale_stop_cannot_affect_a_new_launch() {
+    let (mut h, _) = person();
+    let start = |run: &str| launch(true, "helper", run, run)[1].clone();
+    let end = |run: &str, state: &str| {
+        json!({"type":"system","subtype":"task_notification","session_id":"s",
+        "task_id":"helper","tool_use_id":run,"run_id":run,"status":state})
+    };
+    heard(&mut h, start("first"));
+    heard(&mut h, end("first", "stopped"));
+    h.cancel_session("helper");
+    let events = heard(&mut h, start("second"));
+    let [
+        HarnessEvent::SubagentUpdated {
+            harness_subagent_id: fresh,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_ne!(fresh, "helper");
+    assert!(heard(&mut h, start("first")).is_empty());
+    assert!(heard(&mut h, end("first", "stopped")).is_empty());
+    h.cancel_session("helper");
+    assert!(matches!(heard(&mut h, end("second","completed")).as_slice(),
+        [HarnessEvent::SubagentUpdated { harness_subagent_id, state: Some(state), .. }]
+        if harness_subagent_id == fresh && state == "done"));
+}
+
+#[test]
+fn goal_shutdown_a_resumed_helper_can_ask_only_for_its_new_call() {
+    let (mut h, _) = person();
+    let ask = |call: &str| {
+        json!({"type":"control_request","request_id":call,"request":{
+            "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cat draft.txt"},
+            "tool_use_id":call,"agent_id":"helper"
+        }})
+    };
+    for (run, call) in [("first", "old"), ("second", "fresh")] {
+        for frame in launch(true, "helper", run, run) {
+            heard(&mut h, frame);
+        }
+        let mut bash = assistant(call, "Bash", json!({"command":"cat draft.txt"}));
+        bash["parent_tool_use_id"] = json!(run);
+        heard(&mut h, bash);
+        if call == "old" {
+            h.cancel_session("helper");
+            heard(
+                &mut h,
+                json!({"type":"system","subtype":"task_notification","session_id":"s",
+                "task_id":"helper","run_id":run,"tool_use_id":run,"status":"stopped"}),
+            );
+        }
+    }
+    assert!(heard(&mut h, ask("old")).is_empty());
+    assert!(matches!(
+        heard(&mut h, ask("fresh")).as_slice(),
+        [HarnessEvent::PermissionRequested {
+            harness_subagent_id: Some(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn goal_shutdown_a_delayed_notice_of_an_earlier_launch_cannot_retire_the_next_report() {
+    let [tool, start] = launch(true, "helper", "first", "start-first");
+    let mut ended = report("helper", "first", "start-first", "discarded")[0].clone();
+    ended["status"] = json!("stopped");
+    let update = json!({"type":"system","subtype":"task_updated","session_id":"s","task_id":"helper",
+        "tool_use_id":"start-first","run_id":"first","patch":{"status":"stopped"}});
+    let mut by_run = update.clone();
+    by_run.as_object_mut().unwrap().remove("tool_use_id");
+    for stale in [Value::Null, start.clone(), ended.clone(), update, by_run] {
+        let (mut h, command) = person();
+        for event in [tool.clone(), start.clone(), ended.clone()]
+            .into_iter()
+            .chain(launch(true, "helper", "second", "start-second"))
+            .chain(finish(
+                &command,
+                json!([{"id":"helper","type":"subagent","status":"running"}]),
+            ))
+            .chain([stale.clone()])
+            .chain(report("helper", "second", "start-second", "complete"))
+        {
+            heard(&mut h, event);
+        }
+        assert!(h.reporting_request().is_some(), "{stale}");
+    }
+}
+
+#[test]
 fn goal_review_claude_keeps_a_stopped_tasks_origin_without_its_access() {
     let mut h = waiting();
     h.revoke_background_request(Some(7));

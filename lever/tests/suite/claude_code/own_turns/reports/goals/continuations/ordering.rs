@@ -21,7 +21,16 @@ fn goal_shutdown_a_late_command_stays_with_its_stopped_turn_during_a_new_message
 }
 
 #[test]
-fn goal_shutdown_a_resumed_helpers_new_command_survives_its_late_registration() {
+fn goal_shutdown_a_resumed_helpers_new_command_has_its_own_goal() {
+    resumed_commands(false);
+}
+
+#[test]
+fn goal_shutdown_a_completed_helpers_late_command_remains_stopped() {
+    resumed_commands(true);
+}
+
+fn resumed_commands(completed: bool) {
     let dir = TempDir::new();
     let helper = |call: &str| {
         json!({"step":"session_event","message":{
@@ -42,13 +51,18 @@ fn goal_shutdown_a_resumed_helpers_new_command_survives_its_late_registration() 
             "task_type":"local_bash","is_backgrounded":true,"owned_by_subagent":true,"parent_task_id":"helper"
         }})
     };
-    let next = json!([helper("first"),launch("first","old"),{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
-    let options = json!({"rules":[{"contains":"Check dates","steps":[
-        {"step":"session_event","message":{"type":"system","subtype":"task_notification",
-            "task_id":"helper","tool_use_id":"first","status":"stopped"}},
+    let mut next = json!([helper("first"),launch("first","old"),{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
+    let mut options = json!({"rules":[{"contains":"Check dates","steps":[
         helper("second"),launch("second","fresh"),register("old"),register("fresh"),
         {"step":"text","text":"Checking."}
     ]}]});
+    let end = json!({"step":"session_event","message":{"type":"system","subtype":"task_notification",
+        "task_id":"helper","tool_use_id":"first","status":if completed {"completed"} else {"stopped"}}});
+    if completed {
+        next.as_array_mut().unwrap().insert(2, end);
+    } else {
+        options["rules"][0]["steps"].as_array_mut().unwrap().insert(0, end);
+    }
     let mut book = Conversation::prepared(&dir.0, next, command("draft", json!([])), &[], options);
     book.send(1, "Compare endings");
     read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 2);
@@ -58,20 +72,39 @@ fn goal_shutdown_a_resumed_helpers_new_command_survives_its_late_registration() 
         turn_events(&mut book.peer, &book.thread, 2).last().unwrap()["event"],
         "stopped"
     );
-    logged(&dir.0, "stop_task");
-    assert_eq!(stop_requests(&dir.0), ["helper"]);
+    let mut expected = Vec::new();
+    if !completed {
+        logged(&dir.0, "stop_task");
+        expected.push("helper");
+    }
+    assert_eq!(stop_requests(&dir.0), expected);
     book.send(0, "Check dates");
     assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 3)), "Checking.");
+    expected.push("task-old");
+    common::wait_within(std::time::Duration::from_secs(3), "the old command to stop", || {
+        stop_requests(&dir.0).len() >= expected.len()
+    });
+    assert_eq!(stop_requests(&dir.0), expected);
     let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
-    let sub = &history["turns"][1]["subagents"][0];
-    assert_eq!(sub["state"], "working", "{sub}");
-    assert_eq!(sub["acts"].as_array().unwrap().len(), 2, "{sub}");
-    common::wait_within(
-        std::time::Duration::from_secs(3),
-        "the stopped helper's command",
-        || stop_requests(&dir.0).len() > 1,
-    );
-    assert_eq!(stop_requests(&dir.0), ["helper", "task-old"]);
+    let old = &history["turns"][1]["subagents"][0];
+    let fresh = &history["turns"][2]["subagents"][0];
+    assert_ne!(old["subagent"], fresh["subagent"]);
+    assert_eq!(old["state"], if completed { "done" } else { "stopped" }, "{old}");
+    assert_eq!(fresh["state"], "working", "{fresh}");
+    for helper in [old, fresh] {
+        assert_eq!(helper["acts"].as_array().unwrap().len(), 1, "{helper}");
+    }
+    let page = book.page();
+    assert_eq!(page["goals"][0]["scope"]["background"], 2, "{page}");
+    assert_eq!(page["goals"][1]["scope"]["background"], 1, "{page}");
+    book.change(1, "stop", 1);
+    assert_eq!(book.page()["goals"][0]["scope"]["background"], 2);
+    book.change(0, "stop", 1);
+    expected.extend(["helper", "task-fresh"]);
+    common::wait_within(std::time::Duration::from_secs(3), "the resumed work to stop", || {
+        stop_requests(&dir.0).len() >= expected.len()
+    });
+    assert_eq!(stop_requests(&dir.0), expected);
 }
 
 fn late_registration(run: StoppedRun, agent: bool) {

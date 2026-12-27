@@ -1219,11 +1219,13 @@ ACP today:
   `session/update` and OpenCode's `opencode/session/child_update` stream, enabled
   through client capabilities) become Lever `subagent`, `subagent-text`, and
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
-  IDs and never listed as separate threads. A subagent can be given several
-  prompts, and each is a message of its own. A prompt is new when Claude Code
-  starts another run of the subagent (`run_id`, or `tool_use_id` from a
-  version that sends none), with each OpenCode call that launches or resumes
-  it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
+  IDs and never listed as separate threads. Lever records each Claude Code
+  run of a subagent (`run_id`, or `tool_use_id` from a version that sends
+  none) under the turn that launches it. A command reported late stays with
+  its run even if another goal has started the same subagent. A request for
+  permission expires with the run. In OpenCode each call that launches or
+  resumes a subagent gives it another prompt. Each distinct ACP `messageId`
+  also begins a prompt. A prompt that resumes an OpenCode
   subagent is shown once its call completes, which is right after OpenCode
   gives it to the subagent. So one that OpenCode refuses is never shown, and
   several open at once show in the order the subagent gets them, not the order
@@ -1361,9 +1363,10 @@ ACP today:
   nothing of the thread working holds until the person's next message: a
   turn the harness begins meanwhile is stopped as it begins, with any
   subagent it starts, and asks the person nothing. When the record cannot
-  take that turn, the harness is stopped. A Stop of one turn leaves
-  an older turn's subagent working, with any subagent it launches, and the
-  harness running for them. A nested subagent first reported after its
+  take that turn, the harness is stopped. When the current turn and its
+  subagents stop in time, an older turn's subagent and any subagent it
+  launches keep working. If the current turn or its subagents ignore Stop,
+  Lever ends the shared harness at the deadline. A nested subagent first reported after its
   launcher stops belongs to the launcher's turn. Lever stops it too and
   keeps its requests out of the waiting list. The same Stop applies if the
   child ran before. A new turn from the person can resume that child.

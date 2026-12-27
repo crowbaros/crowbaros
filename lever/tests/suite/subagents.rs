@@ -1145,6 +1145,39 @@ fn a_subagent_that_starts_and_asks_while_its_thread_is_deleted_goes_nowhere() {
 }
 
 #[test]
+fn goal_shutdown_a_hung_current_prompt_has_a_deadline_beside_an_older_helper() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_worker","title":"Review","prompt":"Check text"},
+                {"kind":"text","text":"Handed off."}
+            ],"after":[{"kind":"subagent_stall","subagent":"ses_worker"}]},
+            {"match":"Next","steps":[{"kind":"text","text":"Checking."}],"stall":true,"ignore_cancel":true}
+        ]}),
+    );
+    let mut lever = Stub::new(&script)
+        .lever_args(&["--stop-timeout-ms", "300"])
+        .start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut control = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+    let (_, second) = send(&mut peer, Some(&thread), "Next");
+    read_until(&mut peer, |event| event["event"] == "text" && event["turn"] == second);
+    let reply = ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":second}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    peer.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    assert_eq!(
+        turn_events(&mut peer, &thread, second).last().unwrap()["event"],
+        "stopped"
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_stop_of_a_turn_the_harness_began_spares_an_older_turns_subagent_and_the_harness() {
     let dir = TempDir::new();
     let uid = my_uid();

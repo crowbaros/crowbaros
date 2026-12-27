@@ -3985,6 +3985,7 @@ impl<'a> Recorder<'a> {
         self.turns.note_subagent_end(
             patch.thread_id,
             patch.harness_session_id,
+            &record.id,
             turn,
             record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
             launcher,

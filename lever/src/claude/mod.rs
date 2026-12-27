@@ -344,14 +344,19 @@ struct PendingPrompt {
     cancel_sent: bool,
 }
 
-struct SubagentCall {
-    task: String,
-    stopped: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunState {
+    Working,
+    Stopping,
+    Ended,
 }
 
 struct SubagentOwner {
     thread: String,
     retired_turn: Option<u64>,
+    native_task: String,
+    run: Option<String>,
+    state: RunState,
 }
 
 #[derive(Debug, Clone)]
@@ -442,10 +447,9 @@ pub(crate) struct ClaudeHarness {
     launcher_to_task: HashMap<String, String>,
     task_to_thread: HashMap<String, SubagentOwner>,
     task_titles: HashMap<String, String>,
-    prompted_subagents: HashMap<String, String>,
-    stopped_subagent_tasks: HashSet<String>,
+    latest_subagents: HashMap<String, String>,
     subagent_stream_saw_text: HashMap<String, bool>,
-    tool_owner_subagent: HashMap<String, SubagentCall>,
+    tool_owner_subagent: HashMap<String, String>,
     buffered_child_messages: HashMap<String, Vec<Value>>,
 }
 
@@ -550,8 +554,7 @@ impl ClaudeHarness {
             launcher_to_task: HashMap::new(),
             task_to_thread: HashMap::new(),
             task_titles: HashMap::new(),
-            prompted_subagents: HashMap::new(),
-            stopped_subagent_tasks: HashSet::new(),
+            latest_subagents: HashMap::new(),
             subagent_stream_saw_text: HashMap::new(),
             tool_owner_subagent: HashMap::new(),
             buffered_child_messages: HashMap::new(),
@@ -1146,10 +1149,6 @@ impl Harness for ClaudeHarness {
         detail
     }
 
-    fn command_owner_stopped(&self, call: &str) -> bool {
-        self.tool_owner_subagent.get(call).is_some_and(|owner| owner.stopped)
-    }
-
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         self.stop_moved_tasks(Some(harness_call_id));
     }
@@ -1218,23 +1217,17 @@ impl Harness for ClaudeHarness {
     }
 
     fn cancel_session(&mut self, session_id: &str) {
-        if !self.task_to_thread.contains_key(session_id) {
+        let Some(owner) = self.task_to_thread.get_mut(session_id) else {
             self.revoke_background_request(None);
             self.stop_main_run(true);
             self.stop_moved_tasks(None);
             return;
-        }
-        if self.transport.is_some() {
-            self.stopped_subagent_tasks.insert(session_id.to_string());
-            for call in self
-                .tool_owner_subagent
-                .values_mut()
-                .filter(|call| call.task == session_id)
-            {
-                call.stopped = true;
-            }
+        };
+        if owner.state == RunState::Working {
+            owner.state = RunState::Stopping;
+            let native_task = owner.native_task.clone();
             self.caller.retire_subagent(session_id);
-            self.stop_task(session_id);
+            self.stop_task(&native_task);
         }
     }
 

@@ -933,16 +933,25 @@ impl ClaudeHarness {
     }
 
     fn handle_can_use_tool(&mut self, req: CanUseToolRequest, events: &mut Vec<HarnessEvent>) {
-        let harness_subagent_id = req
-            .tool_use_id
-            .as_deref()
-            .and_then(|id| self.tool_owner_subagent.get(id).map(|owner| owner.task.clone()))
-            .or_else(|| {
-                req.agent_id
-                    .as_deref()
-                    .filter(|aid| self.task_to_thread.contains_key(*aid))
-                    .map(str::to_string)
-            });
+        let call_owner = req.tool_use_id.as_ref().and_then(|id| self.tool_owner_subagent.get(id));
+        let harness_subagent_id = call_owner
+            .or_else(|| req.agent_id.as_ref().and_then(|id| self.latest_subagents.get(id)))
+            .cloned();
+        if let Some(id) = &harness_subagent_id
+            && (self
+                .task_to_thread
+                .get(id)
+                .is_none_or(|owner| owner.state != RunState::Working)
+                || call_owner.is_none() && req.agent_id.as_ref() != Some(id))
+        {
+            self.send_json(&deny_control_response(
+                &req.request_id,
+                "This helper's work has ended.",
+                false,
+                req.tool_use_id.as_deref(),
+            ));
+            return;
+        }
         if harness_subagent_id.is_none() && req.agent_id.is_none() && matches!(self.own_turn, OwnTurn::Abandoned(_)) {
             self.send_json(&deny_control_response(
                 &req.request_id,
@@ -1393,9 +1402,11 @@ impl ClaudeHarness {
                             )
                         )
                         && let Some(session) = self.thread_to_session.get(&thread_id)
-                        && !child_task
-                            .as_ref()
-                            .is_some_and(|task| self.stopped_subagent_tasks.contains(task))
+                        && child_task.as_ref().is_none_or(|task| {
+                            self.task_to_thread
+                                .get(task)
+                                .is_some_and(|owner| owner.state == RunState::Working)
+                        })
                     {
                         self.caller
                             .observe_request(value, &call_id, session, child_task.as_deref(), &input);
@@ -1403,10 +1414,7 @@ impl ClaudeHarness {
                     if let Some(ref task_id) = child_task {
                         self.tool_owner_subagent
                             .entry(call_id.clone())
-                            .or_insert_with(|| SubagentCall {
-                                task: task_id.clone(),
-                                stopped: self.stopped_subagent_tasks.contains(task_id),
-                            });
+                            .or_insert_with(|| task_id.clone());
                         events.push(HarnessEvent::SubagentAct {
                             thread_id: thread_id.clone(),
                             harness_subagent_id: task_id.clone(),
@@ -1434,11 +1442,104 @@ impl ClaudeHarness {
         }
     }
 
-    fn new_subagent_prompt(&mut self, started: &Value, tool_use_id: &str, task_id: &str) -> bool {
-        let run = started["run_id"].as_str().unwrap_or(tool_use_id);
-        self.prompted_subagents
-            .insert(task_id.to_string(), run.to_string())
-            .is_none_or(|earlier| earlier != run)
+    fn begin_subagent_run(
+        &mut self,
+        thread: &str,
+        native_task: &str,
+        launcher: &str,
+        run: Option<&str>,
+        retired_turn: Option<u64>,
+        events: &mut Vec<HarnessEvent>,
+    ) -> Option<String> {
+        if self.launcher_to_task.contains_key(launcher) {
+            return None;
+        }
+        if let Some(previous) = self.latest_subagents.get(native_task)
+            && let Some(owner) = self.task_to_thread.get_mut(previous)
+        {
+            if (launcher.is_empty() || run.is_some()) && owner.run.as_deref() == run {
+                return None;
+            }
+            if owner.state != RunState::Ended {
+                self.caller.retire_subagent(previous);
+                let state = if owner.state == RunState::Stopping {
+                    "stopped"
+                } else {
+                    "interrupted"
+                };
+                owner.state = RunState::Ended;
+                events.push(HarnessEvent::SubagentUpdated {
+                    thread_id: owner.thread.clone(),
+                    harness_subagent_id: previous.clone(),
+                    title: None,
+                    state: Some(state.into()),
+                    error: None,
+                    from_launcher: false,
+                });
+            }
+        }
+        let known = self.thread_subagent_ids.entry(thread.to_string()).or_default();
+        let session = if known.contains(native_task) {
+            format!("claude-run-{}", crate::sys::random_hex(16))
+        } else {
+            native_task.to_owned()
+        };
+        known.insert(session.clone());
+        self.latest_subagents.insert(native_task.into(), session.clone());
+        if !launcher.is_empty() {
+            self.launcher_to_task.insert(launcher.into(), session.clone());
+        }
+        self.task_to_thread.insert(
+            session.clone(),
+            SubagentOwner {
+                thread: thread.into(),
+                retired_turn,
+                native_task: native_task.into(),
+                run: run.map(str::to_owned),
+                state: RunState::Working,
+            },
+        );
+        Some(session)
+    }
+
+    fn superseded_run(&self, value: &Value) -> bool {
+        let Some(task) = value["task_id"].as_str() else {
+            return false;
+        };
+        let Some(current) = self.latest_subagents.get(task) else {
+            return false;
+        };
+        if let Some(session) = value["tool_use_id"]
+            .as_str()
+            .and_then(|id| self.launcher_to_task.get(id))
+        {
+            return session != current
+                && self
+                    .task_to_thread
+                    .get(session)
+                    .is_some_and(|owner| owner.native_task == task);
+        }
+        value["run_id"].as_str().is_some_and(|run| {
+            self.task_to_thread
+                .iter()
+                .any(|(id, owner)| id != current && owner.native_task == task && owner.run.as_deref() == Some(run))
+        })
+    }
+
+    fn current_subagent_run(&self, value: &Value) -> Option<String> {
+        let native = value["task_id"].as_str().filter(|id| !id.is_empty());
+        let launcher = value["tool_use_id"].as_str().filter(|id| !id.is_empty());
+        let session = match launcher {
+            Some(call) => self.launcher_to_task.get(call)?,
+            None => self.latest_subagents.get(native?)?,
+        };
+        let owner = self.task_to_thread.get(session)?;
+        (owner.state != RunState::Ended
+            && native.is_none_or(|id| id == owner.native_task)
+            && value["run_id"]
+                .as_str()
+                .is_none_or(|run| owner.run.as_deref().is_none_or(|id| id == run)))
+        .then(|| session.clone())
     }
 
     fn handle_user_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
@@ -1526,9 +1627,11 @@ impl ClaudeHarness {
                     tool_result_images(block.get("content"), file.as_deref())
                 });
 
-            let subagent_id = parent_id
-                .and_then(|pid| self.launcher_to_task.get(pid).cloned())
-                .or_else(|| self.tool_owner_subagent.get(call_id).map(|owner| owner.task.clone()));
+            let subagent_id = self
+                .tool_owner_subagent
+                .get(call_id)
+                .cloned()
+                .or_else(|| parent_id.and_then(|pid| self.launcher_to_task.get(pid).cloned()));
             let harness_subagent_id = subagent_id.clone();
             if let Some(task_id) = subagent_id {
                 let sub_title = self.task_titles.get(&task_id).cloned();
@@ -1582,6 +1685,14 @@ impl ClaudeHarness {
         let Some(session_id) = self.thread_to_session.get(&thread_id).cloned() else {
             return;
         };
+
+        if matches!(
+            subtype,
+            "task_started" | "task_progress" | "task_updated" | "task_notification"
+        ) && self.superseded_run(value)
+        {
+            return;
+        }
 
         match subtype {
             "api_retry"
@@ -1683,23 +1794,17 @@ impl ClaudeHarness {
                 if raw_task_id.is_empty() {
                     return;
                 }
-                let task_id = raw_task_id.to_string();
-                let launch = if !tool_use_id.is_empty() {
-                    self.launcher_to_task.insert(tool_use_id.to_string(), task_id.clone());
-                    self.pending_subagent_launches.remove(tool_use_id)
-                } else {
-                    None
+                let Some(task_id) = self.begin_subagent_run(
+                    &thread_id,
+                    raw_task_id,
+                    tool_use_id,
+                    value["run_id"].as_str(),
+                    retired_turn,
+                    events,
+                ) else {
+                    return;
                 };
-                self.thread_subagent_ids
-                    .entry(thread_id.clone())
-                    .or_default()
-                    .insert(task_id.clone());
-                self.task_to_thread
-                    .entry(task_id.clone())
-                    .or_insert_with(|| SubagentOwner {
-                        thread: thread_id.clone(),
-                        retired_turn,
-                    });
+                let launch = self.pending_subagent_launches.remove(tool_use_id);
 
                 let desc = value
                     .get("description")
@@ -1729,9 +1834,7 @@ impl ClaudeHarness {
                     from_launcher: false,
                 });
 
-                if let Some(prompt_text) = prompt
-                    && self.new_subagent_prompt(value, tool_use_id, &task_id)
-                {
+                if let Some(prompt_text) = prompt {
                     events.push(HarnessEvent::SubagentMessage {
                         thread_id,
                         harness_subagent_id: task_id,
@@ -1757,17 +1860,9 @@ impl ClaudeHarness {
                 if let Some(update) = self.step_work.updated(value) {
                     self.command_update(&thread_id, update, events);
                 }
-                let raw_task_id = value.get("task_id").and_then(Value::as_str).unwrap_or("");
-                if raw_task_id.is_empty() {
+                let Some(task_id) = self.current_subagent_run(value) else {
                     return;
-                }
-                if !self
-                    .thread_subagent_ids
-                    .get(&thread_id)
-                    .is_some_and(|ids| ids.contains(raw_task_id))
-                {
-                    return;
-                }
+                };
                 let new_title = value
                     .get("patch")
                     .and_then(|p| p.get("description"))
@@ -1777,12 +1872,12 @@ impl ClaudeHarness {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
                 if let Some(t) = new_title.as_deref().and_then(|title| usable_task_title(Some(title)))
-                    && self.task_titles.get(raw_task_id) != Some(&t)
+                    && self.task_titles.get(&task_id) != Some(&t)
                 {
-                    self.task_titles.insert(raw_task_id.to_string(), t.clone());
+                    self.task_titles.insert(task_id.clone(), t.clone());
                     events.push(HarnessEvent::SubagentUpdated {
                         thread_id,
-                        harness_subagent_id: raw_task_id.to_string(),
+                        harness_subagent_id: task_id,
                         title: Some(t),
                         state: None,
                         error: None,
@@ -1795,32 +1890,22 @@ impl ClaudeHarness {
                 if let Some(update) = self.step_work.ended(value) {
                     self.command_update(&thread_id, update, events);
                 }
-                let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                let task_id = value
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| self.launcher_to_task.get(tool_use_id).map(String::as_str))
-                    .unwrap_or("");
-                if task_id.is_empty() {
+                let Some(task_id) = self.current_subagent_run(value) else {
                     return;
-                }
-                if !self
-                    .thread_subagent_ids
-                    .get(&thread_id)
-                    .is_some_and(|ids| ids.contains(task_id))
-                {
+                };
+                let Some(owner) = self.task_to_thread.get_mut(&task_id) else {
                     return;
-                }
-                self.caller.retire_subagent(task_id);
+                };
+                self.caller.retire_subagent(&task_id);
                 let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");
-                let state = if self.stopped_subagent_tasks.remove(task_id) || raw_status == "stopped" {
+                let state = if owner.state == RunState::Stopping || raw_status == "stopped" {
                     "stopped"
                 } else if raw_status == "failed" {
                     "failed"
                 } else {
                     "done"
                 };
+                owner.state = RunState::Ended;
                 let summary = value
                     .get("summary")
                     .and_then(Value::as_str)
@@ -1830,7 +1915,7 @@ impl ClaudeHarness {
                 let error = (state == "failed").then_some(summary).flatten();
                 events.push(HarnessEvent::SubagentUpdated {
                     thread_id,
-                    harness_subagent_id: task_id.to_string(),
+                    harness_subagent_id: task_id,
                     title: None,
                     state: Some(state.to_string()),
                     error,
@@ -2061,7 +2146,7 @@ impl ClaudeHarness {
         events.push(if let Some(owner) = self.tool_owner_subagent.get(&call_id) {
             HarnessEvent::SubagentAct {
                 thread_id: thread_id.to_owned(),
-                harness_subagent_id: owner.task.clone(),
+                harness_subagent_id: owner.clone(),
                 subagent_title: None,
                 harness_call_id: call_id,
                 kind: None,
@@ -2303,8 +2388,7 @@ impl ClaudeHarness {
         self.launcher_to_task.clear();
         self.task_to_thread.clear();
         self.task_titles.clear();
-        self.prompted_subagents.clear();
-        self.stopped_subagent_tasks.clear();
+        self.latest_subagents.clear();
         self.subagent_stream_saw_text.clear();
         self.tool_owner_subagent.clear();
         self.buffered_child_messages.clear();
