@@ -1,3 +1,5 @@
+mod interrupted;
+
 use super::*;
 use crate::agent::controller::{GoalTarget, GoalWords};
 use crowbar_protocol::lever::{ChangeGoal, MAX_GOAL_BYTES};

@@ -1,0 +1,223 @@
+use super::*;
+
+fn close(agent: &mut AgentController) {
+    agent.handle_intent(AgentIntent::Action(ThreadAction::CancelMakeProject));
+    assert!(agent.project().goals().is_none());
+}
+
+fn failure(request: &str, code: &str) -> AgentEvent {
+    parse_agent_event(&json!({"reply":"error","code":code,"request":request,"message":"Check the goal."})).unwrap()
+}
+
+fn retry_after_lost_reply(stowed: bool) {
+    let mut agent = loaded();
+    act(&mut agent, GoalAction::Add(2));
+    let words = GoalWords {
+        text: "Check the grid".into(),
+        done_when: "Every square".into(),
+        stop_when: "Before printing".into(),
+    };
+    let original = save(act(&mut agent, GoalAction::Save(words.clone())));
+    let goal = json!({"goal":"g-grid","turn":2,"source":ORIGINAL,"text":words.text,
+        "done_when":words.done_when,"stop_when":words.stop_when,"revision":1,
+        "actor":"drawer","change":"add","state":"open","changed":3});
+    let confirm = |agent: &mut AgentController, query: &ProjectGoals| {
+        let mut result = page(query, 1);
+        result["goals"] = json!([goal]);
+        agent.handle_event(parse_agent_event(&result).unwrap());
+    };
+    close(&mut agent);
+    let first = read(act(&mut agent, GoalAction::Open));
+    confirm(&mut agent, &first);
+    assert_eq!(save(act(&mut agent, GoalAction::Retry)), original);
+    if stowed {
+        close(&mut agent);
+    }
+    let effects = agent.handle_event(failure(&original.key, "storage-error"));
+    let lookup = if stowed {
+        assert!(effects.is_empty());
+        read(act(&mut agent, GoalAction::Open))
+    } else {
+        read(effects)
+    };
+    assert_eq!(lookup.source_turn, Some(2));
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+    agent.handle_event(failure(lookup.request.as_ref().unwrap(), "storage-error"));
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+    assert!(act(&mut agent, GoalAction::Save(words.clone())).is_empty());
+    let fresh = read(act(&mut agent, GoalAction::Reload));
+    confirm(&mut agent, &first);
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+    confirm(&mut agent, &fresh);
+    let panel = agent.project().goals().unwrap();
+    assert!(panel.retry && !panel.editing());
+    assert!(act(&mut agent, GoalAction::Save(words)).is_empty());
+    assert_eq!(save(act(&mut agent, GoalAction::Retry)), original);
+    let receipt = json!({"reply":"goal-changed","version":1,"key":original.key,"project":"one",
+        "thread":"t-1","replayed":true,"goal":goal});
+    let after = read(agent.handle_event(parse_agent_event(&receipt).unwrap()));
+    confirm(&mut agent, &after);
+    let panel = agent.project().goals().unwrap();
+    assert!(!panel.retry && !panel.editing() && !panel.saving());
+    assert_eq!(panel.rows.len(), 1);
+    assert_eq!(panel.current().unwrap().goal, "g-grid");
+    assert!(act(&mut agent, GoalAction::Retry).is_empty());
+}
+
+#[test]
+fn an_open_retry_keeps_the_original_request_through_an_unreadable_receipt() {
+    retry_after_lost_reply(false);
+}
+
+#[test]
+fn a_stowed_retry_keeps_the_original_request_through_an_unreadable_receipt() {
+    retry_after_lost_reply(true);
+}
+
+#[test]
+fn a_definitive_refusal_releases_the_editor_after_reconfirmation() {
+    for stowed in [false, true] {
+        let mut agent = loaded();
+        act(&mut agent, GoalAction::Add(2));
+        let mut words = GoalWords {
+            text: "Check the grid".into(),
+            ..Default::default()
+        };
+        let original = save(act(&mut agent, GoalAction::Save(words.clone())));
+        if stowed {
+            close(&mut agent);
+        }
+        let effects = agent.handle_event(failure(&original.key, "invalid-request"));
+        let query = if stowed {
+            read(act(&mut agent, GoalAction::Open))
+        } else {
+            read(effects)
+        };
+        assert!(!agent.project().goals().unwrap().editing());
+        agent.handle_event(parse_agent_event(&page(&query, 1)).unwrap());
+        let panel = agent.project().goals().unwrap();
+        assert!(panel.editing() && !panel.retry);
+        assert_eq!(panel.edit.as_ref().unwrap().words, words);
+        words.text = "Check the index".into();
+        let corrected = save(act(&mut agent, GoalAction::Save(words)));
+        assert_ne!(corrected.key, original.key);
+    }
+}
+
+fn reconnect(d: &mut Drawer<'_>) {
+    deliver_event(&d.view, d.win, AgentEvent::Disconnected);
+    assert_eq!(d.words(), GoalWords::default());
+    let mut connected = connected_before_first_model();
+    let AgentEvent::Connected { preserved_thread, .. } = &mut connected else {
+        unreachable!()
+    };
+    *preserved_thread = Some("t-1".into());
+    deliver_event(&d.view, d.win, connected);
+    assert!(!has(d.win, Role::MultilineTextInput, "Goal"));
+    d.receive(1);
+}
+
+#[gpui::test]
+fn reconnecting_during_a_paste_requires_a_correction_in_that_field(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("n");
+    let words = d.type_draft();
+    d.keys("ctrl-a");
+    d.paste(2, Some("A delayed replacement".into()));
+    reconnect(&mut d);
+    d.complete();
+    assert_eq!(d.words(), words);
+    d.keys("ctrl-enter");
+    d.no_save();
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Stop when”. Try again or edit that field."
+    ));
+    d.keys("ctrl-a");
+    d.win.simulate_input("Another goal");
+    d.keys("tab tab ctrl-enter");
+    d.no_save();
+    d.keys("ctrl-a");
+    d.win.simulate_input("Before binding");
+    d.keys("ctrl-enter");
+    assert!(matches!(d.change(), GoalChange::Add { text, stop_when: Some(stop), .. }
+        if text == "Another goal" && stop == "Before binding"));
+}
+
+#[gpui::test]
+fn an_oversized_paste_stays_blocked_after_escape_resume_and_reconnect(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("enter");
+    let words = d.type_draft();
+    d.keys("ctrl-a");
+    d.paste(2, Some("é".repeat(MAX_GOAL_BYTES / 2 + 1)));
+    d.complete();
+    d.keys("escape");
+    d.receive(1);
+    d.keys("d");
+    d.receive(1);
+    assert_eq!(d.words(), words);
+    d.click("goal-save");
+    d.no_save();
+    reconnect(&mut d);
+    assert_eq!(d.words(), words);
+    d.keys("ctrl-enter");
+    d.no_save();
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "“Stop when” would exceed 4 KB. Paste less or edit that field."
+    ));
+    d.keys("tab tab ctrl-a");
+    d.paste(2, Some("Before binding".into()));
+    d.complete();
+    d.click("goal-save");
+    assert!(matches!(d.change(), GoalChange::Edit { stop_when: Some(stop), .. } if stop == "Before binding"));
+}
+
+#[gpui::test]
+fn escape_keeps_an_interrupted_paste_even_if_no_words_changed_yet(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("enter ctrl-a");
+    d.paste(0, Some("A delayed replacement".into()));
+    d.keys("escape");
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Resume draft"));
+    d.keys("d");
+    d.receive(1);
+    d.complete();
+    assert_eq!(d.words().text, "Check the map");
+    d.click("goal-save");
+    d.no_save();
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Goal”. Try again or edit that field."
+    ));
+    d.keys("alt-c");
+    d.receive(1);
+    assert!(!has(d.win, Role::Button, "Resume draft"));
+    d.keys("enter ctrl-enter");
+    assert!(matches!(d.change(), GoalChange::Edit { text, .. } if text == "Check the map"));
+}
+
+#[gpui::test]
+fn an_unavailable_clipboard_reports_the_field_and_blocks_both_save_paths(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("n tab");
+    assert!(d.win.read_from_clipboard().is_none());
+    d.keys("ctrl-v ctrl-enter");
+    d.no_save();
+    d.click("goal-save");
+    d.no_save();
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Done when”. Try again or edit that field."
+    ));
+    d.paste(1, Some("Every square".into()));
+    d.complete();
+    d.click("goal-save");
+    assert!(matches!(d.change(), GoalChange::Add { done_when: Some(done), .. } if done == "Every square"));
+}
