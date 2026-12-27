@@ -225,8 +225,15 @@ fn a_linked_search_preserves_new_input_and_composition_and_ignores_a_late_failur
         assert!(field.read(cx).is_composing());
         assert_eq!(field.read(cx).text(), "ending nextかん");
     });
-    win.simulate_keystrokes("enter escape");
-    assert!(has(win, Role::Dialog, "Stories on Writer"));
+    for key in ["enter", "escape"] {
+        win.simulate_keystrokes(key);
+        assert!(has(win, Role::Dialog, "Stories on Writer"));
+        win.update(|w, cx| {
+            assert!(field.focus_handle(cx).is_focused(w));
+            assert!(field.read(cx).is_composing());
+            assert_eq!(field.read(cx).text(), "ending nextかん");
+        });
+    }
     assert!(
         sent.try_iter()
             .all(|command| !matches!(command, AgentCommand::LinkedProject { .. }))

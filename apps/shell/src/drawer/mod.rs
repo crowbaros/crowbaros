@@ -1759,7 +1759,7 @@ impl AgentSurface {
             return false;
         }
         if (writing && self.linked_input().read(cx).is_composing()) || (field && self.composing_search(cx)) {
-            return false;
+            return matches!(key, "enter" | "escape");
         }
         let action = match key {
             "escape" if plain => LinkedAction::Back,
