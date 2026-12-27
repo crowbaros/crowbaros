@@ -15,6 +15,82 @@ fn delete(machine: &mut Machine, thread: &str) {
     assert_eq!(reply["reply"], "deleted", "{reply}");
 }
 
+fn detach(owner: &mut Machine, child: &str) {
+    let task = owner
+        .tasks()
+        .into_iter()
+        .find(|row| row["child"]["thread"] == child)
+        .unwrap();
+    let reply = call(
+        &mut owner.person,
+        json!({"op":"promote","thread":child,"task":task["id"]}),
+    );
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+#[test]
+fn deleting_the_parent_waits_for_the_outcome_or_a_deliberate_end_to_the_wait() {
+    for stop in [true, false] {
+        let mut origin = Machine::new();
+        let mut owner = Machine::new();
+        let pair = pair_machines(&origin.lever, &owner.lever);
+        let (route, address) = owner.route(&pair);
+        let (group, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+        let parent = origin.thread.clone();
+        if stop {
+            assert_eq!(origin.status(&tasks[0], address, false).state, State::Working);
+            let request = json!({"op":"stop-group","thread":parent,"group":group});
+            assert_eq!(call(&mut origin.person, request)["reply"], "ok");
+        } else {
+            lose_receipt(&mut origin, &tasks[0], address, false);
+        }
+        drop(route);
+        origin.restart();
+        let denied = call(&mut origin.person, json!({"op":"delete","thread":parent}));
+        assert_eq!(denied["code"], "working", "{denied}");
+        assert_eq!(origin.tasks()[0]["id"], tasks[0]);
+        if stop {
+            let (_back, address) = owner.route(&pair);
+            origin.status(&tasks[0], address, false);
+            owner.wait_for("stopped", 1);
+            assert_eq!(origin.status(&tasks[0], address, false).state, State::Stopped);
+        } else {
+            assert_eq!(close(&mut origin, &tasks[0])["result"], "closed-task");
+            assert_eq!(owner.tasks()[0]["state"], "working");
+        }
+        delete(&mut origin, &parent);
+    }
+}
+
+#[test]
+fn an_independent_child_remembers_the_remote_origin_after_its_destination_is_deleted() {
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (route, address) = owner.route(&pair);
+    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "part 1")]);
+    let child = origin.status(&tasks[0], address, false).child.unwrap().thread;
+    drop(route);
+    owner.release(1);
+    owner.wait_for("done", 1);
+    detach(&mut owner, &child);
+    let parent = resume(&mut owner.person, &child)["parent"].clone();
+    assert_eq!(parent["fleet"]["task"], tasks[0]);
+    assert_eq!(parent["independent"], true);
+    let destination = owner.thread.clone();
+    delete(&mut owner, &destination);
+    owner.restart();
+    assert_eq!(resume(&mut owner.person, &child)["parent"], parent);
+    let list = call(&mut owner.person, json!({"op":"list"}));
+    let row = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == child)
+        .unwrap();
+    assert_eq!(row["parent"], parent);
+}
+
 #[test]
 fn deleted_answers_still_settle_the_original_children_with_or_without_a_first_receipt() {
     let mut origin = Machine::new();
@@ -59,6 +135,14 @@ fn deleted_answers_still_settle_the_original_children_with_or_without_a_first_re
 
 #[test]
 fn deleting_a_delivered_answer_replaces_the_excerpt_on_the_next_contact_only() {
+    for independent in [false, true] {
+        check_delivered_deletion(independent);
+    }
+}
+
+fn check_delivered_deletion(independent: bool) {
+    use crowbar_protocol::lever::TaskSummary;
+
     let mut origin = Machine::new();
     let mut owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
@@ -74,8 +158,21 @@ fn deleting_a_delivered_answer_replaces_the_excerpt_on_the_next_contact_only() {
         groups::report(&mut watcher, &origin.thread, 1)[0]["answer"],
         "Finding 1"
     );
-    delete(&mut owner, &first.child.unwrap().thread);
+    let before: TaskSummary = serde_json::from_value(origin.tasks().remove(0)).unwrap();
+    let child = first.child.unwrap().thread;
+    if independent {
+        detach(&mut owner, &child);
+        let again = origin.status(&tasks[0], address, false);
+        assert!(again.independent);
+        assert_eq!(again.result, done.result);
+        let detached: TaskSummary = serde_json::from_value(origin.tasks().remove(0)).unwrap();
+        assert!(detached.independent);
+        assert!(detached.supersedes(&before));
+        assert!(!before.supersedes(&detached));
+    }
+    delete(&mut owner, &child);
     let deleted = origin.status(&tasks[0], address, false);
+    assert_eq!(deleted.independent, independent);
     assert_eq!(deleted.child, done.child);
     assert_eq!(deleted.state, done.state);
     assert_eq!(
@@ -83,6 +180,9 @@ fn deleting_a_delivered_answer_replaces_the_excerpt_on_the_next_contact_only() {
         Some("The answer was deleted on the assigned machine.")
     );
     assert_eq!(origin.tasks()[0]["excerpt"], deleted.result.unwrap());
+    let after: TaskSummary = serde_json::from_value(origin.tasks().remove(0)).unwrap();
+    assert!(after.supersedes(&before));
+    assert!(!before.supersedes(&after));
     assert_eq!(
         resume(&mut origin.person, &origin.thread)["turns"]
             .as_array()
