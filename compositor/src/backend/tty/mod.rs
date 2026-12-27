@@ -67,10 +67,14 @@ const SOURCE_SESSION: u64 = 1;
 const SOURCE_DRM: u64 = 2;
 const SOURCE_INPUT: u64 = 3;
 const SOURCE_UEVENT: u64 = 4;
+const SOURCE_MIRROR: u64 = 5;
 const SOURCE_FENCE_BASE: u64 = 1024;
 
+mod cards;
 mod drm;
 mod input;
+mod mirror;
+mod scanout;
 
 use drm::{Buffers, CursorShown, Gpu, Monitor, release};
 use input::add_input_devices;
@@ -143,6 +147,7 @@ pub struct Tty {
     device: Device,
     device_path: PathBuf,
     monitors: Vec<Monitor>,
+    mirrors: Vec<mirror::Mirror>,
     input: Input,
     uevents: Uevents,
     /// The keys held, for the backend's own chords.
@@ -155,21 +160,6 @@ pub struct Tty {
     next_fence_source: u64,
 }
 
-/// Every `/dev/dri/card*`, in order.
-fn cards() -> Vec<PathBuf> {
-    let mut cards: Vec<PathBuf> = std::fs::read_dir("/dev/dri").map_or_default(|entries| {
-        entries
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("card"))
-            })
-            .collect()
-    });
-    cards.sort();
-    cards
-}
-
 /// Starts the TTY backend: opens the seat, the first DRM device that has a
 /// monitor, and every input device, and lights each connected monitor.
 /// Ctrl+Alt+Del is said at `ctrl_alt_del`, where it is named.
@@ -177,8 +167,8 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
     let session = Rc::new(RefCell::new(Session::open()?));
     log::info!("session opened through seatd seat={}", session.borrow().seat);
 
-    let mut chosen = None;
-    for path in cards() {
+    let mut devices = Vec::new();
+    for path in cards::cards() {
         let fd = match session.borrow_mut().open_device(&path) {
             Ok(fd) => fd,
             Err(error) => {
@@ -188,22 +178,20 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         };
         match Device::new(fd) {
             Ok(device) => {
-                let has_monitor = device.resources().is_ok_and(|(_, connectors)| {
-                    connectors
-                        .iter()
-                        .any(|id| device.connector(*id).is_ok_and(|connector| connector.connected))
-                });
-                if has_monitor || chosen.is_none() {
-                    chosen = Some((path, device));
-                }
-                if has_monitor {
-                    break;
-                }
+                devices.push((path, device));
             }
             Err(error) => log::warning!("{} is not a display device: {error}", path.display()),
         }
     }
-    let (device_path, device) = chosen.ok_or_else(|| io::Error::other("no DRM device with dumb buffers"))?;
+    let main = main_card(&devices, |(_, device)| {
+        device.resources().is_ok_and(|(_, connectors)| {
+            connectors
+                .into_iter()
+                .any(|id| device.connector(id).is_ok_and(|c| c.connected && !c.modes.is_empty()))
+        })
+    })
+    .ok_or_else(|| io::Error::other("no DRM device with dumb buffers"))?;
+    let (device_path, device) = devices.remove(main);
     log::info!("DRM device opened path={}", device_path.display());
 
     let mut input = Input::new(Box::new(SeatOpener(session.clone())))?;
@@ -236,6 +224,18 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         device,
         device_path,
         monitors: Vec::new(),
+        mirrors: devices
+            .into_iter()
+            .filter_map(
+                |(path, device)| match mirror::Mirror::start(state, path.clone(), device) {
+                    Ok(card) => Some(card),
+                    Err(error) => {
+                        log::warning!("could not start mirror on {}: {error}", path.display());
+                        None
+                    }
+                },
+            )
+            .collect(),
         input,
         uevents,
         modifiers: Vec::new(),
@@ -244,7 +244,7 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         fences: HashMap::new(),
         next_fence_source: SOURCE_FENCE_BASE,
     };
-    tty.scan(state);
+    tty.scan_displays(state);
     // Prefer the GPU render node for client dma-buf allocation when EGL names one.
     let render_node = tty
         .gpu
@@ -470,6 +470,9 @@ impl Tty {
                         state.clear_output_pacing_phase(monitor.output);
                     }
                 }
+                for card in &mut self.mirrors {
+                    card.pause();
+                }
                 if let Err(error) = self.session.borrow_mut().acknowledge_disable() {
                     log::warning!("could not tell seatd the session is paused: {error}");
                 }
@@ -488,7 +491,7 @@ impl Tty {
                     monitor.needs_modeset = true;
                     state.clear_output_pacing_phase(monitor.output);
                 }
-                self.scan(state);
+                self.scan_displays(state);
                 state.queue_redraw_all();
             }
         }
@@ -706,6 +709,10 @@ impl Backend for Tty {
         }
     }
 
+    fn mirrors_show_lock(&self) -> bool {
+        self.mirrors_locked()
+    }
+
     fn mode_ready(&self, output: u64) -> bool {
         self.monitors
             .iter()
@@ -801,6 +808,7 @@ impl Backend for Tty {
     fn ready(&mut self, state: &mut State, source: u64) {
         match source {
             SOURCE_SESSION => self.session_events(state),
+            SOURCE_MIRROR => self.mirror_ready(state),
             SOURCE_DRM => {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
@@ -818,7 +826,13 @@ impl Backend for Tty {
                         }
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
                         let pace = matches!(monitor.buffers, Buffers::Gpu(_));
-                        state.frame_shown_at(monitor.output, shown, pace);
+                        let output = monitor.output;
+                        state.frame_shown_at(output, shown, pace);
+                        if self.monitors.first().is_some_and(|m| m.output == output) {
+                            for card in &mut self.mirrors {
+                                card.changed();
+                            }
+                        }
                     }
                 }
             }
@@ -832,7 +846,9 @@ impl Backend for Tty {
                     let subsystem = event.get("SUBSYSTEM").unwrap_or_default();
                     if subsystem == "drm" && event.get("HOTPLUG") == Some("1") {
                         log::info!("udev says the DRM device changed path={}", self.device_path.display());
-                        self.scan(state);
+                        if self.session.borrow().active {
+                            self.scan_displays(state);
+                        }
                     } else if subsystem == "input"
                         && let Some(name) = event.get("DEVNAME").filter(|name| name.starts_with("input/event"))
                     {
@@ -861,6 +877,13 @@ impl Backend for Tty {
             self.session_events(state);
         }
     }
+}
+
+fn main_card<T>(cards: &[T], connected: impl Fn(&T) -> bool) -> Option<usize> {
+    cards
+        .iter()
+        .position(connected)
+        .or_else(|| (!cards.is_empty()).then_some(0))
 }
 
 fn consume_fallback(fallbacks: &mut Vec<(i32, i32, i32)>, wanted: (i32, i32, i32)) -> bool {
@@ -897,6 +920,21 @@ fn is_in_fence_refusal(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_first_connected_card_in_preference_order_wins_or_the_first_card_waits_for_hotplug() {
+        for mask in 0u8..16 {
+            let cards = [1, 2, 4, 8].map(|bit| mask & bit != 0);
+            let index = super::main_card(&cards, |connected| *connected).unwrap();
+            if mask == 0 {
+                assert_eq!(index, 0);
+            } else {
+                assert!(cards[index]);
+                assert!(!cards[..index].contains(&true));
+            }
+        }
+        assert_eq!(super::main_card::<bool>(&[], |connected| *connected), None);
+    }
+
     use std::os::unix::net::UnixStream;
 
     use rustix::event::{EventfdFlags, eventfd};

@@ -62,6 +62,11 @@ pub trait Backend {
         Err("this backend shows each output in one mode".into())
     }
 
+    /// Whether all attached mirrors have presented a locked frame or gone blank.
+    fn mirrors_show_lock(&self) -> bool {
+        true
+    }
+
     /// Whether the backend has committed the requested mode to the display.
     fn mode_ready(&self, _output: u64) -> bool {
         true

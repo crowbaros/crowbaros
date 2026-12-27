@@ -3,10 +3,7 @@ use std::{io, os::fd::BorrowedFd};
 use fulcrum_sys::drm::{Connector, Device, DumbBuffer, FORMAT_XRGB8888, ModeInfo};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::{
-    drm::{Scanout, dumb_pair, modeset},
-    mirror,
-};
+use super::drm::{Scanout, dumb_pair, modeset};
 use crate::{image::Image, log};
 
 pub(super) struct Mirrors {
@@ -218,8 +215,25 @@ impl Sink {
     }
 }
 
+fn scale(image: &Image, size: (i32, i32)) -> Image {
+    let area = crate::model::scene::fit((image.width, image.height), size);
+    let mut frame = Image::new(size.0, size.1);
+    let columns: Vec<_> = (0..area.width)
+        .map(|x| (i64::from(x) * i64::from(image.width) / i64::from(area.width)) as usize)
+        .collect();
+    for y in 0..area.height {
+        let row = (i64::from(y) * i64::from(image.height) / i64::from(area.height)) as usize;
+        let source = &image.pixels[row * image.width as usize..];
+        let start = (y + area.y) as usize * size.0 as usize + area.x as usize;
+        for (pixel, &column) in frame.pixels[start..].iter_mut().zip(&columns) {
+            *pixel = source[column];
+        }
+    }
+    frame
+}
+
 fn write(scanout: &Scanout, buffer: &mut DumbBuffer, image: &Image) -> fulcrum_sys::drm::Change {
-    let frame = mirror::scale(image, (buffer.width as i32, buffer.height as i32));
+    let frame = scale(image, (buffer.width as i32, buffer.height as i32));
     buffer.write(&frame.pixels, buffer.width);
     (scanout.plane, scanout.props.plane_fb, u64::from(buffer.framebuffer))
 }
@@ -251,7 +265,27 @@ fn light(
 
 #[cfg(test)]
 mod tests {
-    use super::Flip;
+    use super::{Flip, Image, scale};
+
+    #[test]
+    fn the_mirror_fills_the_fit_and_leaves_the_bars_black() {
+        let image = Image {
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2],
+        };
+        let wide = scale(&image, (4, 4));
+        assert_eq!(wide.pixels, [0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 0, 0, 0, 0]);
+        let tall = scale(
+            &Image {
+                width: 1,
+                height: 2,
+                pixels: image.pixels,
+            },
+            (4, 2),
+        );
+        assert_eq!(tall.pixels, [0, 1, 0, 0, 0, 2, 0, 0]);
+    }
 
     #[test]
     fn each_mirror_waits_only_for_its_own_flip_and_skips_superseded_frames() {
