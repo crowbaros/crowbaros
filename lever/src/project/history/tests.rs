@@ -29,7 +29,7 @@ fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
 }
 
 fn compare(before: Snapshot, after: Snapshot) -> Comparison {
-    super::compare(before, after, UNHURRIED)
+    super::compare(&before, &after, UNHURRIED)
 }
 
 impl Project {
@@ -489,7 +489,7 @@ fn a_comparison_that_runs_out_of_time_is_incomplete() {
     let before = p.capture();
     p.write("page", "text");
     let compare = Duration::ZERO;
-    let result = super::compare(before, p.capture(), TimeLimits { compare, ..UNHURRIED });
+    let result = super::compare(&before, &p.capture(), TimeLimits { compare, ..UNHURRIED });
     assert!(result.incomplete && result.files.is_empty());
 }
 

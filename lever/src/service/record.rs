@@ -233,6 +233,18 @@ impl<'a> Recorded<'a> {
         self.store.change_target(thread, turn)
     }
 
+    pub(super) fn recovery_points(&self) -> Result<std::collections::BTreeSet<String>, ProjectError> {
+        self.store.recovery_points()
+    }
+
+    pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
+        self.store.recovery_point(target)
+    }
+
+    pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
+        self.store.reported_edits(target)
+    }
+
     pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
         self.store.project_start(id)
     }
@@ -2022,6 +2034,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
         self.store.begin_changes(target)
+    }
+
+    pub(super) fn begin_recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<String, ProjectError> {
+        self.store.begin_recovery_point(target)
     }
 
     pub(super) fn forget_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {

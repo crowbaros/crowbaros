@@ -294,6 +294,8 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<u32>,
     },
+    PreviewRecoveryPoint(super::PreviewRecoveryPoint),
+    RestoreRecoveryPoint(super::RestoreRecoveryPoint),
     ReadText {
         thread: String,
         turn: u64,
@@ -745,6 +747,8 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<String>,
     },
+    RecoveryPreview(Box<super::RecoveryPreview>),
+    RecoveredFiles(super::RecoveredFiles),
     Ok,
     Error {
         #[serde(default = "default_error_code")]

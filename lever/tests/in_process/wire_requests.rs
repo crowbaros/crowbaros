@@ -83,6 +83,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
         | ClientRequest::CheckWorkFolder(_)
+        | ClientRequest::PreviewRecoveryPoint(_)
+        | ClientRequest::RestoreRecoveryPoint(_)
         | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
@@ -255,6 +257,18 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             turn: 1,
             file: None,
         },
+        ClientRequest::PreviewRecoveryPoint(crowbar_protocol::lever::PreviewRecoveryPoint {
+            thread: thread(),
+            turn: 1,
+            restore: None,
+        }),
+        ClientRequest::RestoreRecoveryPoint(crowbar_protocol::lever::RestoreRecoveryPoint {
+            thread: thread(),
+            turn: 1,
+            restore: Some("r-1".into()),
+            digest: "0".repeat(32),
+            include: vec!["chapter".into()],
+        }),
         ClientRequest::ReadText {
             thread: thread(),
             turn: 1,

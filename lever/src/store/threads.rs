@@ -3363,6 +3363,7 @@ impl Store {
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
+            self.forget_recovery_thread(thread)?;
             self.conn.prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM json_each(?1) deleted
                  CROSS JOIN tasks t ON t.id=deleted.value JOIN task_groups g ON g.id=t.group_id

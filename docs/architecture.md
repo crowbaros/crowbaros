@@ -3011,6 +3011,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   undo, check that evidence against the current state. Preserve unrelated
   edits and a recovery point. Stop for a decision when attribution is
   uncertain. A filesystem restore cannot reverse an external effect.
+- **Recovery points stay out of the main database.** Lever keeps the files
+  from before each turn in [`recovery.db`](../lever/README.md#preview-recovery-point-and-restore-recovery-point),
+  which only worker threads open, so saving a large project never holds up
+  the service. The main database holds the ID of each turn's point, which
+  decides whether its files are kept. Every undo reads this one history and
+  goes through the same preview, conflict and restore steps.
 
 ### Capabilities and specialized Models
 

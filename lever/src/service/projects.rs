@@ -10,6 +10,7 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::project::copies::{self, CopyPlan};
+use crate::project::recovery::Recovery;
 use crate::project::{CheckedFolders, FolderJob, FolderVisit, ProjectError};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyFolder, CreateProjectCopy, DirectoryIdentity, ErrorCode,
@@ -335,6 +336,10 @@ impl Service {
             }
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
             CheckedFolders::Visited(folder) => return Ok(answer(Reply::WorkFolder(folder))),
+            CheckedFolders::Recovery(Recovery::Preview(preview)) => {
+                return Ok(answer(Reply::RecoveryPreview(preview)));
+            }
+            CheckedFolders::Recovery(Recovery::Done(done)) => return Ok(answer(Reply::RecoveredFiles(*done))),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),
             CheckedFolders::ForkCopy(checked, folders) => {
                 if self.checking_thread_send(&checked.choice.thread) {

@@ -762,3 +762,127 @@ fn files_a_side_changed_while_its_parent_worked_are_counted_whichever_finishes_f
         assert_eq!(earlier["turns"][1]["changes"], last["changes"]);
     }
 }
+
+impl ProjectTurn {
+    fn reports(&mut self, path: &str) {
+        self.handle.push_event(HarnessEvent::FilesEdited {
+            thread_id: self.thread.clone(),
+            paths: vec![self.root.0.join(path)],
+        });
+        self.svc.on_harness_readable(&mut self.log);
+    }
+
+    fn before(&mut self, turn: u64) -> Value {
+        self.person(json!({"op":"preview-recovery-point","thread":self.thread,"turn":turn}))
+    }
+
+    fn put_back(&mut self, turn: u64, seen: &Value) -> Value {
+        self.person(json!({"op":"restore-recovery-point","thread":self.thread,"turn":turn,"digest":seen["digest"]}))
+    }
+}
+
+fn outcomes(preview: &Value) -> Vec<(&str, &str)> {
+    let files = preview["files"].as_array().unwrap_or_else(|| panic!("{preview}"));
+    files
+        .iter()
+        .map(|file| (file["path"].as_str().unwrap(), file["outcome"].as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn the_person_puts_back_a_turns_files_after_a_restart_and_keeps_what_came_later() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    let working = h.before(1);
+    assert_eq!(working["reply"], "error", "{working}");
+    h.reports("chapter");
+    fs::write(h.root.0.join("chapter"), "revised\n").unwrap();
+    fs::write(h.root.0.join("generated"), "by a command\n").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Now the notes"}));
+    assert_eq!(sent["turn"], 2);
+    h.wait_for_prompt(2);
+    h.reports("notes");
+    fs::write(h.root.0.join("notes"), "from the next turn\n").unwrap();
+    let seen = h.before(1);
+    let refused = h.put_back(1, &seen);
+    assert_eq!(refused["code"], "working", "{refused}");
+    h.finish(2, TurnOutcome::Done);
+    let mut h = h.restart();
+    let seen = h.before(1);
+    assert_eq!(outcomes(&seen), [("chapter", "restores"), ("generated", "conflict")]);
+    assert_eq!(seen["files"][1]["conflict"], "unattributed");
+    let done = h.put_back(1, &seen);
+    assert_eq!(done["restored"], json!(["chapter"]), "{done}");
+    assert_eq!(fs::read_to_string(h.root.0.join("chapter")).unwrap(), "first draft\n");
+    assert_eq!(
+        fs::read_to_string(h.root.0.join("notes")).unwrap(),
+        "from the next turn\n"
+    );
+    assert!(h.root.0.join("generated").exists());
+    let again = h.put_back(1, &seen);
+    assert_eq!(
+        (&again["reply"], &again["stale"]),
+        (&json!("recovery-preview"), &json!(true))
+    );
+    assert_eq!(again["restores"][0]["id"], done["restore"]);
+    assert_eq!(h.handle.spawns(), 0);
+    let log = fs::read_to_string(h.state.0.join("lever.log")).unwrap_or_default();
+    assert!(!log.contains("first draft") && !log.contains("by a command"));
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn the_next_turn_of_the_same_thread_is_a_later_edit_even_within_a_second() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.reports("chapter");
+    fs::write(h.root.0.join("chapter"), "turn one\ntwo\nthree\nfour\n").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    h.person(json!({"op":"send","thread":h.thread,"text":"Again"}));
+    h.wait_for_prompt(2);
+    h.reports("chapter");
+    fs::write(h.root.0.join("chapter"), "turn one\ntwo\nthree\nturn two\n").unwrap();
+    h.finish(2, TurnOutcome::Done);
+    let second = h.before(2);
+    assert_eq!(outcomes(&second), [("chapter", "restores")], "{second}");
+    assert!(second["files"][0].get("threads").is_none(), "{second}");
+    let first = h.before(1);
+    assert_ne!(first["files"][0]["conflict"], "shared", "{first}");
+    assert!(first["files"][0].get("threads").is_none(), "{first}");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn the_files_kept_for_a_thread_go_when_it_is_deleted() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    fs::write(h.root.0.join("chapter"), "revised\n").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    assert_eq!(outcomes(&h.before(1)), [("chapter", "conflict")]);
+    let kept = |h: &ProjectTurn| -> i64 {
+        Connection::open(h.state.0.join("recovery.db"))
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM points)+(SELECT count(*) FROM contents)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert!(kept(&h) > 1);
+    h.svc
+        .handle_request(1, false, false, &json!({"op":"delete","thread":h.thread}), &mut h.log);
+    h.handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: h.thread.clone(),
+        result: Ok(()),
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    while kept(&h) != 0 {
+        assert!(Instant::now() < until, "the files of a deleted thread were kept");
+        h.svc.on_harness_readable(&mut h.log);
+        h.svc.on_wake(&mut h.log);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.svc.shutdown(&mut h.log).unwrap();
+}

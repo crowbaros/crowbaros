@@ -8044,7 +8044,100 @@ reports changes as unavailable for a turn that starts while all six
 slots are taken. Each scan has half a second to visit up to 16,384
 entries and read up to 96 MiB. A turn can keep up to 128 changed
 paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
-“Diff truncated”. Only the comparison survives the turn.
+“Diff truncated”. The diffs stay with the turn. The files themselves are
+kept apart, as a [recovery point](#preview-recovery-point-and-restore-recovery-point).
+
+#### `preview-recovery-point` and `restore-recovery-point`
+
+Before a turn's prompt is sent, Lever keeps what the thread's project folders
+or its copy held then. When the turn ends, it adds what the turn left. The
+person can use this recovery point to put the turn's files back, also after a
+restart. It covers what a [comparison](#read-changes) looks at, with the same
+limits, for every thread in a project. That includes a thread the person
+started in a managed copy. From a [terminal](client/README.md) it is
+`crowbar-agent files-before THREAD TURN`.
+
+A preview changes nothing:
+
+```json
+{"op":"preview-recovery-point","thread":"t-01a2b3c4d5e6","turn":40}
+```
+
+```json
+{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2}
+```
+
+`outcome` says what a restore does with a file:
+
+| Outcome | Meaning |
+| --- | --- |
+| `restores` | It goes back to how it was before the turn. A file the turn added is removed. |
+| `keeps-later-edits` | The turn's lines go back and later edits to other lines stay. |
+| `unchanged` | It already is as it was. |
+| `conflict` | It stays as it is, for the reason in `conflict`. |
+
+| Conflict | Meaning | The person can include it |
+| --- | --- | --- |
+| `unattributed` | The turn's harness didn't say it changed the file. A command, the person or another program did. | Yes |
+| `shared` | Another thread reported an edit to it during the turn. | Yes |
+| `interrupted` | Lever stopped before the turn ended, so it can't tell the turn's edits from later ones. | Yes |
+| `changed-since` | Someone changed the same or a neighboring line since, or a file without lines. | No |
+| `not-kept` | Its earlier contents were not kept. | No |
+| `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
+
+`threads` names other threads that reported an edit to the file during the
+turn or since. An edit counts for the file that the reported path led to at the
+time, through any link. When the path is a link itself, the harness can have
+moved the link and left its file alone, so the file is `unattributed` if nothing
+else says the turn changed it. An edit that the person made in a file while the turn's harness
+edited the same file can't be told apart. `incomplete` says that some files
+were not looked at. `not_covered` names up to 64 paths that recovery leaves
+out, such as ignored files, and `not_covered_count` counts them all. It doesn't
+name generated and sensitive files. `other_acts` counts the commands and other
+tools of the turn. Recovery can't reverse what those did elsewhere, such as a
+message sent. It lists up to 1,000 files, those that can go back first, and
+`more` counts the rest.
+
+To restore, send the `digest` of the preview the person saw, and in `include`
+the conflicts they chose:
+
+```json
+{"op":"restore-recovery-point","thread":"t-01a2b3c4d5e6","turn":40,"digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","include":["map.png"]}
+```
+
+```json
+{"reply":"recovered-files","thread":"t-01a2b3c4d5e6","turn":40,"restore":"9c1d5e7f3a2b4c6d8e0f1a2b","restored":["chapter.txt","notes.txt","map.png"]}
+```
+
+If anything in the preview has changed, Lever changes nothing and answers with
+a new `recovery-preview` that has `"stale":true`. It writes every file beside
+its place first, so a full disk changes nothing either, then swaps them in one
+at a time. A file that someone changes at that very moment is put straight back
+and named in `left`. If it changes twice, the newest version is in its place
+and `left` also names the hidden file beside it that has the other. Permissions
+that someone changed since the turn stay. After an unfinished turn Lever can't
+tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
+`restore` in both requests. A preview lists earlier ones as `restores`. If a
+restore stopped partway, the next preview of that turn removes its temporary
+files, keeps what was already put back and marks it `interrupted`. The preview
+then shows the rest. A folder that is missing or was replaced is refused.
+
+Restoring is refused with `working` while the thread works. Only the person
+can use these requests, for a thread in its original project and outside the
+archive.
+
+Lever keeps the files in `recovery.db` in its state folder, readable by this
+account alone. It keeps the 32 newest points of each project and up to 1 GiB
+of contents, and drops the oldest first. It keeps no point when that would
+leave less than 512 MiB free, and says so in its log without naming files.
+Deleting a thread deletes its points. The
+paths it reported editing stay, without its name, so that a file it and another
+turn both changed is still `shared`. They go when no turn with a recovery point
+is left from before those edits. A restored file gets a new inode, so
+extended attributes and access lists don't come back. A folder that has to be
+made again gets the permissions it had, or is private when Lever doesn't know
+them or stopped before the restore was done. A folder that the turn made stays,
+empty.
 
 #### `read-text`
 

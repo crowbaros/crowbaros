@@ -942,6 +942,9 @@ pub(crate) struct ChangeTarget {
     pub(crate) id: i64,
     pub(crate) project: String,
     pub(crate) scope: crate::project::history::Scope,
+    /// Whether the person sees what the turn changed, which a thread they
+    /// started in a copy of its own does not show.
+    pub(crate) compared: bool,
 }
 
 #[derive(Debug, Clone)]

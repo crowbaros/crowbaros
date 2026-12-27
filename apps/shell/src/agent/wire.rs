@@ -350,6 +350,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::Delegated(_)
         | WireReply::ProjectCopy { .. }
         | WireReply::WorkFolder(_)
+        | WireReply::RecoveryPreview(_)
+        | WireReply::RecoveredFiles(_)
         | WireReply::TitleModel { .. }
         | WireReply::AgentHome(_)
         | WireReply::CapabilityStatus(_)

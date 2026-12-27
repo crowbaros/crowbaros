@@ -1,10 +1,14 @@
 use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope, common_base};
+use crate::project::recovery::{ReadReports, Reported};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::ChangeSummary;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const MAX_FOLDERS: usize = 32;
 const MAX_EXCLUDED: usize = 256;
@@ -25,11 +29,10 @@ impl Store {
         let target = self
             .conn
             .query_row(
-                "SELECT t.id, h.project_id, h.cwd, EXISTS(SELECT 1 FROM tasks WHERE child_thread=h.id) AS given
+                "SELECT t.id, h.project_id, h.cwd, EXISTS(SELECT 1 FROM tasks WHERE child_thread=h.id) AS given, h.copy_id IS NOT NULL
              FROM turns t JOIN threads h ON h.id=t.thread_id
              WHERE t.thread_id=?1 AND t.turn_number=?2 AND h.archived=0 AND h.project_id IS NOT NULL
-             AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL
-             AND (h.copy_id IS NULL OR given)",
+             AND h.project_state IN ('chosen','matched','pending') AND h.project_choices IS NULL",
                 params![thread, turn as i64],
                 |r| {
                     Ok((
@@ -37,21 +40,33 @@ impl Store {
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, bool>(3)?,
+                        r.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((id, project, cwd, given)) = target else {
+        let Some((id, project, cwd, given, copied)) = target else {
             return Ok(None);
         };
-        if given && let Some(folders) = self.folders_of_copy(thread)? {
+        let compared = given || !copied;
+        let folders = if given || copied {
+            self.folders_of_copy(thread)?.or_else(|| copied.then(Vec::new))
+        } else {
+            None
+        };
+        if let Some(folders) = folders {
             let scope = Scope {
                 cwd,
                 folders,
                 excluded: BTreeSet::new(),
                 excluded_identities: BTreeSet::new(),
             };
-            return Ok(Some(ChangeTarget { id, project, scope }));
+            return Ok(Some(ChangeTarget {
+                id,
+                project,
+                scope,
+                compared,
+            }));
         }
         let mut roots = self.conn.prepare_cached(
             "SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid LIMIT ?2",
@@ -96,11 +111,21 @@ impl Store {
                     || scope.excluded_identities.len() > MAX_EXCLUDED
                 {
                     scope.folders.clear();
-                    return Ok(Some(ChangeTarget { id, project, scope }));
+                    return Ok(Some(ChangeTarget {
+                        id,
+                        project,
+                        scope,
+                        compared,
+                    }));
                 }
             }
         }
-        Ok(Some(ChangeTarget { id, project, scope }))
+        Ok(Some(ChangeTarget {
+            id,
+            project,
+            scope,
+            compared,
+        }))
     }
 
     fn folders_of_copy(&self, thread: &str) -> Result<Option<Vec<Folder>>, ProjectError> {
@@ -114,6 +139,63 @@ impl Store {
             Err(error @ ProjectError::Storage(_)) => Err(error),
             Err(_) => Ok(Some(Vec::new())),
         }
+    }
+
+    pub(crate) fn begin_recovery_point(&self, target: &ChangeTarget) -> Result<String, ProjectError> {
+        let point = crate::sys::random_hex(12);
+        self.conn.execute(
+            "INSERT INTO recovery_points(turn_id,project,point) VALUES (?1,?2,?3)
+             ON CONFLICT(turn_id) DO UPDATE SET project=excluded.project,point=excluded.point",
+            params![target.id, target.project, point],
+        )?;
+        Ok(point)
+    }
+
+    /// The recovery points whose turns are still there.
+    pub(crate) fn recovery_points(&self) -> Result<BTreeSet<String>, ProjectError> {
+        let mut query = self.conn.prepare_cached("SELECT point FROM recovery_points")?;
+        let points = query.query_map([], |row| row.get(0))?;
+        Ok(points.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn recovery_point(&self, target: &ChangeTarget) -> Result<Option<String>, ProjectError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT point FROM recovery_points WHERE turn_id=?1 AND project=?2",
+                params![target.id, target.project],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Reads who reported edits during a turn and after it on a connection of
+    /// its own, so that a long history holds up nothing else.
+    pub(crate) fn reported_edits(&self, target: &ChangeTarget) -> ReadReports {
+        let (database, turn) = (self.path().to_owned(), target.id);
+        Arc::new(move || {
+            let conn = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            conn.busy_timeout(Duration::from_secs(1))?;
+            Ok(reported_edits(&conn, turn)?)
+        })
+    }
+
+    /// Takes a deleted thread's name off its edits. They stay for as long as
+    /// another turn's recovery point needs them, so that its files are not
+    /// taken for that turn's alone.
+    pub(in crate::store) fn forget_recovery_thread(&self, thread: &str) -> Result<(), String> {
+        let failed = |e| format!("could not forget the thread's edits: {e}");
+        self.conn
+            .execute("UPDATE recovery_edits SET thread_id=NULL WHERE thread_id=?1", [thread])
+            .map_err(failed)?;
+        self.conn
+            .execute(
+                "DELETE FROM recovery_edits WHERE thread_id IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM recovery_points WHERE turn_id<=newest_turn)",
+                [],
+            )
+            .map_err(failed)?;
+        Ok(())
     }
 
     pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
@@ -246,4 +328,53 @@ impl Store {
             (None, _) => Ok(None),
         }
     }
+}
+
+/// Who reported edits, and how many acts of the turn can have changed
+/// something other than files Lever compares. An edit is ordered by the newest
+/// turn there was, and edits within the second a turn ended count as during it.
+fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
+    let (own, number, ended): (String, i64, Option<i64>) = conn.query_row(
+        "SELECT t.thread_id,t.turn_number,coalesce(c.compared_at,t.ended_at) FROM turns t
+         LEFT JOIN turn_changes c ON c.turn_id=t.id WHERE t.id=?1",
+        [turn],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let mut reported = Reported {
+        other_acts: conn.query_row(
+            "SELECT count(*) FROM acts WHERE thread_id=?1 AND turn_number=?2
+             AND kind NOT IN ('read','edit','search','think')",
+            params![own, number],
+            |row| row.get(0),
+        )?,
+        ..Reported::default()
+    };
+    let mut query = conn.prepare(
+        "SELECT path,coalesce(thread_id,''),turn_number,first_edited_at,edited_at FROM recovery_edits
+         WHERE turn_id=?1 AND certain OR turn_id<>?1 AND newest_turn>=?1",
+    )?;
+    let mut rows = query.query([turn])?;
+    while let Some(row) = rows.next()? {
+        let (path, thread, at): (String, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
+        if thread == own {
+            match at.cmp(&number) {
+                Ordering::Less => {}
+                Ordering::Equal => {
+                    reported.own.insert(path);
+                }
+                Ordering::Greater => {
+                    reported.since.entry(path).or_default().insert(thread);
+                }
+            }
+            continue;
+        }
+        if ended.is_none_or(|ended| first <= ended) {
+            reported.during.entry(path.clone()).or_default().insert(thread.clone());
+        }
+        if ended.is_some_and(|ended| last >= ended) {
+            reported.since.entry(path).or_default().insert(thread);
+        }
+    }
+    Ok(reported)
 }

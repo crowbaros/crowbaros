@@ -929,6 +929,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-capability-status",
                 "project-copies",
                 "read-changes",
+                "preview-recovery-point",
+                "restore-recovery-point",
                 "read-text",
                 "read-turns",
                 "recover-project-folder",
@@ -969,6 +971,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "activity",
                 "agent-home",
                 "changes",
+                "recovery-preview",
+                "recovered-files",
                 "closing",
                 "commands",
                 "default-mode",
@@ -1637,6 +1641,8 @@ fn lever_speaks_every_message_documented_in_readme() {
         record(reply, &mut seen_replies, &mut seen_events);
     }
     std::fs::write(book.0.join("chapter.txt"), "Draft\n").unwrap();
+    std::fs::write(book.0.join(".gitignore"), "drafts\n").unwrap();
+    std::fs::create_dir(book.0.join("drafts")).unwrap();
     let sent = ask_lever(
         &mut person,
         json!({"op":"send","text":"Ask first","project":opened["project"],"cwd":book.0}),
@@ -1668,6 +1674,27 @@ fn lever_speaks_every_message_documented_in_readme() {
             assert!(reply.get("files").is_none());
         }
     }
+    let mut before = blocks
+        .iter()
+        .find(|b| b["op"] == "preview-recovery-point")
+        .unwrap()
+        .clone();
+    let mut restore = blocks
+        .iter()
+        .find(|b| b["op"] == "restore-recovery-point")
+        .unwrap()
+        .clone();
+    for request in [&mut before, &mut restore] {
+        request["thread"] = sent["thread"].clone();
+        request["turn"] = sent["turn"].clone();
+    }
+    let preview = ask_lever(&mut person, before);
+    assert_eq!(preview["files"][1]["conflict"], "unattributed", "{preview}");
+    restore["digest"] = preview["digest"].clone();
+    record(preview, &mut seen_replies, &mut seen_events);
+    let restored = ask_lever(&mut person, restore);
+    assert_eq!(restored["restored"], json!(["map.png"]), "{restored}");
+    record(restored, &mut seen_replies, &mut seen_events);
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let example = |op: &str| blocks.iter().find(|block| block["op"] == op).unwrap().clone();
     let mut drawer = handshake(&lever.surface);
