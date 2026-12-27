@@ -1823,6 +1823,13 @@ fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_threa
         .find(|b| b.message["event"] == "request")
         .unwrap()
         .message;
+    let status = json!({"op":"remote-status"});
+    let pending = pair
+        .service
+        .handle_request(8, true, false, &status, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(pending["prompts"][&pair.caller][0]["request"], event["request"]);
     assert!(!event["answers"].to_string().contains("always"));
     assert_eq!(pair.answer(&event, "always")["code"], "invalid-answer");
     let forged = json!({"op":"answer","thread":pair.caller,"request":event["request"],"answer":"once"});
@@ -1834,6 +1841,12 @@ fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_threa
     assert_eq!(refused["code"], "unauthorized", "{refused}");
     assert_eq!(pair.answer(&event, "once")["reply"], "ok");
     let card = pair.request(&pair.send("queue"));
+    let pending = pair
+        .service
+        .handle_request(8, true, false, &status, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(pending["prompts"], json!({}));
     assert_eq!(pair.answer(&card, "no")["reply"], "ok");
     assert_eq!(pair.next()["ok"], false);
     pair.assert_no_delivery();
@@ -1891,6 +1904,29 @@ fn allowance_replies_preserve_the_confirmed_root_asks_seen_by_wait_thread() {
         }
         assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
         assert_eq!(result(&pair.response(&wait))["waiting_on_person"], waiting);
+        let status = json!({"op":"remote-status"});
+        let reply = pair
+            .service
+            .handle_request(15, true, false, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        let roots = if waiting { json!([pair.target]) } else { json!([]) };
+        assert_eq!(
+            reply,
+            json!({"reply":"remote-status","roots":roots,"shares":[],"prompts":{}})
+        );
+        let refused = pair
+            .service
+            .handle_thread_request(16, true, &pair.caller, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["code"], "unauthorized");
+        let surface = pair
+            .service
+            .handle_request(17, false, false, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        assert_eq!(surface["code"], "unsupported");
     }
 }
 

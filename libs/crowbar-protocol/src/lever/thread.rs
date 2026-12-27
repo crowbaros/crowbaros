@@ -1678,6 +1678,7 @@ pub struct SubagentEventWire {
 
 /// Maximum number of images attached to one `send` request.
 pub const MAX_SEND_IMAGES: usize = 6;
+pub const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum number of documents attached to one `send` request.
 pub const MAX_SEND_DOCUMENTS: usize = 6;

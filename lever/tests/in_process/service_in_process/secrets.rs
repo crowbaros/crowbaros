@@ -201,6 +201,8 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     assert_eq!(event["secret"]["fields"][1]["secret"], true);
     assert_eq!(event["secret"]["fields"][0]["secret"], false);
     assert_eq!(s.resume()["turns"][0]["requests"][0]["secret"], event["secret"]);
+    let pending = s.send(json!({"op":"remote-status"}));
+    assert_eq!(pending["prompts"][&s.thread][0]["secret"], event["secret"]);
     let again = s.service.handle_request(4, false, true, &s.call, &mut s.log);
     assert_eq!(again.reply.unwrap()["ok"], false);
     assert!(again.broadcasts.is_empty());
@@ -225,6 +227,7 @@ fn private_fields_reach_only_the_requesting_bridge_and_only_the_first_answer_win
     }
     let reply = s.answer(&event, json!({"login":LOGIN,"pass":SAMPLE,"code":""}), "provided");
     assert_eq!(s.send(decline)["code"], "no-request");
+    assert_eq!(s.send(json!({"op":"remote-status"}))["prompts"], json!({}));
     let result: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     let files = &result["files"];
     assert_eq!(files.as_object().unwrap().len(), 2);

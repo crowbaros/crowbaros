@@ -6,10 +6,10 @@ use crate::fulcrum::{decode_base64, downscale_rgba_bilinear, encode_base64, enco
 use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
 use crowbar_protocol::lever::{
-    DocumentAttachmentWire, GeneratedImageResult, GeneratedImageSource, ImageAttachmentWire, MAX_DOCUMENT_BYTES,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
-    MAX_VIEWED_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE, VIDEO_STILL_MAX_EDGE,
-    VIEWED_COPY_MAX_EDGE,
+    DocumentAttachmentWire, GeneratedImageResult, GeneratedImageSource, ImageAttachmentWire, MAX_ATTACHMENT_PNG_BYTES,
+    MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES,
+    MAX_VIEWED_COPY_PNG_BYTES, MAX_VIEWED_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE,
+    VIDEO_STILL_MAX_EDGE, VIEWED_COPY_MAX_EDGE,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
@@ -20,7 +20,6 @@ const MIME_SNIFF_BYTES: usize = 8192;
 const STREAM_COPY_BUF_BYTES: usize = 8192;
 
 pub(crate) const MAX_ATTACHMENT_EDGE: u32 = 1920;
-pub(crate) const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_LABEL_CHARS: usize = 128;
 
@@ -432,8 +431,18 @@ pub(crate) fn read_attachment(dir: &Path, id: &str) -> Result<(String, u32, u32,
     if !is_plain_attachment_id(id) {
         return Err("Invalid attachment id.".into());
     }
-    let path = dir.join(format!("{id}.png"));
-    let bytes = fs::read(&path).map_err(|e| format!("Attachment not found: {e}"))?;
+    let path = std::path::absolute(dir.join(format!("{id}.png"))).map_err(|e| e.to_string())?;
+    let relative = path.strip_prefix("/").map_err(|e| e.to_string())?;
+    let limit = MAX_ATTACHMENT_PNG_BYTES as u64;
+    let (file, _) = crowbar_fs::open_regular_beneath_nofollow(Path::new("/"), relative, Some(limit))
+        .map_err(|e| format!("Attachment not found: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_ATTACHMENT_PNG_BYTES {
+        return Err("The attachment exceeds the 2 MiB size limit.".into());
+    }
     let decoder = png::Decoder::new(Cursor::new(&bytes));
     let reader = decoder
         .read_info()
@@ -862,6 +871,17 @@ mod tests {
         assert_eq!((rw, rh), (480, 240));
         assert_eq!(b64, img.data_base64);
         assert!(read_attachment(&dir, "../escape").is_err());
+        std::os::unix::fs::symlink(&paths[0], dir.join("linked.png")).unwrap();
+        assert!(read_attachment(&dir, "linked").is_err());
+        std::os::unix::fs::symlink(&dir, dir.join("redirect")).unwrap();
+        assert!(read_attachment(&dir.join("redirect"), &img.id).is_err());
+        File::options()
+            .write(true)
+            .open(&paths[0])
+            .unwrap()
+            .set_len(MAX_ATTACHMENT_PNG_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_attachment(&dir, &img.id).is_err());
 
         remove_attachments(&dir, &[img.to_wire()]);
         assert!(!paths[0].exists());

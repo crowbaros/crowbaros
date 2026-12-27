@@ -894,7 +894,7 @@ pub(super) fn act_event(thread_id: &str, turn: u64, a: &ActRecord) -> EventFrame
     .into()
 }
 
-fn request_wire(r: &RequestRecord) -> RequestWire {
+pub(super) fn request_wire(r: &RequestRecord) -> RequestWire {
     RequestWire {
         id: r.id.clone(),
         act: r.act.clone(),

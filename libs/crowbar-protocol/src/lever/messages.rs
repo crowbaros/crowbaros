@@ -233,11 +233,19 @@ pub enum FolderRecovery {
     Change { path: String, identity: DirectoryIdentity },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteStatus {
+    pub roots: Vec<String>,
+    pub shares: Vec<String>,
+    pub prompts: BTreeMap<String, Vec<RequestWire>>,
+}
+
 /// Every client-to-Lever request frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
     Status,
+    RemoteStatus,
     Watch,
     List {
         #[serde(default, skip_serializing_if = "is_false")]
@@ -765,6 +773,7 @@ impl ClientRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "kebab-case")]
 pub enum Reply {
+    RemoteStatus(RemoteStatus),
     Changes {
         thread: String,
         turn: u64,

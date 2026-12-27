@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use crowbar_fs::ReadError;
 use crowbar_protocol::launcher::{AttachmentInspected, AttachmentKind};
-use crowbar_protocol::lever::{MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES};
+use crowbar_protocol::lever::{MAX_ATTACHMENT_PNG_BYTES, MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES};
 
 use crate::agent::{IntakeContext, SkippedAtLimit, StagedDocument, StagedImage};
 
@@ -25,7 +25,6 @@ const UNSUPPORTED_IMAGE_MIMES: &[&str] = &["image/bmp", "image/tiff", "image/svg
 
 pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_CLIPBOARD_TEXT_BYTES: usize = 256 * 1024;
-const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_EDGE: u32 = 1920;
 const MAX_DECODED_EDGE: u32 = 8192;
 const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
