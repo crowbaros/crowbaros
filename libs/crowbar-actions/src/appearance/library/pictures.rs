@@ -285,6 +285,7 @@ impl WorkingTheme {
             });
             self.chosen = false;
         }
+        self.kept_by_save &= self.kept == own;
         self.kept = own;
         self.chosen = self.chose_wallpaper();
     }

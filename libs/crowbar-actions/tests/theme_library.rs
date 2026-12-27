@@ -1067,7 +1067,7 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
         (desktop, pixels, entry.version())
     };
     for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
-        let before = theme.clone();
+        let mut before = theme.clone();
         match act {
             Act::Select(index) => {
                 let _ = theme.select(index);
@@ -1105,7 +1105,14 @@ fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec
             Act::Save => theme = home.save(&theme),
             Act::Reopen => {
                 theme = home.open("bay");
-                followed = home.store().display_appearance().unwrap().revision();
+                let desktop = home.store().display_appearance().unwrap();
+                followed = desktop.revision();
+                if theme.pictures().is_empty() {
+                    steps
+                        .iter_mut()
+                        .chain([&mut before])
+                        .for_each(|step| step.follow_wallpaper(&desktop));
+                }
             }
             Act::Undo => {
                 if let Some(step) = steps.pop() {
@@ -1383,4 +1390,266 @@ fn applying_a_theme_under_a_pinned_wallpaper_leaves_nothing_to_save() {
     let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
     result.unwrap();
     assert!(saved.unchanged());
+}
+
+fn applied_bay(home: &Home) -> WorkingTheme {
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(home, "bay");
+    home.open("bay")
+}
+
+fn show_wallpaper(home: &Home, wallpaper: WallpaperChange) {
+    let change = AppearanceChange {
+        wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    appearance::apply(&home.paths, &change).unwrap();
+}
+
+#[test]
+fn a_wallpaper_chosen_again_and_pinned_over_leaves_the_theme_applied() {
+    let acts = [
+        Act::Select(1),
+        Act::Save,
+        Act::Reopen,
+        Act::Add,
+        Act::Reopen,
+        Act::Elsewhere(0),
+        Act::Pin,
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
+
+#[test]
+fn wallpapers_that_arrive_after_the_desktop_changed_leave_the_earlier_ones_nobodys_choice() {
+    let plain = Act::Plain(Plain::Solid);
+    let other = Act::Elsewhere(1);
+    for elsewhere in [vec![plain], vec![other], vec![plain, Act::Arrive, other]] {
+        let acts = [
+            vec![Act::Reopen, Act::Remove(0), Act::Remove(0)],
+            elsewhere,
+            vec![Act::Arrive],
+        ];
+        counts_as_applied_exactly_when_applying_changes_nothing(false, acts.concat()).unwrap();
+    }
+}
+
+#[test]
+fn going_back_past_an_apply_to_no_selected_wallpaper_selects_the_one_on_the_desktop() {
+    let acts = [
+        Act::Plain(Plain::Solid),
+        Act::Reopen,
+        Act::Select(0),
+        Act::Apply,
+        Act::Reopen,
+        Act::Undo,
+        Act::Remove(0),
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
+
+#[test]
+fn wallpapers_that_arrive_under_a_plain_background_leave_it_alone() {
+    let home = Home::new();
+    let opened = applied_bay(&home);
+    show_wallpaper(&home, WallpaperChange::Plain(Plain::Solid));
+    let mut theme = opened.clone();
+    theme.remove(0).unwrap();
+    theme.remove(0).unwrap();
+    theme.add_pictures(&home.paths, arriving(&home, 1).into()).unwrap();
+    assert_eq!(theme.selected(), None);
+
+    let mut chosen = theme.clone();
+    chosen.select(0).unwrap();
+    chosen.remove(0).unwrap();
+    assert_eq!((chosen.selected(), chosen.chose_wallpaper()), (None, false));
+
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    for theme in [theme, saved] {
+        let back = theme.returned_to(&opened);
+        assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+        assert_eq!(back.pictures().len(), 2);
+    }
+    let desktop = home.store().display_appearance().unwrap();
+    assert!(desktop.wallpaper().plain.is_some());
+}
+
+#[test]
+fn a_wallpaper_applied_before_the_desktop_went_plain_is_no_longer_a_choice_to_go_back_to() {
+    let home = Home::new();
+    let mut theme = applied_bay(&home);
+    theme.select(1).unwrap();
+    let (applied, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    show_wallpaper(&home, WallpaperChange::Plain(Plain::Solid));
+    let back = home.open("bay").returned_to(&applied);
+    assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+}
+
+#[test]
+fn going_back_to_no_selected_wallpaper_follows_a_desktop_that_changed_since() {
+    let arrived = [
+        Act::Reopen,
+        Act::Remove(0),
+        Act::Remove(0),
+        Act::Plain(Plain::Solid),
+        Act::Arrive,
+    ];
+    let saved = [
+        Act::Release,
+        Act::Save,
+        Act::Color(1),
+        Act::Reopen,
+        Act::Undo,
+        Act::Remove(0),
+    ];
+    let applied = saved.map(|act| if matches!(act, Act::Save) { Act::Apply } else { act });
+    let mut failed = Vec::new();
+    for (bare, start, then) in [
+        (false, &arrived[..], &[Act::Release, Act::Reopen, Act::Undo][..]),
+        (false, &arrived, &[Act::Release, Act::Reopen, Act::Undo, Act::Remove(0)]),
+        (false, &arrived, &[Act::Elsewhere(0), Act::Reopen, Act::Undo]),
+        (false, &arrived, &saved),
+        (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &saved),
+        (true, &[Act::Plain(Plain::Solid), Act::Reopen, Act::Arrive], &applied),
+        (false, &arrived, &applied),
+        (true, &[Act::Plain(Plain::Solid), Act::Arrive], &applied),
+        (false, &[Act::Plain(Plain::Solid), Act::Reopen], &applied),
+        (
+            false,
+            &[Act::Plain(Plain::Solid), Act::Reopen, Act::Elsewhere(0)],
+            &applied[1..],
+        ),
+    ] {
+        let acts = [start, then].concat();
+        if let Err(error) = counts_as_applied_exactly_when_applying_changes_nothing(bare, acts.clone()) {
+            failed.push(format!("{bare} {acts:?}: {error}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn a_theme_whose_wallpapers_changed_under_a_kept_one_is_not_applied_once_that_is_released() {
+    let keep = |on| {
+        Act::Setup(SetupEdits {
+            keep: Some(on),
+            ..Default::default()
+        })
+    };
+    for (bare, acts) in [
+        (true, vec![keep(true), Act::Add, Act::Apply, keep(false)]),
+        (
+            false,
+            vec![keep(true), Act::Remove(0), Act::Remove(0), Act::Apply, keep(false)],
+        ),
+    ] {
+        counts_as_applied_exactly_when_applying_changes_nothing(bare, acts).unwrap();
+    }
+}
+
+#[test]
+fn wallpapers_of_an_earlier_opening_follow_the_desktop_of_a_theme_that_saved_none() {
+    let arrived = [Act::Plain(Plain::Solid), Act::Arrive];
+    for then in [
+        vec![Act::Reopen, Act::Release, Act::Reopen, Act::Undo],
+        vec![Act::Release, Act::Reopen, Act::Undo],
+    ] {
+        let acts = arrived.into_iter().chain(then).collect();
+        counts_as_applied_exactly_when_applying_changes_nothing(true, acts).unwrap();
+    }
+}
+
+#[test]
+fn a_save_under_a_plain_desktop_makes_no_earlier_wallpaper_a_choice() {
+    let home = Home::new();
+    let mut theme = applied_bay(&home);
+    theme.select(1).unwrap();
+    let (mut theme, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    theme.remove(0).unwrap();
+    let left = theme.clone();
+    assert_eq!((left.selected(), left.chose_wallpaper()), (Some(0), false));
+    theme.remove(0).unwrap();
+    theme = home.save(&theme);
+    home.add(
+        &mut theme,
+        &home.picture("more.bmp", [190; 3], [15; 3]),
+        PictureUse::Add,
+    );
+    show_wallpaper(&home, WallpaperChange::Plain(Plain::Solid));
+    let saved = home.save(&theme);
+    let back = saved.returned_to(&left);
+    assert_eq!((back.selected(), back.chose_wallpaper()), (None, false));
+}
+
+#[test]
+fn an_apply_that_leaves_the_wallpaper_alone_makes_no_earlier_one_a_choice() {
+    let home = Home::new();
+    let first = applied_bay(&home);
+    show_wallpaper(&home, WallpaperChange::Plain(Plain::Solid));
+    let mut theme = home.open("bay");
+    show_wallpaper(&home, WallpaperChange::Background("a.bmp".into()));
+    theme.change_color(set(Role::Danger, 0xcc7722)).unwrap();
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    let back = saved.returned_to(&first);
+    assert_eq!((back.wallpaper(), back.chose_wallpaper()), (Some("a.bmp"), false));
+}
+
+#[test]
+fn going_back_past_a_save_that_gave_another_wallpaper_chooses_the_earlier_one() {
+    let applied = |home: &Home, theme: &WorkingTheme| {
+        let (saved, result) = save_and_apply(&home.paths, theme, None).unwrap();
+        result.unwrap();
+        saved
+    };
+    let choice = |theme: &WorkingTheme| (theme.wallpaper().map(str::to_owned), theme.chose_wallpaper());
+    let earlier = (Some("b.bmp".to_owned()), true);
+
+    let home = Home::new();
+    let opened = applied_bay(&home);
+    let mut colored = opened.clone();
+    colored.change_color(set(Role::Danger, 0xcc7722)).unwrap();
+    let mut other = colored.clone();
+    other.select(1).unwrap();
+    let mut saved = applied(&home, &other);
+    assert_eq!(choice(&saved.returned_to(&colored)), earlier);
+    assert_eq!(choice(&saved.returned_to(&colored).returned_to(&opened)), earlier);
+    saved.change_color(set(Role::Danger, 0x3377cc)).unwrap();
+    saved = home.save(&saved);
+    assert_eq!(choice(&saved.returned_to(&opened)), earlier);
+    saved.change_color(set(Role::Danger, 0x77cc33)).unwrap();
+    saved = applied(&home, &saved);
+    assert_eq!(choice(&saved.returned_to(&opened)), earlier);
+
+    saved.remove(0).unwrap();
+    saved.remove(0).unwrap();
+    show_wallpaper(&home, WallpaperChange::Plain(Plain::Solid));
+    saved.add_pictures(&home.paths, arriving(&home, 1).into()).unwrap();
+    assert_eq!(choice(&saved.returned_to(&opened)), (None, false));
+
+    let home = Home::new();
+    let opened = applied_bay(&home);
+    let mut fewer = opened.clone();
+    fewer.remove(0).unwrap();
+    assert_eq!(choice(&home.save(&fewer).returned_to(&opened)), earlier);
+
+    let home = Home::new();
+    home.save(&named("Bay"));
+    apply(&home, "bay");
+    let mut came = home.open("bay");
+    came.add_pictures(&home.paths, arriving(&home, 1).into()).unwrap();
+    let mut fewer = came.clone();
+    fewer.remove(0).unwrap();
+    assert_eq!(choice(&home.save(&fewer).returned_to(&came)), earlier);
 }
