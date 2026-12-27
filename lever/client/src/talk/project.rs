@@ -187,12 +187,16 @@ impl Destination {
         &self.id
     }
 
+    fn review(&mut self, mode: &str) {
+        show_access(mode);
+        self.access = Some(mode.to_owned());
+        self.review_access = true;
+    }
+
     pub(super) fn observe_access(&mut self, mode: &str) {
         if self.options.mode.is_none() && self.access.as_deref() != Some(mode) {
             eprintln!("Project access changed.");
-            show_access(mode);
-            self.access = Some(mode.to_owned());
-            self.review_access = true;
+            self.review(mode);
         }
     }
 
@@ -201,8 +205,11 @@ impl Destination {
             eprintln!("Check project access before retrying.");
             return false;
         };
-        self.observe_access(mode);
-        if std::mem::take(&mut self.review_access) || self.access.as_deref() != Some(mode) {
+        if self.access.as_deref() != Some(mode) {
+            eprintln!("A retry uses the conversation’s current access.");
+            self.review(mode);
+        }
+        if std::mem::take(&mut self.review_access) {
             eprintln!("Check access and use /retry to send the unanswered message again.");
             return false;
         }
@@ -305,6 +312,12 @@ impl Destination {
                 self.access = Some(mode);
                 self.review_access = self.interactive;
             }
+        } else if let Some(mode) = &options.mode
+            && self.access.as_ref() != Some(mode)
+        {
+            eprintln!("New messages use the access you chose with --mode.");
+            show_access(mode);
+            self.access.clone_from(&options.mode);
         }
         if !self.access.as_deref().is_some_and(is_known_mode) {
             eprintln!("Check the conversation's access or choose it with --mode before sending.");

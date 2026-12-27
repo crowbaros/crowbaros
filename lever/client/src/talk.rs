@@ -1337,11 +1337,6 @@ fn retry_in(
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    if let Some(destination) = project.as_mut()
-        && !destination.check_retry(record.mode.as_deref())
-    {
-        return Ok(Ended::Refused);
-    }
     let Some((turn, offer)) = record
         .turns
         .last()
@@ -1349,6 +1344,11 @@ fn retry_in(
     else {
         return Ok(nothing_to_retry());
     };
+    if let Some(destination) = project.as_mut()
+        && !destination.check_retry(record.mode.as_deref())
+    {
+        return Ok(Ended::Refused);
+    }
     if let Some(says) = offer.leaves_out() {
         eprintln!("{says}");
     }

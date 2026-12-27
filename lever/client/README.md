@@ -147,7 +147,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   thread when it already accepted that message. Use a fresh key for a
   different message or to send one you took back or stopped while queued.
   In the line editor, `/resend` tries the last unsent message again.
-  `/retry` is for a turn that started and went unanswered.
+  `/retry` is for a turn that started and went unanswered. It uses the
+  conversation's current access. If that differs from `--mode`, review
+  the access shown and enter `/retry` again. Your next new message still
+  uses the access you chose with `--mode`.
 
   Concurrent first messages with compatible choices go to one thread
   in the order Lever accepts them. If another client chose a different
