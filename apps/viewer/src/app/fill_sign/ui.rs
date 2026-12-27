@@ -115,15 +115,14 @@ impl Viewer {
     pub(crate) fn end_fill_drag(&mut self) {
         self.fill.drag = None;
     }
-    fn place(&mut self, mark: Mark, page: usize, cx: &mut Context<Self>) -> Result<(), String> {
-        let message = self.fill.place(
+    fn place(&mut self, mark: Mark, page: usize) -> Result<(), String> {
+        self.status = self.fill.place(
             self.page_sizes.get(&page),
             self.visible_page_rect(page),
             mark,
             page,
             None,
         )?;
-        self.report(message, cx);
         Ok(())
     }
     pub(crate) fn toggle_fill(&mut self, _: &FillSign, w: &mut Window, cx: &mut Context<Self>) {
@@ -211,13 +210,13 @@ impl Viewer {
         let result = match cmd {
             Command::Signature => {
                 if let Some(ink) = self.fill.signature.clone() {
-                    self.place(Mark::Ink(ink), page, cx)
+                    self.place(Mark::Ink(ink), page)
                 } else {
                     self.read_library(None, true, cx);
                     Ok(())
                 }
             }
-            Command::Date => self.place(Mark::Date(today()), page, cx),
+            Command::Date => self.place(Mark::Date(today()), page),
             Command::Text => {
                 self.ask(Prompt::FillText(page, None), w, cx);
                 Ok(())
@@ -483,7 +482,7 @@ impl Viewer {
                             Ok(Some(image)) => {
                                 s.fill.signature = Some(image.clone());
                                 s.report("Use this signature or import another.", cx);
-                                if place && let Err(e) = s.place(Mark::Ink(image), s.target_page(), cx) {
+                                if place && let Err(e) = s.place(Mark::Ink(image), s.target_page()) {
                                     s.report(e, cx);
                                 }
                             }

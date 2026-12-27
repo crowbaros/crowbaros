@@ -537,7 +537,8 @@ The footer shows the saved source of the desktop's wallpaper. In a window
 under 900px wide, or a wider one with larger text, each result, instruction
 and error also appears in full over the picture for as long as it takes to
 read, clear of any open panel. The footer then keeps it in place of the
-source.
+source. What Fill & Sign says about a spot you click or an item you place
+stays in the footer, so nothing covers that spot.
 **Follow theme wallpaper** under **Desktop** releases that pin and returns to
 the current design's last picture. If the selected artwork is missing or
 invalid, the picture stays pinned. **Follow desktop wallpaper** under **Lock

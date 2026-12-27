@@ -318,7 +318,7 @@ impl Viewer {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.busy = false;
-                quote::open(result, cx, |s, error, _| s.status = error);
+                quote::open(result, cx, Self::report);
                 cx.notify();
             });
         })

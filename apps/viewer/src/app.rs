@@ -1266,7 +1266,7 @@ impl Viewer {
                 edit,
                 value,
             ) {
-                Ok(message) => self.report(message, cx),
+                Ok(message) => self.status = message,
                 Err(error) => {
                     self.report(error, cx);
                     self.prompt = Some(prompt);

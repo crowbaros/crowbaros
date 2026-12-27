@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_theme::typography::TextSize;
+use crowbar_ui::quote::Intake;
+use gpui::Keystroke;
 use std::time::Instant;
 
 const SHORT: &str = "Pinned to the lock screen.";
@@ -172,15 +174,62 @@ fn fill_and_sign_says_what_to_do_in_full_in_a_narrow_window(cx: &mut TestAppCont
     };
     win.simulate_keystrokes("ctrl-shift-s");
     shown(win, "Click a spot or drag an item. Arrows move · Shift+arrows resize");
+    let page = logical(win, Role::Group, "Picture or page");
+    let low = gpui::point(page.center().x + px(72.), page.bottom() - px(40.));
+    win.simulate_click(low, gpui::Modifiers::default());
+    let beside_the_spot = |win: &mut VisualTestContext, message: &str| {
+        win.run_until_parked();
+        assert_window_tree(win).assert_visible(Role::Status, message);
+        assert!(win.debug_bounds("Message").is_none(), "{message} covers the page");
+    };
+    beside_the_spot(win, "Page 1 · S Signature · T Text · D Date");
+    let placed = "Page 1 · Drag to move · Shift+arrows resize";
     win.simulate_keystrokes("d");
-    shown(win, "Page 1 · Drag to move · Shift+arrows resize");
+    beside_the_spot(win, placed);
     win.simulate_keystrokes("left");
     win.run_until_parked();
     assert!(win.debug_bounds("Message").is_none(), "a position stays in the footer");
+    win.simulate_click(low, gpui::Modifiers::default());
+    win.simulate_keystrokes("t");
+    win.simulate_input("Paid");
+    win.simulate_keystrokes("enter");
+    beside_the_spot(win, placed);
     win.simulate_keystrokes("delete");
     shown(win, "Item removed.");
     win.simulate_keystrokes("t enter");
     let refused = view.read_with(win, |view, _| view.status.clone());
     assert!(!refused.is_empty() && view.read_with(win, |view, _| view.prompt.is_some()));
     shown(win, &refused);
+}
+
+#[gpui::test]
+fn an_agent_error_after_markup_is_closed_is_shown_in_full(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    if Intake::isolated(dir.path(), &[]).is_none() {
+        return;
+    }
+    std::fs::remove_file(std::env::var_os("CROWBAR_QUOTE_SOCKET").unwrap()).unwrap();
+    let file = dir.path().join("photo.png");
+    image::RgbaImage::new(300, 200).save(&file).unwrap();
+    let (view, win) = window(cx, Some(file));
+    win.simulate_resize(size(px(720.), px(600.)));
+    win.dispatch_action(AskArea);
+    settled(win, |win| view.read_with(win, |view, _| view.markup.is_some()));
+    win.simulate_keystrokes("right");
+    let press = |win: &mut VisualTestContext, key: &'static str| {
+        let key = Keystroke::parse(key).unwrap();
+        win.update(|w, cx| w.dispatch_keystroke(key, cx));
+    };
+    press(win, "enter");
+    assert!(view.read_with(win, |view, _| view.busy));
+    while view.read_with(win, |view, _| view.busy) {
+        assert!(win.executor().tick());
+    }
+    press(win, "escape");
+    press(win, "escape");
+    assert!(view.read_with(win, |view, _| view.markup.is_none() && view.status.is_empty()));
+    let error = "Could not reach the Agent drawer. Try again.";
+    settled(win, |win| view.read_with(win, |view, _| view.status == error));
+    assert_window_tree(win).assert_visible(Role::Status, error);
+    assert!(win.debug_bounds("Message").is_some());
 }
