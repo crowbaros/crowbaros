@@ -4,9 +4,9 @@ use super::{
 };
 use crate::{commands::retry_key, places, render::mode_name};
 use crowbar_protocol::lever::{
-    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, ErrorCode, InstancesSnapshot, LaunchCopy, LaunchThread,
-    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults, StartSource,
-    ThreadSummary, WorkFolder, is_known_mode,
+    CHOOSE_ACCESS, CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, ErrorCode, InstancesSnapshot, LaunchCopy,
+    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults,
+    StartSource, ThreadSummary, WorkFolder, is_known_mode,
 };
 
 fn choose<'a>(projects: &'a [ProjectSummary], hidden: &'a [ProjectSummary], query: &str) -> Option<&'a ProjectSummary> {
@@ -336,6 +336,10 @@ impl Destination {
         };
         self.unsent = Some(line.clone());
         let options = &mut self.options;
+        let receipt_only = thread.is_some()
+            && options.request_id.is_some()
+            && options.mode.is_none()
+            && self.access.as_deref() == Some(CHOOSE_ACCESS);
         let key = match &options.request_id {
             Some(key) => key.clone(),
             None => retry_key()?,
@@ -368,7 +372,7 @@ impl Destination {
             show_access(mode);
             self.access.clone_from(&self.options.mode);
         }
-        if !self.access.as_deref().is_some_and(is_known_mode) {
+        if !receipt_only && !self.access.as_deref().is_some_and(is_known_mode) {
             eprintln!("Check the conversation's access or choose it with --mode before sending.");
             return Ok(self.refused());
         }
@@ -399,7 +403,11 @@ impl Destination {
             retry: None,
             text: line,
             cwd: options.cwd.clone(),
-            workspace: options.workspace.clone(),
+            workspace: if thread.is_none() {
+                options.workspace.clone()
+            } else {
+                None
+            },
             instance: options.instance.clone(),
             mode: options.mode.clone(),
             model: options.model.clone(),
@@ -425,6 +433,9 @@ impl Destination {
                 }
             );
             let outcome = after_delivery(lever, thread, reply, activity)?;
+            if changed && self.options.instance.is_some() && self.options.mode.is_none() {
+                eprintln!("Choose access for the selected harness with --mode before sending.");
+            }
             if self.interactive && matches!(outcome.selection, NextSelection::RefreshProject) {
                 self.start = None;
                 if let Some(mode) = self.first_access(lever)? {
@@ -502,7 +513,12 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
             return Ok(Ended::Failed);
         }
         destination.options.cwd = None;
-        destination.options.workspace = None;
+        if destination.options.workspace.is_some() {
+            destination.options.workspace = row.copy.as_ref().map(|copy| LaunchWorkspace::ExistingCopy {
+                id: Some(copy.copy_id.clone()),
+                path: None,
+            });
+        }
         destination.options.mode.clone().or_else(|| row.mode.clone())
     } else {
         if !destination.place(lever)? {

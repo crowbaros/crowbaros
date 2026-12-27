@@ -138,6 +138,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Settings for the rest. Preparing a copy for a conversation runs no
   setup actions. Later messages keep the thread's location and choices
   unless you choose another harness, Model, effort, switch or mode.
+  If switching harnesses would change the access shown, choose the
+  access for that harness with `--mode` before sending.
   To work elsewhere, use `launch` for an independent thread.
 
   Each send prints a retry key. If the reply is lost, use the printed
@@ -148,7 +150,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the message while reviewing access. For a later line, use
   `crowbar-agent project ID --key KEY "the later line"`. The ID keeps
   the destination clear even if the name changes. Lever returns the saved
-  thread when it already accepted that message. Use a fresh key for a
+  thread when it already accepted that message. If a different harness
+  needs an access choice, the same key and message still recover the
+  receipt. New work waits for your choice. Use a fresh key for a
   different message or to send one you took back or stopped while queued.
   In the line editor, `/resend` tries the last unsent message again.
   `/retry` is for a turn that started and went unanswered. It uses the
