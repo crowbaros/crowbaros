@@ -265,6 +265,73 @@ fn the_chosen_limit_covers_each_return_from_the_report_even_after_an_early_read_
 }
 
 #[test]
+fn each_report_keeps_the_persons_choice_independently_of_what_one_assignment_got() {
+    for chosen in DelegateAccess::ALL {
+        for actual in DelegateAccess::ALL {
+            in_parent("report-selection", |store| {
+                let target =
+                    serde_json::json!({"instance":"work","model":"example","effort":"high","access":chosen.id()});
+                store.set_turn_delegate("parent", 1, &target.to_string()).unwrap();
+                let mut request = task();
+                request.turn = begins(store, Some(TurnOrigin::Harness));
+                let plan = if actual.limited() {
+                    super::limits::limited("child", actual)
+                } else {
+                    super::limits::ordinary("child", "full-access")
+                };
+                let folder = CheckedFolder {
+                    cwd: "/tmp".into(),
+                    identity: "folder".into(),
+                };
+                store
+                    .begin_group(&request, &folder, &[plan], admission(true, 12))
+                    .unwrap();
+                let turn = report(store, &end(store, "child", &TurnState::Done).unwrap());
+                let limits = store.report_limits("parent", turn).unwrap();
+                let selected = limits
+                    .iter()
+                    .filter(|choice| choice.matches_assignment("work", "example", "high"))
+                    .map(|choice| choice.access)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    selected,
+                    chosen.limited().then_some(chosen).as_slice(),
+                    "{chosen:?} {actual:?}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_result_read_during_a_different_groups_return_carries_its_report_limit_too() {
+    in_parent("report-read", |store| {
+        let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
+        store.set_turn_delegate("parent", 1, target).unwrap();
+        give(store, "earlier");
+        let mut request = task();
+        request.turn = begins(store, Some(TurnOrigin::Harness));
+        let task = super::limits::launch(store, &request, "later");
+        let parent_turn = report(store, &end(store, "earlier", &TurnState::Done).unwrap());
+        assert!(store.report_limits("parent", parent_turn).unwrap().is_empty());
+        end(store, "later", &TurnState::Done).unwrap();
+        store
+            .result_read("parent", &task, parent_turn, true, 30)
+            .unwrap()
+            .unwrap();
+        let limits = store.report_limits("parent", parent_turn).unwrap();
+        assert!(
+            limits
+                .iter()
+                .any(|choice| choice.matches_assignment("work", "example", "high")
+                    && choice.access == DelegateAccess::FilesOnly),
+            "{limits:?}"
+        );
+        assert!(store.report_limits("parent", begins(store, None)).unwrap().is_empty());
+    });
+}
+
+#[test]
 fn a_target_the_person_chose_stands_while_its_group_still_reports() {
     for choice in [TaskReport::Each, TaskReport::Group] {
         in_parent("choice-read", |store| {
