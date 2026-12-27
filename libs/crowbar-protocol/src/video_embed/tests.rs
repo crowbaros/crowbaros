@@ -272,5 +272,5 @@ fn pictures_keep_their_own_labels_and_places_among_videos() {
     assert_eq!(first.path, "/a/plot 1.PNG");
     assert_eq!(last.alt, "");
     assert_eq!(&text[last.range.clone()], "![](<a b.jpeg>)");
-    assert_eq!(video_embeds(text), [clip.clone()]);
+    assert_eq!(video_embeds(text), std::slice::from_ref(clip));
 }
