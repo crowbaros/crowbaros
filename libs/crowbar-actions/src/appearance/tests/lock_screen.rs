@@ -143,7 +143,7 @@ fn every_wallpaper_action_reaches_the_lock_screen_alone() {
     };
     let unchanged = desktop_before(&fx);
     let photo = fx.picture("photo.png", &ONE_ORANGE_PIXEL_PNG);
-    let added = fx.added("Dune.png", &ONE_BLUE_PIXEL_PNG);
+    let added = fx.added("Dune.png", &ONE_ORANGE_PIXEL_PNG);
     let steps = [
         (
             "adjust",
@@ -165,8 +165,8 @@ fn every_wallpaper_action_reaches_the_lock_screen_alone() {
         ),
         (
             "set",
-            json!({"target": "lock", "background": "nord/quiet-signal.png"}),
-            "nord/quiet-signal.png",
+            json!({"target": "lock", "background": "nullkeel-dark/nightwatch.png"}),
+            "nullkeel-dark/nightwatch.png",
             "another",
         ),
         (
@@ -309,13 +309,53 @@ fn a_new_source_for_the_same_picture_is_saved_without_a_word_about_another_wallp
     let pixel = [0, 0, 0, 255];
     let stale = set_personal_lock_wallpaper(&fx.paths, &pinned, (1, 1), 1, 1, &pixel);
     assert_eq!(stale.unwrap_err().kind, ErrorKind::Conflict);
+}
+
+#[test]
+fn the_lock_screen_shows_another_wallpaper_only_when_its_picture_changes() {
+    let fx = Fixture::new();
+    fx.save_own_themes();
+    let copied = [fx.picture("first.png", &ONE_BLUE_PIXEL_PNG)];
+    let colors = crowbar_theme::builtin::nord().colors;
+    let dark = crowbar_theme::Appearance::Dark;
+    let store = fx.paths.theme_store();
+    store.save_custom_theme("Copy", colors, dark, &copied).unwrap();
+    let blue = fx.added("blue.png", &ONE_BLUE_PIXEL_PNG);
+    let orange = fx.added("orange.png", &ONE_ORANGE_PIXEL_PNG);
+    let small = image::RgbaImage::from_pixel(1, 1, image::Rgba(BLUE));
+    let wide = fx.root.join("wide.png");
+    image::imageops::resize(&small, 2, 1, image::imageops::FilterType::Nearest)
+        .save(&wide)
+        .unwrap();
+    let wide = fx.added("wide.png", &fs::read(wide).unwrap());
+    fx.run("wallpaper", "adjust", json!({"target": "lock", "keep": true}))
+        .unwrap();
+    assert_eq!(fx.lock_pixels(), None, "the lock screen starts from built-in artwork");
+
+    let shows = |source: &str| apply(&fx.paths, &own(source)).unwrap();
     let another = Some("The lock screen shows another wallpaper.");
-    for other in ["@solid", "@gradient"] {
-        assert_eq!(
-            apply(&fx.paths, &own(other)).unwrap().lock_screen_change.as_deref(),
-            another
-        );
+    for (source, change) in [
+        ("nullkeel-dark/signal-feather.png", None),
+        (orange.as_str(), None),
+        ("fixture/first.png", another),
+        ("copy/first.png", None),
+        (blue.as_str(), None),
+        ("fixture/first.png", None),
+        (wide.as_str(), another),
+        ("@solid", another),
+        ("@gradient", another),
+        (blue.as_str(), another),
+    ] {
+        let saved = shows(source);
+        assert!(saved.changed, "{source}");
+        assert_eq!(saved.lock_screen_change.as_deref(), change, "{source}");
     }
+    shows("copy/first.png");
+    assert_eq!(undo(&fx.paths, None).unwrap().lock_screen_change, None);
+
+    let file = fx.revision().choice().lock_wallpaper_file(&store).unwrap();
+    fs::write(file, b"damaged").unwrap();
+    assert_eq!(shows("copy/first.png").lock_screen_change.as_deref(), another);
 }
 
 #[test]

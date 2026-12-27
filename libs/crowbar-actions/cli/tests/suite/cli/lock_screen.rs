@@ -91,13 +91,13 @@ fn the_lock_flag_moves_a_wallpaper_command_to_the_lock_screen_and_says_so() {
             adjusted,
         ),
         (
-            vec!["wallpaper", "set", "@solid", "--lock"],
-            "lock-wallpaper-choice: @solid",
+            vec!["wallpaper", "set", "--lock", "nullkeel-black/black.png"],
+            "lock-wallpaper-choice: nullkeel-black/black.png",
             another,
         ),
         (
-            vec!["wallpaper", "set", "--lock", "nullkeel-black/black.png"],
-            "lock-wallpaper-choice: nullkeel-black/black.png",
+            vec!["wallpaper", "set", "@solid", "--lock"],
+            "lock-wallpaper-choice: @solid",
             another,
         ),
         (
