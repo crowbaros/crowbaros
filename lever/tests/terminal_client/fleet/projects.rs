@@ -55,9 +55,8 @@ fn works(lab: &Lab, args: &[&str]) -> String {
     result.out
 }
 
-fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, String) {
-    let (id, peer) = pair(owner, visitor);
-    let sharing = Running::start(owner.agent(&["fleet", "share-project", &peer, there, "127.0.0.1:0"]));
+fn route(owner: &Lab, peer: &str, there: &str) -> (Running, String) {
+    let sharing = Running::start(owner.agent(&["fleet", "share-project", peer, there, "127.0.0.1:0"]));
     sharing.wait_for_err("Ctrl+C closes this route.");
     let output = sharing.err.lock().unwrap().clone();
     let address = output
@@ -68,11 +67,77 @@ fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, Str
         .unwrap()
         .0;
     assert!(address.starts_with("127.0.0.1:"));
-    let inspected = works(visitor, &["fleet", "inspect", &id, address]);
+    (sharing, address.to_owned())
+}
+
+fn connect(owner: &Lab, visitor: &Lab, here: &str, there: &str) -> (Running, String) {
+    let (id, peer) = pair(owner, visitor);
+    let (sharing, address) = route(owner, &peer, there);
+    let inspected = works(visitor, &["fleet", "inspect", &id, &address]);
     assert!(inspected.contains(there));
-    let linked = works(visitor, &["fleet", "link", here, &id, address, there]);
-    assert!(linked.contains(here));
+    let linked = visitor.run(&["fleet", "link", here, &id, &address, there], "yes\n");
+    assert_eq!(linked.status, 0, "{linked:?}");
+    assert!(linked.out.contains(here));
     (sharing, id)
+}
+
+#[test]
+fn linking_after_recovery_requires_review_of_the_final_folder_even_with_the_same_project_id_and_path() {
+    let mut owner = Lab::empty();
+    let mut visitor = Lab::empty();
+    owner.start_lever(uid(), None);
+    visitor.start_lever(uid(), None);
+    let there = project(&owner, "Book");
+    let here = project(&visitor, "Notes");
+    let (id, peer) = pair(&owner, &visitor);
+    let (mut sharing, address) = route(&owner, &peer, &there);
+    let reviewed = works(&visitor, &["fleet", "inspect", &id, &address]);
+    assert!(reviewed.contains(&there));
+    sharing.child.kill().unwrap();
+    sharing.ended();
+    let folder = owner.directory.join("home/Book");
+    let inspect = json!({"op":"list-dirs","path":folder,"exact":true});
+    let original = request(&owner, &inspect);
+    fs::rename(&folder, owner.directory.join("home/Previous")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let replacement = request(&owner, &inspect);
+    assert_ne!(original["identity"], replacement["identity"]);
+    let recovered = request(
+        &owner,
+        &json!({
+            "op":"recover-project-folder","project":there,"path":folder,"identity":original["identity"],
+            "action":{"kind":"change","path":folder,"identity":replacement["identity"]}
+        }),
+    );
+    assert_eq!(recovered["reply"], "project-saved", "{recovered}");
+    assert_eq!(recovered["project"], there);
+    let (mut sharing, address) = route(&owner, &peer, &there);
+    let args = ["fleet", "link", &here, &id, &address, &there];
+    for answer in ["", "no\n"] {
+        let declined = visitor.run(&args, answer);
+        assert_ne!(declined.status, 0, "{declined:?}");
+        assert!(
+            declined.err.contains("Type yes to confirm") && declined.err.contains(&id),
+            "{declined:?}"
+        );
+        assert!(
+            declined.out.contains(folder.to_str().unwrap()) && declined.out.contains(&there),
+            "{declined:?}"
+        );
+        let identity = |out: &str| {
+            out.lines()
+                .find(|line| line.starts_with("Folder ID"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_ne!(identity(&reviewed), identity(&declined.out));
+        assert!(works(&visitor, &["fleet", "links", &here]).contains("No linked projects"));
+    }
+    let confirmed = visitor.run(&args, "yes\n");
+    assert_eq!(confirmed.status, 0, "{confirmed:?}");
+    assert!(works(&visitor, &["fleet", "links", &here]).contains(&there));
+    sharing.child.kill().unwrap();
+    sharing.ended();
 }
 
 #[test]

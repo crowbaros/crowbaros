@@ -1,0 +1,242 @@
+use super::*;
+
+struct Machines {
+    owner: RunningLever,
+    visitor: RunningLever,
+    route: UnixStream,
+    link: LinkedProject,
+    offer: ProjectOffer,
+    here: TempDir,
+    _there: TempDir,
+}
+
+impl Machines {
+    fn new(fast: bool) -> Self {
+        let here = TempDir::new();
+        let there = TempDir::new();
+        if fast {
+            std::fs::write(here.0.join("full"), "").unwrap();
+        }
+        let owner = start(&here.0);
+        let visitor = start(&there.0);
+        let pair = pair_machines(&owner, &visitor);
+        let id = project(&owner, &here.0.join("lever-home/Book"), None);
+        let local = project(&visitor, &there.0.join("lever-home/Pages"), None);
+        if fast {
+            let mut person = handshake(&owner.person);
+            let models = call(&mut person, json!({"op":"models","instance":"fixture"}));
+            assert_eq!(models["reply"], "models", "{models}");
+            let start = json!({"instance":"fixture","model":"fixture","switches":{"fast":true}});
+            let saved = call(
+                &mut person,
+                json!({"op":"set-project-start","project":id,"expected":{},"start":start}),
+            );
+            assert_eq!(saved["reply"], "project-saved", "{saved}");
+        }
+        let (route, destination) = share(&owner, &pair, &id);
+        let (offer, _) = inspect(&visitor, &destination);
+        let link = link(&visitor, &local, &destination, &offer);
+        Self {
+            owner,
+            visitor,
+            route,
+            link,
+            offer,
+            here,
+            _there: there,
+        }
+    }
+
+    fn visit(&self, operation: ProjectVisit) -> ProjectReport {
+        visit(&self.visitor, &self.link, operation)
+    }
+
+    fn launch(&self, key: &str, text: &str) -> ProjectReport {
+        self.visit(launch(&self.offer.start, key, text))
+    }
+
+    fn reply(&self, target: &OwnedThread, key: &str, text: &str) -> ProjectReport {
+        let ProjectReport::Opened { thread, .. } = self.visit(opened(target)) else {
+            panic!("missing thread")
+        };
+        self.visit(ProjectVisit::Reply {
+            target: target.clone(),
+            expected: thread.start,
+            key: key.into(),
+            text: text.into(),
+        })
+    }
+
+    fn finished(&self, target: &OwnedThread, turn: usize) -> Value {
+        let mut peer = handshake(&self.owner.person);
+        wait_until("the scripted owner turn", || {
+            resume(&mut peer, &target.thread)["turns"][turn - 1]["state"] == "done"
+        });
+        resume(&mut peer, &target.thread)
+    }
+}
+
+#[test]
+fn the_confirmed_switch_reaches_the_harness_and_the_saved_receipt() {
+    let machines = Machines::new(true);
+    assert_eq!(machines.offer.start.switches.get("fast"), Some(&true));
+    let accepted = machines.launch("speed", "Which speed?");
+    let ProjectReport::Accepted { target, start, .. } = &accepted else {
+        panic!("{accepted:?}")
+    };
+    let record = machines.finished(target, 1);
+    let receipt = machines.visit(resolve("speed"));
+    assert_eq!(record["turns"][0]["answer"], "priority", "{accepted:?} {receipt:?}");
+    assert_eq!(record["switches"]["fast"], true);
+    assert_eq!(start.switches.get("fast"), Some(&true));
+    assert!(
+        matches!(receipt, ProjectReport::Accepted { start: saved, target: thread, .. }
+        if &saved == start && &thread == target)
+    );
+    assert!(threads(&machines.visitor).is_empty());
+}
+
+#[test]
+fn a_path_at_the_start_of_a_message_is_ordinary_text_for_launches_and_replies() {
+    let machines = Machines::new(false);
+    let first = "/etc/hosts looks wrong";
+    let launch = machines.launch("path", first);
+    let ProjectReport::Accepted { target, .. } = launch else {
+        panic!("{launch:?}")
+    };
+    machines.finished(&target, 1);
+    let second = "  /work/Book/chapter needs a title";
+    let reply = machines.reply(&target, "next", second);
+    assert!(
+        matches!(&reply, ProjectReport::Accepted { target: owner, turn: 2, .. } if owner == &target),
+        "{reply:?}"
+    );
+    let record = machines.finished(&target, 2);
+    assert_eq!(record["turns"][0]["message"], first);
+    assert_eq!(record["turns"][1]["message"].as_str().unwrap().trim(), second.trim());
+    assert!(threads(&machines.visitor).is_empty());
+}
+
+#[test]
+fn unsupported_messages_explain_what_to_edit_and_never_create_a_turn() {
+    let machines = Machines::new(false);
+    let ProjectReport::Accepted { target, .. } = machines.launch("first", "Check the headings") else {
+        panic!("missing first turn")
+    };
+    machines.finished(&target, 1);
+    let mut errors = Vec::new();
+    for (name, text, hint) in [
+        ("command", "  /fast on", "slash command"),
+        ("control", "Chapter\u{7}two", "control"),
+        ("direction", "Chapter\u{202e}two", "direction"),
+    ] {
+        let launch = format!("launch-{name}");
+        let reply = format!("reply-{name}");
+        for (key, response) in [
+            (&launch, machines.launch(&launch, text)),
+            (&reply, machines.reply(&target, &reply, text)),
+        ] {
+            let ProjectReport::Unavailable { reason } = response else {
+                panic!("{key}: {response:?}")
+            };
+            assert!(!reason.contains(text));
+            if !reason.to_lowercase().contains(hint) {
+                errors.push((key.clone(), reason));
+            }
+            assert!(matches!(machines.visit(resolve(key)), ProjectReport::Unknown { .. }));
+        }
+    }
+    assert_eq!(threads(&machines.owner).len(), 1);
+    assert_eq!(machines.finished(&target, 1)["turns"].as_array().unwrap().len(), 1);
+    assert!(threads(&machines.visitor).is_empty());
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn a_reply_reports_a_waiting_request_without_revealing_the_question() {
+    let machines = Machines::new(false);
+    let mut person = handshake(&machines.owner.person);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","project":machines.link.place.project,
+        "cwd":machines.link.place.folder,"instance":"fixture","text":"Review questions"}),
+    );
+    let target = OwnedThread {
+        place: machines.link.place.clone(),
+        thread: sent["thread"].as_str().unwrap().into(),
+    };
+    assert_eq!(waiting(&mut person)["kind"], "question");
+    let ProjectReport::Opened { thread, turns, .. } = machines.visit(opened(&target)) else {
+        panic!("missing waiting thread")
+    };
+    assert!(thread.waiting && turns.is_empty());
+    let answer = machines.reply(&target, "waiting", "Do not answer the question");
+    let ProjectReport::Unavailable { reason } = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(!reason.contains("Which draft") && !reason.contains("Which section"));
+    assert!(matches!(
+        machines.visit(resolve("waiting")),
+        ProjectReport::Unknown { .. }
+    ));
+    assert_eq!(
+        resume(&mut person, &target.thread)["turns"].as_array().unwrap().len(),
+        1
+    );
+    assert!(
+        reason.contains("request") && reason.contains("owning machine"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn stop_all_during_harness_selection_refuses_the_visitor_without_closing_the_project_route() {
+    let mut machines = Machines::new(false);
+    let hold = machines.here.0.join("hold-launch-catalog");
+    std::fs::write(&hold, &machines.link.place.folder).unwrap();
+    let mut visitor = handshake(&machines.visitor.person);
+    frame(Request::Visit {
+        link: machines.link.clone(),
+        operation: Box::new(launch(&machines.offer.start, "held", "Stop before launch")),
+    })
+    .write_to(&mut visitor)
+    .unwrap();
+    wait_until("the owner to check its launch catalog", || {
+        machines.here.0.join("checking-launch-catalog").exists()
+    });
+    let mut surface = handshake(&machines.owner.surface);
+    let stopped = call(&mut surface, json!({"op":"stop-all"}));
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(stopped["stopped"], json!([]), "{stopped}");
+    let catalog = call(
+        &mut surface,
+        json!({"op":"models","instance":"fixture","cwd":machines.link.place.folder}),
+    );
+    assert_eq!(catalog["reply"], "models", "{catalog}");
+    machines.route.set_nonblocking(true).unwrap();
+    loop {
+        match crate::common::read_frame(&mut machines.route) {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Ok(event) if event.get("event").is_some() => (),
+            other => panic!("unexpected answer on the owner's share-project route: {other:?}"),
+        }
+    }
+    let frame = read_until(&mut visitor, |v| v.get("reply").is_some());
+    let ServerMessage::Reply(Reply::LinkedProject(answer)) = serde_json::from_value(frame.clone()).unwrap() else {
+        panic!("expected the visitor's report: {frame}")
+    };
+    let Answer::Visited { response, .. } = *answer else {
+        panic!("{frame}")
+    };
+    assert!(
+        matches!(*response, ProjectReport::Unavailable { reason } if reason.contains("stopped")),
+        "{frame}"
+    );
+    assert!(matches!(machines.visit(resolve("held")), ProjectReport::Unknown { .. }));
+    assert!(threads(&machines.owner).is_empty() && threads(&machines.visitor).is_empty());
+    let ProjectReport::Accepted { target, .. } = machines.launch("held", "Stop before launch") else {
+        panic!("missing launch after Stop")
+    };
+    machines.finished(&target, 1);
+    assert_eq!(threads(&machines.owner).len(), 1);
+}

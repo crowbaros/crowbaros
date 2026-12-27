@@ -1,3 +1,5 @@
+mod owner;
+
 use super::*;
 use crowbar_protocol::lever::{
     FleetProjectCall, LinkedProject, LinkedProjectReply as Answer, LinkedProjectRequest as Request, OwnedThread,
@@ -440,10 +442,11 @@ fn only_a_project_route_and_a_saved_link_can_start_work_and_stop_the_same_live_t
         text: "Do not steer".into(),
         expected: thread.start,
     };
-    assert!(matches!(
-        visit(&visitor, &saved, reply),
-        ProjectReport::Unavailable { .. }
-    ));
+    let busy = visit(&visitor, &saved, reply);
+    assert!(
+        matches!(&busy, ProjectReport::Unavailable { reason } if reason.contains("working")),
+        "{busy:?}"
+    );
     assert!(matches!(
         visit(&visitor, &saved, resolve("busy")),
         ProjectReport::Unknown { .. }
