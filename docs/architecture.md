@@ -1589,7 +1589,8 @@ generated app settings share these decisions. The [Settings portal](../base/port
 reads the color scheme and contrast from the same record.
 
 Every change is one call of the [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits),
-which takes a theme, a wallpaper, preferences or any of them and merges it
+which takes a theme, a wallpaper, preferences, the lock screen's wallpaper or any
+of them and merges it
 with the latest desktop under one per-person lock. A caller that must not
 act on a desktop the person has not seen passes the revision it read. Reads
 take no lock. The record also holds the desktop before the last change, so

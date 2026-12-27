@@ -12,7 +12,7 @@ Large images open at a scale that shows the whole picture. Smaller images
 open at actual size. The view fits the picture again on resize and
 rotation until you set a manual zoom or choose Actual size. Use the arrows
 to browse files in the same folder. **Image tools** groups Actual size,
-Copy image, wallpaper actions, **Create theme in Theme Studio** and image
+Copy image, wallpaper and lock screen actions, **Create theme in Theme Studio** and image
 metadata. Theme Studio receives the original picture only while the file
 on disk is still the one Viewer opened. For a rotated picture, animation
 frame or format Theme Studio cannot import directly, Viewer asks where to
@@ -141,6 +141,8 @@ a field or a button has focus.
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
 | Ctrl+Alt+W | Follow theme wallpaper again |
+| Ctrl+Shift+K | Pin the image or video frame as lock screen |
+| Ctrl+Alt+K | Follow desktop wallpaper again on the lock screen |
 | Ctrl+Shift+P | Create a theme from the picture in Theme Studio |
 | Page Up / Page Down | Previous / next sibling image or PDF page at any zoom |
 | Ctrl+G | Go to a PDF page |
@@ -238,7 +240,8 @@ Opening a local recording loads `libmpv` and starts paused.
 Press Space to play or pause. Move over the timeline
 to enlarge it and preview a nearby video frame. Click to seek. Vertical
 marks show chapters. **Media tools** lists tracks and chapters and offers
-the current video frame for copying, saving, wallpaper and Theme Studio.
+the current video frame for copying, saving, the wallpaper, the lock screen
+and Theme Studio.
 
 | Keys | Playback action |
 | --- | --- |
@@ -524,10 +527,18 @@ pixels on either side. The [appearance actions](../../libs/crowbar-actions/READM
 save those pixels without the source path. The launcher validates and
 sends them to the shell. Removing the original file leaves the pin intact.
 
-The footer shows the saved wallpaper source.
-**Follow theme wallpaper** in Image tools releases the pin and returns to the current
-design's last picture. If the selected artwork is missing or invalid, the
-picture stays pinned. A change made in another app while Viewer is saving
+**Pin as lock screen** beside it saves the same pixels as the
+[lock screen's own wallpaper](../../libs/crowbar-actions/README.md#lock-screen).
+The desktop stays as it is, and later desktop changes leave the lock screen
+alone. Both work for a still image, the animation frame on screen and, in
+Media tools, the current video frame.
+
+The footer shows the saved source of the desktop's wallpaper.
+**Follow theme wallpaper** under **Desktop** releases that pin and returns to
+the current design's last picture. If the selected artwork is missing or
+invalid, the picture stays pinned. **Follow desktop wallpaper** under **Lock
+screen** appears while the lock screen shows a personal picture, and lets it
+follow the desktop again. A change made in another app while Viewer is saving
 cannot silently replace the newer picture.
 
 Drag over the words on a PDF page, triple-click a line or use Shift and

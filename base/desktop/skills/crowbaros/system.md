@@ -197,8 +197,11 @@ the theme. `@solid` and `@gradient` draw the theme's colors. For a picture
 file the person names, `wallpaper_add` copies it to their wallpapers and
 returns its ID. Set `generated` for one a Model made. `wallpaper_adjust`
 changes `fit`, `dim`, `tint` and `keep`, which leaves the wallpaper in place
-when the theme changes. These change the desktop, so do it when the person
-asked for it. `appearance_undo` takes the last change back. Ask before
+when the theme changes. The lock screen follows the desktop's wallpaper
+until `target` `lock` in `wallpaper_set`, `wallpaper_adjust` or
+`wallpaper_pin` gives it its own, and `wallpaper_follow` with it goes back.
+`lock_layout` in `appearance_set` places its clock and sign-in controls.
+These change the desktop or the lock screen, so do it when the person asked for it. `appearance_undo` takes the last change back. Ask before
 `wallpaper_remove`.
 
 When the person asks for original artwork, check
