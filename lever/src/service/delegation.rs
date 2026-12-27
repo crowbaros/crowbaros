@@ -670,6 +670,12 @@ impl Service {
             Some(false) => return Err(used()),
             _ => {}
         }
+        if self.updating_review(&request.thread) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Lever is updating this reviewer’s copy. Give the work after the update finishes.",
+            ));
+        }
         let parent = self.delegate_parent(&request.thread)?;
         if parent.latest_turn.is_none_or(|n| n < request.turn)
             || record.turn_before(&request.thread, request.turn + 1).map_err(storage)? != Some(request.turn)

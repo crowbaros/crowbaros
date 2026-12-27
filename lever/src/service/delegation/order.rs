@@ -159,6 +159,7 @@ impl Service {
             return Ok(true);
         };
         if record.group_stop_pending(group)
+            || self.updating_review(parent)
             || meta.has_pending_move()
             || self.giver_changes(parent)
             || self.turn_starting(parent)

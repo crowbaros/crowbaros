@@ -748,6 +748,49 @@ fn a_fresh_assignment_from_the_person_cannot_start_in_a_review_awaiting_acceptan
 }
 
 #[test]
+fn ordered_work_from_a_reviewer_or_its_helper_waits_for_the_shared_copy_to_settle() {
+    for nested in [false, true] {
+        let mut working = working(project(FULL));
+        let base = repository(&working.pair.project);
+        let parent = working.parent.clone();
+        let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+        let (_, path) = working.copy_of(&child);
+        let root = PathBuf::from(&path);
+        let user = shared_user(&mut working, &child);
+        let giver = if nested { &user } else { &child };
+        let later = with("fake", &json!({"workspace":{"type":"root"},"after":[1]}));
+        let give =
+            json!({"op":"delegate","thread":giver,"turn":1,"key":"ordered","assignments":[copying(&json!({})), later]});
+        let given = by_person(&mut working.pair, &give);
+        let first = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+        let second = given["tasks"][1]["task"].as_str().unwrap();
+        working.opens(first, 1, MODEL);
+        working.turn_to(&parent);
+        let fix = commit_fix(&working.pair.project);
+        let mut task = copying(&json!({"start":{"revision":fix}}));
+        task["continue_child"] = json!(child);
+        fs::write(working.pair.project.join(INDEX_LOCK), "").unwrap();
+        working.pair.begins(request("again", &[task, copying(&json!({}))]));
+        working.pair.until("the review is installed", |_| {
+            root.join(".git/refs/lever-previous").exists()
+        });
+        working.done(first, 1);
+        let lookup = "SELECT coalesce(child_thread,'') FROM tasks WHERE id=?1";
+        assert!(working.pair.wakes(30).is_empty());
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"fixed");
+        assert_eq!(working.text(lookup, second), "");
+        assert_eq!(working.text("SELECT state FROM tasks WHERE id=?1", second), "starting");
+        working.pair.service.on_peer_gone(TOOL);
+        working.rows_until(|w| !w.text(lookup, second).is_empty());
+        let started = working.text(lookup, second);
+        working.opens(&started, 1, MODEL);
+        assert_eq!(working.opened_in(&started, 1), [path]);
+        assert!(!root.join(".git/lever-update").exists());
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
+    }
+}
+
+#[test]
 fn only_the_group_that_reserved_an_update_can_start_the_returning_reviewer() {
     let mut working = working(project(FULL));
     let base = repository(&working.pair.project);
