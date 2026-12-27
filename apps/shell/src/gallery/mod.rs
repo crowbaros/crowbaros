@@ -79,11 +79,12 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 171] = [
+pub(crate) const SCENES: [&str; 176] = [
     "thread",
     "thread-more",
     "generated-image",
     "generated-image-missing",
+    "viewed-reply",
     "viewed-image",
     "viewed-images",
     "viewed-image-removed",
@@ -121,6 +122,10 @@ pub(crate) const SCENES: [&str; 171] = [
     "request-scope",
     "request-question",
     "request-question-multi",
+    "request-question-answered",
+    "request-question-long",
+    "request-question-several",
+    "request-question-skipped",
     "request-plan",
     "request-thread",
     "request-thread-chosen",
@@ -808,7 +813,7 @@ mod tests {
                         let thread = controller.state().thread().unwrap().to_owned();
                         let turn = &controller.state().turns()[0];
                         let subagents = turn.subagents.iter().flat_map(|sub| &sub.acts);
-                        for picture in pictures_of_run(turn.acts.iter().chain(subagents)) {
+                        for picture in pictures_of_run(turn.acts.iter().chain(subagents), &[]) {
                             let answer = super::viewed::answer(ViewedImageRequest {
                                 thread: thread.clone(),
                                 id: picture.image.id.clone(),
@@ -922,9 +927,18 @@ mod tests {
                     assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");
                 }
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
+                "viewed-reply" => {
+                    let turn = &state.turns()[0];
+                    let placed = turn.reply_videos().within(&turn.answer);
+                    assert_eq!(placed.len(), 2);
+                    assert_eq!(placed[0].caption(), "Launch times by day");
+                    let work = turn.work_pictures(None, &turn.acts);
+                    assert_eq!(work.len(), 1);
+                    assert!(work[0].in_reply.is_some());
+                }
                 "viewed-image" | "viewed-images" | "viewed-image-removed" | "viewed-image-full" => {
                     let turn = &state.turns()[0];
-                    let shown = pictures_of_run(&turn.acts).len();
+                    let shown = pictures_of_run(&turn.acts, &[]).len();
                     let looks = turn.acts.iter().flat_map(|act| &act.viewed_images).count();
                     let expected = match name {
                         "viewed-image" | "viewed-image-full" => (1, 1),
@@ -964,8 +978,8 @@ mod tests {
                 "viewed-images-subagent" => {
                     let turn = &state.turns()[0];
                     assert!(controller.open_subagent_showing().is_some(), "{name}");
-                    assert!(pictures_of_run(&turn.acts).is_empty(), "{name}");
-                    assert_eq!(pictures_of_run(&turn.subagents[0].acts).len(), 5, "{name}");
+                    assert!(pictures_of_run(&turn.acts, &[]).is_empty(), "{name}");
+                    assert_eq!(pictures_of_run(&turn.subagents[0].acts, &[]).len(), 5, "{name}");
                 }
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
                 "project-list" | "project-activity" => {

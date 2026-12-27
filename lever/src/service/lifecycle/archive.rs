@@ -100,7 +100,7 @@ impl Service {
         let mut reminders = std::collections::HashSet::new();
         for thread in &scope.threads {
             let requests = record.pending_requests(&thread.id);
-            let working = thread.working || self.has_work_to_stop(&thread.id);
+            let working = thread.working || self.has_work_besides_session_jobs(&thread.id);
             preview.threads += usize::from(thread.member);
             preview.attached += usize::from(!thread.member);
             preview.working += usize::from(working);
@@ -129,15 +129,20 @@ impl Service {
                 if names.len() >= 3 {
                     continue;
                 }
+                let what = self.later.label(wait);
                 if let Some(note) = crate::service::later::wait_note(wait) {
-                    if reminders.insert((schedule, &wait.what, note.clone())) {
-                        names.push(reminder_name(&note, &wait.what));
+                    if reminders.insert((schedule, what.clone(), note.clone())) {
+                        names.push(reminder_name(&note, &what));
                     }
                 } else {
-                    include_name(names, &wait.what);
+                    include_name(names, &what);
                 }
             }
-            live.push((working, asking, requests));
+            let group = self.session_wait(&thread.id).map(|wait| {
+                preview.session_jobs += wait.jobs.len();
+                wait.wait.clone()
+            });
+            live.push((working, asking, requests, group));
         }
         let bytes = serde_json::to_vec(&(&scope, &scripts, live))
             .map_err(|_| ProjectError::Storage("Could not check the project’s work.".into()))?;

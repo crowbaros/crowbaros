@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
+use super::question_record::{RecordPlace, Settled};
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::controller::BriefPlace;
-use crate::agent::types::pictures_of_run;
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{
@@ -341,11 +341,11 @@ struct SteerRow<'a> {
     unread: bool,
 }
 
-pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
-    if message.trim() == "/compact" {
-        None
-    } else {
-        Some("The Agent went on after a subagent reported")
+pub(super) fn harness_heading(message: &str) -> Option<&str> {
+    match message.trim() {
+        "/compact" => None,
+        "" => Some("The Agent went on after a subagent reported"),
+        heading => Some(heading),
     }
 }
 
@@ -1600,29 +1600,6 @@ impl AgentSurface {
             .map(|button| Self::row_button(button, action, focus_composer, scroll, window, cx))
     }
 
-    fn whole_toggle(
-        &self,
-        (whole, action, focus_composer): (bool, ThreadAction, bool),
-        scroll: &ScrollHandle,
-        p: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let toggle = self.toggle(
-            controls::ToggleSpec {
-                label: if whole { "All of it" } else { "Show all of it" }.into(),
-                open: whole,
-                action,
-                color: p.muted,
-                stretch: false,
-                focus_composer,
-            },
-            p,
-            cx,
-        );
-        reveal_on_focus(toggle, &[scroll], window, cx)
-    }
-
     pub(super) fn brief_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1820,7 +1797,7 @@ impl AgentSurface {
         let run = ViewedRun {
             thread: controller.state.thread(),
             place: scope.place(),
-            pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+            pictures: turn.work_pictures(scope.subagent, entries.iter().filter_map(|entry| entry.act())),
         };
         col.children(self.viewed_images_row(&run, &view.reading.handle, p, window, cx))
     }
@@ -2114,7 +2091,7 @@ impl AgentSurface {
                         .w_full()
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(p.muted))
-                        .child(heading),
+                        .child(heading.to_owned()),
                 );
             }
         } else if turn.from_wait {
@@ -2128,7 +2105,7 @@ impl AgentSurface {
                     .text_size(p.interface.px(style::SMALL))
                     .text_color(rgb(p.muted))
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
-                    .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
+                    .child(wait_heading(turn, crowbar_ui::time_format::current(cx))),
             );
         } else if is_brief {
             let scope = format!("assignment-{}", turn.turn);
@@ -2358,7 +2335,7 @@ impl AgentSurface {
             scroll: &reading.handle,
         };
         let mut prose_idx = 0usize;
-        let emit_requests_and_answer_heading = |mut col: Div, cx: &Context<Self>| -> Div {
+        let emit_requests_and_answer_heading = |mut col: Div, window: &mut Window, cx: &mut Context<Self>| -> Div {
             if !working && subagent_working {
                 col = col.child(if self.reachable {
                     self.turn_status("Subagent working…".into(), p.focus, false, p)
@@ -2366,13 +2343,23 @@ impl AgentSurface {
                     self.turn_status("Paused".into(), p.muted, false, p)
                 });
             }
+            let place = RecordPlace {
+                controller,
+                turn_state: &turn.state,
+                scroll: &reading.handle,
+                sel,
+                focus_composer: work_scope.focus_composer,
+                names_subagent: true,
+                palette: p,
+            };
+            let mut settled = Settled::default();
             for req in turn.requests.iter().filter(|req| !is_active_req(req)) {
                 if req.chooses_thread() {
-                    col = col.child(self.thread_choice_receipt(controller, turn, req, p, cx));
+                    settled.push(self.thread_choice_receipt(controller, turn, req, p, cx));
                     continue;
                 }
                 if req.suggests_note() {
-                    col = col.child(self.note_receipt(controller, turn, req, p));
+                    settled.push(self.note_receipt(controller, turn, req, p));
                     continue;
                 }
                 let folded = request_in_act(turn, req);
@@ -2381,9 +2368,13 @@ impl AgentSurface {
                         .subagent
                         .as_deref()
                         .and_then(|sid| turn.subagents.iter().find(|s| s.id == sid).map(|s| s.title.as_str()));
-                    col = col.child(self.request_card(&turn.state, req, sub_title, p));
+                    match self.question_record(req, sub_title, &place, window, cx) {
+                        Some(record) => settled.record(record),
+                        None => settled.push(self.request_card(&turn.state, req, sub_title, p)),
+                    }
                 }
             }
+            col = col.children(settled.finish());
             for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
                 col = col.child(Self::share_request_card(turn, req, p));
             }
@@ -2404,7 +2395,7 @@ impl AgentSurface {
 
         for (item_ix, item) in timeline.iter().enumerate() {
             if item_ix == last_work_end {
-                turn_col = emit_requests_and_answer_heading(turn_col, cx);
+                turn_col = emit_requests_and_answer_heading(turn_col, window, cx);
             }
             let row = match item {
                 agent::TimelineItem::Subagent(sub) => div()
@@ -2449,7 +2440,7 @@ impl AgentSurface {
             turn_col = turn_col.child(row);
         }
         if last_work_end == timeline.len() {
-            turn_col = emit_requests_and_answer_heading(turn_col, cx);
+            turn_col = emit_requests_and_answer_heading(turn_col, window, cx);
         }
 
         let passage = saved_passage(turn.turn, view, |message| !is_brief || message != ForkMessage::Message);

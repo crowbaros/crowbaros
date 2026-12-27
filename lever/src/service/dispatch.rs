@@ -345,6 +345,8 @@ impl Service {
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
                 | ClientRequest::CheckWorkFolder(_)
+                | ClientRequest::PreviewRecoveryPoint(_)
+                | ClientRequest::RestoreRecoveryPoint(_)
                 | ClientRequest::CancelProjectCopy(_)
         ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
@@ -604,6 +606,8 @@ impl Service {
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
             ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),
+            ClientRequest::PreviewRecoveryPoint(request) => self.preview_recovery_point(peer_id, request),
+            ClientRequest::RestoreRecoveryPoint(request) => self.restore_recovery_point(peer_id, request),
             ClientRequest::CancelProjectCopy(request) => {
                 let (mut outcome, cancelled) = self.cancel_project_copy(&request);
                 if let Some(cancelled) = cancelled {

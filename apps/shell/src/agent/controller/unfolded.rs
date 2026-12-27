@@ -98,6 +98,7 @@ pub(super) struct PendingSubagent {
 pub(super) struct Unfolded {
     pub(super) expanded_acts: HashSet<String>,
     pub(super) whole_acts: HashSet<String>,
+    pub(super) whole_requests: HashSet<String>,
     pub(super) expanded_bursts: HashSet<String>,
     pub(super) collapsed_bursts: HashSet<String>,
     pub(super) expanded_thoughts: HashSet<String>,
@@ -121,6 +122,7 @@ impl Unfolded {
         Self {
             expanded_acts: HashSet::new(),
             whole_acts: HashSet::new(),
+            whole_requests: HashSet::new(),
             expanded_bursts: HashSet::new(),
             collapsed_bursts: HashSet::new(),
             expanded_thoughts: HashSet::new(),
@@ -147,6 +149,7 @@ impl Unfolded {
     pub(super) fn fold_all(&mut self) {
         self.expanded_acts.clear();
         self.whole_acts.clear();
+        self.whole_requests.clear();
         self.expanded_bursts.clear();
         self.collapsed_bursts.clear();
         self.expanded_thoughts.clear();
@@ -252,6 +255,12 @@ impl Unfolded {
     pub(super) fn toggle_whole_act(&mut self, id: String) {
         if !self.whole_acts.remove(&id) {
             self.whole_acts.insert(id);
+        }
+    }
+
+    pub(super) fn toggle_whole_request(&mut self, id: String) {
+        if !self.whole_requests.remove(&id) {
+            self.whole_requests.insert(id);
         }
     }
 

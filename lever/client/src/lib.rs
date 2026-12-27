@@ -8,6 +8,7 @@ mod cli;
 mod commands;
 mod connection;
 mod ended;
+mod files_before;
 mod home;
 mod links;
 mod notes;
@@ -134,6 +135,8 @@ pub fn run() -> ExitCode {
         Command::Projects => commands::projects(&mut lever),
         Command::Notes(request) => notes::execute(&mut lever, request),
         Command::Copies(request) => places::copies(&mut lever, request),
+        Command::FilesBefore(request) => files_before::preview(&mut lever, request),
+        Command::RestoreFiles(request) => files_before::restore(&mut lever, request),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),

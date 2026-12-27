@@ -12,11 +12,13 @@ mod notes;
 mod order;
 mod projects;
 mod promotion;
+mod recovery;
 mod related;
 mod repeat;
 mod resume;
 mod retries;
 mod returns;
+mod scheduled;
 mod sides;
 mod thread_reads;
 mod videos;
@@ -39,6 +41,7 @@ fn prepared(path: &str) -> crate::project::PreparedProject {
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
+use std::collections::BTreeMap;
 
 #[test]
 fn a_cross_thread_sender_snapshot_survives_source_deletion() {
@@ -166,7 +169,7 @@ fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind()
         .unwrap();
     assert!(store.list_threads().unwrap()[0].waiting);
     let (thread, turn_number, ended) = store
-        .end_request(&request.id, &RequestState::Answered, Some("once"), 5)
+        .end_request(&request.id, &RequestState::Answered, Some("once"), &BTreeMap::new(), 5)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -175,7 +178,7 @@ fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind()
     );
     assert_eq!(
         store
-            .end_request(&request.id, &RequestState::Withdrawn, None, 6)
+            .end_request(&request.id, &RequestState::Withdrawn, None, &BTreeMap::new(), 6)
             .unwrap(),
         None,
         "it ends once"
@@ -244,7 +247,7 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
     let (turn, sub) = store.upsert_subagent(&patch, 102).unwrap();
     assert_eq!((turn, sub.state.as_str()), (1, "working"));
 
-    let woke = store.begin_harness_turn("t-book", 103).unwrap();
+    let woke = store.begin_harness_turn("t-book", "", 103).unwrap();
     assert_eq!(woke, 2);
     assert_eq!(
         store.latest_turn("t-book").unwrap(),
@@ -274,13 +277,13 @@ fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
         .unwrap();
-    let woke_again = store.begin_harness_turn("t-book", 110);
+    let woke_again = store.begin_harness_turn("t-book", "", 110);
     assert!(
         woke_again.is_err(),
         "the thread is not touched, so the turn is not begun"
     );
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let woke_again = store.begin_harness_turn("t-book", 111).unwrap();
+    let woke_again = store.begin_harness_turn("t-book", "", 111).unwrap();
     store
         .finish_turn("t-book", woke_again, &TurnState::Done, None, 112)
         .unwrap();
@@ -1153,6 +1156,7 @@ fn requests_table_persists_structured_questions() {
                 preview: Some(format!("data:image/png;base64,iVBORw0KGgo{}", "A".repeat(48))),
             },
         ],
+        answer: None,
     }];
     let answers = vec![
         ("option-1".into(), "Compact".into()),
@@ -1192,6 +1196,185 @@ fn requests_table_persists_structured_questions() {
     assert_eq!(rec.turns[0].requests[0].state.as_str(), "withdrawn");
     reopened.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn two_questions(planted: Option<&str>) -> Vec<crowbar_protocol::lever::RequestQuestion> {
+    use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
+    let option = |id: &str, label: &str| RequestQuestionOption {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+        preview: None,
+    };
+    vec![
+        RequestQuestion {
+            id: "q-1".into(),
+            header: Some("Checks".into()),
+            prompt: "Which checks?".into(),
+            multi_select: true,
+            options: vec![option("option-1", "Clippy"), option("option-2", "Tests")],
+            answer: planted.map(str::to_owned),
+        },
+        RequestQuestion {
+            id: "q-2".into(),
+            header: None,
+            prompt: "Anything else?".into(),
+            multi_select: false,
+            options: Vec::new(),
+            answer: planted.map(str::to_owned),
+        },
+    ]
+}
+
+#[test]
+fn each_question_keeps_its_whole_answer_across_a_reopen_and_a_new_request_carries_none() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-question-answers-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    let store = Store::open(&db, 1).unwrap();
+    let turn = store
+        .begin_turn(
+            "t-q",
+            Some(NewThread {
+                project: None,
+                title: "Question test",
+                cwd: "/tmp",
+                harness_instance: "work",
+                harness_name: "Work",
+                mode: STARTING_MODE,
+            }),
+            "hi",
+            None,
+            1,
+        )
+        .unwrap();
+    let skip = vec![("no".to_string(), "Skip".to_string())];
+    let asked = two_questions(Some("planted"));
+    let ask = |now| {
+        store
+            .insert_request(
+                &NewRequest {
+                    thread_id: "t-q",
+                    turn_number: turn,
+                    act: None,
+                    subagent: None,
+                    kind: "question",
+                    title: "Question",
+                    detail: None,
+                    path: None,
+                    answers: &skip,
+                    questions: &asked,
+                },
+                now,
+            )
+            .unwrap()
+    };
+    let (answered, skipped, withdrawn) = (ask(2), ask(3), ask(4));
+    assert_eq!(
+        answered.questions,
+        two_questions(None),
+        "a new request carries no answer"
+    );
+
+    let typed = format!("{} end", "A long typed answer. ".repeat(60));
+    assert!(typed.chars().count() > 1000);
+    let by_question = BTreeMap::from([
+        ("q-1".to_string(), "Clippy, Tests".to_string()),
+        ("q-2".to_string(), typed.clone()),
+        ("q-9".to_string(), "No such question".to_string()),
+    ]);
+    let (_, _, ended) = store
+        .end_request(
+            &answered.id,
+            &RequestState::Answered,
+            Some("Checks: Clippy, Tests; Anything else?: A long…"),
+            &by_question,
+            5,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended.questions[0].answer.as_deref(), Some("Clippy, Tests"));
+    assert_eq!(ended.questions[1].answer.as_deref(), Some(typed.as_str()));
+    assert_eq!(
+        ended.answer.as_deref(),
+        Some("Checks: Clippy, Tests; Anything else?: A long…")
+    );
+    let (_, _, declined) = store
+        .end_request(&skipped.id, &RequestState::Answered, Some("no"), &BTreeMap::new(), 6)
+        .unwrap()
+        .unwrap();
+    assert_eq!(declined.questions, two_questions(None));
+    let (_, _, gone) = store
+        .end_request(&withdrawn.id, &RequestState::Withdrawn, None, &BTreeMap::new(), 7)
+        .unwrap()
+        .unwrap();
+    assert_eq!(gone.questions, two_questions(None));
+    assert_eq!(
+        store
+            .end_request(&answered.id, &RequestState::Answered, Some("again"), &by_question, 8)
+            .unwrap(),
+        None,
+        "it ends once"
+    );
+    drop(store);
+
+    let reopened = Store::open(&db, 9).unwrap();
+    let rec = reopened.get_thread("t-q").unwrap().unwrap();
+    assert_eq!(rec.turns[0].requests, [ended, declined, gone]);
+    reopened.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn questions_recorded_without_answers_still_load_with_the_answer_the_request_kept() {
+    let store = store_in_temp("old-questions");
+    store
+        .begin_turn(
+            "t-old",
+            Some(NewThread {
+                project: None,
+                title: "Old questions",
+                cwd: "/tmp",
+                harness_instance: "work",
+                harness_name: "Work",
+                mode: STARTING_MODE,
+            }),
+            "hi",
+            None,
+            1,
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,questions,state,answer,seq)
+             VALUES ('r-old','t-old',1,'question','The agent has 2 questions.','[[\"no\",\"Skip\"]]',?1,
+                     'answered','Pick a fruit: Pear; Choose colors: Red, Blue',1)",
+            params![
+                r#"[{"id":"q1","prompt":"Pick a fruit","multi_select":false,"options":[{"id":"Pear","label":"Pear"}]},
+                    {"id":"q2","prompt":"Choose colors","multi_select":true,"options":[{"id":"Red","label":"Red"}]}]"#
+            ],
+        )
+        .unwrap();
+    let rec = store.get_thread("t-old").unwrap().unwrap();
+    let request = &rec.turns[0].requests[0];
+    assert_eq!(
+        request.answer.as_deref(),
+        Some("Pick a fruit: Pear; Choose colors: Red, Blue")
+    );
+    assert_eq!(request.questions.len(), 2);
+    assert_eq!(request.questions[1].prompt, "Choose colors");
+    assert!(request.questions.iter().all(|q| q.answer.is_none()));
+    assert!(
+        request
+            .questions
+            .iter()
+            .all(|q| serde_json::to_value(q).unwrap().get("answer").is_none())
+    );
 }
 
 fn store_in_temp(name: &str) -> Store {
@@ -2461,7 +2644,9 @@ fn listing_threads_does_not_scan_finished_requests() {
         .unwrap();
     assert!(summary_of(&store, "t-1").waiting);
     assert_eq!(scan_steps(&store), empty);
-    store.end_request("r-3", &RequestState::Withdrawn, None, 11).unwrap();
+    store
+        .end_request("r-3", &RequestState::Withdrawn, None, &BTreeMap::new(), 11)
+        .unwrap();
     assert!(!summary_of(&store, "t-1").waiting);
     assert_eq!(scan_steps(&store), empty);
 
@@ -3438,7 +3623,7 @@ fn private_tool_details_are_visible_for_confirmation_but_absent_from_the_record(
                 .all(|r| r.detail.is_none())
         );
         let (_, _, answered) = store
-            .end_request(&card.id, &RequestState::Answered, Some("once"), 15)
+            .end_request(&card.id, &RequestState::Answered, Some("once"), &BTreeMap::new(), 15)
             .unwrap()
             .unwrap();
         assert!(answered.detail.is_none());

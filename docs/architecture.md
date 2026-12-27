@@ -525,7 +525,7 @@ flowchart LR
     lever -->|"Agent's Wayland wire"| fulcrum
     crowbar -->|"actions socket"| fulcrum
     roothelper -->|"ask"| fulcrum
-    unlock -->|"lock, unlock and identity checks"| fulcrum
+    unlock -->|"lock, unlock, identity checks and programs"| fulcrum
     identity -->|"identity checks"| unlock
     fulcrum -->|"reboot shortcut"| cad
     shell -->|"password"| unlock
@@ -556,7 +556,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-trusted/recorder/wayland` | Fulcrum, for the person's account, one connection at a time, in a folder open to the recorder's group alone. It refuses a process in Lever's control group | The recorder | Wayland with the capture globals and `crowbar_recorder_source_manager_v1`: `fulcrum-wire`. `policy.rs` lists what it is offered |
 | `/run/crowbar-apps/actions` | Fulcrum, for the person's account. It holds a caller in Lever's control group to a thread's rules | The `crowbar` command, Transfer, Viewer, Studio Settings and Lever Settings through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
 | `/run/crowbar-trusted/root-helper/compositor` | Fulcrum, for root alone | The root helper | The ask channel: `crowbar_ipc::root_helper` on the helper's side, held by the fixtures [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) |
-| `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock`, `unlock` and an identity check, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
+| `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock`, `unlock`, an identity check, and which clients run an app only the person uses, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
 | `/run/crowbar-ctrl-alt-del/socket` | `crowbar-ctrl-alt-del`, for Fulcrum's account | Fulcrum | One line, held by the fixture [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) |
 | `/run/crowbar-unlock/socket` | The unlock helper, for the shell's account | The shell's lock screen | `crowbar_ipc::unlock`, with its messages in [`libs/crowbar-ipc/fixtures/unlock/`](../libs/crowbar-ipc/fixtures/unlock/README.md) |
 | `/run/crowbar-identity/socket` | The unlock helper, for the identity service's account | The identity service | `crowbar_ipc::identity_check` |
@@ -1033,6 +1033,11 @@ that takes no other program's word for who is asking.
   - The action checks from outside that the process is in those namespaces,
     with the copy as its root, before the command may start. If any part is
     missing, nothing runs and the answer says that isolation is unavailable.
+  - `bwrap` starts the command from the copy's first process, which until it
+    has finished holds capabilities, no filter and the real system's `/proc`.
+    So the action holds the command until that process has given them up. It
+    does so by filling the pipe `bwrap` writes to last, which exists only with
+    `--json-status-fd`. If it cannot, nothing runs.
   - The command sees no home, no socket of the desktop and no network. A
     network would let it reach services on this machine, and abstract sockets
     on it, as the person's account.
@@ -1303,6 +1308,24 @@ ask](../compositor/README.md#identity-checks), and it is no way round one.
   listing an app, and is tried with an account before the app is listed. An app in which a
   yes to one thread or terminal serves another thread is not listed.
 
+### An app only the person uses
+
+An app that keeps the person's secrets may ask for them in a window of its own, where
+one click is a yes. 1Password does, before its command line gets in.
+
+- **No thread clicks, types, drags or pastes there**, whatever share or allowance it has, with
+  YOLO mode on, and in a window it opened itself. Fulcrum refuses it before it looks at
+  shares, for Lever's ops and for the virtual pointer and keyboard on a thread's socket, and
+  the refusal leads to no ask for a share
+  ([how](../compositor/README.md#apps-only-the-person-uses)).
+- **The program that runs decides.** Fulcrum cannot read which one it is, since it runs as
+  another account, so it asks the unlock helper. The programs are those of
+  `crowbar_ipc::identity_check`, and the list is written nowhere else.
+- **Not knowing never lets input through.** Fulcrum asks as an app makes a window. Until the
+  helper's word comes, input to that window is refused at once and never held for later.
+- **It is no wall against a program made to get around it**
+  ([what is not separated](#what-is-not-separated)).
+
 ### Art on the idle desktop
 
 [Base](../base/README.md#murmuration-idle-art) bundles a pinned
@@ -1411,6 +1434,16 @@ they take for the person's:
   as a `tmux` server or an editor, starts them in its own group.
 - SSH to the machine itself, once the thread has added a key to the person's
   `authorized_keys`, gives a login outside both.
+
+[An app only the person uses](#an-app-only-the-person-uses) is kept from a
+thread's input through Fulcrum, not from the person's programs. The kernel
+names the process that connected to Fulcrum, so a program that hands its open
+connection to another process is judged by the first, and a copy of the app in
+another folder is another program. An app opened inside another compositor's
+window, as in a nested Fulcrum, reaches Fulcrum as that compositor, so a click
+in the outer window goes on to the app. The accessibility bus lets any program of
+the person's act on an app's controls, and those acts do not pass Fulcrum. An
+app may offer no controls there until whatever starts it asks for them.
 
 The group of the person's buses has a cost for the person. An app of theirs
 that the session bus starts, as it does for a launcher entry with
@@ -1525,10 +1558,11 @@ invalidates outstanding checks. Each app supplies the way to save one
 explicitly added or removed word.
 
 The [time format actions](../libs/crowbar-actions/README.md#time-format)
-own the choice of 12-hour or 24-hour time and the one formatter for a time
-a person reads. An app that shows times subscribes directly and the
-[launcher](../base/launcher/README.md#time-format) subscribes for the
-shell. [The UI toolkit](../libs/crowbar-ui/README.md#time-format) holds
+save the choice of 12-hour or 24-hour time. `crowbar-protocol` holds its
+file name, schema and formatter so Lever can read the saved choice for
+reminders without linking the actions. An app that shows times subscribes
+directly. The [launcher](../base/launcher/README.md#time-format) subscribes
+for the shell. [The UI toolkit](../libs/crowbar-ui/README.md#time-format) holds
 the current choice in each process and redraws its windows on a change.
 
 ## Appearance
@@ -3014,6 +3048,12 @@ from what [Lever supports today](../lever/README.md#delegate).
   undo, check that evidence against the current state. Preserve unrelated
   edits and a recovery point. Stop for a decision when attribution is
   uncertain. A filesystem restore cannot reverse an external effect.
+- **Recovery points stay out of the main database.** Lever keeps the files
+  from before each turn in [`recovery.db`](../lever/README.md#preview-recovery-point-and-restore-recovery-point),
+  which only worker threads open, so saving a large project never holds up
+  the service. The main database holds the ID of each turn's point, which
+  decides whether its files are kept. Every undo reads this one history and
+  goes through the same preview, conflict and restore steps.
 
 ### Capabilities and specialized Models
 
@@ -3105,7 +3145,10 @@ proposed work from what Lever supports today.
   ([the rules](../lever/README.md#pictures-the-agent-looks-at)). A video that a
   reply embeds reaches the drawer as a name, its place in the reply and a PNG
   still. Lever and the drawer find the embeds with the same function,
-  `crowbar_protocol::video_embed::video_embeds`. The drawer opens a video by
+  `crowbar_protocol::video_embed::media_embeds`. A [picture in a reply](../lever/README.md#pictures-in-a-reply)
+  uses the same placement and the same private copies as a viewed picture.
+  The thread keeps both sizes for as long as the reply refers to them.
+  The drawer opens a video by
   thread and ID, and Lever compares the file's recorded identity first
   ([the rules](../lever/README.md#videos-in-a-reply)).
 
@@ -3368,9 +3411,11 @@ it. Where no check does, a reviewer holds it.
     needs none.
     - Held by: review ([`AGENTS.md`](../AGENTS.md)).
 16. **One waiting control above the composer, scoped Stop, and visibility-gated
-    drawer animation.** Durable Lever waits and in-turn waiting commands share
-    one inline `Waiting` control above the drawer composer; `Stop` cancels the
-    narrowest individually cancellable target (`EndWait` for a Lever wait,
+    drawer animation.** Durable Lever waits, Claude Code jobs and in-turn
+    waiting commands share one inline `Waiting` control above the drawer
+    composer. `Stop` cancels the narrowest individually cancellable target
+    (`EndWait` for a Lever wait or all
+    [Claude Code jobs](../lever/README.md#claude-code-jobs) in one process,
     child `Stop` only when a wait explicitly identifies that child, or active
     turn `Stop` for an in-turn harness command). Live status animations tick
     only while a live row is rendered in an open, connected drawer and stay
@@ -3868,12 +3913,13 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
   `IncomingReply`, and their payload types, held to the `shell-control`
   fixtures, with hand-written readers where lenient decoding is required.
-  The eight other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
+  The nine other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
   shell's settings-bridge relay in
   [`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs),
   its launcher client and notification link, the unlock helper in
-  [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs) and
-  [`identity_check.rs`](../base/helpers/src/identity_check.rs), the
+  [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs),
+  [`identity_check.rs`](../base/helpers/src/identity_check.rs) and
+  [`programs.rs`](../base/helpers/src/programs.rs), the
   notification service's link, and `crowbar-agent`'s connection) are held to
   both. The relay reads each request with
   `crowbar_protocol::settings_bridge::Request::read`, which names what it
@@ -3938,7 +3984,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | --- | --- | --- |
 | [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) | The nine display, input and power exchanges | `crowbar-actions`, `crowbar-protocol`, the shell |
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
-| [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, an identity check, and a refusal | `crowbar-helpers` |
+| [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, an identity check, which program a client runs, and a refusal | `crowbar-helpers` |
 | [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | The shell's control channel, including the shared `frame_capabilities` query | `crowbar-actions`, `crowbar-protocol`, `crowbar-theme`, the shell |
 | [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
@@ -4066,6 +4112,52 @@ python3 -m unittest discover -s base -p "test_*.py"
 python3 -m unittest discover -s lab/void -p "test_*.py"
 python3 -m unittest discover -s .github/workflows -p "test_*.py"
 ```
+
+### Sharing a machine
+
+Several checkouts on one machine share its processors and memory through
+[`base/capacity.py`](../base/capacity.py). Put it before a command that builds,
+tests or proves:
+
+```sh
+python3 base/capacity.py run -- cargo test --locked --all-features -p <package>
+python3 base/capacity.py status   # what is reserved, and what waits and why
+```
+
+The Base build, `crowbar_dev.py`, `verify.py` and every lab check reserve their
+own room, and work started inside a reservation shares it.
+
+- **Jobs.** The first build may use every processor. All builds together may
+  have a quarter more jobs than there are processors, so a second one starts
+  beside the first with a quarter of them, and a third waits. The count reaches
+  Cargo and the test runners as `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and
+  `RUST_TEST_THREADS`. A job count you set there, with Cargo's `-j` or with
+  `--jobs` is used as it is.
+- **Memory.** A build starts when its estimate fits in what is free, beside room
+  for one guest and what running work has reserved and not yet used. Limits come
+  from the machine and from every control group above the command. A reading that
+  is missing is unknown and holds nothing back. `--memory` replaces the estimate.
+- **Order.** Builds start in the order they asked. Guests wait only for memory
+  and for each other: a checkout runs one at a time. When work outside
+  these commands fills the memory, the first in line starts after a minute with
+  one job, or with the count it was given.
+- **Ending.** Room comes back when the command ends, fails or is stopped. If
+  only the owner was killed, it comes back when its command ends. Nothing here
+  stops work it did not start.
+
+`--wait SECONDS` gives up after that long with exit code 75.
+`CROWBAR_CAPACITY=off` turns reservations off, and GitHub's runners never use
+them. Each person's work is shared among that person's checkouts. Anyone else's
+counts only through the memory it takes.
+
+A test run also gets a temporary directory of its own, checked before anything is
+compiled: a short path, free space and inodes, quotas, and real socket and SQLite
+writes. It is in `/var/tmp`, or in `/tmp` when that fails, and a line says so.
+Set `CROWBAR_SCRATCH` or `TMPDIR` to choose the place. A place you choose that
+fails a check stops the run. The directory is deleted when the run ends. If
+the owner is killed it stays. Build output stays in Cargo's target directory.
+`--scratch GIB` changes the space asked for, which is 2 GiB for tests. Tests that
+need a memory mount make or name their own, so they run as before.
 
 `knots --prune` and `fields --prune` rewrite a list with the rows it has that
 the code still gives.

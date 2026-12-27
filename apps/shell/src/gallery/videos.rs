@@ -44,6 +44,7 @@ fn thread(asked: &str, answer: &str, recordings: &[Recording]) -> ResumedThread 
                     id: format!("video-{index}"),
                     at: embed.range.start as u64,
                     name: embed.file_name().to_owned(),
+                    picture: None,
                     still: recording.still.map(|(kind, width, height)| VideoStill {
                         width,
                         height,

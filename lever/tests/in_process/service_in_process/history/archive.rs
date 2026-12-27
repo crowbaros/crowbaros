@@ -47,6 +47,27 @@ impl History {
 }
 
 #[test]
+fn finishing_an_idle_thread_explains_how_to_end_its_native_jobs() {
+    let mut h = History::start();
+    h.finish_target();
+    let id = h.target.clone();
+    let finish = json!({"op":"finish-thread","thread":id,"turns":1,"finished":true});
+    let wait = json!({
+        "wait":"w-book","thread":h.target,"on":"session","what":"Claude Code job",
+        "jobs":[{"label":"Review the book."}]
+    });
+    h.handle.set_session_wait(Some(serde_json::from_value(wait).unwrap()));
+    let refused = h.person(finish.clone());
+    assert_eq!(refused["code"], "working", "{refused}");
+    let reason = refused["message"].as_str().unwrap();
+    assert!(reason.contains("Claude Code") && reason.contains("Stop"), "{reason}");
+    assert_eq!(h.listed(&id).get("finished"), None);
+    h.handle.set_session_wait(None);
+    assert_eq!(h.person(finish)["reply"], "thread-finished");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn finish_thread_is_deliberate_persistent_and_clears_only_on_an_accepted_message() {
     let mut h = History::start();
     let id = h.target.clone();
@@ -109,6 +130,41 @@ fn finish_thread_and_project_archive_controls_require_the_person_on_both_sockets
             }
         }
     }
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
+fn project_archive_rechecks_session_jobs_even_during_the_same_turn() {
+    let mut h = History::in_folders("Elsewhere", "Manual/Pictures");
+    let project = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_choices IS NULL");
+    let thread = h.target.clone();
+    let group = |id: &str| {
+        serde_json::from_value(json!({
+            "wait":id,"thread":thread,"on":"session","what":"Claude Code job",
+            "jobs":[{"label":"Read the draft.","next":1234}],"next":1234
+        }))
+        .unwrap()
+    };
+    h.handle.set_session_wait(Some(group("w-first")));
+    let before = h.preview(&project);
+    assert_eq!(before["working"], 1);
+    h.handle.set_session_wait(Some(group("w-second")));
+    let stale = h.confirm_archive(&before);
+    assert_eq!(stale["code"], "project-error", "{stale}");
+    assert_eq!(h.listed(&thread)["working"], true);
+    let after = h.preview(&project);
+    assert_ne!(before["revision"], after["revision"]);
+    assert_eq!(after["session_jobs"], 1);
+    assert_eq!(after["schedules"], 0);
+    assert_eq!(after["waits"], 0);
+    h.finish_target();
+    let idle = h.preview(&project);
+    assert_eq!(idle["session_jobs"], 1);
+    assert_eq!(idle["working"], 0);
+    assert_ne!(idle["revision"], after["revision"]);
+    assert_eq!(h.confirm_archive(&idle)["reply"], "project-archived");
+    assert_eq!(h.person(json!({"op":"waits","thread":thread}))["waits"], json!([]));
     h.svc.shutdown(&mut h.log).unwrap();
 }
 
@@ -413,7 +469,7 @@ fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() 
     h.matched("project_id IS NOT NULL");
     let note = "Check the last run in backup.log and report any failed uploads in this thread.";
     for (wait, every, what, tail) in [
-        ("w-a", 86400, "Every day", ""),
+        ("w-a", 86400, "Every 24 hours", ""),
         ("w-b", 1800, "Every 30 minutes", " Then compare sizes."),
         ("w-c", 1800, "Every 30 minutes", " Then compare dates."),
         ("w-d", 1800, "Every 30 minutes", " Then compare dates."),
@@ -435,7 +491,10 @@ fn long_notes_with_the_same_opening_leave_each_schedule_in_the_archive_review() 
     assert_eq!(preview["schedules"], 4);
     let names = preview["schedule_names"].as_array().unwrap();
     assert_eq!(names.len(), 3, "{names:?}");
-    for (name, what) in names.iter().zip(["Every day", "Every 30 minutes", "Every 30 minutes"]) {
+    for (name, what) in names
+        .iter()
+        .zip(["Every 24 hours", "Every 30 minutes", "Every 30 minutes"])
+    {
         let name = name.as_str().unwrap();
         assert!(name.contains("Check the last run") && name.contains(what), "{name}");
         assert!(name.chars().count() <= 61);

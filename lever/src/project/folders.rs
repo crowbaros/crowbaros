@@ -1,4 +1,5 @@
 use super::copies::{self, CopyPage, CopyUse};
+use super::recovery::{Recovery, RecoveryJob};
 use super::{
     Folder, FolderFingerprint, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories, open_unfollowed,
 };
@@ -644,6 +645,7 @@ pub(crate) enum FolderJob {
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage, Vec<CopyUse>),
     Visit(Box<FolderVisit>),
+    Recovery(Box<RecoveryJob>),
     ReopenCopy(Box<ProjectCopy>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Browse {
@@ -679,6 +681,7 @@ pub(crate) enum CheckedFolders {
     },
     ReopenedCopy(Box<ProjectCopy>),
     Visited(Box<WorkFolder>),
+    Recovery(Recovery),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
     Opened {
@@ -756,6 +759,7 @@ impl FolderJob {
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
             Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check(home)?)),
+            Self::Recovery(job) => CheckedFolders::Recovery(job.run()?),
             Self::InspectCopies(page, uses) => CheckedFolders::Copies {
                 copies: page
                     .copies

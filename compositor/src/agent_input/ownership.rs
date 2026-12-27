@@ -19,7 +19,7 @@ impl State {
         thread: &str,
         id_str: &str,
         points: &[(i32, i32)],
-        check_human_hold: bool,
+        is_input: bool,
     ) -> Result<AuthorizedWindow, (&'static str, String)> {
         if id_str.is_empty() {
             return Err(("invalid_request", "id must be a non-empty window ID string".into()));
@@ -44,16 +44,20 @@ impl State {
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
         }
-        let auth = self.authorize_window_use(thread, surface);
+        let auth = self.authorize_op(thread, surface, is_input);
         if auth == UseAuthorization::Denied {
-            return Err(("not_shared", "window is not shared for use with this thread".into()));
+            let (code, message) = self.why_denied(surface, "window is not shared for use with this thread");
+            return Err((code, message.into()));
         }
         let Some(client_id) = self.surface(surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone".into()));
         };
         let pkey = self.process_key_for_client(client_id);
-        if check_human_hold && self.is_process_held_by_human(pkey) {
+        if is_input && self.is_process_held_by_human(pkey) {
             return Err(("stepped_in", "the person stepped in to this window".into()));
+        }
+        if is_input && !self.is_program_told(surface) {
+            return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
         }
         if let Some(owner) = self.agent_input.window_owner(surface).cloned()
             && owner != thread
@@ -73,6 +77,24 @@ impl State {
             client_id,
             rect,
         })
+    }
+
+    pub(super) fn authorize_op(&self, thread: &str, window: SurfaceId, is_input: bool) -> UseAuthorization {
+        if is_input {
+            self.authorize_window_use(thread, window)
+        } else {
+            self.window_use_shared(thread, window)
+        }
+    }
+
+    pub(super) fn why_denied<'a>(&self, window: SurfaceId, otherwise: &'a str) -> (&'static str, &'a str) {
+        if self.only_the_person_uses(window) {
+            PERSON_ONLY
+        } else if !self.is_program_told(window) {
+            PROGRAM_NOT_TOLD
+        } else {
+            ("not_shared", otherwise)
+        }
     }
 
     /// Releases any pointer buttons currently held down by `thread` (from

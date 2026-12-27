@@ -7,7 +7,7 @@ use super::action_worker::{VideoJob, VideoNews, VideoPlace};
 use super::wire::{Broadcast, RequestOutcome};
 use crate::store::{NewVideo, Speaker};
 use crowbar_protocol::lever::{GeneratedImageLaunchStatus, Reply, VideoLaunch, VideoRequest};
-use crowbar_protocol::video_embed::video_embeds;
+use crowbar_protocol::video_embed::media_embeds;
 use std::path::Path;
 
 impl Service {
@@ -41,7 +41,7 @@ impl Service {
                 .passages
                 .iter()
                 .flat_map(|passage| {
-                    video_embeds(&passage.text)
+                    media_embeds(&passage.text)
                         .into_iter()
                         .take_while(|embed| embed.range.end <= passage.settled)
                         .map(|embed| NewVideo {
@@ -103,6 +103,7 @@ impl Service {
         for (place, news) in self.pending_actions().videos().take_news() {
             let VideoPlace { thread, id, .. } = place;
             match news {
+                VideoNews::Picture(picture) => broadcasts.extend(self.record().reply_picture(&thread, &id, picture)),
                 VideoNews::Found(file) => self.record().video_file(&thread, &id, &file),
                 VideoNews::Still(still) => broadcasts.extend(self.record().video_still(&thread, &id, &still)),
             }

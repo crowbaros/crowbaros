@@ -5879,6 +5879,8 @@ fn answer_waits_and_projects(peer: &mut UnixStream) {
 
 fn a_wait(id: &str, thread: &str, held: Option<&str>) -> WaitWire {
     WaitWire {
+        calendar: None,
+        jobs: Vec::new(),
         wait: id.into(),
         thread: thread.into(),
         on: "time".into(),
@@ -6800,6 +6802,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     preview: None,
                 },
             ],
+            answer: None,
         }]
     );
     assert_eq!(req.answer_name("option-1"), "PostgreSQL");
@@ -7006,6 +7009,113 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     let mut responses = BTreeMap::new();
     responses.insert("q-1".into(), "PostgreSQL".into());
     assert_eq!(state.begin_answer_question("r-q", &responses).as_deref(), Some("t-q"));
+}
+
+fn asked(questions: &[(&str, bool, &[&str], Option<&str>)]) -> Request {
+    let questions = questions
+        .iter()
+        .enumerate()
+        .map(|(index, (prompt, multi, options, answer))| {
+            serde_json::json!({
+                "id": format!("q-{index}"),
+                "prompt": prompt,
+                "multi_select": multi,
+                "options": options.iter().enumerate()
+                    .map(|(n, label)| serde_json::json!({"id": format!("option-{n}"), "label": label}))
+                    .collect::<Vec<_>>(),
+                "answer": answer,
+            })
+        })
+        .collect::<Vec<_>>();
+    let event = parse_agent_event(&serde_json::json!({
+        "event": "request", "thread": "t-q", "turn": 1, "request": "r-q", "kind": "question",
+        "title": "Question", "questions": questions,
+        "answers": [{"answer": "no", "name": "Skip"}], "state": "waiting"
+    }));
+    match event {
+        Some(AgentEvent::Request { request, .. }) => request,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_settled_question_pairs_each_question_with_what_became_of_it() {
+    use QuestionOutcome::{Answer, Skipped, Withdrawn};
+    let outcomes = |request: &Request, turn: TurnState| {
+        request.question_record(&request_view(&turn, request)).map(|record| {
+            let each = record.questions.into_iter().map(|q| q.outcome).collect::<Vec<_>>();
+            (each, record.kept)
+        })
+    };
+    let several: [(&str, bool, &[&str], Option<&str>); 3] = [
+        ("Which store?", false, &["SQLite", "In-memory"], Some("SQLite")),
+        ("Which checks?", true, &["Clippy", "Tests"], Some("Clippy, Tests")),
+        ("What is the file called?", false, &[], Some("jobs.db")),
+    ];
+
+    let mut request = asked(&several);
+    assert_eq!(outcomes(&request, TurnState::Working), None);
+
+    request.state = RequestState::Answered;
+    request.answer = Some("Which store?: SQLite; Which checks?: Clippy, Tests; What is…".into());
+    let own = ["SQLite", "Clippy, Tests", "jobs.db"].map(|answer| Some(Answer(answer.into())));
+    assert_eq!(outcomes(&request, TurnState::Done), Some((own.to_vec(), None)));
+
+    for question in &mut request.questions {
+        question.answer = None;
+    }
+    let kept = request.answer.clone().map(Answer);
+    assert_eq!(outcomes(&request, TurnState::Done), Some((vec![None; 3], kept.clone())));
+
+    let mut one = asked(&several[..1]);
+    one.questions[0].answer = None;
+    one.state = RequestState::Answered;
+    one.answer = Some("SQLite".into());
+    assert_eq!(
+        outcomes(&one, TurnState::Done),
+        Some((vec![Some(Answer("SQLite".into()))], None))
+    );
+
+    request.questions[0].answer = Some("SQLite".into());
+    let partly = vec![Some(Answer("SQLite".into())), None, None];
+    assert_eq!(outcomes(&request, TurnState::Done), Some((partly, kept)));
+    request.questions[0].answer = None;
+
+    request.answer = Some("no".into());
+    assert_eq!(
+        outcomes(&request, TurnState::Done),
+        Some((vec![Some(Skipped); 3], None))
+    );
+
+    for typed in ["no", "never"] {
+        let mut one = asked(&several[2..]);
+        one.state = RequestState::Answered;
+        one.answer = Some(typed.into());
+        one.questions[0].answer = Some(typed.into());
+        assert!(!one.declined(), "{typed}");
+        assert_eq!(one.answer_name(typed), typed);
+        assert_eq!(
+            outcomes(&one, TurnState::Done),
+            Some((vec![Some(Answer(typed.into()))], None))
+        );
+    }
+
+    request.state = RequestState::Withdrawn;
+    assert_eq!(
+        outcomes(&request, TurnState::Done),
+        Some((vec![Some(Withdrawn); 3], None))
+    );
+
+    let mut waiting = asked(&several);
+    for question in &mut waiting.questions {
+        question.answer = None;
+    }
+    assert_eq!(
+        outcomes(&waiting, TurnState::Interrupted),
+        Some((vec![Some(Withdrawn); 3], None))
+    );
+    waiting.sending = Some("no".into());
+    assert_eq!(outcomes(&waiting, TurnState::Working), None);
 }
 
 fn field(label: &str, lines: &[&str]) -> ActionField {

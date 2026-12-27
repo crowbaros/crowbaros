@@ -1,4 +1,5 @@
 use super::videos::{locate_again, may_open};
+use super::viewed::Opening;
 use super::{PeerReply, Sight};
 use crate::attachments::previews::{self, Kept};
 use crate::attachments::{PictureFile, VideoFile};
@@ -100,7 +101,7 @@ impl Launches {
         let reply = move |status| Reply::GeneratedImageLaunch { thread, id, status };
         let socket = self.socket.clone();
         self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
-            reply(launch(&socket, target, file, cancelled).map_or_else(|error| error, |()| Status::Opened))
+            reply(launch(&socket, target, file, None, cancelled).map_or_else(|error| error, |()| Status::Opened))
         })
     }
 
@@ -111,15 +112,17 @@ impl Launches {
         peer: u64,
         request: &ViewedImageRequest,
         files: Vec<PictureFile>,
+        sight: Sight,
         wake: &UnixStream,
     ) -> bool {
         let ViewedImageRequest { thread, id } = request.clone();
         let reply = move |status| Reply::ViewedImageLaunch(ViewedImageLaunch { thread, id, status });
         let socket = self.socket.clone();
         self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
+            let sight = sight.resolved();
             let mut refused = None;
             for file in files {
-                match launch(&socket, GeneratedImageTarget::Viewer, file, cancelled) {
+                match launch(&socket, GeneratedImageTarget::Viewer, file, Some(&sight), cancelled) {
                     Ok(()) => return reply(Status::Opened),
                     Err(Status::Unavailable) => return reply(Status::Unavailable),
                     Err(status) => refused = refused.or(Some(status)),
@@ -166,6 +169,7 @@ impl Launches {
         request: &ViewedImageRequest,
         state: PathBuf,
         files: ViewedFiles,
+        sight: Sight,
         wake: &UnixStream,
     ) -> bool {
         let ViewedImageRequest { thread, id } = request.clone();
@@ -181,10 +185,11 @@ impl Launches {
                         .and_then(|digest| previews::read(&state, &thread, Kept::ViewedCopy, &id, &digest))
                         .and_then(|png| kept_copy(&png))
                         .unwrap_or(ViewedImageCopy::Removed);
+                    let sight = sight.resolved();
                     let original = files
                         .originals
                         .iter()
-                        .any(|file| !cancelled.load(Ordering::Acquire) && unchanged(file).is_ok());
+                        .any(|file| !cancelled.load(Ordering::Acquire) && unchanged(file, Some(&sight)).is_ok());
                     viewed_reply(&request, copy, original)
                 }
             },
@@ -265,12 +270,22 @@ fn same_video(video: &VideoFile) -> Result<(), Status> {
     }
 }
 
-fn unchanged(image: &PictureFile) -> Result<(), Status> {
+fn unchanged(image: &PictureFile, sight: Option<&Sight>) -> Result<(), Status> {
     if !(1..=MAX_OUTPUT_IMAGE_BYTES as u64).contains(&image.bytes) || image.path.len() > launcher::MAX_LAUNCH_ARG_BYTES
     {
         return Err(Status::Changed);
     }
-    let read = || open_kept(&image.path, Some(image.bytes));
+    let read = || {
+        let (file, stat) = open_kept(&image.path, Some(image.bytes))?;
+        if let Some(sight) = sight {
+            let path = Path::new(&image.path);
+            let Opening::Opened { file, .. } = sight.check_opened(path, file) else {
+                return Err(Status::Changed);
+            };
+            return Ok((file, stat));
+        }
+        Ok((file, stat))
+    };
     let (file, original) = read()?;
     if original.len() != image.bytes {
         return Err(Status::Changed);
@@ -292,12 +307,13 @@ fn launch(
     socket: &Path,
     target: GeneratedImageTarget,
     image: PictureFile,
+    sight: Option<&Sight>,
     cancelled: &AtomicBool,
 ) -> Result<(), Status> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Status::Unavailable);
     }
-    unchanged(&image)?;
+    unchanged(&image, sight)?;
     ask_launcher(socket, target, image.path, cancelled)
 }
 

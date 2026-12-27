@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """A scripted Model for the real Claude Code and OpenCode.
 
-Usage: model_stub.py claude CALLS
+Usage: model_stub.py claude CALLS FOLDER
        model_stub.py opencode CALLS FOLDER
 
 Prints its loopback port. A session told to `Make the calls` makes each tool
 call in CALLS, a JSON list of `{"name", "arguments"}`, one per request. Its
 answer is then a JSON list of what each tool said, with the names of the tools
-it was offered last. A tool that finds others says their names. Every other request is answered with `ready`.
+it was offered last. A tool that finds others says their names.
 
 For Claude Code it is the address in ANTHROPIC_BASE_URL. OpenCode has the
 address of its provider built in, so for it this is an HTTPS proxy that answers
@@ -16,12 +16,14 @@ every other name.
 """
 import gzip
 import http.server
+import itertools
 import json
 import ssl
 import subprocess
 import sys
 
 STYLE = sys.argv[1]
+MESSAGES = itertools.count(1)
 CALLS = json.loads(sys.argv[2])
 HOSTS = ("opencode.ai", "models.opencode.ai")
 MODEL = {"id": "example-free", "name": "Example Free", "attachment": False, "reasoning": True, "tool_call": True,
@@ -48,14 +50,122 @@ def results(messages):
             yield from (text(part.get("content")) for part in message["content"] if part["type"] == "tool_result")
 
 
+def reminder(request, tools):
+    messages = request["messages"]
+    said = list(results(messages))
+    key = "mcp__crowbar__set_wait" if STYLE == "claude" else "crowbar_set_wait"
+    if STYLE == "claude" and key not in tools and not said:
+        return {"id": "load", "name": "ToolSearch", "arguments": {"query": f"select:{key}"}}, None
+    offered = [tool.get("function", tool) for tool in request["tools"]]
+    description = next((t.get("description", "") for t in offered if t["name"] == key), "")
+    if "reminder" not in description.lower() or "restart" not in description.lower():
+        return None, f"No guidance for reminders in {description}"
+    if not said or (STYLE == "claude" and len(said) == 1 and key in said[0]):
+        return {"id": "reminder", "name": key, "arguments": {
+            "on": "time", "in_minutes": 8, "note": "Remind me to read the draft."}}, None
+    return None, said[-1]
+
+
+def asked(message, prompt):
+    if message["role"] != "user":
+        return False
+    content = message["content"]
+    if isinstance(content, str):
+        return content.strip() == prompt
+    return any(part["type"] == "text" and part["text"].strip() == prompt for part in content)
+
+
+def inspect_jobs(messages, tools):
+    start = next((i for i in reversed(range(len(messages)))
+                  if asked(messages[i], "Check for scheduled jobs.")), None)
+    if start is None:
+        return None, "No inspection prompt"
+    if len(messages) - start > 8:
+        return None, "CronList was unavailable after tool search"
+    inspected = False
+    for message in messages[start:]:
+        if not isinstance(message["content"], list):
+            continue
+        for part in message["content"]:
+            if message["role"] == "assistant" and part["type"] == "tool_use":
+                inspected = part["id"] == "inspect_jobs" and part["name"] == "CronList"
+            if (inspected and message["role"] == "user" and part["type"] == "tool_result"
+                    and part["tool_use_id"] == "inspect_jobs" and not part.get("is_error")):
+                return None, text(part["content"])
+    if inspected:
+        return None, "No result for the inspection"
+    if "CronList" not in tools:
+        return {"id": "load_list", "name": "ToolSearch", "arguments": {"query": "select:CronList"}}, None
+    return {"id": "inspect_jobs", "name": "CronList", "arguments": {}}, None
+
+
+def check_native_child(messages):
+    question = "Can the assistant schedule a review?"
+    start = next((i for i in reversed(range(len(messages)))
+                  if messages[i]["role"] == "user" and question in text(messages[i]["content"])), None)
+    if start is None:
+        return None
+    said = list(results(messages[start:]))
+    if STYLE == "opencode":
+        steps = [
+            ("execute", {"code": "return (await search({namespace:'automation'})).items.map(t=>t.path)"}),
+            ("execute", {"code": "return await tools.automation.create({name:'Review',trigger:{type:'at',at:'in 4 hours'},"
+                         "action:{type:'prompt',prompt:'Review the book.'}})"}),
+        ]
+    else:
+        steps = [
+            ("ToolSearch", {"query": "select:CronCreate,ScheduleWakeup", "max_results": 2}),
+            ("CronCreate", {"cron": "12 8 * * *", "prompt": "Review the book.", "recurring": True}),
+            ("ScheduleWakeup", {"delaySeconds": 900, "reason": "Review the book.", "prompt": "Read the draft."}),
+        ]
+    if len(said) < len(steps):
+        name, arguments = steps[len(said)]
+        return {"id": f"child_{len(said)}", "name": name, "arguments": arguments}, None
+    with open(f"{sys.argv[3]}/schedule-results.json", "w", encoding="utf-8") as output:
+        json.dump(said, output)
+    return None, "I checked the scheduling tools."
+
+
 def step(request):
     """The next call to make, or the text to answer with."""
     tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
-    if not tools or "Make the calls" not in json.dumps(request["messages"]):
+    body = json.dumps(request["messages"])
+    if tools and "Can the assistant schedule a review?" in body:
+        if check := check_native_child(request["messages"]):
+            return check
+    if tools and "Remind me to read the draft in eight minutes." in body:
+        return reminder(request, tools)
+    if tools and "List separate reminders." in body:
+        said = list(results(request["messages"]))
+        if not said:
+            code = "return await tools.automation.list({})"
+            return {"id": "inspect", "name": "execute", "arguments": {"code": code}}, None
+        return None, said[-1]
+    if STYLE == "opencode" and tools and any(asked(m, "Read the timetable.") for m in request["messages"]):
+        with open(f"{sys.argv[3]}/delivered", "w", encoding="utf-8") as output:
+            output.write("Reminder received")
+        return None, "The notes are ready."
+    if tools and "Set a separate reminder." in body:
+        said = list(results(request["messages"]))
+        if not said:
+            code = ("return await tools.automation.create({name:'Independent reminder',"
+                    "trigger:{type:'at',at:'in 45 seconds'},action:{type:'prompt',prompt:'Read the timetable.'}})")
+            return {"id": "outside", "name": "execute", "arguments": {"code": code}}, None
+        return None, said[-1]
+    if STYLE == "claude" and tools and "Check for scheduled jobs." in body:
+        return inspect_jobs(request["messages"], tools)
+    if STYLE == "claude" and tools:
+        user = next((message for message in reversed(request["messages"]) if message["role"] == "user"), None)
+        if user and asked(user, "Read the next draft."):
+            return None, "The next draft is ready."
+    if not tools or "Make the calls" not in body:
         return None, "ready"
     said = list(results(request["messages"]))
     if len(said) < len(CALLS):
-        return {"id": f"call_{len(said)}", **CALLS[len(said)]}, None
+        call = {"id": f"call_{len(said)}", **CALLS[len(said)]}
+        if call["name"] == "CronDelete" and call["arguments"]["id"] == "$listed":
+            call["arguments"] = {"id": said[-1].split(" — ")[0]}
+        return call, None
     return None, json.dumps([*said, json.dumps(sorted(tools))])
 
 
@@ -66,13 +176,23 @@ def claude(request):
         delta = {"type": "input_json_delta", "partial_json": json.dumps(call["arguments"])}
     else:
         block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": answer}
+    blocks = [(block, delta)]
+    if call and call.get("parallel"):
+        other = call["parallel"]
+        blocks.append(({"type": "tool_use", "id": "parallel", "name": other["name"], "input": {}},
+                       {"type": "input_json_delta", "partial_json": json.dumps(other["arguments"])}))
+    events = []
+    for index, (item, change) in enumerate(blocks):
+        events.extend((
+            {"type": "content_block_start", "index": index, "content_block": item},
+            {"type": "content_block_delta", "index": index, "delta": change},
+            {"type": "content_block_stop", "index": index},
+        ))
     for event in (
         {"type": "message_start", "message": {
-            "id": "msg_1", "type": "message", "role": "assistant", "model": request["model"], "content": [],
+            "id": f"msg_{next(MESSAGES)}", "type": "message", "role": "assistant", "model": request["model"], "content": [],
             "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
-        {"type": "content_block_start", "index": 0, "content_block": block},
-        {"type": "content_block_delta", "index": 0, "delta": delta},
-        {"type": "content_block_stop", "index": 0},
+        *events,
         {"type": "message_delta", "delta": {"stop_reason": "tool_use" if call else "end_turn", "stop_sequence": None},
          "usage": {"output_tokens": 1}},
         {"type": "message_stop"},

@@ -83,7 +83,7 @@ fn snap_window(snap: &Json, title: &str) -> Json {
         .clone()
 }
 
-fn snap_id(control: &mut Control, title: &str) -> String {
+pub(super) fn snap_id(control: &mut Control, title: &str) -> String {
     snap_window(&snapshot(control), title).field("id").text().to_string()
 }
 

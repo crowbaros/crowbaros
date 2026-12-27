@@ -51,7 +51,7 @@ capability each task needs. A whole milestone need not be complete.
 | [Agent’s home](../../lever/README.md#personal-instructions-and-skills) | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
 | Thread workspaces | 6 | Fulcrum must identify a thread’s windows and input and enforce the person’s priority. |
 | Project copies | 8 | Use the [common copy facility](lever-project-issues.md#5-concurrent-work) proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737) for Git and ordinary folders. |
-| Project history | 8 | Keep the project state before a turn and enough evidence to distinguish later contributions. |
+| Project history | 8 | Use the [recovery point](../../lever/README.md#preview-recovery-point-and-restore-recovery-point) of each turn. It keeps the project state before the turn and enough evidence to distinguish later contributions. |
 | System copies | 8 | Isolate changes to a system copy and require a protected ask to apply them to the real system. |
 | Pairing | 7 | Pair machines, verify the destination and route requests to the person, including from a machine without a display. |
 

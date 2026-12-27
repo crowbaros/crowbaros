@@ -54,6 +54,7 @@ impl AgentController {
             action,
             ThreadAction::Act(_)
                 | ThreadAction::ActWhole(_)
+                | ThreadAction::RequestWhole(_)
                 | ThreadAction::WorkBurst(_)
                 | ThreadAction::Thought(_)
                 | ThreadAction::Brief(_)
@@ -1064,6 +1065,7 @@ impl AgentController {
             }
             ThreadAction::Act(id) => self.unfolded.toggle_act(id),
             ThreadAction::ActWhole(id) => self.unfolded.toggle_whole_act(id),
+            ThreadAction::RequestWhole(id) => self.unfolded.toggle_whole_request(id),
             ThreadAction::WorkBurst(key) => {
                 let target_id = key.strip_prefix("burst:");
                 let turn_opened = target_id
@@ -2039,7 +2041,11 @@ impl AgentController {
         let (Some(thread), Some(newest)) = (self.state.thread().map(str::to_owned), self.state.turns().last()) else {
             return false;
         };
-        let message = newest.message.clone();
+        let message = if newest.from_wait {
+            String::new()
+        } else {
+            newest.message.clone()
+        };
         self.unfolded.asking_retry = None;
         let command = AgentCommand::Retry {
             request: Some(self.state.begin_sending(&message, None)),

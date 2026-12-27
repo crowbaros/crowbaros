@@ -654,7 +654,7 @@ fn an_assignment_without_a_retry_never_holds_what_waits_behind_it() {
     let dir = TempDir::new();
     let mut rig = Rig::new(&dir);
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-    db.execute("UPDATE turns SET origin='wait'", []).unwrap();
+    db.execute("UPDATE turns SET origin='assignment'", []).unwrap();
     queue_two(&mut rig);
     rig.fail(1, unreachable());
     assert_eq!(messages(&mut rig).len(), 2);
@@ -823,6 +823,122 @@ fn a_request_the_person_answered_is_asked_about_though_no_act_followed() {
 }
 
 #[test]
+fn a_retried_file_wait_ignores_its_own_edits_even_after_restart() {
+    for (restart, edit_before) in [(false, false), (true, false), (false, true)] {
+        let dir = TempDir::new();
+        let project = dir.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let thread = set_wait_between_turns(
+            &mut svc,
+            &handle,
+            &mut log,
+            &project,
+            json!({"on":"file_changed","path":"result","repeat":true}),
+        );
+        let path = project.join("result");
+        std::fs::write(&path, "ready").unwrap();
+        svc.frames_on_wait_fds_ready();
+        svc.on_wake(&mut log);
+        let mut rig = Rig {
+            svc,
+            handle,
+            log,
+            thread: thread.clone(),
+        };
+        assert_eq!(rig.turns()[1]["origin"], "wait");
+        rig.fail(2, unreachable());
+        if restart {
+            drop(rig);
+            rig = Rig::reopen(&dir, &thread);
+        }
+        if edit_before {
+            std::fs::write(&path, "outside edit").unwrap();
+            rig.svc.frames_on_wait_fds_ready();
+        }
+        assert_eq!(rig.retry(PERSON, 2, true)["turn"], 3);
+        if restart {
+            drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+        }
+        std::fs::write(&path, "our edit").unwrap();
+        rig.svc.frames_on_wait_fds_ready();
+        rig.svc.on_wake(&mut rig.log);
+        let waits = json!({"op":"waits","thread":thread});
+        let wait = &rig.ask(PERSON, &waits)["waits"][0];
+        assert_eq!(wait["turns"], 1);
+        assert_eq!(wait["came"] == true, edit_before, "{wait}");
+        finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 3);
+        std::fs::write(&path, "another edit").unwrap();
+        rig.svc.frames_on_wait_fds_ready();
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.ask(PERSON, &waits)["waits"][0]["came"], true);
+    }
+}
+
+#[test]
+fn retry_sends_the_waits_note_and_event_only_on_request_and_leaves_the_schedule_alone() {
+    for (repeat, interrupted) in [(false, false), (true, true)] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+        let mut wait = json!({"on":"time","in_minutes":60,"note":"Check the backup."});
+        if repeat {
+            wait["every_minutes"] = json!(30);
+        }
+        let thread = set_wait_between_turns(&mut svc, &handle, &mut log, &dir.0, wait);
+        drop(svc);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let due = unix_now() - 1;
+        assert_eq!(db.execute("UPDATE waits SET next_at=?1", [due]).unwrap(), 1);
+        let mut rig = Rig::reopen(&dir, &thread);
+        rig.svc.on_wake(&mut rig.log);
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+        let prompt = rig.turns()[1]["message"].as_str().unwrap().to_owned();
+        assert!(prompt.starts_with("Check the backup.\n\n[A wait you set came: "));
+        assert!(prompt.contains(r#""event":"time""#));
+        assert_eq!(rig.prompts(), [(2, prompt.clone())]);
+        let waits = json!({"op":"waits","thread":thread});
+        let schedule = rig.ask(PERSON, &waits)["waits"].clone();
+        if repeat {
+            assert_eq!(schedule[0]["next"], due + 1800);
+            assert_eq!(schedule[0]["turns"], 1);
+        } else {
+            assert_eq!(schedule, json!([]));
+        }
+
+        let ended = if interrupted {
+            rig.events([HarnessEvent::Exited])
+                .into_iter()
+                .find(|event| event["event"] == "interrupted")
+                .unwrap()
+        } else {
+            rig.fail(2, Failure::new("Please sign in", Some(FailureCause::NotSignedIn)))
+        };
+        assert!(ended["retry"].is_object(), "{ended}");
+        drop(rig);
+        let mut rig = Rig::reopen(&dir, &thread);
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.handle.spawns(), 0);
+        assert_eq!(rig.turns()[1]["retry"], ended["retry"]);
+        if interrupted {
+            assert!(ended["retry"]["ask"].as_str().unwrap().contains("cut off"));
+            assert_eq!(rig.retry(DRAWER, 2, false)["code"], "may-repeat");
+            assert_eq!(rig.turns().len(), 2);
+        }
+        assert_eq!(rig.retry(DRAWER, 2, interrupted)["turn"], 3);
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "watch", "full-access");
+        assert_eq!(rig.prompts(), [(3, prompt)]);
+        assert_eq!(rig.turns()[2]["origin"], "wait");
+        assert_eq!(latest_author(&db, &thread), (3, false));
+        assert_eq!(rig.retry(PERSON, 2, true)["code"], "refused");
+        rig.fail(3, unreachable());
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(rig.ask(PERSON, &waits)["waits"], schedule);
+        assert_eq!(rig.turns().len(), 3);
+        assert!(rig.prompts().is_empty());
+    }
+}
+
+#[test]
 fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothing_does() {
     for queued in [false, true] {
         let dir = TempDir::new();
@@ -833,6 +949,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
         rig.fail(1, unreachable());
         let thread = rig.thread.clone();
         drop(rig);
+        let due = unix_now() - 1;
         crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now())
             .unwrap()
             .insert_wait(&crowbar_lever::store::WaitRecord {
@@ -845,7 +962,7 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 held: None,
                 held_at: None,
                 lifted_at: None,
-                next_at: Some(unix_now() - 1),
+                next_at: Some(due),
                 pending: None,
                 fired: Vec::new(),
                 turns: 0,
@@ -864,8 +981,12 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 rig.turns()[1]["message"]
                     .as_str()
                     .unwrap()
-                    .starts_with("Check the backup.\n\n[A wait you set came: The hour.]\n")
+                    .starts_with("Check the backup.\n\n[A wait you set came: At ")
             );
+            let timing: serde_json::Value =
+                serde_json::from_str(rig.turns()[1]["message"].as_str().unwrap().lines().nth(3).unwrap()).unwrap();
+            assert_eq!(timing["at"], due);
+            assert_eq!(timing["event"], "time");
             let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
             assert_eq!(latest_author(&db, &thread), (2, false));
             continue;

@@ -38,6 +38,7 @@ import desktop_session
 import guest
 from evidence import EvidenceLog
 from launch_report import compare_reports, format_comparison, format_summary, read_reports, summarize_runs
+import quiet
 
 void_base = guest.void_base
 
@@ -971,6 +972,7 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     guest.add_arguments(parser)
+    quiet.add_argument(parser)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--only', metavar='APPS|launcher',
                            help='time just these apps via the launcher service, or just opening the launcher')
@@ -1102,14 +1104,18 @@ def main(argv=None):
             temp_password=args.temp_password,
             allow_default_lab_password=vm is not None,
         )
-        report = measure_all(
-            session,
-            app_names,
-            args.runs,
-            modes=modes,
-            include_launcher_open=include_launcher_open,
-            launcher_runs=args.launcher_runs,
-        )
+        read = quiet.unavailable if vm is None else quiet.read
+        quiet.wait_until_quiet(args.wait_quiet, read=read)
+        with quiet.Watch(read=read) as watch:
+            report = measure_all(
+                session,
+                app_names,
+                args.runs,
+                modes=modes,
+                include_launcher_open=include_launcher_open,
+                launcher_runs=args.launcher_runs,
+            )
+        report['host_pressure'] = watch.summary()
         report['build'] = 'external' if vm is None else ('fresh' if args.build else 'reused')
         out_path = args.output or (session.work / 'launch-timing.json')
         out_path.parent.mkdir(parents=True, exist_ok=True)

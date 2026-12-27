@@ -52,6 +52,14 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
+            if self.session_wait(id).is_some() {
+                let message = if id == thread {
+                    "Stop the Claude Code jobs in this thread or wait for them to end first."
+                } else {
+                    "Stop the Claude Code jobs in the attached threads or wait for them to end first."
+                };
+                return error_outcome(ErrorCode::Working, message);
+            }
             if self.has_work_to_stop(id)
                 || self.thread_busy(id)
                 || self.waiting_on_person(id)
@@ -326,6 +334,7 @@ impl Service {
                 return outcome;
             }
         };
+        self.prune_recovery_points(log);
         self.flush_retired_allowances();
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
@@ -335,6 +344,7 @@ impl Service {
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
         self.park_pending_fork_discard(&HarnessKey::Thread(thread.to_string()), Some(log));
+        self.end_session_wait(thread);
         if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }
@@ -444,7 +454,9 @@ impl Service {
         let recorded = self.recorded();
         let state = recorded.state_dir().map(PathBuf::from);
         if let (Some(state), Ok(Some(files))) = (state, recorded.viewed_files(&request.thread, &request.id))
-            && self.pending_actions.read_viewed_image(peer_id, request, state, files)
+            && self
+                .pending_actions
+                .read_viewed_image(peer_id, request, state, files, self.sight(&request.thread, 0))
         {
             return RequestOutcome::default();
         }
@@ -457,10 +469,12 @@ impl Service {
     pub(super) fn handle_open_viewed_image(&mut self, peer_id: u64, request: ViewedImageRequest) -> RequestOutcome {
         let status = match self.recorded().viewed_files(&request.thread, &request.id) {
             Ok(Some(files)) => {
-                if self
-                    .pending_actions
-                    .open_viewed_image(peer_id, &request, files.originals)
-                {
+                if self.pending_actions.open_viewed_image(
+                    peer_id,
+                    &request,
+                    files.originals,
+                    self.sight(&request.thread, 0),
+                ) {
                     return RequestOutcome::default();
                 }
                 GeneratedImageLaunchStatus::Unavailable

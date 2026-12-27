@@ -18,14 +18,15 @@
 //! keyring as it is.
 //!
 //! Beside that, on a thread of its own, it has the person's identity checked
-//! for the few apps that may ask (`identity_check.rs`).
+//! for the few apps that may ask (`identity_check.rs`). On another, it tells the
+//! compositor which of its clients run such an app (`programs.rs`).
 //!
 //! `crowbar-unlock lock` asks the compositor to lock, as the suspend hook
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
 use crate::password::{self, Password};
-use crate::{crypt, identity_check, keyring, sys};
+use crate::{crypt, identity_check, keyring, programs, sys};
 use crowbar_ipc::unlock::{PASSWORD_FIELD, UnlockReply};
 use crowbar_ipc::{frames, line, secret::wipe};
 use crowbar_person::app_environment;
@@ -270,6 +271,9 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
             let opener = KeyringOpener::default();
             if let Err(error) = identity_check::start(Path::new(COMPOSITOR)) {
                 println!("IDENTITY no app can have the person's identity checked: {error}");
+            }
+            if let Err(error) = programs::start(Path::new(COMPOSITOR)) {
+                println!("PROGRAMS the compositor is told of none: {error}");
             }
             loop {
                 serve_one(&listener, shell.uid, &mut System, &opener);
@@ -759,7 +763,7 @@ mod tests {
         ))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|file| file != "README.md" && !file.starts_with("check"))
+        .filter(|file| file != "README.md" && !file.starts_with("check") && !file.contains("program"))
         .collect();
         assert_eq!(held, read.into_iter().map(str::to_string).collect());
     }

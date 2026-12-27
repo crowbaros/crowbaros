@@ -13,9 +13,10 @@ its private SQLite database, and runs each active thread on a harness process
 and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 idle minutes, or 8 while the drawer shows that thread. The clock
-starts once the thread's commands and listening servers have ended. A short-lived
-harness process answers thread-less `models`, `efforts`, `commands`, and
-idle-thread `delete` queries and stops after at most 30 seconds idle.
+starts once the thread's commands, listening servers and pending Claude Code
+jobs have ended. A short-lived harness process answers thread-less
+`models`, `efforts`, `commands`, and idle-thread `delete` queries and
+stops after at most 30 seconds idle.
 
 This workspace also holds:
 
@@ -76,9 +77,11 @@ CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored r
 The real Claude Code has checks of the same kind for its
 [delegates](tests/suite/codex/real_claude.rs) and its
 [switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
-[delegates](tests/suite/codex/real_opencode.rs). Pull requests do not run
-them, so run them by hand when you change how Lever starts, checks or sets
-either harness:
+[delegates](tests/suite/codex/real_opencode.rs). Both check
+[reminders and scheduled jobs](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and [which schedules belong to a thread](../docs/development/lever-schedule-ownership-2026-12-26.md).
+Pull requests do not run them, so run them by hand when you change
+how Lever starts, checks or sets either harness:
 
 ```sh
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
@@ -353,7 +356,10 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.
-  Lever saves the answer in the thread. Keep private information out of it.
+  Lever saves each answer in full with its question in the thread. Keep
+  private information out of it. The request's title is `Question` when the
+  form's message is the CLI's own count of questions, and the message when
+  it says more.
   Lever only accepts a form from a pending question tool on the live turn.
   It cancels URL requests, unsupported forms and ambiguous choices, including
   multi-select labels containing commas. See the
@@ -570,9 +576,10 @@ Harness instances are never passed on Lever's command line.
 
 A thread gets its own harness on demand. Its idle clock runs while it has
 no working turn, working subagent, command in the background, listening
-server, waiting request or pending Model or mode change. Lever stops it
-after `--idle-timeout-ms` (default `120000`, 2 minutes), or four times that
-long while the drawer shows that thread. Changing the view leaves the clock
+server, pending Claude Code job, waiting request or pending Model or mode
+change. Lever stops it after `--idle-timeout-ms` (default `120000`,
+2 minutes), or four times that long while the drawer shows that thread.
+Changing the view leaves the clock
 where it was. On the next message Lever starts a fresh harness if needed
 and picks the session up again via `session/load`.
 
@@ -1197,10 +1204,12 @@ ACP today:
   the background reports back after the turn ends, and Claude Code goes on
   with no prompt. It sends `init` at the start of such a run, which opens a
   turn with `"origin":"harness"`, and one `result` at its end, which ends the
-  turn. Quiet never does, and each report is a turn of its own. The harness is
-  not idle while such a turn works or while `background_tasks_changed` lists
-  work that is not ambient. A settings change waits for both, until the
-  person's next message. Claude Code clears that list a moment before it sends
+  turn. Quiet never does, and each report is a turn of its own. A
+  [scheduled job](#claude-code-jobs) starts its turn the same way.
+  The harness stays busy while such a turn works, a session job is pending
+  or `background_tasks_changed` lists work that is not ambient. A settings
+  change waits for this work to finish and for the person's next message.
+  Claude Code clears that list a moment before it sends
   `init`, so the change also waits until the harness has been idle for
   `--wake-quiet-ms`. It does the same for a harness whose subagents reported.
   `set-free-models` does not wait for that, because Lever refuses the whole
@@ -1765,7 +1774,10 @@ ACP today:
   check the target before deciding. Lever continues the same turn when the
   shell sends `answer-share`. For a yes, the shell first shares the target
   in Fulcrum. Lever returns an error for `locked`, `in_use`, `not_visible`,
-  `not_found`, `stepped_in` —
+  `not_found`, `person_only` —
+  telling the Agent that [only the person uses that
+  app](../compositor/README.md#apps-only-the-person-uses) and that no share
+  changes it, with no card — `stepped_in` —
   telling the Agent the person stepped in, that some or all of its input may
   already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window
@@ -1972,6 +1984,7 @@ ACP today:
   connection release it. None of these stops the other thread. The
   machine event tools `wait` and `set_wait` keep their own event types.
 - **A wait that outlasts its turn, and a schedule.**
+  Use `set_wait` for reminders and anything that must outlast a restart.
   The `set_wait` tool takes a `note` saying what to do when the wait comes.
   Every `time` wait needs one. For an event it is optional. The note
   can hold up to 1,024 UTF-8 bytes of visible text. It should make sense
@@ -2018,22 +2031,65 @@ ACP today:
     every 5 s until it can; when its thread moves to
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
-    turn a file wait started still works adds nothing to that wait: the turn
-    is already looking, and its own edits would start the next. It comes
-    again for what changes after.
-  - `time`: a schedule. `at` (an RFC 3339 time with its offset, or seconds
-    since 1970) or `in_minutes` for once; `every_minutes` for again and
-    again, from `at`, or one interval from now. A time that passed while Lever
-    or the machine was not running comes once when Lever starts, and a
-    schedule then moves on to its next time after now.
+    turn a file wait started is working, including on Retry, adds nothing
+    to that wait. Its own edits would otherwise start the next turn. The
+    wait comes again for what changes after.
+  - `time` waits for an instant, a fixed interval or a local time of day.
+    For one turn, give `at` as an RFC 3339 time with its offset or seconds
+    since 1970, or give `in_minutes`. With `every_minutes` the interval
+    starts at that first time or one interval from now. An interval of
+    1,440 minutes is **Every 24 hours** even when the clocks change.
+
+    For a daily reminder, give `at` as a local time in `HH:MM`, from
+    `00:00` to `23:59`. To choose the days, include `weekdays` with one
+    to seven different lowercase weekday names. Leave out `in_minutes`,
+    `every_minutes` and `repeat`. This example starts a turn at 9 in
+    the morning each Monday and Friday.
+
+    ```json
+    {"on":"time","at":"09:00","weekdays":["monday","friday"],"note":"Check the backup log and report failed uploads here."}
+    ```
+
+    Lever works out each occurrence in the machine's time zone. It checks
+    the zone at startup and while it runs. When the zone changes, Lever
+    schedules the next eligible local time in the new zone. The time
+    the system installed the zone link counts, even if Lever reads the
+    change after the reminder falls due. A date overdue in both zones
+    still comes once, at the first opportunity. A match already waiting
+    for its turn keeps its original due time. A repeated hour
+    uses its first occurrence. A time in a gap moves forward by the size
+    of the gap, so 2:30 AM becomes 3:30 AM for a one-hour jump. A shift
+    that would put the reminder on another date skips that occurrence.
+    Moving the clock or calendar back cannot repeat a date the reminder
+    has already covered.
+
+    If Lever cannot read the time zone, a calendar reminder waits until
+    it can. One-time reminders and fixed intervals still come. The prompt
+    says local time is unavailable and gives the delay. The local clock
+    fields are then `null`.
+
+    If the machine or Lever was off, the first missed time starts one
+    turn when Lever is back. A schedule then moves to the next time
+    after the turn starts. Its prompt includes the due instant (`at` in
+    seconds since 1970), the delivery instant (`delivered_at` in the same
+    units), the due time (`time`) and the current time
+    (`now`) in the person's local clock format, and the elapsed delay
+    (`late_by_seconds`). The delay includes time waiting for a busy thread.
+    If the clock moves back between a match and its turn, the prompt
+    reports that correction and the delay is zero. The drawer shows the
+    original delivery time even on Retry. For a delay of a minute or more it shows
+    when the reminder was due and how late it came, with the date if the
+    reminder was due on a different day.
 
   A shared window drawing is not one: Fulcrum waits for a draw only under a
   use or capture share, which lasts a turn or is an allowance of its own, so
   the in-turn `wait` takes it and `set_wait` does not.
 
-  `list_waits` lists the thread's waits with their full notes.
-  `end_wait(wait)` ends one of them. Both are allowed by default in Ask
-  first. With `set_wait` the Agent sets itself to work later, so in Ask
+  `list_waits` lists the thread's waits with their notes. It also shows
+  [Claude Code jobs](#claude-code-jobs) as one group. `end_wait(wait)` ends
+  one saved wait. For a native job the Agent can use Claude Code's own
+  cancellation tools. Lever allows `list_waits` and `end_wait` by default
+  in Ask first. With `set_wait` the Agent sets itself to work later, so in Ask
   first the person approves the call (`crowbar_set_wait`). The request
   shows the trigger and the full note, if any. Lever declines a request
   it cannot show in full without revealing private or shared text.
@@ -2057,17 +2113,20 @@ ACP today:
     be the 13th in the past hour, Lever holds the wait
     (`"held":"too-often"`) until the person's next message in the thread.
     Lifting that hold clears the count. A Stop and a message leave it intact.
-  - A schedule comes no more often than **every 5 minutes**, and is set at
-    most a year ahead. That bounds it: its times stay on their grid, so a
-    turn of it that started late, behind another turn, does not count
-    against the next.
+  - A fixed interval is at least **5 minutes**. Its times stay on their
+    grid even if a turn starts late. An instant that already matched
+    stays taken if the clock moves back. A calendar schedule comes at
+    most once per eligible local date. A wait can be set at most a year
+    ahead.
   - When a wait's event comes while its thread works, it waits for the
     thread to be free, after any queued message. A repeating event wait
     keeps the latest match. A one-time wait keeps the first. Two waits
     of one thread start their turns one after the other.
 
-  **A Stop holds every wait.** A `stop` holds the waits of the thread it
-  stops, whether or not a turn works, and `stop-all` holds every thread's.
+  **A Stop holds every saved wait.** A `stop` holds the saved waits of the
+  thread it stops, whether or not a turn works, and `stop-all` holds every
+  thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
+  they stop.
   Held (`"held":"stop"`), a wait starts no turn, and what comes while it is
   held starts none later: a schedule moves past its times, and a wait for once
   whose time passed, or whose process ended, while it was held stays listed,
@@ -2097,6 +2156,17 @@ ACP today:
   own harnesses undisturbed. A harness that ends by itself (whether or not a
   Stop was waiting on it) ends every process in that thread's group the same
   way. The next message on that thread starts a fresh harness again.
+- **A change the harness does not answer is given up.** Once Lever has asked a
+  running session for another Model, mode, effort or switch, the thread is
+  held until the harness answers. When no turn works, or once the turn that
+  asked is stopped, the harness has `--stop-timeout-ms` to answer. A session
+  on its way back to its Model after a Stop has as long again. After that
+  Lever stops the harness with every process in its control group, since what
+  its session is on is not known. Its subagents and background commands end
+  too. A waiting `set-model` or `set-mode` is refused with `harness-error`.
+  The thread keeps the Model, mode, effort and switches its record shows, and
+  its next message starts a fresh harness on them. A turn that still works has
+  no limit: the person can stop it.
 - **Lever reads at most 256 KiB from the harness each time it wakes**, so a
   harness that never stops writing holds back neither Lever's peers nor a stop
   signal. A harness that writes more than 16 MiB with no line end is stopped,
@@ -5439,9 +5509,9 @@ Use the returned link verbatim in a reply.
 ```
 
 `stop_thread` takes only `thread_id`. It uses the thread's Stop, including
-attached work, subagents and background commands, drops queued messages and holds
-waits.
-The result includes `thread_id`, `link`, `state` and `stopped`. A true
+attached work, subagents and background commands. It drops queued messages,
+holds saved waits and ends all [Claude Code jobs](#claude-code-jobs) in that
+thread. The result includes `thread_id`, `link`, `state` and `stopped`. A true
 `stopped` means there was work to stop. The state can still be `stopping`
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
@@ -6071,8 +6141,8 @@ For a project, only the person can request, confirm or restore an archive.
    Lever returns `project-archive-preview` with the name, primary
    folder, revision and counts of member threads, attached threads
    outside the project, work in progress, requests, queued messages,
-   pending reports, running actions, waits, time schedules and
-   windows on the person's workspaces.
+   pending reports, running actions, waits, time schedules, Claude Code
+   jobs (`session_jobs`) and windows on the person's workspaces.
    The review includes up to three short names each for attached
    threads, working threads, requests, waits, schedules and windows.
    The revision covers the work beyond the names shown, and no windows.
@@ -6089,7 +6159,8 @@ For a project, only the person can request, confirm or restore an archive.
    project. If work changed meanwhile, the archive is refused and needs
    a new review. Lever then saves
    which threads it put away, withdraws requests, stops work, drops
-   queued messages and pending reports, holds waits and ends Shares.
+   queued messages and pending reports, holds saved waits and ends
+   Claude Code jobs and Shares.
    Stopping attached work elsewhere leaves its records where they were.
    The `project-archived` reply supplies the project and its `archive` ID.
 3. Send `{"op":"restore-project","project":"p-book","archive":"…"}`
@@ -6668,13 +6739,14 @@ outside projects and a project’s primary path for a move into it.
 
 Lever verifies the destination and checks that the reviewed thread,
 turn count and registered folders still match. Finish outstanding work,
-project actions, requests and queued messages first. A delegated,
+project actions, requests and queued messages first. Stop the thread’s
+[Claude Code jobs](#claude-code-jobs) or let them finish. A delegated,
 promoted or Side thread keeps the folder it was given. Archive an attached
 Side or make it independent before moving its parent. A successful move replies with
 `project-saved` and the destination `project` or `null`. The thread keeps
 its ID, messages and attachments. Files stay in place. Shares and root
-allowances end. Active waits are held as `moved` until the person’s next
-message. Lever stops the thread’s harness so it cannot reuse cached folder
+allowances end. Lever holds active saved waits as `moved` until the person’s
+next message. It stops the thread’s harness so it cannot reuse cached folder
 instructions. The next turn checks the new working folder and starts a
 fresh session with a bounded handoff. An old link confers no access.
 
@@ -7592,6 +7664,11 @@ stays that Agent's. It runs on the thread's harness, Model, effort and
 mode as they are now. The earlier turn keeps its place in the record with what
 it ran. Shares, desktop context and allowances for one use are not repeated.
 
+If a wait started the turn, Retry sends the original note and event again.
+It keeps `"origin":"wait"` and omits the `wait` field on the new message.
+A one-time wait stays ended. A repeating wait keeps its next time, even if
+the new turn fails.
+
 `"retry":{"ask":"..."}` says that work may happen twice. Lever asks unless the
 record shows that nothing ran. It asks after any act, subagent, assignment,
 changed file, partial reply or later message the turn took, and after a request
@@ -7608,8 +7685,8 @@ the person must share again.
 Lever checks the turn again as it begins the new one, so a second request, from
 the same surface or another, is `refused`. It gets `working` while a turn, a
 subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
-assignment's own turn, a turn a wait or the harness began, and one a fork
-copied. [Recovery](#recover-tasks) is for assignments.
+assignment's own turn, a turn the harness began, and one a fork copied.
+[Recovery](#recover-tasks) is for assignments.
 
 Messages that wait behind the turn keep their order. They wait for the person
 after an interruption. They also wait after a turn that can be sent again and
@@ -7870,9 +7947,11 @@ chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 began), and the messages that wait behind it or for its harness, that a Stop
 dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 `queued` ID, its `text`, and a `state`
-of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
-`"origin":"harness"` and an empty `"message"`. An idle compaction has the
-same origin with `"message":"/compact"`. A thread's `"working"` is `true`
+of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`).
+A turn the harness began itself carries `"origin":"harness"`. Its `message`
+is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+for an idle compaction and empty for a background report.
+A thread's `"working"` is `true`
 while any of its turns or subagents still works, a background command runs
 or a server listens.
 
@@ -7971,7 +8050,100 @@ reports changes as unavailable for a turn that starts while all six
 slots are taken. Each scan has half a second to visit up to 16,384
 entries and read up to 96 MiB. A turn can keep up to 128 changed
 paths and 256 KiB of diffs, up to 64 KiB per file. A cut diff ends with
-“Diff truncated”. Only the comparison survives the turn.
+“Diff truncated”. The diffs stay with the turn. The files themselves are
+kept apart, as a [recovery point](#preview-recovery-point-and-restore-recovery-point).
+
+#### `preview-recovery-point` and `restore-recovery-point`
+
+Before a turn's prompt is sent, Lever keeps what the thread's project folders
+or its copy held then. When the turn ends, it adds what the turn left. The
+person can use this recovery point to put the turn's files back, also after a
+restart. It covers what a [comparison](#read-changes) looks at, with the same
+limits, for every thread in a project. That includes a thread the person
+started in a managed copy. From a [terminal](client/README.md) it is
+`crowbar-agent files-before THREAD TURN`.
+
+A preview changes nothing:
+
+```json
+{"op":"preview-recovery-point","thread":"t-01a2b3c4d5e6","turn":40}
+```
+
+```json
+{"reply":"recovery-preview","thread":"t-01a2b3c4d5e6","turn":40,"at":1764000000,"folders":["/home/ada/Book"],"base":"/home/ada/Book","digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","files":[{"path":"chapter.txt","kind":"modified","outcome":"restores"},{"path":"notes.txt","kind":"modified","outcome":"keeps-later-edits","threads":["t-0f9e8d7c6b5a"]},{"path":"map.png","kind":"added","outcome":"conflict","conflict":"unattributed"}],"not_covered":["drafts"],"not_covered_count":1,"other_acts":2}
+```
+
+`outcome` says what a restore does with a file:
+
+| Outcome | Meaning |
+| --- | --- |
+| `restores` | It goes back to how it was before the turn. A file the turn added is removed. |
+| `keeps-later-edits` | The turn's lines go back and later edits to other lines stay. |
+| `unchanged` | It already is as it was. |
+| `conflict` | It stays as it is, for the reason in `conflict`. |
+
+| Conflict | Meaning | The person can include it |
+| --- | --- | --- |
+| `unattributed` | The turn's harness didn't say it changed the file. A command, the person or another program did. | Yes |
+| `shared` | Another thread reported an edit to it during the turn. | Yes |
+| `interrupted` | Lever stopped before the turn ended, so it can't tell the turn's edits from later ones. | Yes |
+| `changed-since` | Someone changed the same or a neighboring line since, or a file without lines. | No |
+| `not-kept` | Its earlier contents were not kept. | No |
+| `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
+
+`threads` names other threads that reported an edit to the file during the
+turn or since. An edit counts for the file that the reported path led to at the
+time, through any link. When the path is a link itself, the harness can have
+moved the link and left its file alone, so the file is `unattributed` if nothing
+else says the turn changed it. An edit that the person made in a file while the turn's harness
+edited the same file can't be told apart. `incomplete` says that some files
+were not looked at. `not_covered` names up to 64 paths that recovery leaves
+out, such as ignored files, and `not_covered_count` counts them all. It doesn't
+name generated and sensitive files. `other_acts` counts the commands and other
+tools of the turn. Recovery can't reverse what those did elsewhere, such as a
+message sent. It lists up to 1,000 files, those that can go back first, and
+`more` counts the rest.
+
+To restore, send the `digest` of the preview the person saw, and in `include`
+the conflicts they chose:
+
+```json
+{"op":"restore-recovery-point","thread":"t-01a2b3c4d5e6","turn":40,"digest":"5f0c2a9be1d44c07a3b1f2e6d8c97a10","include":["map.png"]}
+```
+
+```json
+{"reply":"recovered-files","thread":"t-01a2b3c4d5e6","turn":40,"restore":"9c1d5e7f3a2b4c6d8e0f1a2b","restored":["chapter.txt","notes.txt","map.png"]}
+```
+
+If anything in the preview has changed, Lever changes nothing and answers with
+a new `recovery-preview` that has `"stale":true`. It writes every file beside
+its place first, so a full disk changes nothing either, then swaps them in one
+at a time. A file that someone changes at that very moment is put straight back
+and named in `left`. If it changes twice, the newest version is in its place
+and `left` also names the hidden file beside it that has the other. Permissions
+that someone changed since the turn stay. After an unfinished turn Lever can't
+tell who changed them, so a file keeps the ones it has now. The person can take a restore back: give its ID as
+`restore` in both requests. A preview lists earlier ones as `restores`. If a
+restore stopped partway, the next preview of that turn removes its temporary
+files, keeps what was already put back and marks it `interrupted`. The preview
+then shows the rest. A folder that is missing or was replaced is refused.
+
+Restoring is refused with `working` while the thread works. Only the person
+can use these requests, for a thread in its original project and outside the
+archive.
+
+Lever keeps the files in `recovery.db` in its state folder, readable by this
+account alone. It keeps the 32 newest points of each project and up to 1 GiB
+of contents, and drops the oldest first. It keeps no point when that would
+leave less than 512 MiB free, and says so in its log without naming files.
+Deleting a thread deletes its points. The
+paths it reported editing stay, without its name, so that a file it and another
+turn both changed is still `shared`. They go when no turn with a recovery point
+is left from before those edits. A restored file gets a new inode, so
+extended attributes and access lists don't come back. A folder that has to be
+made again gets the permissions it had, or is private when Lever doesn't know
+them or stopped before the restore was done. A folder that the turn made stays,
+empty.
 
 #### `read-text`
 
@@ -8080,8 +8252,9 @@ that waits, whether or not a turn is working, and with `turn`, only that
 turn's. A message sent to a thread whose history Lever is still reading from
 the harness is not sent after a Stop: it is answered `working` once the
 history is read. A thread with no turn working is answered `ok` too.
-A Stop holds the thread's waits until the person's next message to it, and
-keeps them (see [the harness](#the-harness)).
+Stopping the thread ends its [Claude Code jobs](#claude-code-jobs) and
+holds its saved waits until the person's next message to it
+(see [the harness](#the-harness)).
 
 Omit `turn` to stop the whole thread. A parent Stop then reaches all its
 attached children, including their follow-ups, even while the parent is
@@ -8282,7 +8455,7 @@ Reply:
 {"reply":"waits","waits":[{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"time","what":"Every 30 minutes","note":"Check the backup log.\nReport failed uploads here.","repeat":true,"next":1796457600,"set":1796450000,"turns":0}]}
 ```
 
-Each wait has Lever's `wait` ID, its `thread`, what it waits `on`
+Each saved wait has Lever's `wait` ID, its `thread`, what it waits `on`
 (`window_opened`, `window_closed`, `process_exited`, `service_started`,
 `service_failed`, `notification_arrived`, `file_changed`, or `time`), `what` it
 waits on in words, its full `note` if it has one, whether it waits again after
@@ -8290,20 +8463,77 @@ its turn (`repeat`), when it was `set` and how many `turns` it has started.
 When present, `held` says why it is held (`stop`, `moved`, `too-often` or
 `passed`), `next` says when a schedule comes and `came` means its event came
 and its turn has yet to start. The thread may be busy or a repeating wait
-may be inside the minute between turns. Times are in seconds since 1970.
+may be inside the minute between turns. `set` and `next` are in seconds since
+1970. A reminder for a local time also carries `calendar` with its requested
+`hour` (0–23), `minute` (0–59) and `weekdays` in Monday-to-Sunday order.
+Clients can show the requested time in the person's clock format even when
+a gap moves the next occurrence.
 
 Errors: `invalid-request`, `storage-error`.
 
+#### Claude Code jobs
+
+A pending `/loop`, `CronCreate` or `ScheduleWakeup` job keeps Claude Code
+running in that thread. Claude Code sets the times and starts the turns.
+The drawer and `crowbar-agent waits` list these jobs together, with their
+next local times when known and the end dates Claude Code gives repeating
+jobs. A repeating job stays on the list through its last known run, even
+when that falls after its expiry. A loop that chooses when to wake up
+appears as **Self-paced loop**. A scheduled turn says **Claude Code started
+a scheduled turn** in the live conversation and its history.
+
+The group has `"on":"session"`. Its `note` describes the scope of Stop
+and lists the jobs. The `jobs` list carries each `label` and, when known,
+the job's `next` and `ends` in seconds since 1970. The drawer uses those
+times to follow the person's clock format while the list is open.
+Each prompt is shown on one line, up to 240 characters.
+Lever shows `[private]` for sensitive or shared text. The same note goes
+to `list_waits` and to peers watching waits. The group's `next` is the
+earliest known time. Its ID changes when a job joins or leaves the group
+or a wakeup replaces another.
+
+A **Stop** for that ID ends all Claude Code jobs in this thread. Claude
+Code offers Lever no way to cancel one job directly without another Model
+turn, so Lever ends that process. If other work is using it, wait for it
+to finish or stop the whole thread. Ending the group leaves saved waits
+alone. Stopping the thread holds those waits until the person's next message.
+
+Restarting Lever or losing the process ends the group. Claude Code can
+restore a `CronCreate` job when it resumes a session. Lever marks the
+session in `ignored_sessions` before creation and releases it when the
+last such job ends. If a marked session ends first, Lever keeps its
+history and gives a fresh session the usual handoff of up to 64 KiB.
+Lever stores no schedule in the marker. The old transcript stays available
+for deletion with the thread. Resuming it outside Lever can restore jobs.
+
+Lever declines `CronCreate` with `durable: true` because project jobs can run
+in other threads. Existing project jobs stay outside the group. Only the
+thread's main Claude Code session can schedule a job. Let the jobs end
+or stop them before changing harnesses or making the thread a project.
+If the Agent makes a project, the turn can finish in the old session.
+Use `set_wait` for work that should continue after that turn.
+
+Lever leaves OpenCode's scheduler running so the person's existing jobs
+can still run. It leaves the automation tools out of OpenCode sessions it
+starts. OpenCode provides all six tools together, including the one that
+lists jobs. To see or change those jobs, open OpenCode outside Lever.
+Use `set_wait` for reminders and work that needs to survive a restart.
+See the [idle and restart checks](../docs/development/lever-scheduled-jobs-2026-12-26.md)
+and the [checks of helper permissions and expiry](../docs/development/lever-schedule-ownership-2026-12-26.md).
+
 #### `end-wait`
 
-Ends a wait. Either socket may end one.
+Ends a saved wait or a Claude Code group. Either socket may end one.
 
 ```json
 {"op":"end-wait","wait":"w-01a2b3c4d5e6"}
 ```
 
 Reply `{"reply":"ok"}`, and a `wait` event with `"state":"ended"` follows.
-Errors: `no-wait`, `invalid-request`, `storage-error`.
+An old group ID gives `no-wait`. A group that shares its process with
+other work gives `working`. If Lever cannot save the Stop, it gives
+`storage-error`. Both refusals carry the group ID in `request`. A malformed
+request gives `invalid-request`.
 
 #### `notified`
 
@@ -8374,9 +8604,10 @@ in a resumed thread. The person's messages omit it.
   A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
-  A turn the harness began itself, or one Lever ended when it went quiet and
-  that works again, comes with `"text":""` and `"origin":"harness"`.
-  An idle compaction carries `"text":"/compact"` and `"origin":"harness"`.
+  A turn the harness began itself carries `"origin":"harness"`. Its `text`
+  is `Claude Code started a scheduled turn` for a scheduled job, `/compact`
+  for an idle compaction and empty for a background report, including one
+  that works again after going quiet.
 
 - **`prompt-suggestion`** offers a draft for the latest completed turn.
   A null `text` withdraws it. Starting another turn clears it. While the
@@ -8455,8 +8686,8 @@ in a resumed thread. The person's messages omit it.
   32 MiB of them as base64, the newest first, and the rest are empty. See
   [Pictures the Agent looks at](#pictures-the-agent-looks-at).
 
-- **`video`** — a local video that a reply embeds. Lever sends it once it has
-  read the words that embed it, and again, whole, once it has a still:
+- **`video`** — a local video or picture that a reply embeds. Lever sends it
+  when it reads the words that embed it and again with the preview.
 
   ```json
   {"event":"video","thread":"t-01a2b3c4d5e6","turn":1,"video":{"id":"video-01a2b3c4d5e6f708192a3b4c","at":14,"name":"demo.mp4","still":{"width":640,"height":360,"png_base64":"..."}}}
@@ -8466,8 +8697,11 @@ in a resumed thread. The person's messages omit it.
   subagent's words the event also carries `subagent` and `index`, which of the
   subagent's messages it is counted from 0, and `at` counts in that message.
   The later event replaces the earlier one with the same `id`. A saved turn and
-  a subagent's message carry the same objects in `videos`. See
-  [Videos in a reply](#videos-in-a-reply).
+  a subagent's message carry the same objects in `videos`. A picture has a
+  `picture` field with `state` set to `pending`, then `kept` or `unavailable`.
+  When kept, that field also holds the same ID, name, dimensions and thumbnail
+  as a viewed picture. See [Pictures in a reply](#pictures-in-a-reply)
+  and [Videos in a reply](#videos-in-a-reply).
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
   it runs (with Lever's own `act` ID and `text`), emitted when the harness
@@ -8534,7 +8768,11 @@ in a resumed thread. The person's messages omit it.
   and `never`, each with the harness's `name` for it. For `question` requests,
   optional `questions` carries structured items (`id`, `header`, `prompt`,
   `multi_select`, `options` with `id`, `label`, `description`, and optional
-  `preview`). A `request_thread` request has a `choice` with the Agent's
+  `preview`). Once the person has answered, each item has its own `answer`
+  in full: the labels of the options chosen, or the text typed. The request's
+  `answer` stays one line for all of them, cut at 400 characters. A skipped or
+  withdrawn request has no `answer` on its items, and neither has one
+  recorded before Lever kept them. A `request_thread` request has a `choice` with the Agent's
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
   event follows when that ends. A `keep_note` request has the suggested
@@ -8718,7 +8956,9 @@ Pushed to every connection that sent `waits` with `watch`:
   is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
   it. An ended wait says `why`: `came` (it was for once and its turn
   started), `ended` (the person or the Agent ended it), or `thread` (its
-  thread was deleted).
+  thread was deleted). A group of Claude Code jobs reports `ended` when
+  its ID leaves the list. If jobs remain under a new ID, a `waiting`
+  event follows for that group.
 
   ```json
   {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}
@@ -8847,7 +9087,8 @@ JPEG or WebP of at most 8192 px a side and 33,554,432 pixels, and at most 16
 pictures for one act. Anything else leaves the act with its text, and the turn
 goes on.
 
-**Limit.** Lever keeps 64 MiB of larger copies for each thread
+**Limit.** Apart from [pictures in replies](#pictures-in-a-reply), Lever keeps
+64 MiB of larger copies for each thread
 (`MAX_VIEWED_COPY_BYTES_PER_THREAD`). Past that it removes the copies whose last
 use is oldest and keeps their thumbnails. Seeing the same picture again counts as
 a use and brings a removed copy back. The number comes from the 674 PNG and JPEG
@@ -8906,12 +9147,34 @@ came from is gone before Lever can check it.
 A read-only Claude Code child sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.
 
+### Pictures in a reply
+
+Write `![Launch times](charts/week.png)` on its own line outside code. The
+drawer shows the picture there with its description. Choose it to open the
+larger copy. The terminal keeps the description and path in the Markdown.
+A web address stays a link. Lever never fetches it.
+
+Pictures use the [same paths and placement as videos](#videos-in-a-reply).
+A worker checks the real path, reads a regular PNG, JPEG or WebP and makes
+the two bounded PNGs described under [Pictures the Agent looks at](#pictures-the-agent-looks-at).
+The file name and the real path must both have a picture extension. Lever
+refuses captures, attachments, known copies of shares and paths containing a
+private answer. When it cannot keep a picture, the drawer shows a link and
+says it couldn’t load the picture.
+
+Identical files in a thread share a picture ID. The optional `original_id`
+identifies the source file’s contents within the thread even when a tool
+returns a different encoding. The drawer replaces a matching work thumbnail
+with a reference to the picture in the reply. Both sizes stay with the thread
+even if the source changes or goes, outside the limit for work thumbnails'
+larger copies. Only an unchanged original opens in Viewer.
+
 ### Videos in a reply
 
 A reply embeds a video with `![Name](destination)`, alone on its line and
 outside code. The destination is an absolute path, a `file:///` address or a path
 relative to the thread's folder, in `<...>` when it has spaces, and its extension
-must be one that Viewer opens as a video. `crowbar_protocol::video_embed::video_embeds` finds
+must be one that Viewer opens as a video. `crowbar_protocol::video_embed::media_embeds` finds
 these for Lever and for the drawer. An ordinary link stays a link, and an address
 with another scheme or a host is never touched.
 
@@ -8919,7 +9182,8 @@ Lever reads the stored answer, and what each subagent said, for the part that
 nothing more is written into. That is up to the last act or thought, after which
 the words begin a new paragraph, and all of it once the turn or the subagent ends.
 Each video gets a row at once, so the drawer can show its name and **Open in
-Viewer** straight away. A turn has at most 8, those of its subagents included. The last
+Viewer** straight away. A turn has at most eight pictures and videos together,
+including its subagents’ embeds. The last
 words of a turn that Lever's own end cut short are not read for videos.
 
 One thread then opens the file, without reading it, and keeps its real path and

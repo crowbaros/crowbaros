@@ -946,6 +946,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     let order: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
     assert_eq!(order, ["*", "rm *"], "the person's rule comes after Ask first's");
     assert_eq!(content["agent"]["from-env"], json!({ "mode": "primary" }), "{content}");
+    assert_eq!(content["plugins"], json!(["-opencode.tool.automation"]));
+    assert!(content.get("automations").is_none());
     assert_eq!(content["update"], "disable");
 
     assert_eq!(std::fs::read(config.join("opencode.jsonc")).unwrap(), mine);
@@ -1655,6 +1657,57 @@ fn a_harness_that_never_answers_a_stopped_turns_mode_is_ended_and_the_thread_is_
     assert_eq!(stub_prompts(&stub_log), ["hello"]);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_harness_that_never_answers_a_change_of_model_leaves_the_thread_free_on_its_model() {
+    for by_message in [false, true] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({
+                "models": [{ "id": "m1", "name": "One" }, { "id": "m2", "name": "Two" }],
+                "set_config_delay_ms": 60000,
+                "turns": [{ "steps": [{ "kind": "text", "text": "Hello." }] }]
+            }),
+        );
+        let stub_log = dir.0.join("stub.log");
+        let stub = Stub::opencode(&script)
+            .log(&stub_log)
+            .lever_args(&["--stop-timeout-ms", "500"]);
+        let mut lever = stub.start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, _) = send(&mut peer, None, "hello");
+        read_until(&mut peer, |f| f["event"] == "done");
+        let before = resume(&mut peer, &thread)["model"].clone();
+        assert_ne!(before, "m2");
+
+        let unanswered = "did not answer a change of Model";
+        if by_message {
+            let sent = ask_lever(
+                &mut peer,
+                json!({ "op": "send", "thread": thread, "text": "two", "model": "m2" }),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            wait_until("Lever asks for the Model", || {
+                stub_config_set(&stub_log, "model") == ["m2"]
+            });
+            ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }));
+            read_until(&mut peer, |f| f["event"] == "stopped");
+            wait_until("the unanswered change to end", || lever.log_text().contains(unanswered));
+        } else {
+            let refused = ask_lever(&mut peer, json!({ "op": "set-model", "thread": thread, "model": "m2" }));
+            assert_eq!(refused["code"], "harness-error", "{refused}");
+            assert!(lever.log_text().contains(unanswered), "{}", lever.log_text());
+        }
+        assert_eq!(resume(&mut peer, &thread)["model"], before);
+        send(&mut peer, Some(&thread), "three");
+        read_until(&mut peer, |f| f["event"] == "done");
+        assert_eq!(stub_prompts(&stub_log), ["hello", "three"]);
+        assert_eq!(resume(&mut peer, &thread)["model"], before);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
 }
 
 #[test]

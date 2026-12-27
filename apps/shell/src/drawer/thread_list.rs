@@ -904,11 +904,9 @@ impl AgentSurface {
             }));
         if !place.draft {
             for wait in place.state.waits_of(place.id) {
-                let title = wait_title(
-                    wait,
-                    chrono::Local::now().date_naive(),
-                    crowbar_ui::time_format::current(cx),
-                );
+                let today = chrono::Local::now().date_naive();
+                let format = crowbar_ui::time_format::current(cx);
+                let title = wait_title(wait, today, format);
                 detail = detail.child(
                     div()
                         .w_full()
@@ -925,7 +923,7 @@ impl AgentSurface {
                                 .whitespace_normal()
                                 .child(title),
                         )
-                        .children(note_label(wait, "detail")),
+                        .children(note_label(wait, "detail", today, format)),
                 );
             }
             let attachments = rows::Attachments::of(place.state.threads());

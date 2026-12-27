@@ -411,9 +411,9 @@ impl Service {
                 turn,
                 outcome,
             } => self.on_prompt_finished(&thread_id, turn, outcome, log),
-            HarnessEvent::OwnTurnBegan { thread_id } => {
+            HarnessEvent::OwnTurnBegan { thread_id, message } => {
                 let mut broadcasts = Vec::new();
-                self.turn_for_session_update(&thread_id, true, &mut broadcasts, log);
+                self.turn_for_session_message(&thread_id, true, &message, &mut broadcasts, log);
                 Effects {
                     broadcasts,
                     replies: Vec::new(),

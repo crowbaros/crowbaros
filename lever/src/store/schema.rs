@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 68;
+pub(super) const SCHEMA_VERSION: u32 = 69;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -89,6 +89,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE pending_pictures (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TRIGGER picture_added AFTER INSERT ON main.videos WHEN NEW.is_picture
+         BEGIN
+             INSERT INTO pending_pictures VALUES (NEW.id, NEW.thread_id);
+         END;
+         CREATE TEMP TRIGGER picture_removed AFTER DELETE ON main.videos WHEN OLD.is_picture
+         BEGIN
+             DELETE FROM pending_pictures WHERE id=OLD.id;
+         END;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -850,6 +859,22 @@ CREATE TABLE turn_changes (
     base TEXT,
     compared_at INTEGER
 );
+CREATE TABLE recovery_points (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    point TEXT NOT NULL UNIQUE
+);
+CREATE TABLE recovery_edits (
+    turn_id INTEGER NOT NULL,
+    thread_id TEXT,
+    turn_number INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    certain INTEGER NOT NULL,
+    newest_turn INTEGER NOT NULL,
+    first_edited_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path,certain,newest_turn)
+) WITHOUT ROWID;
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
     file INTEGER NOT NULL,
@@ -980,10 +1005,17 @@ CREATE TABLE videos (
     width INTEGER,
     height INTEGER,
     still_sha256 BLOB,
+    is_picture INTEGER NOT NULL,
+    image_id TEXT REFERENCES viewed_images(id),
+    picture_sha256 TEXT,
+    picture_bytes INTEGER,
+    CHECK (is_picture OR image_id IS NULL),
+    CHECK ((picture_sha256 IS NULL) = (picture_bytes IS NULL)),
     CHECK ((still_sha256 IS NULL) = (width IS NULL) AND (still_sha256 IS NULL) = (height IS NULL))
 );
 CREATE UNIQUE INDEX videos_by_place ON videos(turn_id, COALESCE(message_id, 0), at);
 CREATE INDEX videos_by_thread ON videos(thread_id);
+CREATE INDEX videos_by_image ON videos(image_id) WHERE image_id IS NOT NULL;
 CREATE INDEX videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;
 CREATE TABLE session_instructions (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

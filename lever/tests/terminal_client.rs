@@ -434,6 +434,22 @@ fn one_request_streams_answer_acts_and_unknown_updates_cleanly() {
 }
 
 #[test]
+fn the_terminal_keeps_a_pictures_alternative_text_and_path_live_and_on_resume() {
+    let lab = Lab::with_script(json!({
+        "turns": [{"steps": [
+            {"kind":"text", "text":"The result.\n![First pl"},
+            {"kind":"text", "text":"ot](<charts/first plot.png>)"}
+        ]}]
+    }));
+    let expected = "The result.\n![First plot](<charts/first plot.png>)\n";
+    let live = lab.run(&["Plot"], "");
+    assert_eq!((live.status, live.out.as_str()), (0, expected), "{live:?}");
+    let saved = lab.run(&["--resume", &only_thread(&lab)], "");
+    assert_eq!(saved.status, 0, "{saved:?}");
+    assert_eq!(saved.out, format!("> Plot\n{expected}"));
+}
+
+#[test]
 fn thread_links_read_the_same_as_they_stream_and_when_the_thread_reopens() {
     let lab = Lab::with_script(json!({
         "turns": [{"steps": [
@@ -1171,7 +1187,6 @@ fn retry_names_what_ran_and_repeats_it_only_after_a_yes() {
 
 #[test]
 fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
-    let turns = json!([{"turn":1,"message":"Find the backup","state":"failed","error":"It broke","retry":{}}]);
     let changes = "Lever is still checking which files this turn changed.";
     let retry = |stream: &mut UnixStream| {
         let sent = read_framed(stream);
@@ -1179,9 +1194,18 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
         assert_eq!(sent["retry"]["turn"], 1, "{sent}");
         sent["retry"]["repeat"] == true
     };
-    for (typed, goes) in [("yes", true), ("no", false)] {
+    for (typed, state, origin) in [
+        ("yes", "failed", None),
+        ("no", "failed", None),
+        ("yes", "failed", Some("wait")),
+        ("no", "interrupted", Some("wait")),
+    ] {
+        let turns = json!([{
+            "turn":1,"message":"Find the backup","state":state,"origin":origin,"error":"It broke","retry":{}
+        }]);
         let lab = Lab::empty();
         let (mut client, mut lever) = resume_for_links(&lab, turns.clone());
+        client.wait_for_err("Send it again with");
         let mut input = client.child.stdin.take().unwrap();
         write!(input, "/retry\n{typed}\n").unwrap();
         assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
@@ -1193,7 +1217,7 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
         );
         client.wait_for_err(&format!("{changes}\nTo go on instead, send a message such as: "));
         client.wait_for_err("Send the message again? Type yes to confirm: ");
-        if goes {
+        if typed == "yes" {
             assert!(retry(&mut lever));
             write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":2}));
             write_framed(
@@ -1653,6 +1677,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_project_made = find_reply("project-made");
     let reply_launched = find_reply("thread-launched");
     let reply_folder = find_reply("work-folder");
+    let reply_preview = find_reply("recovery-preview");
+    let reply_recovered = find_reply("recovered-files");
+    let restore = blocks
+        .iter()
+        .find(|v| v["op"] == "restore-recovery-point")
+        .unwrap()
+        .clone();
     let reply_list = find_reply("list");
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
@@ -1693,12 +1724,16 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "wait":"w-2","thread":"t-2","on":"notification_arrived","what":"A notification arrives",
         "turns":1,"repeat":true,"came":true,"set":1
     }));
+    reply_waits["waits"].as_array_mut().unwrap().push(json!({
+        "wait":"w-3","thread":"t-2","on":"time","what":"12:57 PM on Sat",
+        "turns":0,"repeat":true,"came":true,"set":1,"next":60
+    }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..40 {
+        for turn_case in 0..42 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1872,6 +1907,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     assert_eq!(confirmed, promotion);
                     ops_ref.lock().unwrap().insert("promote".into());
                     write_framed(&mut stream, &reply_ok);
+                }
+                (40, "preview-recovery-point") => write_framed(&mut stream, &reply_preview),
+                (41, "restore-recovery-point") => {
+                    assert_eq!(req, restore);
+                    write_framed(&mut stream, &reply_recovered);
                 }
                 (35, "check-work-folder") => {
                     assert_eq!(
@@ -2112,9 +2152,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{waits:?}"
     );
     assert!(
-        waits
-            .out
-            .ends_with("    Check the backup log.\n    Report failed uploads here.\nw-2  t-2  A notification arrives  (came, waiting to start a turn)\n"),
+        waits.out.ends_with(concat!(
+            "    Check the backup log.\n    Report failed uploads here.\n",
+            "w-2  t-2  A notification arrives  (came, waiting to start a turn)\n",
+            "w-3  t-2  12:57 PM on Sat  (came, waiting to start a turn)\n",
+        )),
         "{waits:?}"
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
@@ -2285,6 +2327,41 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let stopped = lab.run(&["stop-command", "t-01a2b3c4d5e6", "act-0123456789ab"], "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
     assert_eq!(stopped.err, "Asked the Agent to stop the command.\n");
+    let before = ["files-before", "t-01a2b3c4d5e6", "40"];
+    let seen = lab.run(&before, "");
+    assert_eq!(seen.status, 0, "{seen:?}");
+    assert!(
+        seen.out.contains(
+            "  chapter.txt  put back
+"
+        ) && seen.out.contains("  map.png  stays: "),
+        "{seen:?}"
+    );
+    let digest = "5f0c2a9be1d44c07a3b1f2e6d8c97a10";
+    assert!(
+        seen.out.contains(&format!(
+            "--restore {digest}
+"
+        )),
+        "{seen:?}"
+    );
+    let args = [&before[..], &["--restore", digest, "--include", "map.png"]].concat();
+    let done = lab.run(&args, "");
+    assert_eq!(done.status, 0, "{done:?}");
+    assert!(
+        done.out.contains(
+            "Put back  map.png
+"
+        ),
+        "{done:?}"
+    );
+    assert!(
+        done.out.contains(
+            "--undo 9c1d5e7f3a2b4c6d8e0f1a2b
+"
+        ),
+        "{done:?}"
+    );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }
@@ -2305,10 +2382,52 @@ fn waits_prints_the_whole_reminder_below_its_condition_and_omits_an_absent_note(
     let lines = waits.out.lines().collect::<Vec<_>>();
     assert_eq!(lines.len(), 5, "{waits:?}");
     assert!(lines[0].contains("  At ") && lines[0].contains("(next "));
+    assert!(!lines[0].contains("UTC"), "{}", lines[0]);
     assert_eq!(lines[1], "    Review the build log.");
     assert_eq!(lines[2], "");
     assert_eq!(lines[3], format!("    {detail}"));
     assert!(lines[4].ends_with("  A notification comes from Editor  (once)"));
+}
+
+#[test]
+fn waits_follow_the_persons_saved_format_while_lever_runs_and_intervals_stay_in_hours() {
+    use crowbar_protocol::time_format::{SavedTimeFormat, TimeFormat};
+    let lab = Lab::with_script(json!({"modes":true,"turns":[{"steps":[
+        {"kind":"mcp_call","id":"w1","tool":"set_wait",
+         "arguments":{"on":"time","in_minutes":600,"note":"Open the report."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w2","tool":"set_wait",
+         "arguments":{"on":"time","at":"09:05","weekdays":["monday","friday"],"note":"Check the figures."},"reply":"Scheduled."},
+        {"kind":"mcp_call","id":"w3","tool":"set_wait",
+         "arguments":{"on":"time","every_minutes":1440,"note":"Send a summary."},"reply":"Scheduled."}
+    ]}]}));
+    assert_eq!(lab.run(&["--mode", "full-access", "Check the report"], "").status, 0);
+    let dir = crowbar_fs::person_config_dir(&lab.directory.join("home"));
+    fs::create_dir_all(&dir).unwrap();
+    for (format, clock) in [
+        (TimeFormat::TwelveHour, "9:05 AM"),
+        (TimeFormat::TwentyFourHour, "09:05"),
+    ] {
+        fs::write(
+            dir.join(SavedTimeFormat::FILE_NAME),
+            serde_json::to_vec(&SavedTimeFormat {
+                schema_version: SavedTimeFormat::SCHEMA,
+                format,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let waits = lab.run(&["waits"], "");
+        assert_eq!(waits.status, 0, "{waits:?}");
+        let once = waits.out.lines().next().unwrap();
+        assert!(once.contains("  At ") && once.contains(" on "), "{once}");
+        assert_eq!(
+            once.contains(" AM ") || once.contains(" PM "),
+            format == TimeFormat::TwelveHour
+        );
+        assert!(waits.out.contains(&format!("  {clock} on Mon, Fri  ")), "{waits:?}");
+        assert!(waits.out.contains("  Every 24 hours  "), "{waits:?}");
+        assert!(!waits.out.contains("UTC") && !waits.out.contains("Every day"));
+    }
 }
 
 #[test]

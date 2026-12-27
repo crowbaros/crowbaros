@@ -44,6 +44,10 @@ pub(super) fn scene(name: &str) -> Scene {
             commands(&id),
         ]
     };
+    let answered = |thread: ResumedThread| Scene {
+        events: with(thread),
+        then: Vec::new(),
+    };
     match name {
         "delegate-picker" | "delegate-empty" => {
             use crowbar_protocol::lever::{
@@ -163,6 +167,7 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "generated-image"
         | "generated-image-missing"
+        | "viewed-reply"
         | "viewed-image"
         | "viewed-images"
         | "viewed-image-removed"
@@ -175,6 +180,7 @@ pub(super) fn scene(name: &str) -> Scene {
             let thread = match name {
                 "viewed-image" | "viewed-image-full" => viewed::one(),
                 "viewed-images" => viewed::many(),
+                "viewed-reply" => viewed::reply(),
                 "viewed-image-removed" => viewed::removed(),
                 "viewed-images-subagent" => viewed::subagent(),
                 "video" => videos::one(),
@@ -1447,6 +1453,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                     preview: None,
                                 },
                             ],
+                            answer: None,
                         },
                         RequestQuestion {
                             id: "q-2".into(),
@@ -1467,6 +1474,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                     preview: None,
                                 },
                             ],
+                            answer: None,
                         },
                     ],
                     state: RequestState::Waiting,
@@ -1521,6 +1529,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                     preview: None,
                                 },
                             ],
+                            answer: None,
                         },
                         RequestQuestion {
                             id: "q-2".into(),
@@ -1541,6 +1550,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                     preview: None,
                                 },
                             ],
+                            answer: None,
                         },
                     ],
                     state: RequestState::Waiting,
@@ -1563,6 +1573,62 @@ pub(super) fn scene(name: &str) -> Scene {
                 }),
             ],
         },
+        "request-question-answered" => answered(answered_questions(vec![settled_question(
+            "r-store",
+            &[("Which storage backend should hold background jobs?", Some("SQLite"))],
+            Some("SQLite"),
+        )])),
+        "request-question-long" => answered(answered_questions(vec![
+            settled_question(
+                "r-why",
+                &[(
+                    "What should the worker do when the store is locked by another process?",
+                    Some(LONG_ANSWER),
+                )],
+                Some(LONG_ANSWER),
+            ),
+            settled_question(
+                "r-path",
+                &[("Where is the journal kept?", Some(LONG_WORD))],
+                Some(LONG_WORD),
+            ),
+            settled_question(
+                "r-notes",
+                &[("Anything else the store should hold?", Some(&LONG_ANSWER.repeat(3)))],
+                Some("Kept"),
+            ),
+        ])),
+        "request-question-several" => answered(answered_questions(vec![settled_question(
+            "r-setup",
+            &[
+                ("Which storage backend should hold background jobs?", Some("SQLite")),
+                (
+                    "Which safeguards should be enabled by default?",
+                    Some("Retry backoff, Dead-letter log"),
+                ),
+                (
+                    "What should the journal file be called?",
+                    Some("worker-journal.db, beside the config file"),
+                ),
+            ],
+            Some("Storage: SQLite; Safeguards: Retry backoff, Dead-letter log"),
+        )])),
+        "request-question-skipped" => answered(answered_questions(vec![
+            settled_question(
+                "r-skip",
+                &[("Should finished jobs be kept for a week?", None)],
+                Some("no"),
+            ),
+            Request {
+                state: RequestState::Withdrawn,
+                ..settled_question("r-gone", &[("Which queue should retries use?", None)], None)
+            },
+            settled_question(
+                "r-earlier",
+                &[("Which store?", None), ("Which checks?", None)],
+                Some("Storage: SQLite; Checks: Clippy, Tests"),
+            ),
+        ])),
         "request-plan" => Scene {
             events: {
                 let mut t = turn(
@@ -2957,6 +3023,59 @@ fn waiting_delegates(name: &str) -> Scene {
     }
 }
 
+const LONG_ANSWER: &str = "Wait for the lock for up to five seconds, then give up on this pass and try again on \
+    the next tick. Never break the lock: the other process may be a second worker that is midway through a job, and \
+    taking the file from it would leave that job half written. Log each wait once, with the name of the holder when \
+    the store reports it, so that a stuck worker can be found. ";
+const LONG_WORD: &str = "/var/lib/background-worker/journals/2026/12/regional-eu-central/worker-0007/\
+    session-persistence/segments/000000000000000000000000000000000000000000004711.journal";
+
+fn settled_question(id: &str, questions: &[(&str, Option<&str>)], answer: Option<&str>) -> Request {
+    Request {
+        secret: None,
+        choice: None,
+        note: None,
+        id: id.into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: "Question".into(),
+        detail: String::new(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: questions
+            .iter()
+            .enumerate()
+            .map(|(index, (prompt, answer))| RequestQuestion {
+                id: format!("q-{index}"),
+                header: None,
+                prompt: (*prompt).into(),
+                multi_select: false,
+                options: Vec::new(),
+                answer: answer.map(str::to_owned),
+            })
+            .collect(),
+        state: RequestState::Answered,
+        answer: answer.map(str::to_owned),
+        sending: None,
+    }
+}
+
+fn answered_questions(requests: Vec<Request>) -> ResumedThread {
+    let mut t = turn(
+        1,
+        "Set up session persistence for the background worker.",
+        "The store is scaffolded with those choices, and the worker reads them from its config file.",
+        TurnState::Done,
+        (180, 60),
+    );
+    t.requests = requests;
+    resumed("t-q", "Set up session persistence", HOME, vec![t])
+}
+
 fn coverage_question() -> Request {
     Request {
         secret: None,
@@ -2993,6 +3112,7 @@ fn coverage_question() -> Request {
                 preview: None,
             })
             .collect(),
+            answer: None,
         }],
         state: RequestState::Waiting,
         answer: None,

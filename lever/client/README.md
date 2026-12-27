@@ -20,6 +20,10 @@ crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
 crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
 crowbar-agent notes PROJECT forget NOTE --expect REV
+crowbar-agent files-before THREAD TURN [--undo RESTORE]
+                                       # which files can go back to before a turn
+crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--include FILE]...
+                                       # put them back as that preview showed
 crowbar-agent copies PROJECT [--folder DIR]
                                        # show who works in a project's folder, what a copy
                                        # can start from and the copies there are
@@ -442,6 +446,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   note, when present, follows on indented lines. `crowbar-agent end-wait W` ends
   one. A message sent from a terminal lifts the hold a Stop put on its
   thread's waits, as one sent from the Agent's surface does.
+  Claude Code jobs in the same thread share one ID. The list shows
+  each job's next local time when known and when a repeating job expires.
+  Stop or restart ends all Claude Code jobs in this thread. Ending their
+  group leaves saved waits alone. If other work is using the process,
+  wait for it to finish or stop the whole thread. Ask the Agent to use
+  `set_wait` for reminders that need to survive a restart.
 
 - **A request waits for the person.** In Ask first, a thread asks before it
   runs a command or edits a file. The request goes to standard error with the
@@ -521,7 +531,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   turn works stops that turn and then them. A turn the harness began
   itself after a subagent reported begins with `[the Agent went on after a
   subagent reported]` in place of a message: the line-at-a-time mode follows
-  it, and `--resume ID` shows it. When Lever runs `/compact` on an idle
+  it, and `--resume ID` shows it. A scheduled turn begins with
+  `[Claude Code started a scheduled turn]`. When Lever runs `/compact` on an idle
   thread, the turn begins with `[background compaction]`.
   An act that ends after a later turn began is still shown. On a
   terminal, an act that comes in the middle of a line of the answer ends that

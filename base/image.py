@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import tomllib
 
+import capacity
 import murmuration
 import rootfs
 
@@ -237,7 +238,8 @@ def compile_desktop(force):
     bin_args = [arg for name in workspace_programs() for arg in ("--bin", name)]
     env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
-    rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", *bin_args, env=env)
+    rootfs.run(*capacity.command("build", *rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", *bin_args),
+               env=env)
 
 
 def warn_lab_account(why):

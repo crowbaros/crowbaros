@@ -912,6 +912,17 @@ pub(crate) fn stub_prompts(log: &Path) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn harness_session(lever: &RunningLever, thread: &str) -> Option<String> {
+    rusqlite::Connection::open(lever.database())
+        .unwrap()
+        .query_row(
+            "SELECT harness_session_id FROM threads WHERE id = ?1",
+            [thread],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 pub(crate) fn session_ids(entries: &[Value], method: &str) -> Vec<String> {
     entries
         .iter()

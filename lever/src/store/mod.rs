@@ -570,11 +570,13 @@ impl Store {
         conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
-        Ok(Self {
+        let store = Self {
             path: database,
             state_identity,
             conn,
-        })
+        };
+        store.retire_scheduled_sessions(None)?;
+        Ok(store)
     }
 
     pub fn close(self) -> Result<(), String> {

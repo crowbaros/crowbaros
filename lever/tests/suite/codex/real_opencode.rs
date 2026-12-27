@@ -65,6 +65,150 @@ pub(super) fn watching(lever: &RunningLever, thread: &str) -> UnixStream {
     watcher
 }
 
+pub(super) fn ask_for_reminder(peer: &mut UnixStream, dir: &Path, model: &str) {
+    let sent = call(
+        peer,
+        json!({"op":"send","cwd":dir,"instance":"real","model":model,"mode":"full-access",
+            "text":"Remind me to read the draft in eight minutes."}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let answer = text_of(&turn_events(peer, thread, 1));
+    let waits = call(peer, json!({"op":"waits","thread":thread}));
+    let [wait] = waits["waits"].as_array().unwrap().as_slice() else {
+        panic!("{answer} {waits}");
+    };
+    assert_eq!(wait["note"], "Remind me to read the draft.");
+    assert_eq!(wait["next"].as_i64().unwrap() - wait["set"].as_i64().unwrap(), 480);
+    assert!(answer.contains(wait["wait"].as_str().unwrap()), "{answer}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_sets_a_reminder_with_lever() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_opencode(&dir.0, &json!([]));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    ask_for_reminder(&mut peer, &dir.0, MODEL);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_project_subagent_cannot_schedule_an_automation() {
+    let legacy = json!({"agent":{"author":{"mode":"subagent","description":"Review a book",
+        "permission":{"*":"allow","automation_create":"allow"}}}});
+    let native = json!({"agents":{"author":{"mode":"subagent","description":"Review a book",
+        "permissions":[{"action":"*","resource":"*","effect":"allow"}]}}});
+    let markdown = "---\n\"name\": \"author\"\nmode: subagent\ndescription: Review a book\npermission:\n  '*': allow\n---\nInspect the draft.\n";
+    check_agent_tools("opencode.json", &legacy.to_string());
+    check_agent_tools(".opencode/opencode.jsonc", &native.to_string());
+    check_agent_tools(".opencode/agents/team/book.md", markdown);
+}
+
+fn check_agent_tools(file: &str, settings: &str) {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([{"name":"subagent","arguments":{
+        "agent":"author","description":"Inspect the schedule","prompt":"Can the assistant schedule a review?"
+    }}]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let path = work.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, settings).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &work);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real","model":MODEL,
+        "mode":"full-access","text":"Make the calls"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let answer = text_of(&turn_events(&mut peer, thread, 1));
+    assert!(answer.contains("sessionID"), "{file} {answer}");
+    let child = super::real_client::schedule_results(&dir.0);
+    assert_eq!(child.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&child[0]).unwrap(),
+        json!([]),
+        "{file} {child:?}"
+    );
+    assert!(child[1].contains("Unknown tool"), "{file} {child:?}");
+    assert_eq!(fs::read_to_string(path).unwrap(), settings);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_delivers_an_independent_automation_without_offering_its_tools() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"execute","arguments":{"code":"return (await search({namespace:'automation'})).items.map(t=>t.path)"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.list({})"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.create({name:'Second',trigger:{type:'at',at:'in 4 hours'},action:{type:'prompt',prompt:'Check the draft.'}})"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.pause({id:'example'})"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.resume({id:'example'})"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.update({id:'example',name:'Edited'})"}},
+        {"name":"execute","arguments":{"code":"return await tools.automation.delete({id:'example'})"}}
+    ]);
+    let (_model, mut instance) = real_opencode(&dir.0, &calls);
+    let profile = dir.0.join("real");
+    fs::create_dir(&profile).unwrap();
+    let allowed = json!({"permission":{"automation_create":"allow","*":"allow","automation*":"allow"},
+        "permissions":[{"action":"automation_*","effect":"allow"}]});
+    let mut settings = allowed.clone();
+    settings["agent"] = json!({"build":allowed,"plan":allowed,"crowbar-ask-first":allowed});
+    fs::write(work.join("opencode.json"), settings.to_string()).unwrap();
+    fs::write(profile.join("opencode.json"), settings.to_string()).unwrap();
+    settings["plugins"] = json!(["opencode.tool.automation"]);
+    instance["env"]["OPENCODE_CONFIG_CONTENT"] = json!(settings.to_string());
+    let outside = |request: &str| {
+        let result = std::process::Command::new(dir.0.join("real-opencode"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.0.join("outside"))
+            .env("XDG_DATA_HOME", profile.join("data"))
+            .env("OPENCODE_CONFIG_DIR", &profile)
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .current_dir(&work)
+            .args(["run", "-m", MODEL, request])
+            .output()
+            .unwrap();
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            result.status.success(),
+            "{out} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_str::<Value>(out.trim()).unwrap_or_else(|_| panic!("Outside: {out}"))
+    };
+    let job = outside("Set a separate reminder.");
+    assert!(job["nextDueAt"].is_string(), "{job}");
+    assert_eq!(job["status"], "active");
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &work);
+    for mode in ["full-access", "ask-first", "plan"] {
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","cwd":work,"instance":"real","model":MODEL,"mode":mode,"text":"Make the calls"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        turn_events(&mut peer, thread, 1);
+        let results = heard(&mut peer, thread);
+        assert_eq!(results[0], json!([]), "{results:?}");
+        for result in &results[1..calls.as_array().unwrap().len()] {
+            assert!(result.as_str().unwrap().contains("Unknown tool"), "{mode}: {result}");
+        }
+    }
+    let after = outside("List separate reminders.");
+    assert_eq!(after["automations"], json!([job]));
+    wait_within(PATIENCE * 3, "an independent reminder", || {
+        dir.0.join("delivered").is_file()
+    });
+}
+
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
 fn real_opencode_limited_delegate_has_no_tool_but_read_and_the_task_tools() {

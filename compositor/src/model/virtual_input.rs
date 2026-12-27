@@ -67,6 +67,7 @@ pub(crate) enum VirtualEvent {
         window: String,
         reply: Option<AgentOpReplyTarget>,
     },
+    KeyboardLost,
     Key(VirtualKey),
     Motion(PointerAt),
     Button {
@@ -91,6 +92,13 @@ impl VirtualEvent {
             }) | VirtualEvent::Button { pressed: false, .. }
         )
     }
+
+    pub(crate) fn moves_the_keyboard(&self) -> bool {
+        matches!(
+            self,
+            VirtualEvent::KeyboardLost | VirtualEvent::GiveKeyboard { .. } | VirtualEvent::Button { pressed: true, .. }
+        )
+    }
 }
 
 pub(crate) struct Queue {
@@ -105,6 +113,14 @@ pub(crate) struct Queue {
     /// are dropped till then.
     pub(crate) pointer_lost: bool,
     pub(crate) timer: Option<TimerId>,
+}
+
+impl Queue {
+    pub(crate) fn lose_keyboard(&mut self) {
+        if !matches!(self.events.back(), Some(VirtualEvent::KeyboardLost)) {
+            self.events.push_back(VirtualEvent::KeyboardLost);
+        }
+    }
 }
 
 #[derive(Default)]

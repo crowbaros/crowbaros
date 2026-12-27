@@ -137,6 +137,61 @@ fn serialize_efforts<S: serde::Serializer>(
     map.end()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct WaitList {
+    items: Vec<WaitWire>,
+    #[serde(skip)]
+    refusal: Option<(String, String)>,
+}
+
+impl WaitList {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn replace(&mut self, items: Vec<WaitWire>) -> bool {
+        let changed = self.refusal.take().is_some() || self.items != items;
+        self.items = items;
+        changed
+    }
+
+    fn update(&mut self, ended: bool, wait: WaitWire) -> bool {
+        let at = self.items.iter().position(|w| w.wait == wait.wait);
+        match (ended, at) {
+            (true, Some(at)) => {
+                self.items.remove(at);
+                if self.refusal.as_ref().is_some_and(|(id, _)| *id == wait.wait) {
+                    self.refusal = None;
+                }
+                true
+            }
+            (true, None) => false,
+            (false, Some(at)) => {
+                let changed = self.items[at] != wait;
+                self.items[at] = wait;
+                changed
+            }
+            (false, None) => {
+                self.items.push(wait);
+                true
+            }
+        }
+    }
+
+    fn is_session(&self, id: &str) -> bool {
+        self.items.iter().any(|wait| wait.wait == id && wait.on == "session")
+    }
+
+    fn refusal_for(&self, thread: &str) -> Option<&str> {
+        let (id, message) = self.refusal.as_ref()?;
+        self.items
+            .iter()
+            .any(|wait| wait.thread == thread && wait.wait == *id)
+            .then_some(message)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Outgoing {
     unanswered: Vec<UnansweredSend>,
@@ -481,8 +536,8 @@ pub(crate) struct AgentState {
     waiting_threads: Vec<String>,
     /// Every wait that outlasts its turn, on every thread, in the order they
     /// were set.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    waits: Vec<WaitWire>,
+    #[serde(default, skip_serializing_if = "WaitList::is_empty")]
+    waits: WaitList,
     /// The threads whose asks to act as root wait over the Agent's surface,
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -628,7 +683,7 @@ impl AgentState {
 
     /// A thread's waits that outlast their turn, in the order they were set.
     pub(crate) fn waits_of(&self, thread: &str) -> Vec<&WaitWire> {
-        self.waits.iter().filter(|w| w.thread == thread).collect()
+        self.waits.items.iter().filter(|w| w.thread == thread).collect()
     }
 
     /// What a thread's row in the list says of its waits: how many, and how
@@ -699,7 +754,7 @@ impl AgentState {
         self.thread().is_some_and(|thread| {
             self.waits_of(thread)
                 .into_iter()
-                .any(|w| w.on == "time" && w.held.is_none() && !w.came && w.next.is_some())
+                .any(|w| matches!(w.on.as_str(), "time" | "session") && w.held.is_none() && !w.came && w.next.is_some())
         })
     }
 
@@ -1442,6 +1497,7 @@ impl AgentState {
     }
 
     fn clear_thread(&mut self) {
+        self.waits.refusal = None;
         self.thread = None;
         self.title = None;
         self.set_cwd(None);
@@ -1771,6 +1827,10 @@ impl AgentState {
         self.error.as_deref()
     }
 
+    pub(crate) fn wait_refusal(&self) -> Option<&str> {
+        self.waits.refusal_for(self.thread()?)
+    }
+
     pub(crate) fn configured(&self) -> bool {
         self.configured
     }
@@ -2044,6 +2104,7 @@ impl AgentState {
     }
 
     pub(crate) fn clear_error(&mut self) {
+        self.waits.refusal = None;
         self.error = self.draft_folder_error().map(str::to_owned);
     }
 

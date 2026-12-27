@@ -4,10 +4,10 @@
 
 use std::ops::Range;
 
-use crowbar_protocol::lever::SubagentMessage;
-use crowbar_protocol::video_embed::video_embeds;
+use crowbar_protocol::lever::{ReplyPicture, SubagentMessage};
+use crowbar_protocol::video_embed::media_embeds;
 
-use super::{Subagent, SubagentVideo, Turn, VideoCard};
+use super::{Act, RunPicture, Subagent, SubagentVideo, Turn, VideoCard, pictures_of_run};
 
 /// Takes the videos off a subagent's messages, whose stills are too large to
 /// copy with them.
@@ -31,6 +31,18 @@ pub(crate) fn take_videos(messages: &mut [SubagentMessage]) -> Vec<SubagentVideo
 pub(crate) struct PlacedVideo<'a> {
     pub(crate) range: Range<usize>,
     pub(crate) card: &'a VideoCard,
+    pub(crate) alt: String,
+    pub(crate) path: String,
+}
+
+impl PlacedVideo<'_> {
+    pub(crate) fn caption(&self) -> &str {
+        if self.alt.trim().is_empty() {
+            &self.card.video.name
+        } else {
+            &self.alt
+        }
+    }
 }
 
 /// The videos of a reply's texts, each at the embed it stands for. An embed
@@ -46,14 +58,17 @@ impl<'a> ReplyVideos<'a> {
         if cards.is_empty() {
             return;
         }
-        let placed = video_embeds(text)
+        let placed = media_embeds(text)
             .into_iter()
             .filter_map(|embed| {
-                let card = cards
-                    .iter()
-                    .find(|card| usize::try_from(card.video.at) == Ok(embed.range.start))?;
+                let card = cards.iter().find(|card| {
+                    usize::try_from(card.video.at) == Ok(embed.range.start)
+                        && card.video.picture.is_some() == embed.is_picture()
+                })?;
                 Some(PlacedVideo {
                     range: embed.range,
+                    alt: embed.alt,
+                    path: embed.path,
                     card,
                 })
             })
@@ -75,13 +90,29 @@ impl<'a> ReplyVideos<'a> {
             .filter(|video| part.start <= video.range.start && video.range.end <= part.end)
             .map(|video| PlacedVideo {
                 range: video.range.start - part.start..video.range.end - part.start,
-                card: video.card,
+                ..video.clone()
             })
             .collect()
     }
 }
 
 impl Turn {
+    pub(crate) fn work_pictures<'a>(
+        &'a self,
+        subagent: Option<&'a Subagent>,
+        acts: impl IntoIterator<Item = &'a Act>,
+    ) -> Vec<RunPicture<'a>> {
+        let kept = |card: &'a VideoCard| match &card.video.picture {
+            Some(ReplyPicture::Kept(image)) => Some(image),
+            _ => None,
+        };
+        let replies: Vec<_> = match subagent {
+            Some(sub) => sub.videos.iter().filter_map(|video| kept(&video.card)).collect(),
+            None => self.videos.iter().filter_map(kept).collect(),
+        };
+        pictures_of_run(acts, &replies)
+    }
+
     pub(crate) fn reply_videos(&self) -> ReplyVideos<'_> {
         let mut videos = ReplyVideos::default();
         videos.add(&self.answer, &self.videos.iter().collect::<Vec<_>>());

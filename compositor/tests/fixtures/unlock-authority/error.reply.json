@@ -1,4 +1,4 @@
 {
   "reply": "error",
-  "message": "the unlock authority may lock, unlock, and check who the person is, and not \"snapshot\""
+  "message": "the unlock authority may lock, unlock, check who the person is, and tell programs, and not \"snapshot\""
 }

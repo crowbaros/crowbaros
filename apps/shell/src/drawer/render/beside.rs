@@ -2,7 +2,6 @@
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
-use crate::agent::types::pictures_of_run;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, MessageSender};
 
 pub(super) struct ParentPane<'a> {
@@ -97,7 +96,7 @@ impl AgentSurface {
                                 div()
                                     .text_size(p.interface.px(style::SMALL))
                                     .text_color(rgb(p.muted))
-                                    .child(heading),
+                                    .child(heading.to_owned()),
                             );
                         }
                     } else if turn.from_wait {
@@ -105,7 +104,7 @@ impl AgentSurface {
                             div()
                                 .text_size(p.interface.px(style::SMALL))
                                 .text_color(rgb(p.muted))
-                                .child(wait_came_line(&turn.message)),
+                                .child(wait_heading(turn, crowbar_ui::time_format::current(cx))),
                         );
                     } else if !turn.message.is_empty() {
                         let scope = format!("parent-user-{}", turn.turn);
@@ -285,7 +284,7 @@ impl AgentSurface {
                                 let run = ViewedRun {
                                     thread: parent.thread(),
                                     place: format!("parent-{}", turn.turn),
-                                    pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+                                    pictures: turn.work_pictures(None, entries.iter().filter_map(|entry| entry.act())),
                                 };
                                 let row = surface.viewed_images_row(&run, &reading.handle, p, w, cx);
                                 record = record.child(

@@ -43,6 +43,15 @@ impl QuestionForms for AntigravityDialect {
         (ordered.len() * 2 == schema.properties.len()).then(|| ordered.into_values().collect())
     }
 
+    fn generic_message(&self, message: &str) -> bool {
+        let message = message.trim();
+        message == "The agent has a question."
+            || message
+                .strip_prefix("The agent has ")
+                .and_then(|rest| rest.strip_suffix(" questions."))
+                .is_some_and(|count| count.parse::<u32>().is_ok())
+    }
+
     fn answer(&self, questions: &[RequestQuestion], responses: &BTreeMap<String, String>) -> ElicitationAction {
         let mut content = BTreeMap::new();
         for q in questions {
@@ -133,6 +142,7 @@ fn question(id: &str, field: &Property) -> Option<RequestQuestion> {
         header: None,
         options,
         multi_select,
+        answer: None,
     })
 }
 
@@ -168,6 +178,29 @@ mod tests {
             serde_json::to_value(action).unwrap(),
             json!({"action":"accept","content":{"q2":["b","r"],"q10":"start"}})
         );
+    }
+
+    #[test]
+    fn only_the_message_every_form_carries_is_generic() {
+        let dialect = AntigravityDialect::default();
+        for message in [
+            "The agent has a question.",
+            " The agent has a question.\n",
+            "The agent has 2 questions.",
+            "The agent has 12 questions.",
+        ] {
+            assert!(dialect.generic_message(message), "{message:?}");
+        }
+        for message in [
+            "",
+            "Question",
+            "The agent has a question about the release branch.",
+            "The agent has many questions.",
+            "The agent has 2 questions. Answer before Friday.",
+            "Which branch ships?",
+        ] {
+            assert!(!dialect.generic_message(message), "{message:?}");
+        }
     }
 
     #[test]

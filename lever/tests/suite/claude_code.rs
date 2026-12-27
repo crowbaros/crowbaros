@@ -6,6 +6,7 @@ mod follow_ups;
 mod long_commands;
 mod own_turns;
 pub(crate) mod project_actions;
+mod scheduled;
 mod unanswered;
 
 use crate::common;
@@ -505,6 +506,7 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     assert_eq!(req1["questions"].as_array().unwrap().len(), 1);
     assert_eq!(req1["answers"][0]["answer"], "option-1");
     assert_eq!(req1["answers"][0]["name"], "Blue");
+    assert!(req1["questions"][0].get("answer").is_none(), "{req1}");
     write_frame(
         &mut person,
         &json!({ "op": "answer", "thread": thread, "request": req1["request"], "answer": "option-1" }),
@@ -517,6 +519,15 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
             .any(|e| e["event"] == "request" && e["request"] == req1["request"] && e["answer"] == "Blue"),
         "expected single-choice question answer to persist human label: {ev1:?}"
     );
+    let answered = |events: &[Value], request: &Value| -> Value {
+        events
+            .iter()
+            .find(|e| e["event"] == "request" && e["request"] == *request && e["state"] == "answered")
+            .unwrap_or_else(|| panic!("no answered request in {events:?}"))
+            .clone()
+    };
+    let done1 = answered(&ev1, &req1["request"]);
+    assert_eq!(done1["questions"][0]["answer"], "Blue");
     assert!(text_of(&ev1).contains("\"Pick a color?\":\"Blue\""), "{ev1:?}");
 
     let (_, turn2) = send_to(&mut person, Some(&thread), None, "multi_q", &workdir);
@@ -541,6 +552,10 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     let txt2 = text_of(&ev2);
     assert!(txt2.contains("\"Which runtime?\":\"Rust\""), "{txt2}");
     assert!(txt2.contains("\"Extra checks?\":\"Clippy, Fuzz\""), "{txt2}");
+    let done2 = answered(&ev2, &req2["request"]);
+    assert_eq!(done2["answer"], "Runtime: Rust; Checks: Clippy, Fuzz");
+    assert_eq!(done2["questions"][0]["answer"], "Rust");
+    assert_eq!(done2["questions"][1]["answer"], "Clippy, Fuzz");
 
     let (_, turn3) = send_to(&mut person, Some(&thread), None, "single_q", &workdir);
     let req3 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
@@ -552,6 +567,52 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
     assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
     let ev3 = turn_events(&mut person, &thread, turn3);
     assert_eq!(text_of(&ev3), "Question skipped.");
+    let done3 = answered(&ev3, &req3["request"]);
+    assert_eq!(done3["answer"], "no");
+    assert!(done3["questions"][0].get("answer").is_none(), "{done3}");
+    let saved = resume(&mut person, &thread);
+    for (turn, done) in [(0, &done1), (1, &done2), (2, &done3)] {
+        assert_eq!(
+            saved["turns"][turn]["requests"][0]["questions"], done["questions"],
+            "{saved}"
+        );
+    }
+
+    let (_, turn4) = send_to(&mut person, Some(&thread), None, "multi_q", &workdir);
+    let req4 = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    common::refuse_writes(&db, "UPDATE OF state ON requests");
+    write_frame(
+        &mut person,
+        &json!({
+            "op": "answer",
+            "thread": thread,
+            "request": req4["request"],
+            "answer": "reply",
+            "responses": { "q-1": "Go", "q-2": "Miri" }
+        }),
+    )
+    .unwrap();
+    assert_eq!(read_until(&mut person, |f| f.get("reply").is_some())["reply"], "ok");
+    let done4 = answered(&turn_events(&mut person, &thread, turn4), &req4["request"]);
+    assert_eq!(done4["questions"][0]["answer"], "Go", "{done4}");
+    assert_eq!(done4["questions"][1]["answer"], "Miri", "{done4}");
+    let shown = resume(&mut person, &thread);
+    assert_eq!(
+        shown["turns"][3]["requests"][0]["questions"], done4["questions"],
+        "{shown}"
+    );
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    common::wait_until("the answers to be saved", || {
+        let kept: String = db
+            .query_row(
+                "SELECT questions FROM requests WHERE id = ?1 AND state = 'answered'",
+                [req4["request"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap_or_default();
+        serde_json::from_str::<Value>(&kept).is_ok_and(|kept| kept == done4["questions"])
+    });
 }
 
 #[test]
@@ -1822,6 +1883,8 @@ fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_
                             "arguments": { "name": "demo", "place": workdir },
                             "ask": true
                         },
+                        scheduled::wakeup(scheduled::later()),
+                        scheduled::cron("a1234567",scheduled::later()),
                         { "step": "text", "text": "Made" }
                     ]
                 }
@@ -1862,6 +1925,10 @@ fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_
     .unwrap();
     let ev = turn_events(&mut person, &thread, turn);
     assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
+    assert_eq!(
+        call(&mut person, json!({"op":"waits","thread":thread}))["waits"],
+        json!([])
+    );
     let old = stub_claude_children(lever.pid());
     assert_eq!(old.len(), 1, "{old:?}");
     let old = old[0];

@@ -66,12 +66,12 @@ fn is_current(paths: &AppearancePaths, saved: &SavedAppearance, theme: &Theme) -
     if stays(saved, Some(&theme.id)) {
         return usual_background(saved, theme) == saved.background();
     }
-    let (Some(name), Some(info)) = (saved.background(), saved.wallpaper_info()) else {
-        return true;
-    };
     if draws_its_picture(&store, saved, theme) {
         return true;
     }
+    let (Some(name), Some(info)) = (saved.background(), saved.wallpaper_info()) else {
+        return false;
+    };
     let Some(file) = store.resolve_background_path(theme, Some(name)) else {
         return false;
     };

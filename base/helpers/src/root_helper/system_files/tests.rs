@@ -13,6 +13,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::process::Command;
 use tempfile::TempDir;
 
+use crate::programs::tests::Running;
 use crate::root_helper::acts::ResolvedAct;
 use crate::root_helper::plan::ResolvedPlan;
 use crate::root_helper::{MAX_FULCRUM_ACT_BYTES, MAX_FULCRUM_FRAME};
@@ -1300,6 +1301,25 @@ proptest! {
         }
         prop_assert!(machine.is_untouched());
     }
+}
+
+#[test]
+fn a_program_that_runs_through_an_update_is_still_known_as_that_program() {
+    let machine = Machine::new();
+    machine.put("1", FIRST);
+    let program = machine.target().join("example");
+    fs::copy("/bin/cat", &program).unwrap();
+    let old = Running::start(&program);
+    let is_known = || old.runs().may_be_one_of([program.as_path()].into_iter());
+    assert!(is_known());
+
+    cut_short(&machine, "2", SECOND, STEPS.len());
+    assert!(machine.holds(SECOND) && machine.aside().exists());
+    assert!(is_known(), "the folders are swapped");
+
+    machine.files.recover();
+    assert!(machine.holds(SECOND) && !machine.aside().exists());
+    assert!(is_known(), "the old folder is gone");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

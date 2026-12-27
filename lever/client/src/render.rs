@@ -814,12 +814,34 @@ pub(crate) fn show_request(
             }
         }
         RequestState::Answered => {
-            let chosen = request.answer.as_deref().map_or_default(plain);
-            eprintln!("{tag} answered: {chosen}");
+            for line in answered_lines(&tag, request) {
+                eprintln!("{line}");
+            }
         }
         RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
     }
     Ok(())
+}
+
+fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
+    let answers: Option<Vec<&str>> = request.questions.iter().map(|q| q.answer.as_deref()).collect();
+    let Some(answers) = answers.filter(|answers| answers.len() > 1) else {
+        let chosen = request.answer.as_deref().map_or_default(plain);
+        return vec![format!("{tag} answered: {chosen}")];
+    };
+    let mut lines = vec![format!("{tag} answered:")];
+    for (question, answer) in request.questions.iter().zip(answers) {
+        let prompt = plain(&question.prompt);
+        let mut asked = prompt.lines();
+        let first = asked.next().unwrap_or_default();
+        match question.header.as_deref() {
+            Some(header) => lines.push(format!("  [{}] {first}", plain(header))),
+            None => lines.push(format!("  {first}")),
+        }
+        lines.extend(asked.map(|line| format!("  {line}")));
+        lines.extend(plain(answer).lines().map(|line| format!("    {line}")));
+    }
+    lines
 }
 
 fn show_note_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {
@@ -1054,6 +1076,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageSender>, text: &str) -> String {
     let line = match origin {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
+        Some(TurnOrigin::Harness) if !text.is_empty() => format!("[{}]", plain(text)),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
         Some(origin) if origin.is_assignment() => format!("[Brief] > {}", message_body(text, sender)),
@@ -1068,9 +1091,10 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, sender: Option<&MessageS
 
 #[cfg(test)]
 mod tests {
-    use super::{after_way, format_move_line, format_pending_move_line, no_answer, refusal_message};
+    use super::{after_way, answered_lines, format_move_line, format_pending_move_line, no_answer, refusal_message};
     use crowbar_protocol::lever::{
-        ErrorCode, FailureCause, HarnessKind, MessageSender, PendingMoveWire, ThreadMoveWire, TurnFailure,
+        ErrorCode, FailureCause, HarnessKind, MessageSender, PendingMoveWire, RequestQuestion, RequestState,
+        RequestWire, ThreadMoveWire, TurnFailure,
     };
 
     #[test]
@@ -1110,6 +1134,81 @@ mod tests {
             no_answer(Some(&failure(FailureCause::HarnessStopped)), None),
             "Codex stopped before it finished."
         );
+    }
+
+    fn answered(questions: &[(Option<&str>, &str, Option<&str>)], answer: &str) -> RequestWire {
+        RequestWire {
+            id: "r-1".into(),
+            act: None,
+            subagent: None,
+            kind: "question".into(),
+            title: "Question".into(),
+            detail: None,
+            path: None,
+            answers: Vec::new(),
+            questions: questions
+                .iter()
+                .enumerate()
+                .map(|(index, (header, prompt, answer))| RequestQuestion {
+                    id: format!("q{}", index + 1),
+                    header: header.map(str::to_owned),
+                    prompt: (*prompt).to_owned(),
+                    multi_select: false,
+                    options: Vec::new(),
+                    answer: answer.map(str::to_owned),
+                })
+                .collect(),
+            secret: None,
+            choice: None,
+            note: None,
+            state: RequestState::Answered,
+            answer: Some(answer.into()),
+        }
+    }
+
+    #[test]
+    fn several_answered_questions_each_print_with_their_own_whole_answer() {
+        let long = "word ".repeat(120);
+        let request = answered(
+            &[
+                (Some("Storage"), "Where does it keep rows?", Some("SQLite")),
+                (None, "Which checks?\nName each.", Some("Clippy, Tests")),
+                (None, "Anything else?", Some(&format!("{long}\nlast\u{1b}[31m line"))),
+            ],
+            "Storage: SQLite; Which checks?: Clippy, Tests; Anything else?: word…",
+        );
+        assert_eq!(
+            answered_lines("[request]", &request),
+            [
+                "[request] answered:".to_owned(),
+                "  [Storage] Where does it keep rows?".to_owned(),
+                "    SQLite".to_owned(),
+                "  Which checks?".to_owned(),
+                "  Name each.".to_owned(),
+                "    Clippy, Tests".to_owned(),
+                "  Anything else?".to_owned(),
+                format!("    {long}"),
+                "    last\u{241b}[31m line".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_question_or_a_record_without_each_answer_prints_the_answer_it_kept() {
+        for questions in [
+            vec![],
+            vec![(None, "Which one?", Some("Pear"))],
+            vec![(None, "Which one?", None)],
+            vec![(None, "Which one?", None), (None, "Which color?", None)],
+            vec![(None, "Which one?", Some("Pear")), (None, "Which color?", None)],
+        ] {
+            let request = answered(&questions, "Pear\u{7}");
+            assert_eq!(
+                answered_lines("[request (Reviewer)]", &request),
+                ["[request (Reviewer)] answered: Pear\u{2407}"],
+                "{questions:?}"
+            );
+        }
     }
 
     #[test]
@@ -1153,6 +1252,15 @@ mod tests {
             "[background compaction]"
         );
         assert_eq!(super::message_line(None, None, "/compact"), "> /compact");
+    }
+
+    #[test]
+    fn a_scheduled_turn_has_its_own_heading() {
+        let message = "Claude Code started a scheduled turn";
+        assert_eq!(
+            super::message_line(Some(&super::TurnOrigin::Harness), None, message),
+            format!("[{message}]")
+        );
     }
 
     fn sample_move() -> ThreadMoveWire {

@@ -191,9 +191,9 @@ impl Service {
     /// windows may be needed for. What cannot be read counts as such.
     fn keeps_its_windows(&self, thread: &str) -> bool {
         self.thread_busy(thread)
-            || self.has_work_to_stop(thread)
+            || self.has_work_besides_session_jobs(thread)
             || self.waiting_on_person(thread)
-            || self.slot_has_active_work(&HarnessKey::Thread(thread.to_owned()))
+            || self.slot_has_other_work(&HarnessKey::Thread(thread.to_owned()))
             || self.recorded().holds_work(thread)
             || self.checking_automatic_start(thread)
             || self.may_have_root_ask(thread)

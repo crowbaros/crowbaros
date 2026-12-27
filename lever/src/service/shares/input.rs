@@ -496,6 +496,7 @@ impl Service {
             Err(
                 FulcrumError::NotFound(msg)
                 | FulcrumError::NotVisible(msg)
+                | FulcrumError::PersonOnly(msg)
                 | FulcrumError::InUse(msg)
                 | FulcrumError::SteppedIn(msg)
                 | FulcrumError::Stopped(msg)
@@ -1012,6 +1013,7 @@ pub(in super::super) fn format_input_refusal(err: &FulcrumError, kind: &str, sur
         FulcrumError::NotFound(_) => {
             "That window is no longer open or cannot be targeted. Call desktop_context to see the current windows.".to_string()
         }
+        FulcrumError::PersonOnly(msg) => msg.clone(),
         FulcrumError::InUse(_) => {
             "Another thread is currently using that window. Wait until the other thread finishes before acting there.".to_string()
         }

@@ -25,10 +25,14 @@ import zlib
 if (base := str(Path(__file__).resolve().parents[2] / "base")) not in sys.path:
     sys.path.insert(0, base)
 
+import capacity
+import scratch
 import vm as base_vm
 import void_base
 
 ROOT = void_base.ROOT
+
+SOCKETS_FOLDER_BYTES = scratch.SOCKET_BYTES - len("/ssh-crowbar-shell.sock.") - 16
 
 FRAMED_CLIENT = """
 import json, socket, struct, sys
@@ -272,6 +276,7 @@ class Guest:
         self.known_hosts = self.work / "known_hosts"
         self.vnc = [self.sockets / f"vnc{n}.sock" for n in range(2)]
         self.key = void_base.KEY
+        self.space = None
 
     @classmethod
     def create(cls, runs_dir, name):
@@ -300,15 +305,30 @@ class Guest:
 
     def start(self):
         """Boot this run's own grown copy of Base's image through UEFI."""
-        self.sockets.mkdir(mode=0o700, exist_ok=True)
+        self._make_sockets_folder()
         for path in (self.qmp_sock, self.pidfile, self.known_hosts, *self.vnc):
             path.unlink(missing_ok=True)
         try:
+            self.space = capacity.reserve("guest", place=void_base.ROOT)
             base_vm.prepare_disk(void_base.BASE_DISK, self.disk, self.nvram, void_base.CFG)
             self._boot()
+            if self.pidfile.exists():
+                self.space.follow(int(self.pidfile.read_text()))
         except BaseException:
+            self._give_back_space()
             shutil.rmtree(self.sockets, ignore_errors=True)
             raise
+
+    def _make_sockets_folder(self):
+        try:
+            scratch.check_path_length(self.sockets, SOCKETS_FOLDER_BYTES)
+            self.sockets.mkdir(mode=0o700, exist_ok=True)
+            scratch.check_socket(self.sockets)
+        except (OSError, scratch.ScratchError) as error:
+            shutil.rmtree(self.sockets, ignore_errors=True)
+            reason = error.strerror if isinstance(error, OSError) else error
+            raise RuntimeError(f"The guest's sockets cannot go in the temporary folder: {reason}. "
+                               "Set TMPDIR to a short folder you can write to") from None
 
     def _boot(self):
         void_base.run(
@@ -378,10 +398,15 @@ class Guest:
         finally:
             sock.close()
 
+    def _give_back_space(self):
+        if self.space and not self.running():
+            self.space.release()
+
     def stop(self):
         try:
             self._stop()
         finally:
+            self._give_back_space()
             base_vm.close_ssh_controls(self.sockets)
             shutil.rmtree(self.sockets, ignore_errors=True)
 

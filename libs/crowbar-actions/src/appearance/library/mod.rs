@@ -61,6 +61,7 @@ pub struct WorkingTheme {
     selected: Option<usize>,
     chosen: bool,
     kept: Option<String>,
+    kept_by_save: bool,
     names: BTreeSet<String>,
     saved: Option<Theme>,
     left: Option<Arc<RemotePictures>>,
@@ -92,6 +93,7 @@ impl WorkingTheme {
             selected: None,
             chosen: false,
             kept: None,
+            kept_by_save: false,
             names: BTreeSet::new(),
             saved: None,
             left: None,
@@ -234,27 +236,42 @@ impl WorkingTheme {
 
     /// Go to another state of this theme, such as an earlier one. What is saved now stays saved, so
     /// the next save still expects the latest version, and a picture keeps the name it was saved under.
-    /// Going back past a save that gave the desktop another wallpaper chooses the earlier one.
+    /// Going back past a save that gave the desktop another wallpaper chooses the earlier one. If none
+    /// was selected then, or the desktop now has a wallpaper that stays, this follows the desktop.
     pub fn returned_to(&self, other: &Self) -> Self {
         let known = |picture: &Picture| {
             let same = self.pictures.iter().find(|saved| saved.digest() == picture.digest());
             same.unwrap_or(picture).clone()
         };
         let (kept, chosen) = if self.illustrated().is_some() {
-            (&self.kept, other.chosen || other.kept != self.kept)
+            let another = self.kept_by_save && other.selected.is_some() && other.kept != self.kept;
+            (&self.kept, other.chose_wallpaper() || another)
         } else {
             (&other.kept, other.chosen)
         };
-        Self {
+        let mut back = Self {
             pictures: other.pictures.iter().map(known).collect(),
             names: self.names.union(&other.names).cloned().collect(),
             credits: self.credits.clone(),
             kept: kept.clone(),
+            kept_by_save: self.kept_by_save,
             chosen,
             saved: self.saved.clone(),
             left: self.left.clone(),
             ..other.clone()
+        };
+        if !back.chosen && (other.selected.is_none() || back.kept != other.kept) {
+            back.selected = back.kept_or_first();
         }
+        back
+    }
+
+    /// The picture the desktop has with this theme, or the first one if that is gone. None if the
+    /// desktop has a wallpaper that stays.
+    fn kept_or_first(&self) -> Option<usize> {
+        let kept = self.kept.as_deref()?;
+        let listed = self.pictures.iter().position(|picture| picture.name() == kept);
+        listed.or((!self.pictures.is_empty()).then_some(0))
     }
 
     pub fn appearance(&self) -> Appearance {

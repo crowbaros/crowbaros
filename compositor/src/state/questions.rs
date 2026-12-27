@@ -109,6 +109,14 @@ impl State {
         self.xdg.get_mut(&id)
     }
 
+    pub(super) fn toplevels_of(&self, client: ClientId) -> Vec<SurfaceId> {
+        self.xdg
+            .iter()
+            .filter(|(_, xdg)| xdg.client == client && matches!(xdg.role, XdgRole::Toplevel { .. }))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The mapped windows, bottom to top.
     pub(crate) fn window_stack(&self) -> &[Window] {
         &self.windows

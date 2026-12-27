@@ -12,6 +12,7 @@ use crowbar_protocol::lever::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 #[derive(serde::Serialize, PartialEq, Eq)]
 pub(crate) struct ArchiveScope {
@@ -942,6 +943,9 @@ pub(crate) struct ChangeTarget {
     pub(crate) id: i64,
     pub(crate) project: String,
     pub(crate) scope: crate::project::history::Scope,
+    /// Whether the person sees what the turn changed, which a thread they
+    /// started in a copy of its own does not show.
+    pub(crate) compared: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1161,6 +1165,16 @@ pub struct RequestRecord {
     /// `waiting`, `answered`, or `withdrawn`.
     pub state: RequestState,
     pub answer: Option<String>,
+}
+
+/// Gives each question the answer `answers` holds for its ID. A question
+/// with no answer there keeps what it had.
+pub(crate) fn answer_questions(questions: &mut [RequestQuestion], answers: &BTreeMap<String, String>) {
+    for question in questions {
+        if let Some(answer) = answers.get(&question.id) {
+            question.answer = Some(answer.clone());
+        }
+    }
 }
 
 /// A request as it begins, before Lever gives it an ID.

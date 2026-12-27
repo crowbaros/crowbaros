@@ -233,6 +233,18 @@ impl<'a> Recorded<'a> {
         self.store.change_target(thread, turn)
     }
 
+    pub(super) fn recovery_points(&self) -> Result<std::collections::BTreeSet<String>, ProjectError> {
+        self.store.recovery_points()
+    }
+
+    pub(super) fn recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<Option<String>, ProjectError> {
+        self.store.recovery_point(target)
+    }
+
+    pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
+        self.store.reported_edits(target)
+    }
+
     pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
         self.store.project_start(id)
     }
@@ -1444,6 +1456,10 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
+    pub(super) fn check_session_resume(&self, instance: &str, key: Option<&str>, session: &str) -> Result<(), String> {
+        self.store.check_session_resume(instance, key, session)
+    }
+
     pub(super) fn resume_starts(&self, thread: &str, count: u64) -> Result<(u64, u64), String> {
         let (recent, live) = self.store.resume_starts(thread, count)?;
         let first = self
@@ -2020,6 +2036,10 @@ impl<'a> Recorder<'a> {
         self.store.begin_changes(target)
     }
 
+    pub(super) fn begin_recovery_point(&self, target: &crate::store::ChangeTarget) -> Result<String, ProjectError> {
+        self.store.begin_recovery_point(target)
+    }
+
     pub(super) fn forget_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
         self.store.forget_changes(target)
     }
@@ -2585,6 +2605,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread_id: &str,
         afresh: bool,
+        message: &str,
         now: i64,
         log: &mut Log,
     ) -> Result<u64, ()> {
@@ -2606,7 +2627,7 @@ impl<'a> Recorder<'a> {
         }
         match reopened {
             Some(turn) => Ok(turn),
-            None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
+            None => self.store.begin_harness_turn(thread_id, message, now).map_err(|err| {
                 store_failed(log, &err);
             }),
         }
@@ -2749,8 +2770,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps when a wait on the clock next comes.
-    pub(super) fn wait_comes_next(&mut self, wait_id: &str, next_at: Option<i64>) -> Result<(), String> {
-        self.store.set_wait_next_at(wait_id, next_at)
+    pub(super) fn wait_comes_next(&mut self, wait: &WaitRecord) -> Result<(), String> {
+        self.store.set_wait_schedule(wait)
     }
 
     pub(super) fn queued_waits_again(&mut self, thread_id: &str, retry: bool, log: &mut Log) {
@@ -3185,6 +3206,16 @@ impl<'a> Recorder<'a> {
                 None
             }
         }
+    }
+
+    pub(super) fn set_session_schedule(&self, thread: &str, session: &str, active: bool) -> Result<(), String> {
+        self.store.set_session_schedule(thread, session, active, unix_now())
+    }
+
+    pub(super) fn retire_scheduled_session(&mut self, thread: &str, session: &str) -> Result<(), String> {
+        self.store.retire_scheduled_sessions(Some((thread, session)))?;
+        self.turns.retire_secret_files(thread);
+        Ok(())
     }
 
     /// Keeps the harness session a thread works in across its continuation-key peer group.
@@ -3882,18 +3913,35 @@ impl<'a> Recorder<'a> {
         answer: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        self.questions_answered(request_id, state, answer, &BTreeMap::new(), log)
+    }
+
+    /// Ends a request as [`Self::request_ended`] does, and keeps what the
+    /// person answered each of its questions, by question ID.
+    pub(super) fn questions_answered(
+        &mut self,
+        request_id: &str,
+        state: RequestState,
+        answer: Option<&str>,
+        question_answers: &BTreeMap<String, String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let Some(waiting) = self.turns.take_waiting_request(request_id) else {
             return Vec::new();
         };
         self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, mut record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
+        let ended = self
+            .store
+            .end_request(request_id, &state, answer, question_answers, unix_now());
+        let (thread_id, turn, mut record) = match ended {
             Ok(Some(ended)) => ended,
             Ok(None) => return Vec::new(),
             Err(err) => {
                 store_failed(log, &err);
                 self.journal
-                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
+                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer, question_answers);
                 let mut record = waiting.record;
+                crate::store::answer_questions(&mut record.questions, question_answers);
                 record.secret = None;
                 record.choice.take_if(|choice| choice.chosen.is_none());
                 record.note = None;
@@ -4007,6 +4055,28 @@ impl<'a> Recorder<'a> {
         if self.turns.secrets().redact(thread, &file.path) == file.path {
             let _ = self.store.set_video_file(thread, id, file);
         }
+    }
+
+    pub(super) fn reply_picture(
+        &mut self,
+        thread: &str,
+        id: &str,
+        picture: Option<(ViewedPicture, [u8; 32])>,
+    ) -> Option<Broadcast> {
+        if self.turns.deleting(thread) {
+            return None;
+        }
+        let picture = picture.and_then(|(picture, digest)| {
+            let file = picture.original.as_ref()?;
+            (!self.turns.shares().pictures().is_shared(&digest)
+                && self.turns.secrets().redact(thread, &file.path) == file.path)
+                .then_some(picture)
+        });
+        let placed = self.store.record_reply_picture(thread, id, picture).ok().flatten()?;
+        Some(Broadcast {
+            thread_id: thread.to_owned(),
+            message: video_event(thread, placed),
+        })
     }
 
     /// Keeps a video's still and tells who watches the thread, unless the

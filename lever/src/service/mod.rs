@@ -1067,6 +1067,26 @@ impl Service {
     /// Whether anything of a thread, or of an instance's probe, still needs
     /// the harness process in this slot.
     fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
+        self.harnesses.session_wait(key).is_some() || self.slot_has_other_work(key)
+    }
+
+    fn schedule_recorded(&mut self, key: &HarnessKey) {
+        if let Some(thread) = key.thread_id()
+            && let Some(harness) = self.harnesses.harness_mut(key)
+        {
+            let secrets = self.turns.secrets();
+            let shares = self.turns.shares();
+            harness.schedule_recorded(&|text| {
+                requests::can_record_scope(text)
+                    && crate::mcp::visible_wait_note(text)
+                    && !shares.note_contains_share(thread, text)
+                    && !secrets.names_private_file(thread, text)
+                    && secrets.redact(thread, text) == text
+            });
+        }
+    }
+
+    fn slot_has_other_work(&self, key: &HarnessKey) -> bool {
         self.turns.has_active_work_for(key)
             || key.thread_id().is_some_and(|tid| {
                 self.terminal_reads.has_work_for_thread(tid)
@@ -1994,8 +2014,8 @@ impl Service {
     }
 
     /// The soonest of what the service keeps itself and waits on: an end the
-    /// store has yet to take, a Stop or a change of mode a harness has yet to
-    /// answer, a turn a harness began going quiet, the next discovery, a
+    /// store has yet to take, a Stop or a change of Model or mode a harness has
+    /// yet to answer, a turn a harness began going quiet, the next discovery, a
     /// Share card, a terminal read, an in-turn wait, an act as root, the next
     /// try at Fulcrum, and a title's run.
     fn own_next_wait(&self) -> Option<Duration> {
@@ -2007,7 +2027,7 @@ impl Service {
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
             .chain(self.turns.moved_command_stops())
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
-            .chain(self.catalog.min_mode_wait(self.stop_timeout))
+            .chain(self.catalog.min_change_wait(self.stop_timeout))
             .chain(
                 self.harnesses
                     .abandoned_turn_waits(self.stop_timeout)

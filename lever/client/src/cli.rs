@@ -1,7 +1,8 @@
 use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
-    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, Switches, TaskReport,
+    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
+    RestoreRecoveryPoint, Switches, TaskReport,
 };
 use std::collections::BTreeMap;
 
@@ -21,6 +22,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent copies PROJECT [--folder DIR]
                                               show who works in a project's folder, what a copy
                                               can start from and the copies there are
+       crowbar-agent files-before THREAD TURN [--undo RESTORE]
+                                              show which files can go back to before a turn, or
+                                              to before an earlier restore
+       crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW
+                     [--include FILE]...
+                                              put them back as that preview showed
        crowbar-agent launch PROJECT|--no-project [--folder DIR]
                      [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
                      [--exclude PATH]... [--branch NAME] [--use-copy ID]
@@ -183,6 +190,8 @@ pub(crate) enum Command {
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
     Copies(CheckWorkFolder),
+    FilesBefore(PreviewRecoveryPoint),
+    RestoreFiles(RestoreRecoveryPoint),
     Lifecycle {
         op: String,
         thread: String,
@@ -540,6 +549,46 @@ fn parse_copies(args: &[String]) -> Result<Command, String> {
     }))
 }
 
+fn parse_files_before(args: &[String]) -> Result<Command, String> {
+    let usage = || {
+        "Use files-before THREAD TURN [--undo RESTORE] [--restore PREVIEW [--include FILE]...] with the turn’s number."
+            .to_owned()
+    };
+    let [thread, turn, options @ ..] = args else {
+        return Err(usage());
+    };
+    let turn = turn.parse().ok().filter(|turn| *turn > 0).ok_or_else(usage)?;
+    if thread.trim().is_empty() || thread.starts_with('-') || options.len() % 2 != 0 {
+        return Err(usage());
+    }
+    let (mut undo, mut digest, mut include) = (None, None, Vec::new());
+    for option in options.chunks(2) {
+        let value = option[1].clone();
+        match option[0].as_str() {
+            "--undo" if undo.is_none() => undo = Some(value),
+            "--restore" if digest.is_none() => digest = Some(value),
+            "--include" => include.push(value),
+            _ => return Err(usage()),
+        }
+    }
+    let thread = thread.clone();
+    match digest {
+        Some(digest) => Ok(Command::RestoreFiles(RestoreRecoveryPoint {
+            thread,
+            turn,
+            restore: undo,
+            digest,
+            include,
+        })),
+        None if include.is_empty() => Ok(Command::FilesBefore(PreviewRecoveryPoint {
+            thread,
+            turn,
+            restore: undo,
+        })),
+        None => Err("--include goes with --restore.".into()),
+    }
+}
+
 fn parse_launch(args: &[String]) -> Result<Command, String> {
     let usage = "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
     let Some((destination, mut rest)) = args.split_first() else {
@@ -867,6 +916,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             return crate::notes::parse(&args[1..])
                 .map(Command::Notes)
                 .ok_or_else(|| crate::notes::USAGE.into());
+        }
+        if first == "files-before" {
+            return parse_files_before(&args[1..]);
         }
         if first == "copies" {
             return parse_copies(&args[1..]);
@@ -1576,6 +1628,44 @@ mod tests {
                 request_id: None,
             }))
         );
+        let preview = PreviewRecoveryPoint {
+            thread: "t-1".into(),
+            turn: 3,
+            restore: None,
+        };
+        assert_eq!(read(&["files-before", "t-1", "3"]), Ok(Command::FilesBefore(preview)));
+        assert_eq!(
+            read(&[
+                "files-before",
+                "t-1",
+                "3",
+                "--undo",
+                "r-1",
+                "--restore",
+                "ab12",
+                "--include",
+                "a",
+                "--include",
+                "-b"
+            ]),
+            Ok(Command::RestoreFiles(RestoreRecoveryPoint {
+                thread: "t-1".into(),
+                turn: 3,
+                restore: Some("r-1".into()),
+                digest: "ab12".into(),
+                include: vec!["a".into(), "-b".into()],
+            }))
+        );
+        for line in [
+            &["files-before"][..],
+            &["files-before", "t-1"],
+            &["files-before", "t-1", "0"],
+            &["files-before", "t-1", "3", "--restore"],
+            &["files-before", "t-1", "3", "--include", "a"],
+            &["files-before", "t-1", "3", "--restore", "a", "--restore", "b"],
+        ] {
+            assert!(read(line).is_err(), "{line:?}");
+        }
         for line in [&["copies"][..], &["copies", "--folder"], &["copies", "Book", "extra"]] {
             assert!(read(line).is_err());
         }

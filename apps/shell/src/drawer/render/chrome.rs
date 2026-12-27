@@ -6,25 +6,89 @@ use super::*;
 use crate::agent::controller::child::RecheckState;
 use crate::drawer::{
     WorkspaceTarget,
-    waits::{note_label, wait_title, wait_when},
+    waits::{job_label, note_label, wait_title, wait_when},
 };
 use crate::quote_card::preview_snippet;
 use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
-pub(super) fn wait_came_line(message: &str) -> String {
+pub(super) fn wait_came_line(message: &str, started: Option<i64>, format: TimeFormat) -> (String, Option<String>) {
+    use chrono::TimeZone;
     let (note, details) = message
         .rsplit_once("\n\n")
         .map_or((None, message), |(note, details)| (Some(note), details));
-    let first = details.lines().next().unwrap_or_default();
-    match first
-        .strip_prefix("[A wait you set came: ")
+    let mut lines = details.lines();
+    let Some(what) = lines
+        .next()
+        .and_then(|first| first.strip_prefix("[A wait you set came: "))
         .and_then(|rest| rest.strip_suffix(".]"))
+        .filter(|what| !what.trim().is_empty())
+    else {
+        return ("A wait the Agent set came".into(), None);
+    };
+    if let Some(event) = lines
+        .next()
+        .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        && event["event"] == "time"
+        && let Some(at) = event["at"]
+            .as_i64()
+            .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
-        Some(what) if !what.trim().is_empty() => format!("A wait came: {}", wait_summary(note, what)),
-        _ => "A wait the Agent set came".to_string(),
+        let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
+        let delivered = event["delivered_at"].as_i64().unwrap_or_else(|| {
+            let inferred = at.timestamp().saturating_add(late);
+            started.map_or(inferred, |start| start.min(inferred))
+        });
+        let arrived = chrono::Local.timestamp_opt(delivered, 0).single().unwrap_or(at);
+        let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
+            if late < 60 {
+                "A wait came".into()
+            } else {
+                format!("A wait came · {} late", style::ago(late, 0))
+            }
+        } else if late < 60 {
+            let time = crowbar_actions::time_format::clock(format, &arrived);
+            format!("A wait came at {time}")
+        } else {
+            let time = crowbar_actions::time_format::clock(format, &at);
+            let date = if at.date_naive() == arrived.date_naive() {
+                String::new()
+            } else {
+                at.format(" %b %-d").to_string()
+            };
+            format!("Due{date} at {time} · {} late", style::ago(late, 0))
+        };
+        return (title, note.map(|text| preview_snippet(text, 48)));
     }
+    (format!("A wait came: {}", wait_summary(note, what)), None)
+}
+
+pub(super) fn wait_heading(turn: &agent::Turn, format: TimeFormat) -> Div {
+    let (title, note) = wait_came_line(&turn.message, turn.started, format);
+    let Some(note) = note else {
+        return div().min_w_0().text_ellipsis().child(title);
+    };
+    div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .id(SharedString::from(format!("wait-time-{}", turn.turn)))
+                .role(Role::Label)
+                .aria_label(title.clone())
+                .flex_none()
+                .child(title),
+        )
+        .child(
+            div()
+                .debug_selector(|| "delivered-wait-note".into())
+                .min_w_0()
+                .text_ellipsis()
+                .child(format!("· {note}")),
+        )
 }
 
 fn wait_summary(note: Option<&str>, what: &str) -> String {
@@ -222,6 +286,8 @@ pub(super) fn wait_line(
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {
         ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today, format))),
+        ("session", _, Some(_)) => {}
+        ("session", _, None) => parts.push("Scheduled by Claude Code".to_string()),
         (_, true, _) => parts.push("Each time".to_string()),
         _ => parts.push("Once".to_string()),
     }
@@ -234,7 +300,7 @@ pub(super) fn wait_line(
 }
 
 pub(super) fn wait_countdown(wait: &agent::types::WaitWire, now: i64) -> Option<String> {
-    if wait.on != "time" || wait.held.is_some() || wait.came {
+    if !matches!(wait.on.as_str(), "time" | "session") || wait.held.is_some() || wait.came {
         return None;
     }
     let next = wait.next?;
@@ -251,11 +317,14 @@ pub(super) fn wait_detail_line(
     now: i64,
     format: TimeFormat,
 ) -> (String, WaitTone) {
-    let (line, tone) = wait_line(wait, today, format);
+    let (mut line, tone) = wait_line(wait, today, format);
     if tone == WaitTone::Quiet
         && let Some(countdown) = wait_countdown(wait, now)
     {
-        return (format!("{line} · {countdown}"), tone);
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(&countdown);
     }
     (line, tone)
 }
@@ -270,6 +339,14 @@ fn wait_is_passed(wait: &agent::types::WaitWire) -> bool {
 
 fn wait_is_active(wait: &agent::types::WaitWire) -> bool {
     wait.held.is_none() && !wait.came
+}
+
+fn wait_stop_label(wait: &agent::types::WaitWire) -> &'static str {
+    if wait.on == "session" {
+        "Stop all Claude Code jobs in this thread"
+    } else {
+        "Stop wait"
+    }
 }
 
 struct WaitStopSpec {
@@ -1806,6 +1883,7 @@ impl AgentSurface {
             }
         };
         let mut reminder = None;
+        let mut session = false;
         let summary_text = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => {
@@ -1819,17 +1897,34 @@ impl AgentSurface {
                     } else {
                         wait_countdown(w, view.now)
                     };
-                    if let Some(note) = w.note.as_deref() {
+                    if w.on == "session" {
+                        session = true;
+                    } else if let Some(note) = w.note.as_deref() {
                         let mut status = state.clone().unwrap_or_else(|| "waiting".into());
                         if let Some(first) = status.get_mut(..1) {
                             first.make_ascii_uppercase();
                         }
                         reminder = Some((preview_snippet(note, 48), format!("{status} · {title}")));
                     }
-                    let summary = wait_summary(w.note.as_deref(), &title);
-                    match state {
-                        Some(state) => format!("Waiting · {summary} ({state})"),
-                        None => format!("Waiting · {summary}"),
+                    if session {
+                        let mut summary = title;
+                        if let Some(state) = state {
+                            let _ = write!(summary, " · {state}");
+                        }
+                        match w.turns {
+                            0 => {}
+                            1 => summary.push_str(" · 1 turn"),
+                            n => {
+                                let _ = write!(summary, " · {n} turns");
+                            }
+                        }
+                        format!("{summary}\n{}", agent::types::WaitWire::JOB_NOTICE)
+                    } else {
+                        let summary = wait_summary(w.note.as_deref(), &title);
+                        match state {
+                            Some(state) => format!("Waiting · {summary} ({state})"),
+                            None => format!("Waiting · {summary}"),
+                        }
                     }
                 }
                 WaitingItem::Command {
@@ -1933,7 +2028,7 @@ impl AgentSurface {
                     WaitStopSpec {
                         el_id: format!("end-wait-{}", wait.wait),
                         control_id: format!("end-wait:{}", wait.wait),
-                        aria: "Stop wait",
+                        aria: wait_stop_label(wait),
                         action: ThreadAction::EndWait(wait.wait.clone()),
                         enabled: connected,
                     },
@@ -1979,9 +2074,7 @@ impl AgentSurface {
                     .aria_label(summary_text.clone())
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .when(!session, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis())
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
@@ -2003,6 +2096,7 @@ impl AgentSurface {
                                     .truncate()
                                     .child(when),
                             ),
+                        None if session => summary.whitespace_normal().child(summary_text),
                         None => summary.child(shimmer::shimmer_text(summary_text, p, row_phase)),
                     }),
             )
@@ -2042,6 +2136,18 @@ impl AgentSurface {
                 .flex()
                 .flex_col()
                 .gap(px(8.));
+            if let [WaitingItem::Lever(wait)] = items.as_slice()
+                && !wait.jobs.is_empty()
+            {
+                return Some(
+                    container.child(
+                        rows.text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(18.))
+                            .text_color(rgb(p.text))
+                            .child(job_label(wait, today, format)),
+                    ),
+                );
+            }
             let mut turn_stop_emitted = false;
             for (ix, item) in items.iter().enumerate() {
                 match item {
@@ -2058,7 +2164,7 @@ impl AgentSurface {
                                 WaitStopSpec {
                                     el_id: format!("end-wait-{}", wait.wait),
                                     control_id: format!("end-wait:{}", wait.wait),
-                                    aria: "Stop wait",
+                                    aria: wait_stop_label(wait),
                                     action: ThreadAction::EndWait(wait.wait.clone()),
                                     enabled: connected,
                                 },
@@ -2098,7 +2204,7 @@ impl AgentSurface {
                                                 .text_ellipsis()
                                                 .child(line),
                                         )
-                                        .children(note_label(wait, "agent")),
+                                        .children(note_label(wait, "agent", today, format)),
                                 )
                                 .when_some(stop, gpui::ParentElement::child),
                         );

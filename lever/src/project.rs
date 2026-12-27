@@ -5,6 +5,7 @@ mod entries;
 mod folders;
 pub(crate) mod history;
 mod identity;
+pub(crate) mod recovery;
 
 pub(crate) use folders::{
     CheckedFolders, CheckedMove, CopyReturn, FolderJob, FolderVisit, ForkChoice, PreparedProject, ProjectPaths,

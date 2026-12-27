@@ -9,6 +9,7 @@ use crowbar_lever::harness::{
     HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, Switches,
 };
 use crowbar_lever::mcp::McpServerSpec;
+use crowbar_protocol::lever::WaitWire;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
@@ -109,6 +110,8 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     background_work: bool,
+    session_wait: Option<Arc<WaitWire>>,
+    pending_schedule: Option<String>,
     hurried: usize,
     stopped_commands: Vec<String>,
     confirm_bridge: bool,
@@ -374,6 +377,14 @@ impl FakeHarnessHandle {
         std::mem::take(&mut self.inner.lock().unwrap().stopped_commands)
     }
 
+    pub(crate) fn set_pending_schedule(&self, thread: Option<String>) {
+        self.inner.lock().unwrap().pending_schedule = thread;
+    }
+
+    pub(crate) fn set_session_wait(&self, wait: Option<WaitWire>) {
+        self.inner.lock().unwrap().session_wait = wait.map(Arc::new);
+    }
+
     pub(crate) fn set_background_work(&self, runs: bool) {
         self.inner.lock().unwrap().background_work = runs;
     }
@@ -584,7 +595,7 @@ impl FakeHarness {
             | HarnessEvent::NoteOnce { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
             | HarnessEvent::PromptFinished { thread_id, .. }
-            | HarnessEvent::OwnTurnBegan { thread_id }
+            | HarnessEvent::OwnTurnBegan { thread_id, .. }
             | HarnessEvent::OwnTurnFinished { thread_id, .. }
             | HarnessEvent::HistoryLoaded { thread_id, .. }
             | HarnessEvent::HistoryLoadFailed { thread_id, .. } => self.owner.as_deref() == Some(thread_id.as_str()),
@@ -945,6 +956,24 @@ impl Harness for FakeHarness {
     fn stop_moved_command(&mut self, harness_call_id: &str) {
         let mut inner = self.handle.inner.lock().unwrap();
         inner.stopped_commands.push(harness_call_id.to_owned());
+    }
+
+    fn scheduling(&self) -> bool {
+        self.session_wait().is_some()
+            || self
+                .owner
+                .as_ref()
+                .is_some_and(|thread| self.handle.inner.lock().unwrap().pending_schedule.as_ref() == Some(thread))
+    }
+
+    fn session_wait(&self) -> Option<Arc<WaitWire>> {
+        self.handle
+            .inner
+            .lock()
+            .unwrap()
+            .session_wait
+            .clone()
+            .filter(|wait| self.owner.as_ref() == Some(&wait.thread))
     }
 
     fn has_background_work(&self) -> bool {

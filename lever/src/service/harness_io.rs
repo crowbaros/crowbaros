@@ -128,6 +128,12 @@ impl Service {
     }
 
     fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
+        let before = self.harnesses.session_wait(key);
+        let previous = self
+            .harnesses
+            .harness(key)
+            .and_then(|h| h.scheduled_session())
+            .map(str::to_owned);
         let Some(HarnessBatch {
             events,
             probes,
@@ -142,6 +148,38 @@ impl Service {
             self.ignore_session(&instance_id, &probe, "probe", log);
         }
         let mut effects = wire::Effects::default();
+        if let Some(thread) = key.thread_id() {
+            let session = self
+                .harnesses
+                .harness(key)
+                .and_then(|h| h.scheduled_session())
+                .map(str::to_owned);
+            if previous != session {
+                if let Some(owner) = session.as_deref()
+                    && let Err(error) = self.record().set_session_schedule(thread, owner, true)
+                {
+                    wire::store_failed(log, &error);
+                    return self.kill_harness_slot(key, "could not save which session scheduled work", log);
+                }
+                if let Some(old) = previous
+                    && let Err(error) = self.record().set_session_schedule(thread, &old, false)
+                {
+                    wire::store_failed(log, &error);
+                }
+            }
+            self.schedule_recorded(key);
+        }
+        let after = self.harnesses.session_wait(key);
+        if before != after {
+            if let Some(old) = before
+                && after.as_ref().is_none_or(|new| new.wait != old.wait)
+            {
+                effects.broadcasts.push(self.session_wait_event(&old, "ended"));
+            }
+            if let Some(new) = after {
+                effects.broadcasts.push(self.session_wait_event(&new, "waiting"));
+            }
+        }
         self.in_harness_batch = true;
         let mut only_words = true;
         for ev in events {

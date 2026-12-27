@@ -377,6 +377,8 @@ pub(crate) enum ThreadAction {
     Act(String),
     /// Show all of what an act gave, or its first lines again.
     ActWhole(String),
+    /// Show all of a settled request's questions and answers, or their first lines again.
+    RequestWhole(String),
     /// Expand or collapse one grouped work-burst summary row.
     WorkBurst(String),
     /// Expand or collapse one settled reasoning trace row.

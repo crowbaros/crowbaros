@@ -645,11 +645,11 @@ class CheckForcesAPanic(unittest.TestCase):
             lines.append(f'ran {len(checks)}')
             return 0
 
-        with tempfile.TemporaryDirectory() as work, \
+        with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, CROWBAR_CAPACITY='off'), \
                 patch.object(void_base, 'WORK', Path(work)), \
                 patch.object(void_base.image, 'preflight', lambda **_kw: None), \
                 patch.object(void_base.image, 'build', lambda **_kw: None), \
-                patch.object(void_base, 'boot', lambda: 1.0), \
+                patch.object(void_base, 'boot', lambda **_kw: 1.0), \
                 patch.object(void_base, 'sha256', lambda _p: 'f' * 64), \
                 patch.object(void_base, 'run_checks', fake_run), \
                 patch.object(void_base, 'installed_packages', lambda: ['xbps-0.60.4_1 XBPS']), \
@@ -711,11 +711,11 @@ class CheckForcesAPanic(unittest.TestCase):
     def test_the_packages_are_listed_before_the_panic_even_when_the_guest_does_not_come_back(self):
         for came_back in (42.0, None):
             calls = []
-            with tempfile.TemporaryDirectory() as work, \
+            with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, CROWBAR_CAPACITY='off'), \
                     patch.object(void_base, 'WORK', Path(work)), \
                     patch.object(void_base.image, 'preflight', lambda **_kw: None), \
                     patch.object(void_base.image, 'build', lambda **_kw: None), \
-                    patch.object(void_base, 'boot', lambda: 1.0), \
+                    patch.object(void_base, 'boot', lambda **_kw: 1.0), \
                     patch.object(void_base, 'sha256', lambda _p: 'f' * 64), \
                     patch.object(void_base, 'run_checks', lambda checks, lines: calls.append('checks') or 0), \
                     patch.object(void_base, 'installed_packages', lambda: calls.append('packages') or ['p-1_1']), \

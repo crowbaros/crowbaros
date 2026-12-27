@@ -101,6 +101,16 @@ counts toward the median. Check individual samples and Fulcrum lines in
 the raw reports if the spread is large. Repeat noisy runs before claiming
 a speedup. Keep raw logs local.
 
+Each run warns if this host is busy just before timing starts. Add
+`--wait-quiet 60` to wait up to 60 seconds for a quiet host. The run goes
+on after that either way. The report's `host_pressure` holds the percent
+of the timed window in which work stalled on CPU, memory and I/O, and the
+worst sample of about a second. More than 10% CPU, 1% memory or 10% I/O over the
+whole window is busy. Compare marks the result as noisy and names the side
+when one is busy, unknown or has no record. The flag drops no samples and
+changes no figures. Repeat a noisy pair on a quiet host. With `--ssh` the
+state is unknown, because the pressure of the other machine is not read.
+
 For a breakdown, `--apps editor --skip-launcher-open` runs the launcher
 service, direct launch and cold launch with the guest page cache dropped.
 Compare each mode separately. Direct launch uses guest timestamps.
@@ -148,6 +158,11 @@ observed baseline spread as inconclusive. With eight samples the nearest-rank
 p95 is the worst sample. The first Preview appears separately and still
 counts toward the median and p95. Repeat promising results on clean builds and
 report both revisions, the spread and any regressions.
+
+`--wait-quiet SECONDS` and the noisy flag work as they do for
+[launches](#measure-launch-performance). The timed window starts once the
+desktop is unlocked and covers every trial. A quiet flag does not replace
+the repeated baseline or the pacing checks above.
 
 ### Review an Appearance change
 
@@ -528,6 +543,12 @@ matching line, returns to the selected result and checks the draft.
 The report includes the turn count, message and answer bytes, raw
 microseconds, median and p95 in milliseconds. This measures the drawer, socket and local store. It
 excludes compositor presentation and physical display latency.
+
+`--wait-quiet SECONDS` waits up to that long before each of the three
+sizes is searched, after the builds and the fixture. Each size has its own
+`host_pressure`, read as for [launches](#measure-launch-performance). The
+command has no compare step, so check that both runs say `quiet` before
+you compare them, and repeat the baseline.
 
 ### Review generated images
 
@@ -1196,6 +1217,7 @@ tell us whether a live Model would notice or correct the defect.
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
+| `quiet.py` | Reads this host's CPU, memory and I/O pressure for the launch, interaction and search timings, and flags noisy comparisons |
 | `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
 | `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `agent_recordings.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |

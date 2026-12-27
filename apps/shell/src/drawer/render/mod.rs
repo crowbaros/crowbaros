@@ -61,6 +61,7 @@ mod markdown_view;
 mod notes;
 mod picker;
 mod places;
+mod question_record;
 mod quotes;
 mod shares;
 pub(super) mod shimmer;
@@ -80,7 +81,7 @@ use super::{
     focus::{DecisionButton, DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
     reading::{NEWEST_HEIGHT, ReadingColumn},
 };
-use chrome::{HeaderContext, View, action_notice, wait_came_line};
+use chrome::{HeaderContext, View, action_notice, wait_heading};
 #[cfg(test)]
 use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
 #[cfg(test)]
@@ -297,6 +298,7 @@ fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
     controller
         .destination_warning()
         .or_else(|| state.error())
+        .or_else(|| state.wait_refusal())
         .map(str::to_string)
         .or_else(|| state.draft_problem().filter(|_| !state.no_harness()))
         .or_else(|| {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::ReplyPart;
 use super::*;
-use crate::agent::types::{ImageLaunch, ReplyVideos, VideoCard};
+use crate::agent::types::{ImageLaunch, PlacedVideo, ReplyVideos, VideoCard};
 use crate::drawer::{focus::reveal_on_focus, selection};
-use crowbar_protocol::lever::{VideoRequest, VideoStill};
+use crowbar_protocol::lever::{ReplyPicture, VideoRequest, VideoStill};
 
 /// The most room a still takes in a thread.
 const STILL: (f32, f32) = (320., 240.);
@@ -52,13 +52,117 @@ impl AgentSurface {
     ) -> ReplyPart {
         let placed = view.videos.within(text);
         let embeds: Vec<_> = placed.iter().map(|video| video.range.clone()).collect();
-        ReplyPart {
-            blocks: markdown::answer_with_videos(text, fence, &embeds),
-            cards: placed
-                .iter()
-                .map(|video| self.video_card(video.card, view, p, window, cx))
-                .collect(),
+        let mut blocks = markdown::answer_with_videos(text, fence, &embeds);
+        let mut cards = Vec::new();
+        for block in &mut blocks {
+            let markdown::Block::Video { index, .. } = block else {
+                continue;
+            };
+            let media = &placed[*index];
+            *index = cards.len();
+            match &media.card.video.picture {
+                None => cards.push(self.video_card(media.card, view, p, window, cx)),
+                Some(ReplyPicture::Unavailable) => {
+                    *block = markdown::unavailable_picture(media.caption(), &media.path);
+                }
+                Some(_) => cards.push(self.reply_picture(media, view, p, window, cx)),
+            }
         }
+        ReplyPart { blocks, cards }
+    }
+
+    fn reply_picture(
+        &self,
+        media: &PlacedVideo<'_>,
+        view: &VideoView<'_>,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let video = &media.card.video;
+        let image = match &video.picture {
+            Some(ReplyPicture::Kept(image)) => Some(image),
+            _ => None,
+        };
+        let thumbnail = image.and_then(|image| self.viewed_thumbnail(view.thread.unwrap_or_default(), image, None));
+        let id = format!("picture:{}", video.id);
+        let caption = media.caption();
+        let label = if image.is_some() {
+            format!("View full size, {caption}")
+        } else {
+            format!("Loading picture, {caption}")
+        };
+        let tip = SharedString::from(label.clone());
+        let enabled = image.is_some() && view.thread.is_some();
+        let frame = div()
+            .relative()
+            .w_full()
+            .aspect_ratio(4. / 3.)
+            .rounded(px(style::RADIUS_S))
+            .overflow_hidden()
+            .bg(rgb(p.surface))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(match thumbnail {
+                Some(picture) => img(picture)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::ScaleDown)
+                    .into_any_element(),
+                None => icon("image", p.muted, 20.).into_any_element(),
+            })
+            .child(style::picture_edge(p, style::RADIUS_S));
+        let button = div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!enabled)
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+            .relative()
+            .w(px(crowbar_protocol::lever::THUMBNAIL_MAX_EDGE as f32 + 2. * RING))
+            .max_w_full()
+            .border_2()
+            .border_color(transparent_black())
+            .p(px(RING - 2.))
+            .rounded(px(style::RADIUS_S + RING))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .focus(style::button_focus(p))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))).underline())
+            })
+            .child(self.thread_control(id))
+            .child(frame)
+            .child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(p.interface.px(style::UI))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.text))
+                    .child(caption.to_owned()),
+            );
+        let video = video.clone();
+        let thread = view.thread.map(str::to_owned);
+        let button = activate_once(
+            button,
+            move |this, w, cx| {
+                if let (Some(thread), Some(ReplyPicture::Kept(image))) = (&thread, &video.picture) {
+                    this.open_lightbox_viewed(thread, &[image.clone().into()], 0, w, cx);
+                }
+            },
+            cx,
+        );
+        div().w_full().min_w_0().ml(px(-RING)).child(if enabled {
+            reveal_on_focus(button, &[view.scroll], window, cx)
+        } else {
+            button
+        })
     }
 
     fn still(&self, id: &str, still: &VideoStill, p: Palette) -> Div {

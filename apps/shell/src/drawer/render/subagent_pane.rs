@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::answer_blocks;
+use super::question_record::{RecordPlace, Settled};
 use super::turn::{
     Brief, LiveProgress, SubagentStands, TurnView, WorkScope, has_prose, selectable_failure_card, turn_harness_mark,
     work_end,
@@ -55,25 +56,39 @@ impl AgentSurface {
             thread: self.connected_thread(&controller.state),
             scroll: &view.reading.handle,
         };
-        let receipts = || {
-            turn.requests
-                .iter()
-                .filter(|req| {
-                    req.subagent.as_deref() == Some(sub.id.as_str())
-                        && !matches!(
-                            agent::request_view(&turn.state, req),
-                            agent::RequestView::Waiting | agent::RequestView::Sending(_)
-                        )
-                        && !super::turn::request_in_act(turn, req)
-                })
-                .map(|req| self.request_card(&turn.state, req, None, p).into_any_element())
+        let receipts = |window: &mut Window, cx: &mut Context<Self>| {
+            let place = RecordPlace {
+                controller,
+                turn_state: &turn.state,
+                scroll: &view.reading.handle,
+                sel,
+                focus_composer: scope.focus_composer,
+                names_subagent: false,
+                palette: p,
+            };
+            let mut settled = Settled::default();
+            let own = turn.requests.iter().filter(|req| {
+                req.subagent.as_deref() == Some(sub.id.as_str())
+                    && !matches!(
+                        agent::request_view(&turn.state, req),
+                        agent::RequestView::Waiting | agent::RequestView::Sending(_)
+                    )
+                    && !super::turn::request_in_act(turn, req)
+            });
+            for req in own {
+                match self.question_record(req, None, &place, window, cx) {
+                    Some(record) => settled.record(record),
+                    None => settled.push(self.request_card(&turn.state, req, None, p)),
+                }
+            }
+            settled.finish()
         };
         let mut rows = Vec::new();
         let mut fence = None;
         let mut prose = 0;
         for (index, item) in timeline.iter().enumerate() {
             if index == work_end {
-                rows.extend(receipts());
+                rows.extend(receipts(window, cx));
             }
             match item {
                 agent::TimelineItem::Prompt { message, text } => {
@@ -101,7 +116,7 @@ impl AgentSurface {
             }
         }
         if work_end == timeline.len() {
-            rows.extend(receipts());
+            rows.extend(receipts(window, cx));
         }
         if let agent::SubagentState::Failed(err) = &sub.state {
             let name = format!("sub-err-{}", sub.id);

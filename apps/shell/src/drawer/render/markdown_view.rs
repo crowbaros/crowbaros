@@ -1529,19 +1529,25 @@ pub(super) fn answer_blocks_at(
     for (block_ix, block) in blocks.into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
         let join = if block_ix == 0 { "" } else { "\n\n" };
+        let unavailable = matches!(block, markdown::Block::UnavailablePicture(_));
         out = out.child(match block {
-            markdown::Block::Paragraph(line) => div().w_full().child(styled_selectable(
-                StyledLineSpec {
-                    scope: prefix,
-                    line: &line,
-                    palette: p,
-                    weight: FontWeight::NORMAL,
-                    block_kind: BlockKind::Plain,
-                    join_plain: Cow::Borrowed(join),
-                    join_markdown: Cow::Borrowed(join),
-                },
-                sel,
-            )),
+            markdown::Block::Paragraph(line) | markdown::Block::UnavailablePicture(line) => div()
+                .w_full()
+                .child(styled_selectable(
+                    StyledLineSpec {
+                        scope: prefix,
+                        line: &line,
+                        palette: p,
+                        weight: FontWeight::NORMAL,
+                        block_kind: BlockKind::Plain,
+                        join_plain: Cow::Borrowed(join),
+                        join_markdown: Cow::Borrowed(join),
+                    },
+                    sel,
+                ))
+                .when(unavailable, |row| {
+                    row.child(div().text_color(rgb(p.muted)).child("Couldn’t load this picture."))
+                }),
             markdown::Block::Heading { level, line } => {
                 let size = match level {
                     1 => style::HEADING,

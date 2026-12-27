@@ -221,6 +221,21 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// The file a path leads to now, through every link, and whether that is
+/// certain. It is not when the path is a link itself, which can have been
+/// meant instead of its file, or goes up from a folder that is not there.
+/// Parts that are not there stay as they are written.
+pub(crate) fn real_path(path: &Path) -> (PathBuf, bool) {
+    let found = path.ancestors().find_map(|part| {
+        let rest = path.strip_prefix(part).ok()?;
+        Some((part.canonicalize().ok()?.join(rest), rest))
+    });
+    let (real, rest) = found.unwrap_or_else(|| (path.to_owned(), path));
+    let is_link = path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
+    let goes_up = rest.components().any(|part| part == Component::ParentDir);
+    (normalize_lexical(&real), !is_link && !goes_up)
+}
+
 /// Howard Hinnant's civil-from-epoch day count (`1970-01-01 => 0`).
 pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let max_day = match month {

@@ -1630,6 +1630,8 @@ pub(super) fn wait(
     turns: u64,
 ) -> WaitWire {
     WaitWire {
+        calendar: None,
+        jobs: Vec::new(),
         wait: id.into(),
         thread: "t-site".into(),
         on: on.into(),
@@ -1652,9 +1654,16 @@ pub(super) fn backup_wait() -> WaitWire {
         .and_then(|day| day.and_hms_opt(7, 0, 0))
         .and_then(|at| chrono::Local.from_local_datetime(&at).single())
         .map(|at| at.timestamp());
+    let calendar = crowbar_protocol::lever::WaitCalendar {
+        hour: 7,
+        minute: 0,
+        weekdays: crowbar_protocol::lever::WaitDay::ALL.to_vec(),
+    };
     WaitWire {
         note: Some("Check the site's backup log and report any failures.".into()),
-        ..wait("w-c1d2e3f4a5b6", "time", "Every day", true, None, morning, 3)
+        what: calendar.label(Default::default()),
+        calendar: Some(calendar),
+        ..wait("w-c1d2e3f4a5b6", "time", "", true, None, morning, 3)
     }
 }
 

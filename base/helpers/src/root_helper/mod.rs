@@ -101,6 +101,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use system_files::SystemFiles;
+pub(crate) use system_files::is_beside;
 use yolo::YoloRecord;
 use yolo_link::YoloLink;
 

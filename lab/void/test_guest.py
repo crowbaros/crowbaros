@@ -20,6 +20,7 @@ from scenarios.agent_threads import StubModelSession
 
 class GuestFixture(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, CROWBAR_CAPACITY='off'))
         base = guest.void_base
         self.base = base
         saved = {name: getattr(base, name) for name in ('ROOT', 'BASE_DISK', 'DISK', 'KEY')}
@@ -116,6 +117,17 @@ class BootsBase(GuestFixture):
             self.assertLess(len(os.fsencode(path)), 108, path)
         again = guest.Guest(vm.work, 'crowbaros-check', vm.ssh_port)
         self.assertEqual((again.qmp_sock, again.vnc), (vm.qmp_sock, vm.vnc))
+
+    def test_a_temporary_folder_sockets_cannot_use_fails_before_the_disk_is_made(self):
+        deep = self.root / ('\u754c' * 20)
+        deep.mkdir()
+        for folder, reason in ((deep, 'too long'), (self.root / 'none', 'No such file')):
+            with self.subTest(reason=reason), patch.object(guest.tempfile, 'gettempdir', return_value=str(folder)):
+                vm = guest.Guest(self.root, 'crowbaros-check', 1)
+                with self.assertRaisesRegex(RuntimeError, f'{reason}.*Set TMPDIR'):
+                    vm.start()
+                self.assertFalse(vm.sockets.exists())
+                self.assertFalse(vm.disk.exists())
 
 
 class SshAndBuild(GuestFixture):

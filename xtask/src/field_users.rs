@@ -697,7 +697,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src/agent_input", "State", "agent_input", "pacing"),
     ("compositor/src/agent_input", "State", "agent_input", "wire_delivery"),
     ("compositor/src/agent_input", "State", "agent_workspaces", "lifecycle"),
-    ("compositor/src/agent_input", "State", "captures", "lifecycle"),
     ("compositor/src/agent_input", "State", "captures", "ops"),
     ("compositor/src/agent_input", "State", "layers", "wire_delivery"),
     ("compositor/src/agent_input", "State", "redraws", "lifecycle"),

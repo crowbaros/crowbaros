@@ -1,0 +1,1040 @@
+use super::keep::{Book, Change, insert_file, keep};
+use super::restore::{Swapped, put_back};
+use super::*;
+use crate::project::Folder;
+use crate::project::history::Snapshot;
+use crowbar_protocol::lever::DirectoryIdentity;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration::from_secs(600));
+
+struct Kit {
+    outer: PathBuf,
+    root: PathBuf,
+    scope: Scope,
+    keeper: Keeper,
+    reported: Reported,
+    registered: Vec<String>,
+}
+
+fn folder(path: &Path) -> Folder {
+    Folder {
+        path: path.to_str().unwrap().to_owned(),
+        identity: DirectoryIdentity::at(path).unwrap().0,
+    }
+}
+
+impl Kit {
+    fn new() -> Self {
+        let outer = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("lever-recovery-{}", crate::sys::random_hex(8)));
+        let root = outer.join("book");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(outer.join("state")).unwrap();
+        Self {
+            scope: Scope {
+                cwd: root.to_str().unwrap().to_owned(),
+                folders: vec![folder(&root)],
+                excluded: BTreeSet::new(),
+                excluded_identities: BTreeSet::new(),
+            },
+            keeper: Keeper::start(&outer.join("state")).unwrap().0,
+            reported: Reported::default(),
+            registered: Vec::new(),
+            root,
+            outer,
+        }
+    }
+
+    fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+        let target = self.root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, contents).unwrap();
+    }
+
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        fs::read(self.root.join(path)).ok()
+    }
+
+    fn text(&self, path: &str) -> String {
+        String::from_utf8(self.read(path).unwrap()).unwrap()
+    }
+
+    fn full(&self, path: &str) -> String {
+        self.root.join(path).to_str().unwrap().to_owned()
+    }
+
+    fn begin(&self, point: &str) -> Arc<Snapshot> {
+        let mut snapshot = history::capture(&self.scope, &[], UNHURRIED);
+        let large = snapshot.take_large();
+        let snapshot = Arc::new(snapshot);
+        assert!(self.keeper.save_start(Start {
+            point: point.into(),
+            project: "p".into(),
+            at: 1,
+            scope: self.scope.clone(),
+            snapshot: snapshot.clone(),
+            large,
+        }));
+        snapshot
+    }
+
+    fn end(&self, point: &str, before: &Snapshot) {
+        let mut after = history::capture(&self.scope, &[], UNHURRIED);
+        assert!(self.keeper.save_end(point.into(), Ending::new(before, &mut after)));
+    }
+
+    /// One turn whose harness reports each file it is given.
+    fn turn(&mut self, edits: &[(&str, Option<&[u8]>)]) {
+        let before = self.begin("point");
+        for (path, contents) in edits {
+            match contents {
+                Some(contents) => self.write(path, contents),
+                None => fs::remove_file(self.root.join(path)).unwrap(),
+            }
+            self.reported.own.insert(self.full(path));
+        }
+        self.end("point", &before);
+    }
+
+    fn restart(&mut self) {
+        assert!(self.keeper.settled());
+        self.keeper = Keeper::start(&self.outer.join("state")).unwrap().0;
+    }
+
+    fn job(&self, restore: Option<&str>, act: Act) -> RecoveryJob {
+        RecoveryJob {
+            keeper: self.keeper.clone(),
+            thread: "t".into(),
+            turn: 1,
+            project: "p".into(),
+            point: "point".into(),
+            restore: restore.map(str::to_owned),
+            scope: self.scope.clone(),
+            registered: self.registered.clone(),
+            reports: {
+                let reported = self.reported.clone();
+                Arc::new(move || Ok(reported.clone()))
+            },
+            act,
+            now: 2,
+        }
+    }
+
+    fn preview_of(&self, restore: Option<&str>) -> RecoveryPreview {
+        match self.job(restore, Act::Preview).run().unwrap() {
+            Recovery::Preview(preview) => *preview,
+            Recovery::Done(_) => panic!("a preview changed files"),
+        }
+    }
+
+    fn preview(&self) -> RecoveryPreview {
+        self.preview_of(None)
+    }
+
+    fn try_restore(&self, seen: &RecoveryPreview, include: &[&str]) -> Result<Recovery, ProjectError> {
+        self.job(
+            seen.restore.as_deref(),
+            Act::Restore {
+                digest: seen.digest.clone(),
+                include: include.iter().map(|path| (*path).to_owned()).collect(),
+            },
+        )
+        .run()
+    }
+
+    fn restore(&self, seen: &RecoveryPreview, include: &[&str]) -> RecoveredFiles {
+        match self.try_restore(seen, include).unwrap() {
+            Recovery::Done(done) => *done,
+            Recovery::Preview(_) => panic!("the preview was out of date"),
+        }
+    }
+
+    fn book(&self) -> Book {
+        self.keeper.open().unwrap()
+    }
+
+    fn holds_no_temporary_file(&self) -> bool {
+        self.holds_no_temporary_file_in("")
+    }
+
+    fn holds_no_temporary_file_in(&self, folder: &str) -> bool {
+        fs::read_dir(self.root.join(folder)).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".crowbar-restore")
+        })
+    }
+}
+
+impl Drop for Kit {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.outer);
+    }
+}
+
+fn outcomes(preview: &RecoveryPreview) -> Vec<(&str, RecoveryOutcome, Option<RecoveryConflict>)> {
+    preview
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.outcome, file.conflict))
+        .collect()
+}
+
+#[test]
+fn a_document_an_image_and_uncommitted_work_come_back_after_a_restart() {
+    for git in [false, true] {
+        let mut kit = Kit::new();
+        if git {
+            git2::Repository::init(&kit.root).unwrap();
+        }
+        let long = "a long line of the draft\n".repeat(40_000);
+        kit.write("chapter.txt", "uncommitted draft\n");
+        kit.write("long.txt", &long);
+        kit.write("art/cover.png", PNG);
+        kit.write("run.sh", "#!/bin/sh\n");
+        fs::set_permissions(kit.root.join("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+        kit.write("untouched", "same\n");
+        kit.turn(&[
+            ("chapter.txt", Some(b"rewritten\n")),
+            ("long.txt", Some(b"cut\n")),
+            ("art/cover.png", Some(b"\x89PNG\0other")),
+            ("run.sh", None),
+            ("extra/new.txt", Some(b"new\n")),
+        ]);
+        kit.restart();
+        let seen = kit.preview();
+        assert!(!seen.incomplete);
+        assert_eq!(seen.folders, [kit.root.to_str().unwrap()]);
+        assert_eq!(seen.files.len(), 5);
+        assert!(seen.files.iter().all(|file| file.outcome == RecoveryOutcome::Restores));
+        assert_eq!(kit.text("chapter.txt"), "rewritten\n");
+        let done = kit.restore(&seen, &[]);
+        assert_eq!((done.restored.len(), done.left.len()), (5, 0));
+        assert_eq!(kit.text("chapter.txt"), "uncommitted draft\n");
+        assert_eq!(kit.text("long.txt"), long);
+        assert_eq!(kit.read("art/cover.png").unwrap(), PNG);
+        assert_eq!(kit.read("extra/new.txt"), None);
+        let mode = fs::metadata(kit.root.join("run.sh")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+        assert!(kit.holds_no_temporary_file());
+        kit.restart();
+        let undo = kit.preview_of(done.restore.as_deref());
+        assert_eq!(kit.restore(&undo, &[]).restored.len(), 5);
+        assert_eq!(kit.text("chapter.txt"), "rewritten\n");
+        assert_eq!(kit.text("extra/new.txt"), "new\n");
+        assert_eq!(kit.read("run.sh"), None);
+    }
+}
+
+#[test]
+fn later_edits_stay_and_edits_that_meet_or_have_no_known_author_are_conflicts() {
+    let mut kit = Kit::new();
+    let page = |first: &str, last: &str| format!("{first}\ntwo\nthree\nfour\n{last}\n");
+    kit.write("apart", page("one", "five"));
+    kit.write("same-line", page("one", "five"));
+    kit.write("image", PNG);
+    kit.write("command", "before\n");
+    kit.write("shared", "before\n");
+    kit.write("undone", "before\n");
+    kit.turn(&[
+        ("apart", Some(page("turn", "five").as_bytes())),
+        ("same-line", Some(page("turn", "five").as_bytes())),
+        ("image", Some(b"\0turn")),
+        ("command", Some(b"after\n")),
+        ("shared", Some(b"after\n")),
+        ("undone", Some(b"after\n")),
+    ]);
+    kit.reported.own.remove(&kit.full("command"));
+    let other = BTreeSet::from(["t-other".to_owned()]);
+    kit.reported.during.insert(kit.full("shared"), other.clone());
+    kit.reported.since.insert(kit.full("apart"), other);
+    kit.write("apart", page("turn", "later"));
+    kit.write("same-line", page("later", "five"));
+    kit.write("image", b"\0later");
+    kit.write("undone", "before\n");
+    kit.write("unrelated", "mine\n");
+    let seen = kit.preview();
+    let conflict = |path, why| (path, RecoveryOutcome::Conflict, Some(why));
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("apart", RecoveryOutcome::KeepsLaterEdits, None),
+            conflict("command", RecoveryConflict::Unattributed),
+            conflict("shared", RecoveryConflict::Shared),
+            conflict("image", RecoveryConflict::ChangedSince),
+            conflict("same-line", RecoveryConflict::ChangedSince),
+            ("undone", RecoveryOutcome::Unchanged, None),
+        ]
+    );
+    assert_eq!(seen.files[0].threads, ["t-other"]);
+    for refused in ["image", "same-line", "unrelated", "../state/recovery.db"] {
+        assert!(
+            matches!(kit.try_restore(&seen, &[refused]), Err(ProjectError::Invalid(_))),
+            "{refused}"
+        );
+    }
+    assert_eq!(kit.text("apart"), page("turn", "later"));
+    assert_eq!(kit.restore(&seen, &["command"]).restored, ["apart", "command"]);
+    assert_eq!(kit.text("apart"), page("one", "later"));
+    assert_eq!(kit.text("command"), "before\n");
+    assert_eq!(kit.text("shared"), "after\n");
+    assert_eq!(kit.text("same-line"), page("later", "five"));
+    assert_eq!(kit.read("image").unwrap(), b"\0later");
+    assert_eq!(kit.text("unrelated"), "mine\n");
+}
+
+#[test]
+fn a_preview_that_is_out_of_date_changes_nothing_and_comes_back_as_it_is_now() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.write("b", "before\n");
+    kit.turn(&[("a", Some(b"after\n")), ("b", Some(b"after\n"))]);
+    let seen = kit.preview();
+    assert_eq!(seen, kit.preview());
+    kit.write("b", "mine\n");
+    let Recovery::Preview(now) = kit.try_restore(&seen, &[]).unwrap() else {
+        panic!("a stale preview changed files");
+    };
+    assert!(now.stale);
+    assert_eq!(kit.text("a"), "after\n");
+    assert_eq!(kit.text("b"), "mine\n");
+    let done = kit.restore(&now, &[]);
+    assert_eq!(done.restored, ["a"]);
+    let undo = kit.preview_of(done.restore.as_deref());
+    kit.restore(&undo, &[]);
+    assert!(
+        matches!(kit.try_restore(&now, &[]), Ok(Recovery::Preview(_))),
+        "the restores a preview names count too"
+    );
+}
+
+#[test]
+fn a_turn_that_never_ended_restores_only_what_the_person_names() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.write("b", "before\n");
+    kit.write("c", "before\n");
+    kit.begin("point");
+    kit.write("a", "after\n");
+    kit.write("new", "after\n");
+    kit.write("b", "after\n");
+    kit.reported
+        .since
+        .insert(kit.full("b"), BTreeSet::from(["t-other".to_owned()]));
+    kit.restart();
+    let seen = kit.preview();
+    let conflict = |path, why| (path, RecoveryOutcome::Conflict, Some(why));
+    assert_eq!(
+        outcomes(&seen),
+        [
+            conflict("a", RecoveryConflict::Interrupted),
+            conflict("new", RecoveryConflict::Interrupted),
+            conflict("b", RecoveryConflict::ChangedSince),
+        ]
+    );
+    assert!(kit.restore(&seen, &[]).restored.is_empty());
+    assert_eq!(kit.restore(&seen, &["a", "new"]).restored, ["a", "new"]);
+    assert_eq!(kit.text("a"), "before\n");
+    assert_eq!(kit.read("new"), None);
+    assert_eq!(kit.text("b"), "after\n");
+}
+
+#[test]
+fn a_restore_that_cannot_write_every_file_changes_none() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.write("locked/b", "before\n");
+    kit.write("gone/deep/c", "before\n");
+    kit.turn(&[
+        ("a", Some(b"after\n")),
+        ("gone/deep/c", None),
+        ("locked/b", Some(b"after\n")),
+    ]);
+    fs::remove_dir_all(kit.root.join("gone")).unwrap();
+    let locked = kit.root.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let seen = kit.preview();
+    let failed = kit.try_restore(&seen, &[]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    assert!(matches!(failed, Err(ProjectError::Filesystem(_))));
+    assert_eq!(kit.text("a"), "after\n");
+    assert_eq!(kit.text("locked/b"), "after\n");
+    assert!(!kit.root.join("gone").exists());
+    assert!(kit.holds_no_temporary_file());
+    assert!(kit.preview().restores.is_empty());
+    assert_eq!(kit.restore(&seen, &[]).restored.len(), 3);
+    assert_eq!(kit.text("gone/deep/c"), "before\n");
+}
+
+#[test]
+fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
+    let kit = Kit::new();
+    let entry = |text: &str| Entry {
+        digest: Sha256::digest(text).into(),
+        mode: 0o600,
+    };
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let book = kit.book();
+    let files = [
+        ("staged", Some("old"), Some("new"), Some("old"), Some("new")),
+        ("swapped", Some("old"), Some("new"), Some("new"), Some("old")),
+        ("swapped-restricted", Some("old"), Some("new"), Some("new"), Some("old")),
+        ("swapped-edited", Some("old"), Some("new"), Some("mine"), None),
+        ("raced", Some("old"), Some("new"), Some("new"), Some("mine")),
+        ("removed", Some("old"), None, None, Some("old")),
+        ("removed-raced", Some("old"), None, None, Some("mine")),
+        ("waiting", Some("old"), None, Some("old"), None),
+        ("unclear", Some("old"), Some("new"), Some("mine"), Some("theirs")),
+        ("done", Some("old"), Some("new"), Some("new"), None),
+        ("blocked/a", Some("old"), Some("new"), Some("new"), Some("old")),
+    ];
+    keep::NewPoint {
+        id: "stopped",
+        project: "p",
+        parent: Some("point"),
+        at: 2,
+        scope: &kit.scope,
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+    }
+    .insert(&book.conn)
+    .unwrap();
+    for (path, before, after, now, beside) in files {
+        let temporary = format!(".crowbar-restore-{}", path.replace('/', "-"));
+        insert_file(&book.conn, "stopped", false, path, before.map(entry), None).unwrap();
+        insert_file(&book.conn, "stopped", true, path, after.map(entry), Some(&temporary)).unwrap();
+        for text in before.into_iter().chain(after) {
+            keep(&book.conn, &entry(text).digest, text.as_bytes()).unwrap();
+        }
+        for (name, text) in [
+            (PathBuf::from(path), now),
+            (Path::new(path).with_file_name(&temporary), beside),
+        ] {
+            if let Some(text) = text {
+                kit.write(name.to_str().unwrap(), text);
+                fs::set_permissions(kit.root.join(&name), fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+    }
+    let displaced = kit.root.join(".crowbar-restore-swapped-restricted");
+    fs::set_permissions(displaced, fs::Permissions::from_mode(0o400)).unwrap();
+    kit.write("mine", "never touched");
+    git2::Repository::init(kit.root.join("blocked")).unwrap();
+    book.conn
+        .execute("UPDATE points SET staged=1 WHERE id='stopped'", [])
+        .unwrap();
+    drop(book);
+    let seen = kit.preview();
+    let restored: Vec<_> = kit
+        .book()
+        .changes("stopped")
+        .unwrap()
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    assert_eq!(
+        restored,
+        ["blocked/a", "done", "removed", "swapped", "swapped-edited", "unclear"]
+    );
+    kit.book().retain_within(0, 0).unwrap();
+    assert!(
+        kit.book().point("point").unwrap().is_some(),
+        "an unfinished restore needs its turn"
+    );
+    let undo = kit.preview_of(Some("stopped"));
+    assert!(undo.files.iter().all(|file| restored.contains(&file.path)), "{undo:?}");
+    assert!(seen.restores[0].interrupted);
+    fs::rename(kit.root.join("blocked/.git"), kit.outer.join("moved.git")).unwrap();
+    assert!(kit.preview().restores[0].interrupted);
+    assert!(kit.holds_no_temporary_file_in("blocked"));
+    let restricted = "swapped-restricted";
+    let mode = fs::metadata(kit.root.join(restricted)).unwrap().permissions().mode();
+    assert_eq!((kit.text(restricted).as_str(), mode & 0o777), ("old", 0o400));
+    for (path, _, _, now, beside) in files.into_iter().filter(|file| file.0 != restricted) {
+        if path == "blocked/a" {
+            continue;
+        }
+        let expected = if path.contains("raced") { beside } else { now };
+        assert_eq!(kit.read(path).as_deref(), expected.map(str::as_bytes), "{path}");
+        let temporary = kit.read(&format!(".crowbar-restore-{path}"));
+        assert_eq!(temporary.is_some(), path == "unclear", "{path}");
+    }
+}
+
+#[test]
+fn a_restore_that_stopped_while_staging_never_touches_the_files() {
+    let kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let book = kit.book();
+    keep::NewPoint {
+        id: "stopped",
+        project: "p",
+        parent: Some("point"),
+        at: 2,
+        scope: &kit.scope,
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+    }
+    .insert(&book.conn)
+    .unwrap();
+    let after = Some(found("before\n").entry);
+    insert_file(&book.conn, "stopped", false, "a", Some(found("after\n").entry), None).unwrap();
+    insert_file(&book.conn, "stopped", true, "a", after, Some(".crowbar-restore-a")).unwrap();
+    kit.write("a", "before\n");
+    kit.write(".crowbar-restore-a", "bef");
+    assert!(kit.preview().restores.is_empty());
+    assert_eq!(kit.text("a"), "before\n");
+    assert!(kit.holds_no_temporary_file());
+}
+
+#[test]
+fn a_private_folder_comes_back_private_and_a_full_disk_after_the_swap_is_not_called_unchanged() {
+    let mut kit = Kit::new();
+    kit.write("private/deep/a", "before\n");
+    fs::set_permissions(kit.root.join("private"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o500)).unwrap();
+    let before = kit.begin("point");
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(kit.root.join("private")).unwrap();
+    kit.reported.own.insert(kit.full("private/deep/a"));
+    kit.end("point", &before);
+    let seen = kit.preview();
+    kit.book()
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF ended ON points WHEN NEW.parent IS NOT NULL AND NEW.ended=1
+             BEGIN SELECT RAISE(FAIL,'full'); END",
+        )
+        .unwrap();
+    assert_eq!(kit.restore(&seen, &[]).restored, ["private/deep/a"]);
+    let mode = |path: &str| fs::metadata(kit.root.join(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("private"), mode("private/deep")), (0o750, 0o500));
+    kit.book().conn.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(kit.preview().restores.len(), 1);
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn an_unfinished_turn_is_compared_in_the_folders_it_began_in() {
+    let mut kit = Kit::new();
+    kit.write("sub/a", "before\n");
+    kit.scope.cwd = kit.full("sub");
+    kit.begin("point");
+    fs::remove_dir_all(kit.root.join("sub")).unwrap();
+    kit.write("new", "after\n");
+    let other = kit.outer.join("library");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("unrelated"), "mine").unwrap();
+    kit.scope.folders.push(folder(&other));
+    kit.registered = kit.scope.folders.iter().map(|folder| folder.identity.clone()).collect();
+    let seen = kit.preview();
+    let paths: Vec<_> = seen.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!((paths, seen.incomplete), (vec!["new", "sub/a"], false));
+}
+
+#[test]
+fn old_points_wait_for_a_restore_to_finish() {
+    let kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let restoring = kit.keeper.restoring.lock().unwrap();
+    assert!(kit.keeper.prune(BTreeSet::new()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(kit.book().point("point").unwrap().is_some());
+    drop(restoring);
+    assert!(kit.keeper.settled());
+    assert!(kit.book().point("point").unwrap().is_none());
+}
+
+#[test]
+fn an_interrupted_or_refused_save_keeps_the_points_that_were_there() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.turn(&[("a", Some(b"after\n"))]);
+    assert!(kit.keeper.settled());
+    let snapshot = {
+        kit.write("large", vec![b'x'; 400 * 1024]);
+        history::capture(&kit.scope, &[], UNHURRIED)
+    };
+    let start = |point: &str| Start {
+        point: point.into(),
+        project: "p".into(),
+        at: 3,
+        scope: kit.scope.clone(),
+        snapshot: Arc::new(history::capture(&kit.scope, &[], UNHURRIED)),
+        large: BTreeMap::new().into_iter().collect(),
+    };
+    assert_eq!(snapshot.files.len(), 2);
+    let mut book = kit.book();
+    let pages: i64 = book.conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+    book.conn.pragma_update(None, "max_page_count", pages + 8).unwrap();
+    assert!(matches!(book.save_start(&start("full")), Err(ProjectError::Storage(_))));
+    let mut book = kit.book();
+    book.free = |_| Some(1024);
+    let low = book.save_start(&start("low")).unwrap_err();
+    assert!(low.message().contains("too little free space"));
+    assert!(book.point("full").unwrap().is_none() && book.point("low").unwrap().is_none());
+    assert_eq!(kit.restore(&kit.preview(), &[]).restored, ["a"]);
+}
+
+#[test]
+fn a_folder_that_is_away_replaced_or_no_longer_the_projects_is_refused() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.turn(&[("a", Some(b"after\n"))]);
+    let seen = kit.preview();
+    let away = kit.outer.join("away");
+    fs::rename(&kit.root, &away).unwrap();
+    assert!(kit.try_restore(&seen, &[]).is_err());
+    fs::create_dir(&kit.root).unwrap();
+    kit.write("a", "after\n");
+    assert!(kit.try_restore(&seen, &[]).is_err());
+    assert_eq!(kit.text("a"), "after\n");
+    fs::remove_dir_all(&kit.root).unwrap();
+    fs::rename(&away, &kit.root).unwrap();
+    let folders = std::mem::take(&mut kit.scope.folders);
+    assert!(kit.try_restore(&seen, &[]).is_err());
+    kit.scope.folders = folders;
+    assert_eq!(kit.restore(&seen, &[]).restored, ["a"]);
+}
+
+#[test]
+fn recovery_does_not_follow_links_or_enter_another_project_or_repository() {
+    let mut kit = Kit::new();
+    for path in ["link/a", "other/a", "excluded/a", "repository/a", "bare/a"] {
+        kit.write(path, "before\n");
+    }
+    let after: Option<&[u8]> = Some(b"after\n");
+    kit.turn(&[
+        ("link/a", after),
+        ("other/a", after),
+        ("excluded/a", after),
+        ("repository/a", after),
+        ("bare/a", after),
+    ]);
+    let outside = kit.outer.join("outside");
+    fs::rename(kit.root.join("link"), &outside).unwrap();
+    symlink(&outside, kit.root.join("link")).unwrap();
+    git2::Repository::init(kit.root.join("repository")).unwrap();
+    git2::Repository::init_bare(kit.root.join("bare")).unwrap();
+    kit.registered.push(folder(&kit.root.join("other")).identity);
+    kit.scope.excluded.insert(kit.root.join("excluded"));
+    let seen = kit.preview();
+    assert_eq!(seen.files.len(), 5);
+    assert!(
+        seen.files
+            .iter()
+            .all(|file| file.conflict == Some(RecoveryConflict::Unavailable))
+    );
+    assert!(kit.restore(&seen, &[]).restored.is_empty());
+    assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
+}
+
+#[test]
+fn a_file_ignored_since_and_a_root_that_became_a_repository_are_left_alone() {
+    let mut kit = Kit::new();
+    kit.write("settings", "one\ntwo\nthree\n");
+    kit.write("part/deep/a", "before\n");
+    kit.write("HEAD", "before\n");
+    kit.turn(&[
+        ("settings", Some(b"turn\ntwo\nthree\n")),
+        ("part/deep/a", Some(b"after\n")),
+        ("HEAD", Some(b"after\n")),
+    ]);
+    let first = kit.preview();
+    kit.write(".gitignore", "settings\n");
+    kit.write("part/.gitignore", "deep\n");
+    kit.write("settings", "turn\ntwo\nthree\nlocal words\n");
+    let seen = kit.preview();
+    let left_out = |path| (path, RecoveryOutcome::Conflict, Some(RecoveryConflict::Unavailable));
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("HEAD", RecoveryOutcome::Restores, None),
+            left_out("part/deep/a"),
+            left_out("settings"),
+        ]
+    );
+    git2::Repository::init_bare(&kit.root).unwrap();
+    kit.write("HEAD", "after\n");
+    for seen in [&first, &seen] {
+        assert!(kit.try_restore(seen, &[]).is_err());
+    }
+    assert_eq!(kit.text("HEAD"), "after\n");
+}
+
+#[test]
+fn clean_up_stays_inside_the_project_as_it_is_now() {
+    let mut kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let book = kit.book();
+    keep::NewPoint {
+        id: "stopped",
+        project: "p",
+        parent: Some("point"),
+        at: 2,
+        scope: &kit.scope,
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+    }
+    .insert(&book.conn)
+    .unwrap();
+    let (old, new) = (Some(found("old").entry), Some(found("new").entry));
+    insert_file(&book.conn, "stopped", false, "nested/a", old, None).unwrap();
+    insert_file(&book.conn, "stopped", true, "nested/a", new, Some(".crowbar-restore-a")).unwrap();
+    let staged = "UPDATE points SET staged=1 WHERE id='stopped'";
+    book.conn.execute(staged, []).unwrap();
+    for (path, text) in [("nested/a", "new"), ("nested/.crowbar-restore-a", "mine")] {
+        kit.write(path, text);
+        fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let nested = folder(&kit.root.join("nested")).identity;
+    kit.registered.push(nested);
+    kit.restart();
+    assert!(kit.preview().restores[0].interrupted);
+    assert_eq!(kit.text("nested/a"), "new");
+    assert_eq!(kit.text("nested/.crowbar-restore-a"), "mine");
+    kit.registered.clear();
+    kit.preview();
+    assert_eq!(kit.text("nested/a"), "mine");
+}
+
+#[test]
+fn files_that_can_go_back_come_first_when_there_are_too_many_to_list() {
+    let mut kit = Kit::new();
+    let write_many = |kit: &Kit, text: &str| {
+        for number in 0..=MAX_FILES {
+            kit.write(&format!("many/{number:04}"), text);
+        }
+    };
+    write_many(&kit, "before\n");
+    kit.write("z", "before\n");
+    let before = kit.begin("point");
+    write_many(&kit, "after\n");
+    kit.write("z", "after\n");
+    kit.reported.own.insert(kit.full("z"));
+    kit.end("point", &before);
+    assert!(kit.keeper.settled());
+    write_many(&kit, "later\n");
+    let seen = kit.preview();
+    let first = seen.files[0].path.as_str();
+    assert_eq!((first, seen.files.len(), seen.more), ("z", MAX_FILES, 2));
+    assert_eq!(kit.restore(&seen, &[]).restored, ["z"]);
+}
+
+#[test]
+fn a_new_ignore_rule_counts_also_where_the_folder_is_gone_and_new_coverage_needs_a_new_preview() {
+    let mut kit = Kit::new();
+    kit.write("notes/deep/draft.txt", "before\n");
+    kit.turn(&[("notes/deep/draft.txt", None)]);
+    fs::remove_dir_all(kit.root.join("notes")).unwrap();
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [("notes/deep/draft.txt", RecoveryOutcome::Restores, None)]
+    );
+    kit.write(".gitignore", "*.txt\n");
+    assert!(matches!(kit.try_restore(&seen, &[]), Ok(Recovery::Preview(now)) if now.stale));
+    assert!(!kit.root.join("notes").exists());
+
+    let kit = Kit::new();
+    kit.write(".gitignore", "local\n");
+    kit.write("a", "before\n");
+    kit.begin("point");
+    kit.write("a", "after\n");
+    let seen = kit.preview();
+    kit.write("local", "x");
+    assert!(matches!(kit.try_restore(&seen, &["a"]), Ok(Recovery::Preview(now)) if now.stale));
+    assert_eq!(kit.text("a"), "after\n");
+}
+
+#[test]
+fn what_is_left_out_is_named_and_sensitive_contents_are_never_kept() {
+    let mut kit = Kit::new();
+    kit.write(".gitignore", "drafts\n");
+    kit.write("drafts/idea", "ignored words\n");
+    kit.write(".env", "SECRET=1\n");
+    kit.write("a", "before\n");
+    symlink("a", kit.root.join("link")).unwrap();
+    kit.turn(&[("a", Some(b"after\n"))]);
+    let seen = kit.preview();
+    assert_eq!(seen.not_covered, ["drafts", "link"]);
+    let book = kit.book();
+    for hidden in ["ignored words\n", "SECRET=1\n"] {
+        assert!(!book.has(&Sha256::digest(hidden).into()).unwrap());
+    }
+    let mode = fs::metadata(Keeper::file(&kit.outer.join("state")))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn points_go_with_their_turns_and_only_the_newest_are_kept_within_the_limits() {
+    let kit = Kit::new();
+    for number in 0..5 {
+        kit.write("a", vec![b'a' + number; 1000]);
+        kit.begin(&format!("point-{number}"));
+    }
+    assert!(kit.keeper.settled());
+    let book = kit.book();
+    let points = || -> Vec<bool> {
+        (0..5)
+            .map(|number| book.point(&format!("point-{number}")).unwrap().is_some())
+            .collect()
+    };
+    let contents = || -> i64 {
+        book.conn
+            .query_row("SELECT count(*) FROM contents", [], |row| row.get(0))
+            .unwrap()
+    };
+    book.retain_within(4, 1 << 20).unwrap();
+    assert_eq!((points(), contents()), (vec![false, true, true, true, true], 4));
+    book.retain_within(4, 2500).unwrap();
+    assert_eq!((points(), contents()), (vec![false, false, false, true, true], 2));
+    book.retain_within(4, 10).unwrap();
+    assert_eq!((points(), contents()), (vec![false, false, false, false, true], 1));
+    kit.keeper.prune(BTreeSet::new());
+    assert!(kit.keeper.settled());
+    assert_eq!((points(), contents()), (vec![false; 5], 0));
+}
+
+fn found(text: &str) -> Found {
+    Found {
+        bytes: text.into(),
+        entry: Entry {
+            digest: Sha256::digest(text).into(),
+            mode: 0o600,
+        },
+    }
+}
+
+#[test]
+fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
+    let mut kit = Kit::new();
+    kit.write("part/a", "before\n");
+    kit.turn(&[("part/a", Some(b"after\n"))]);
+    assert!(kit.keeper.settled());
+    let point = kit.book().point("point").unwrap().unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    fs::set_permissions(kit.root.join("part/a"), fs::Permissions::from_mode(0o600)).unwrap();
+    let restore = Restore {
+        id: "moved".into(),
+        project: "p",
+        parent: "point",
+        at: 2,
+        scope: &point.scope,
+        folders: BTreeMap::new(),
+        wanted: vec![Wanted {
+            path: "part/a".into(),
+            now: Some(found("after\n")),
+            then: Some(found("before\n")),
+        }],
+    };
+    let mut staged = Vec::new();
+    assert!(restore.stage(&places, &mut Vec::new(), &mut staged).is_ok());
+    let outside = kit.outer.join("outside");
+    fs::rename(kit.root.join("part"), &outside).unwrap();
+    kit.write("part/a", "after\n");
+    assert_eq!(restore.swap(&places, 0, &staged[0]), Swapped::Left);
+    assert_eq!(fs::read(outside.join("a")).unwrap(), b"after\n");
+    assert_eq!(kit.text("part/a"), "after\n");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_does_not_pass_its_permissions_on() {
+    let kit = Kit::new();
+    let places = Places::open(&kit.root, &kit.scope, &kit.scope, &[]).unwrap();
+    let restore = Restore {
+        id: "made".into(),
+        project: "p",
+        parent: "point",
+        at: 2,
+        scope: &kit.scope,
+        folders: BTreeMap::from([("part".to_owned(), 0o755)]),
+        wanted: vec![Wanted {
+            path: "part/a".into(),
+            now: None,
+            then: Some(found("before\n")),
+        }],
+    };
+    let mut made = Vec::new();
+    assert!(restore.stage(&places, &mut made, &mut Vec::new()).is_ok());
+    let private = kit.outer.join("private");
+    fs::write(&private, "mine").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(kit.root.join("part"), kit.outer.join("moved")).unwrap();
+    symlink(&private, kit.root.join("part")).unwrap();
+    restore.open_up(&made);
+    let mode = fs::metadata(&private).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
+    let kit = Kit::new();
+    let point = Point {
+        id: "point".into(),
+        at: 1,
+        parent: None,
+        scope: kit.scope.clone(),
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+        staged: false,
+        ended: true,
+    };
+    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    let written = Some(found("before\n").entry);
+    for (now, expected) in [
+        ("before\n", (Swapped::Left, "first save\n", None)),
+        (
+            "second save\n",
+            (Swapped::Beside, "second save\n", Some("first save\n")),
+        ),
+    ] {
+        kit.write("a", now);
+        kit.write("beside", "first save\n");
+        for path in ["a", "beside"] {
+            fs::set_permissions(kit.root.join(path), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let place = places.place("a", None).ok().flatten().unwrap();
+        let (swapped, text, beside) = expected;
+        assert_eq!(put_back(&place, "beside".as_ref(), written), swapped);
+        assert_eq!(kit.text("a"), text);
+        assert_eq!(kit.read("beside").as_deref(), beside.map(str::as_bytes));
+    }
+}
+
+#[test]
+fn permissions_changed_since_stay_and_a_file_already_back_is_left_alone() {
+    let mut kit = Kit::new();
+    kit.write("private", "before\n");
+    kit.write("lines", "one\ntwo\nthree\nfour\n");
+    kit.turn(&[
+        ("private", Some(b"after\n")),
+        ("lines", Some(b"turn\ntwo\nthree\nfour\n")),
+    ]);
+    let private = kit.root.join("private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    kit.write("lines", "one\ntwo\nthree\nlater\n");
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("private", RecoveryOutcome::Restores, None),
+            ("lines", RecoveryOutcome::Unchanged, None)
+        ]
+    );
+    assert_eq!(kit.restore(&seen, &[]).restored, ["private"]);
+    assert_eq!(kit.text("private"), "before\n");
+    assert_eq!(fs::metadata(&private).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn permissions_that_the_turn_changed_go_back_also_when_later_edits_stay() {
+    let mut kit = Kit::new();
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for (path, since) in [("run", None), ("closed", Some(0o700))] {
+        kit.write(path, "one\ntwo\nthree\n");
+        mode(&kit.root.join(path), 0o755);
+        let before = kit.begin(path);
+        kit.write(path, "turn\ntwo\nthree\n");
+        mode(&kit.root.join(path), 0o644);
+        kit.reported.own.insert(kit.full(path));
+        kit.end(path, &before);
+        kit.write(path, "turn\ntwo\nlater\n");
+        if let Some(since) = since {
+            mode(&kit.root.join(path), since);
+        }
+        let job = |act| RecoveryJob {
+            point: path.into(),
+            ..kit.job(None, act)
+        };
+        let Recovery::Preview(seen) = job(Act::Preview).run().unwrap() else {
+            panic!("a preview changed files");
+        };
+        assert_eq!(outcomes(&seen), [(path, RecoveryOutcome::KeepsLaterEdits, None)]);
+        let include = BTreeSet::new();
+        let digest = seen.digest;
+        assert!(job(Act::Restore { digest, include }).run().is_ok());
+        assert_eq!(kit.text(path), "one\ntwo\nlater\n");
+        let now = fs::metadata(kit.root.join(path)).unwrap().permissions().mode();
+        assert_eq!(now & 0o777, since.unwrap_or(0o755));
+    }
+}
+
+#[test]
+fn a_name_that_is_not_text_is_left_out_and_the_rest_is_kept() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut kit = Kit::new();
+    fs::write(kit.root.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), "x").unwrap();
+    kit.write("a", "before\n");
+    kit.turn(&[("a", Some(b"after\n"))]);
+    let seen = kit.preview();
+    assert!(seen.incomplete);
+    assert_eq!(seen.not_covered, ["caf\u{fffd}"]);
+    assert_eq!(kit.restore(&seen, &[]).restored, ["a"]);
+}
+
+#[test]
+fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
+    let mut kit = Kit::new();
+    kit.write("a", "before\n");
+    kit.write("b", "before\n");
+    kit.turn(&[("a", Some(b"after\n")), ("b", None)]);
+    assert!(kit.keeper.settled());
+    let mut book = kit.book();
+    let point = book.point("point").unwrap().unwrap();
+    let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
+    kit.write("a", "typed just now\n");
+    kit.write("b", "typed just now\n");
+    let done = Restore {
+        id: "raced".into(),
+        project: "p",
+        parent: "point",
+        at: 2,
+        scope: &point.scope,
+        folders: BTreeMap::new(),
+        wanted: vec![
+            Wanted {
+                path: "a".into(),
+                now: Some(found("after\n")),
+                then: Some(found("before\n")),
+            },
+            Wanted {
+                path: "b".into(),
+                now: None,
+                then: Some(found("before\n")),
+            },
+        ],
+    }
+    .run(&mut book, &places)
+    .unwrap();
+    assert_eq!((done.restored.len(), done.left), (0, vec!["a".into(), "b".into()]));
+    assert_eq!(kit.text("a"), "typed just now\n");
+    assert_eq!(kit.text("b"), "typed just now\n");
+    assert!(kit.holds_no_temporary_file());
+    let left: Vec<Change> = book.changes("raced").unwrap();
+    assert!(left.is_empty());
+}

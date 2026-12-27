@@ -282,6 +282,7 @@ impl Store {
         now: i64,
     ) -> Result<SavedEdits, String> {
         let folder = self.working_folder(thread)?;
+        self.real_files_edited(thread, turn, &folder, paths, now)?;
         let mut saved = SavedEdits::default();
         for path in paths.iter().filter_map(|path| full_path(&folder, path)) {
             let newest = || {
@@ -312,6 +313,35 @@ impl Store {
             saved.newer_edit |= after != before;
         }
         Ok(saved)
+    }
+
+    /// Saves which files were changed for recovery, by the path each one really
+    /// had then, since a link can lead elsewhere by the time someone asks.
+    fn real_files_edited(
+        &self,
+        thread: &str,
+        turn: u64,
+        folder: &Path,
+        paths: &[PathBuf],
+        now: i64,
+    ) -> Result<(), String> {
+        let mut save = self
+            .conn
+            .prepare_cached(
+                "INSERT INTO recovery_edits
+                 SELECT id,thread_id,turn_number,?3,?5,(SELECT max(id) FROM turns),?4,?4 FROM turns
+                 WHERE thread_id=?1 AND turn_number=?2
+                 ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at",
+            )
+            .map_err(failed)?;
+        for path in paths {
+            let (path, certain) = crate::sys::real_path(&folder.join(path));
+            if let Some(path) = path.to_str() {
+                save.execute(params![thread, turn as i64, path, now, certain])
+                    .map_err(failed)?;
+            }
+        }
+        Ok(())
     }
 
     fn copied_folder(&self, task: &str, given_from: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {

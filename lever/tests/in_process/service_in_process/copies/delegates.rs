@@ -51,6 +51,20 @@ fn delete_thread(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, t
     assert!(replies.iter().any(|r| r.message["reply"] == "deleted"));
 }
 
+/// Waits until the look at a thread's files that began after `before` is done
+/// and only has to be collected.
+fn wait_for_capture(svc: &Service, before: &[std::os::fd::RawFd]) {
+    let new = svc.wait_poll_fds().into_iter().find(|fd| !before.contains(fd));
+    let fd = new.expect("Lever looks at the copy before it sends the prompt");
+    let mut fds = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    let limit = LIMIT.as_millis() as i32;
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, limit).unwrap(), 1);
+}
+
 fn wait_for_workers(svc: &Service, idle: usize, count: usize) {
     let fds = svc.wait_poll_fds();
     assert_eq!(
@@ -198,11 +212,8 @@ impl CopyDelegateEnv {
             configured: if mode == "read-only+never" { "read-only" } else { mode }.into(),
         });
         svc.on_harness_readable(&mut log);
-        assert!(
-            handle.take_calls().iter().any(
-                |call| matches!(call, RecordedCall::SendPrompt { thread_id, turn: 1, .. } if thread_id == &parent)
-            )
-        );
+        wait_for_project_prompt(&mut svc, &handle, &mut log, &parent, 1);
+        handle.take_calls();
         Self {
             state,
             root,
@@ -875,6 +886,7 @@ fn launch_prompt_revalidates_copy_across_recover_project_folder_race() {
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     handle.take_calls();
+    let before = svc.wait_poll_fds();
     handle.push_event(HarnessEvent::SessionReady {
         thread_id: thread.clone(),
         session_id: "launch-sess".into(),
@@ -884,7 +896,8 @@ fn launch_prompt_revalidates_copy_across_recover_project_folder_race() {
     });
     svc.on_harness_readable(&mut log);
 
-    let idle = svc.wait_poll_fds().len();
+    wait_for_capture(&svc, &before);
+    let idle = before.len();
     svc.on_wake(&mut log);
     wait_for_workers(&svc, idle, 1);
     {
