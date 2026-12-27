@@ -20,7 +20,7 @@ pub struct WaitRecord {
     pub what: String,
     /// Whether it waits again after its turn starts.
     pub repeat: bool,
-    /// Why it is held, when it is: `stop`, `too-often`, or `passed`.
+    /// Why it is held, when it is: `stop`, `goal`, `too-often`, or `passed`.
     pub held: Option<String>,
     pub held_at: Option<i64>,
     pub lifted_at: Option<i64>,
@@ -62,31 +62,42 @@ fn wait_from_row(r: &Row<'_>) -> rusqlite::Result<WaitRecord> {
 impl Store {
     /// Keeps a new wait with its thread.
     pub fn insert_wait(&self, wait: &WaitRecord) -> Result<(), String> {
-        let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
-        self.conn
-            .execute(
-                &format!(
-                    "INSERT INTO waits ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
-                ),
-                params![
-                    wait.id,
-                    wait.thread_id,
-                    wait.kind,
-                    wait.spec,
-                    wait.what,
-                    wait.repeat,
-                    wait.held,
-                    wait.held_at,
-                    wait.lifted_at,
-                    wait.next_at,
-                    wait.pending,
-                    fired,
-                    wait.turns as i64,
-                    wait.created_at,
-                ],
-            )
-            .map_err(|e| format!("could not keep the wait: {e}"))?;
-        Ok(())
+        self.insert_wait_on(wait, None)
+    }
+
+    pub(crate) fn insert_wait_on(&self, wait: &WaitRecord, turn: Option<u64>) -> Result<(), String> {
+        self.all_or_none("save the wait and its origin", || {
+            if let Some(turn) = turn {
+                self.check_goal_turn(&wait.thread_id, turn)?;
+            }
+            let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
+            self.conn
+                .execute(
+                    &format!(
+                        "INSERT INTO waits ({COLUMNS},goal_source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                          (SELECT id FROM goal_turns WHERE thread=?2 AND turn=?15))"
+                    ),
+                    params![
+                        wait.id,
+                        wait.thread_id,
+                        wait.kind,
+                        wait.spec,
+                        wait.what,
+                        wait.repeat,
+                        wait.held,
+                        wait.held_at,
+                        wait.lifted_at,
+                        wait.next_at,
+                        wait.pending,
+                        fired,
+                        wait.turns as i64,
+                        wait.created_at,
+                        turn.map(|turn| turn as i64),
+                    ],
+                )
+                .map_err(|e| format!("could not keep the wait: {e}"))?;
+            Ok(())
+        })
     }
 
     /// Every wait, or one thread's, in the order they were set.
@@ -183,7 +194,7 @@ impl Store {
             let held: Vec<WaitRecord> = self
                 .waits(Some(thread_id))?
                 .into_iter()
-                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("passed"))
+                .filter(|w| !matches!(w.held.as_deref(), None | Some("passed" | "goal")))
                 .collect();
             for wait in &held {
                 self.conn
@@ -204,7 +215,10 @@ impl Store {
     /// Keeps the event a wait has yet to start a turn for, or clears it.
     pub fn set_wait_pending(&self, id: &str, pending: Option<&str>) -> Result<(), String> {
         self.conn
-            .execute("UPDATE waits SET pending = ?2 WHERE id = ?1", params![id, pending])
+            .execute(
+                "UPDATE waits SET pending = ?2 WHERE id = ?1 AND held IS NULL",
+                params![id, pending],
+            )
             .map_err(|e| format!("could not keep the wait's event: {e}"))?;
         Ok(())
     }
@@ -226,6 +240,15 @@ impl Store {
              AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state = 'queued') \
              AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?2 AND state = 'working')";
         self.all_or_none("begin a wait turn", || {
+            let source: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT w.turn FROM waits a JOIN goal_turns w ON w.id=a.goal_source WHERE a.id=?1 AND w.thread=?2",
+                    params![wait.id, wait.thread_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not read the wait’s origin: {e}"))?;
             let taken = if wait.repeat {
                 let fired = serde_json::to_string(&wait.fired).map_err(|e| e.to_string())?;
                 self.conn.execute(
@@ -253,7 +276,12 @@ impl Store {
             if taken != 1 {
                 return Err("The wait is no longer ready.".into());
             }
-            self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)
+            let turn = self.create_turn(&wait.thread_id, message, Some(TurnOrigin::Wait), now)?;
+            if let Some(source) = source {
+                self.inherit_goal(&wait.thread_id, turn, source as u64)?;
+                self.check_goal_turn(&wait.thread_id, turn)?;
+            }
+            Ok(turn)
         })
     }
 

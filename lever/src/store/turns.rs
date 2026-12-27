@@ -88,6 +88,7 @@ pub(crate) enum QueuedFolder {
 }
 
 pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) return_from: Option<u64>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub(crate) thread_id: &'a str,
     pub(crate) catalog_folder: Option<QueuedFolder>,
@@ -270,6 +271,13 @@ impl Store {
                 )
                 .map_err(|e| format!("could not save the draft receipt: {e}"))?;
         }
+        self.bind_message_goal(
+            thread_id,
+            turn,
+            attachments.conversation.and_then(|send| send.goal.as_deref()),
+            attachments.queued_id,
+            attachments.retried_turn,
+        )?;
         if let Some(images) = attachments.images {
             self.set_turn_images(thread_id, turn, images)?;
         }
@@ -288,7 +296,9 @@ impl Store {
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)
+            let turn = self.create_turn(thread_id, message, Some(TurnOrigin::Harness), now)?;
+            self.inherit_goal(thread_id, turn, turn - 1)?;
+            Ok(turn)
         })
     }
 
@@ -1394,6 +1404,7 @@ impl Store {
     /// whether it took it: the thread shows it, and it does not go.
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
+            return_from,
             conversation,
             thread_id,
             catalog_folder,
@@ -1423,8 +1434,10 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode, goal, goal_revision, goal_mode, goal_instance)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT mode FROM threads WHERE id=?2) END,
+                        CASE WHEN ?17 IS NOT NULL THEN (SELECT harness_instance FROM threads WHERE id=?2) END)",
                     params![
                         id,
                         thread_id,
@@ -1441,10 +1454,15 @@ impl Store {
                         requires_caller,
                         sent_by,
                         sender_json,
-                        mode
+                        mode,
+                        conversation.and_then(|send| send.goal.as_ref()).map(|work| &work.goal),
+                        conversation.and_then(|send| send.goal.as_ref()).map(|work| work.expected_revision as i64),
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
+            if let Some(source) = return_from {
+                self.bind_queued_return(thread_id, source, &id)?;
+            }
             if state == QueuedState::Queued {
                 self.reactivate_on_message(thread_id)?;
             }
@@ -1457,6 +1475,7 @@ impl Store {
             self.touch_thread(thread_id, now)
         })?;
         Ok(QueuedRecord {
+            goal_access_changed: false,
             id,
             text: text.to_string(),
             from_surface,
@@ -1581,8 +1600,10 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender FROM queued \
-                 WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender,
+                    (goal IS NOT NULL OR goal_source IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM threads t
+                        WHERE t.id=queued.thread_id AND t.mode=queued.goal_mode AND t.harness_instance=queued.goal_instance)
+                 FROM queued WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
@@ -1593,6 +1614,7 @@ impl Store {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
+                        goal_access_changed: r.get(13)?,
                         id: r.get(1)?,
                         text: r.get(2)?,
                         from_surface: r.get::<_, i64>(3)? != 0,
@@ -1666,7 +1688,10 @@ impl Store {
         let moved = self
             .conn
             .execute(
-                "UPDATE queued SET state = ?4 WHERE thread_id = ?1 AND id = ?2 AND state = ?3",
+                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3
+                 AND (?4<>'going' OR (goal IS NULL AND goal_source IS NULL)
+                     OR EXISTS(SELECT 1 FROM threads t WHERE t.id=?1 AND t.mode=queued.goal_mode
+                               AND t.harness_instance=queued.goal_instance))",
                 params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;

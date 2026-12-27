@@ -667,6 +667,12 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
+        if record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "This goal revision is closed. No more tasks can start for it.",
+            ));
+        }
         match self.prepares_the_same(request).map_err(storage)? {
             Some(true) if !prepared => {
                 return Err(error_outcome(

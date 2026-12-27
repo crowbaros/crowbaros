@@ -1988,6 +1988,14 @@ exercise the choices and verify which prompts reach the harness.
   for review. Each retry uses the original change and key, even if
   you closed the drawer or archived and restored the conversation.
   If Lever refuses the wording, edit it and save again.
+- Check the selected goal's **Stop scope**. It covers whole turns
+  [sent for this goal](../../lever/client/README.md) and the work still
+  attached to them. Press `S` for **Stop goal**, even while work is in
+  progress. Its queued messages drop out, its waits and reports stay
+  held and attached work is asked to stop. Other goals, Side work and
+  independent threads continue. Check what already took effect.
+  Press `R` for **Resume goal** to allow new work. Nothing restarts.
+  A new message for the goal uses the usual access checks.
 - When the conversation and its attached work are idle, `F` finishes the
   selected open goal and `R` reopens a finished one. A reply ending
   leaves goals open.

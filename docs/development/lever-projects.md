@@ -48,6 +48,14 @@ and press D to resume it. Alt+C cancels just that draft. When the
 conversation and its attached work are idle, finish one goal, then
 reopen it. Neither action sends a message.
 The other goal and your draft stay where you left them.
+
+Send a message with `--for-goal GOAL --expect REV` in the terminal.
+Queue one more message for that goal and another for the second.
+Compare `--status` with **Stop scope** in the drawer. Press S for
+[Stop goal](https://github.com/crowbaros/crowbaros/issues/2019) on
+the first. Only the second goal's message goes through. R allows
+new work for the stopped goal and starts nothing. Check the earlier
+results and your draft.
 The [desktop check](../../lab/void/README.md#check-a-desktop-change)
 uses the `project-desktop` route with a scripted harness.
 
@@ -267,7 +275,7 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list. Enter on a project name opens its conversation |
-| Ctrl+Shift+G | Read goals in the open project conversation. N starts one from the opening message of the latest turn you started |
+| Ctrl+Shift+G | Read goals in the open project conversation. N starts one from the opening message of the latest turn you started. S stops the selected goal and R resumes a stopped goal |
 | Tab on a project name | Focus its disclosure. Enter folds or unfolds the list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
 | Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |

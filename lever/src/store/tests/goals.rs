@@ -1,3 +1,5 @@
+mod work;
+
 use super::*;
 use crowbar_protocol::lever::{
     ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalRevision, GoalState, MAX_GOAL_BYTES,
@@ -18,7 +20,7 @@ fn conversation(store: &Store, thread: &str, message: &str) -> ProjectGoals {
             Some(NewThread {
                 project: Some(&ThreadProject::Chosen("p-book".into())),
                 title: "Book",
-                cwd: "/work",
+                cwd: "/tmp",
                 harness_instance: "desk",
                 harness_name: "Desk",
                 mode: STARTING_MODE,
@@ -28,6 +30,7 @@ fn conversation(store: &Store, thread: &str, message: &str) -> ProjectGoals {
             TurnAttachments {
                 from_person: true,
                 conversation: Some(&ConversationSend {
+                    goal: None,
                     project: "p-book".into(),
                     key: None,
                     digest: [0; 32],
@@ -75,6 +78,8 @@ enum Step {
     Stale,
     Finish,
     Reopen,
+    Stop,
+    Resume,
     Replay,
     Restart,
     Delete,
@@ -87,6 +92,8 @@ fn step() -> impl Strategy<Value = (Step, usize, bool, bool)> {
         2 => Just(Step::Stale),
         2 => Just(Step::Finish),
         2 => Just(Step::Reopen),
+        3 => Just(Step::Stop),
+        3 => Just(Step::Resume),
         3 => Just(Step::Replay),
         2 => Just(Step::Restart),
         1 => Just(Step::Delete),
@@ -131,7 +138,7 @@ proptest! {
                 }
                 Step::Replay if !accepted.is_empty() => {
                     let (original, revision) = &accepted[pick % accepted.len()];
-                    let again = store.change_goal(original, idle, actor.clone(), now).unwrap();
+                    let again = store.change_goal(original, idle, actor.clone(), now).unwrap().0;
                     prop_assert!(again.replayed);
                     prop_assert_eq!(&again.goal, revision);
                     let changed = ChangeGoal { change: add(&text), ..original.clone() };
@@ -139,13 +146,13 @@ proptest! {
                 }
                 Step::Add => {
                     let change = request(&query, key, add(&text));
-                    let saved = store.change_goal(&change, idle, actor.clone(), now).unwrap();
+                    let saved = store.change_goal(&change, idle, actor.clone(), now).unwrap().0;
                     prop_assert!(!saved.replayed);
                     prop_assert!(histories.iter().all(|h| h[0].goal != saved.goal.goal));
                     let expected = GoalRevision {
                         goal: saved.goal.goal, turn: 1, source: MESSAGE.into(), revision: 1, text,
                         done_when: Some("Printed".into()), stop_when: None, state: GoalState::Open,
-                        actor, change: GoalChangeKind::Add, changed: now,
+                        actor, change: GoalChangeKind::Add, changed: now, scope: None,
                     };
                     accepted.push((change, expected.clone()));
                     histories.push(vec![expected]);
@@ -176,9 +183,21 @@ proptest! {
                             (GoalChange::Finish { goal, expected_revision }, open && idle)
                         }
                         Step::Reopen => {
+                            let finished = next.state == GoalState::Finished;
                             next.change = GoalChangeKind::Reopen;
                             next.state = GoalState::Open;
-                            (GoalChange::Reopen { goal, expected_revision }, !open && idle)
+                            (GoalChange::Reopen { goal, expected_revision }, finished && idle)
+                        }
+                        Step::Stop => {
+                            next.change = GoalChangeKind::Stop;
+                            next.state = GoalState::Stopped;
+                            (GoalChange::Stop { goal, expected_revision }, open)
+                        }
+                        Step::Resume => {
+                            let stopped = next.state == GoalState::Stopped;
+                            next.change = GoalChangeKind::Resume;
+                            next.state = GoalState::Open;
+                            (GoalChange::Resume { goal, expected_revision }, stopped)
                         }
                         _ => unreachable!(),
                     };
@@ -188,7 +207,7 @@ proptest! {
                         next.revision += 1;
                         next.changed = now;
                         next.actor = actor;
-                        let saved = result.unwrap();
+                        let (saved, _) = result.unwrap();
                         prop_assert!(!saved.replayed);
                         prop_assert_eq!(&saved.goal, &next);
                         accepted.push((change, next.clone()));
@@ -241,7 +260,7 @@ fn failed_saves_leave_no_receipt_or_goal_and_only_a_persons_turn_can_be_a_source
         .unwrap();
     assert!(store.change_goal(&change, true, GoalActor::Terminal, 4).is_err());
     store.conn.execute_batch("DROP TRIGGER fail_before_save").unwrap();
-    let saved = store.change_goal(&change, true, GoalActor::Terminal, 4).unwrap();
+    let saved = store.change_goal(&change, true, GoalActor::Terminal, 4).unwrap().0;
     let page = store.project_goals(&query, true).unwrap();
     assert!(!page.idle);
     assert_eq!(page.latest.unwrap().turn, 1);
@@ -264,6 +283,7 @@ fn failed_saves_leave_no_receipt_or_goal_and_only_a_persons_turn_can_be_a_source
         store
             .change_goal(&change, true, GoalActor::Drawer, 6)
             .unwrap()
+            .0
             .goal
             .state,
         GoalState::Finished
@@ -277,7 +297,7 @@ fn pages_keep_creation_and_revision_order_even_with_equal_times_and_long_sources
     let mut goals = Vec::new();
     for index in 0..36 {
         let change = request(&query, index, add(&format!("Review {index}")));
-        let saved = store.change_goal(&change, true, GoalActor::Drawer, 3).unwrap();
+        let saved = store.change_goal(&change, true, GoalActor::Drawer, 3).unwrap().0;
         assert_eq!(saved.goal.source, format!("{}…", "文".repeat(256)));
         goals.push(saved.goal);
     }
@@ -294,7 +314,7 @@ fn pages_keep_creation_and_revision_order_even_with_equal_times_and_long_sources
                 stop_when: None,
             },
         );
-        let saved = store.change_goal(&change, true, GoalActor::Terminal, 3).unwrap();
+        let saved = store.change_goal(&change, true, GoalActor::Terminal, 3).unwrap().0;
         goals[0] = saved.goal.clone();
         revisions.push(saved.goal);
     }
@@ -324,6 +344,7 @@ fn stopped_and_awaiting_review_are_neither_open_nor_finished() {
         let goal = store
             .change_goal(&request(&query, index, add(label)), true, GoalActor::Drawer, 3)
             .unwrap()
+            .0
             .goal
             .goal;
         store
@@ -372,7 +393,7 @@ fn forgetting_a_source_retires_its_goals_and_keys_but_keeps_the_other_turns_goal
     let store = store_in_temp("goal-source");
     let query = conversation(&store, "book", MESSAGE);
     let first = request(&query, 1, add("Check the references"));
-    let saved = store.change_goal(&first, true, GoalActor::Drawer, 3).unwrap();
+    let saved = store.change_goal(&first, true, GoalActor::Drawer, 3).unwrap().0;
     let next = store
         .begin_turn_with_attachments(
             "book",
@@ -396,7 +417,7 @@ fn forgetting_a_source_retires_its_goals_and_keys_but_keeps_the_other_turns_goal
             stop_when: None,
         },
     );
-    let kept = store.change_goal(&later, false, GoalActor::Terminal, 5).unwrap();
+    let kept = store.change_goal(&later, false, GoalActor::Terminal, 5).unwrap().0;
     store
         .conn
         .execute("DELETE FROM turns WHERE thread_id='book' AND turn_number=1", [])

@@ -303,6 +303,7 @@ pub(super) fn wait_line(
     format: TimeFormat,
 ) -> (String, WaitTone) {
     match wait.held.as_deref() {
+        Some("goal") => return ("Goal stopped. Set a new wait to start again.".into(), WaitTone::Held),
         Some("too-often") => {
             return (
                 "Held: it came too often. Your next message lifts it.".into(),

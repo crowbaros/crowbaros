@@ -2336,11 +2336,38 @@ today from the deliveries that establish these guarantees.
   Check live work and pending requests, waits, sends and unsaved endings
   as for finishing a thread. Include attached Sides and task children
   recursively, stopping at independent threads. Recheck stored work and
-  queued messages for that same branch in the transaction. Stopped
-  and awaiting review remain distinct from finished. These manual
-  changes cannot move a goal out of either state.
-  A reply, a thread's finished mark and a Model claim change no goal.
-  Reopening alone sends nothing.
+  queued messages for that same branch in the transaction. A goal with
+  attached work cannot finish. Stopped and awaiting review remain
+  distinct from finished. A reply, a thread's finished mark and a
+  Model claim change no goal. Reopening alone sends nothing.
+- **A turn has at most one controlling goal.** A person can name an
+  open goal and its expected revision on a [conversation
+  send](../lever/README.md#project-goals-and-change-goal). Check the
+  owner, destination, access and revision on acceptance. Bind a whole
+  turn or its queue entry in the same transaction as the message and
+  receipt. Include the choice in the receipt digest. Keep separate
+  turns for other messages. Neither a common source, a reference,
+  matching words nor a shared folder transfers control.
+- **Carry the origin with each effect.** Use the giving turn and stable
+  assignment ID for each task, including a delayed start or recovery.
+  Each return takes its origin from that group's giving turn. Later
+  groups and attached descendants follow that origin, even after the
+  conversation moves on. Keep the original turn on a wait or parked
+  answer. Promotion releases the independent branch. Reusing a child
+  for another assignment gives its new turn its own origin. Keep the
+  existing access, folder, confirmation and return checks.
+- **Close admission before asking work to stop.** In one transaction
+  append the stopped revision, stop attached assignments and pending
+  starts, suppress outstanding reports, hold the goal's waits, retire
+  pending asks and drop its queued messages. Then cancel only the
+  matching live turns and their work. Preserve completed results and
+  warn that actions may already have taken effect. Edits keep the same
+  work attached. Stop and finish close all earlier origins permanently,
+  through restart, retry and late replies. Only the person can resume
+  a stopped goal. Resume appends an open revision without releasing
+  earlier work or reusing an approval. A new message goes through the
+  usual checks. Group, parent, project archive and global Stops retain
+  their own scope.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit

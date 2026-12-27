@@ -15,6 +15,22 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoalTurn {
+    Unscoped,
+    Open,
+    Closed,
+}
+
+#[derive(Default)]
+pub(crate) struct GoalStop {
+    pub turns: Vec<TaskChild>,
+    pub groups: Vec<(String, String)>,
+    pub tasks: Vec<(String, TaskSummary)>,
+    pub waits: Vec<super::WaitRecord>,
+    pub queued: Vec<(String, Vec<(u64, QueuedRecord)>)>,
+}
+
 #[derive(serde::Serialize, PartialEq, Eq)]
 pub(crate) struct ArchiveScope {
     pub project: crowbar_protocol::lever::ProjectSummary,
@@ -1037,6 +1053,7 @@ pub struct QueuedRecord {
     pub from_surface: bool,
     pub from_person: bool,
     pub(crate) requires_caller: bool,
+    pub(crate) goal_access_changed: bool,
     /// True when the person attached an explicit Share when queueing this
     /// message (metadata only; raw payloads live strictly in memory and are
     /// cleared on Lever restart).

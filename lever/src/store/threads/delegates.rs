@@ -253,6 +253,21 @@ impl Store {
             .map_err(|e| format!("could not read the group's assignments: {e}"))
     }
 
+    pub(super) fn stop_group_assignments(&self, group: &str, by_person: bool, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
+                    stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) ELSE stop_queue_through END,
+                    state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
+                    ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
+                 WHERE group_id=?1 AND ended_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
+                params![group, by_person, now],
+            )
+            .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn stop_group(&self, stop: &GroupStop, now: i64) -> Result<Vec<TaskSummary>, String> {
         self.all_or_none("stop the task group", || {
             let giver: Option<Option<String>> = self
@@ -271,17 +286,7 @@ impl Store {
             if !stop.by_person {
                 self.stopped_by_parent(&stop.group)?;
             }
-            self.conn
-                .execute(
-                    "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
-                    stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) END,
-                    state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
-                    ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
-                 WHERE group_id=?1 AND ended_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
-                    params![stop.group, stop.by_person, now],
-                )
-                .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
+            self.stop_group_assignments(&stop.group, stop.by_person, now)?;
             self.stop_work_below(&self.attached_tasks(&stop.group)?, stop.by_person)?;
             if stop.by_person {
                 self.stop_attached_work(&self.threads_working_on(&stop.group, &stop.children)?)?;
@@ -793,6 +798,7 @@ impl Store {
             .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
         self.all_or_none("record the tasks", || {
+            self.check_goal_turn(&request.thread, request.turn)?;
             let within = self.open_task(&request.thread, request.turn)?;
             let taken = self.places_taken(&request.thread)?;
             let below_last_level = taken.level + 1 < limits.levels;
@@ -904,6 +910,7 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                self.bind_assignment_goal(&id)?;
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
@@ -1309,6 +1316,14 @@ impl Store {
                 .map_err(|e| format!("could not close the group's report: {e}"))?;
             self.heard_of(&target.parent, turn, &[&target.group])?;
             self.carry_assignment(&target.group, turn)?;
+            self.conn.execute(
+                "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
+                 SELECT w.thread,?3,w.goal,w.revision,w.assignment FROM task_groups g
+                 JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+                 WHERE g.id=?1 AND g.parent_thread=?2",
+                params![target.group, target.parent, turn as i64],
+            ).map_err(|e| format!("could not keep the report’s origin: {e}"))?;
+            self.check_goal_turn(&target.parent, turn)?;
             Ok(turn)
         })
     }

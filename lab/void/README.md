@@ -25,7 +25,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
-| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 43 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
+| [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 47 `projects-*.png` frames, project conversations and goals in both clients, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -387,6 +387,8 @@ them with `results.json`.
 | Close goals, press Ctrl+Shift+G again, then Esc and D. Press Ctrl+A and Shift+F10. Dismiss the menu with Esc, save with Ctrl+Enter and record a second goal with just the wording. | 23a–24 | **Resume draft** brings back all three fields. The editing menu appears over the goal. Saving keeps two goals from the same turn in creation order. |
 | Press Enter on the second goal and type a correction. Edit that goal at revision 1 in the terminal, then press Ctrl+Enter in the drawer. Press Esc, D, Alt+C and H. | 25–26 | The conflict keeps the local draft visible. **Cancel draft** discards only that draft. History shows the original wording from the drawer and the terminal correction. |
 | Press Esc, Up and F, then R. Run `crowbar-agent project Atlas --status`, press Esc and type more. | 27–29 | Only the first goal finishes and reopens. Check both current revisions against terminal output, no new turn, and typing in the original draft. |
+| Use `--for-goal` in the terminal for the labels. Hold a scripted tool call and queue one message for each goal. Run `--status`, press Ctrl+Shift+G in the drawer, then S. | 30–31 | **Stop scope** shows the working turn and one queued message. Check the warning and **Resume goal** on the stopped revision. |
+| Release the late tool call. Check terminal status, press R in the drawer, then Esc and type again. | 32–33 | The key has an answer and the labels turn is stopped. The second labels message never reached the Model, no wait was set and Resume started nothing. Check the original draft and keyboard focus. |
 
 Before requesting the window move, stop typing for five seconds and
 click **Send**. Fulcrum leaves the keyboard where it is while the

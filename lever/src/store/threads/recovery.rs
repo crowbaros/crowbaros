@@ -310,6 +310,7 @@ impl Store {
                 if updated != 1 {
                     return Err(changed.into());
                 }
+                self.bind_assignment_goal(&saved.task)?;
             }
             self.group_tasks(&request.thread, &request.group)
         })

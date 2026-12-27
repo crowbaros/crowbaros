@@ -3189,6 +3189,14 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         if let Some(turn) = self.turns.working_turn_number(thread_id)
+            && !matches!(
+                self.recorded().goal_turn(thread_id, turn),
+                Ok(crate::store::GoalTurn::Open | crate::store::GoalTurn::Unscoped)
+            )
+        {
+            return self.stop_turn_work(thread_id, Some(turn), false, false, log);
+        }
+        if let Some(turn) = self.turns.working_turn_number(thread_id)
             && !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false))
         {
             return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
@@ -3665,7 +3673,13 @@ impl Service {
         };
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
-        let held = self.turns.stop_held(thread_id);
+        let held = self.turns.stop_held(thread_id)
+            || meta.latest_turn.is_some_and(|turn| {
+                matches!(
+                    self.recorded().goal_turn(thread_id, turn),
+                    Ok(crate::store::GoalTurn::Closed)
+                )
+            });
         let separate = held || ends_its_own_turns;
         let Ok(turn) = self
             .record()

@@ -141,6 +141,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        goal: None,
         conversation: None,
         request: None,
         draft_key: None,
@@ -2007,6 +2008,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2046,6 +2048,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2127,6 +2130,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,
@@ -2231,6 +2235,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                goal: None,
                 conversation: None,
                 request: None,
                 draft_key: None,

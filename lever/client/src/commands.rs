@@ -580,6 +580,7 @@ pub(crate) fn waits(lever: &mut Connection) -> Result<Ended> {
     for wait in &waits {
         let mut how = Vec::new();
         match wait.held.as_deref() {
+            Some("goal") => how.push("held because you stopped the goal. Set a new wait to start again".into()),
             Some("too-often") => how.push("held: it came too often".to_string()),
             Some("passed") => how.push("passed while it was held: it will not come".to_string()),
             Some(_) => how.push("held until your next message to the thread".to_string()),

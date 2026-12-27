@@ -897,7 +897,13 @@ impl Service {
     }
 
     /// `set_wait`: keeps a wait that outlasts the turn.
-    pub(super) fn handle_mcp_set_wait(&mut self, thread_id: &str, arguments: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_set_wait(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        arguments: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
         self.load_later_waits(log);
         let fail = |text: String| RequestOutcome {
             reply: Some(mcp_result(false, text, None)),
@@ -1001,7 +1007,7 @@ impl Service {
             turns: 0,
             created_at: now,
         };
-        if let Err(err) = self.record().wait_kept(&record) {
+        if let Err(err) = self.record().wait_kept(&record, turn) {
             store_failed(log, &err);
             return fail(format!("Lever could not keep the wait: {err}"));
         }
@@ -1167,7 +1173,10 @@ impl Service {
         let now = unix_now();
         let mut broadcasts = self.refresh_wait_clock(now, log);
         let held = match self.store.waits(Some(thread_id)) {
-            Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),
+            Ok(waits) => waits
+                .into_iter()
+                .filter(|w| w.held.is_some() && w.held.as_deref() != Some("goal"))
+                .collect::<Vec<_>>(),
             Err(err) => {
                 store_failed(log, &err);
                 return broadcasts;

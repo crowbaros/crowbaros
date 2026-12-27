@@ -113,14 +113,21 @@ impl Service {
         } else {
             GoalActor::Drawer
         };
-        let saved = match self
-            .conversation_idle(&request.thread)
-            .and_then(|idle| self.record().change_goal(request, idle, actor))
-        {
+        let idle = match request.change {
+            crowbar_protocol::lever::GoalChange::Finish { .. } | crowbar_protocol::lever::GoalChange::Reopen { .. } => {
+                self.conversation_idle(&request.thread)
+            }
+            _ => Ok(false),
+        };
+        let (saved, stop) = match idle.and_then(|idle| self.record().change_goal(request, idle, actor)) {
             Ok(saved) => saved,
             Err(error) => return goal_refused(error, log),
         };
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = if !saved.replayed && saved.goal.change == crowbar_protocol::lever::GoalChangeKind::Stop {
+            self.stop_goal(stop, log)
+        } else {
+            Vec::new()
+        };
         if !saved.replayed {
             broadcasts.push(Broadcast {
                 thread_id: PROJECTS_SUBSCRIPTION.to_owned(),

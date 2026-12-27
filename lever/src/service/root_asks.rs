@@ -228,13 +228,15 @@ impl RootAskCoordinator {
         Ok(())
     }
 
-    /// Withdraws every act as root of `thread_id`, returning their records,
-    /// the tool calls that wait on them, and whether each had begun.
-    pub(super) fn withdraw_thread(&mut self, thread_id: &str) -> Vec<(RootAskRecord, Option<u64>, bool)> {
+    pub(super) fn withdraw_thread(
+        &mut self,
+        thread_id: &str,
+        turn: Option<u64>,
+    ) -> Vec<(RootAskRecord, Option<u64>, bool)> {
         let ids: Vec<String> = self
             .asks
             .iter()
-            .filter(|(_, ask)| ask.record.thread_id == thread_id)
+            .filter(|(_, ask)| ask.record.thread_id == thread_id && turn.is_none_or(|t| t == ask.record.turn))
             .map(|(id, _)| id.clone())
             .collect();
         ids.into_iter()
@@ -611,7 +613,7 @@ impl Service {
                 None if outcome == RootOutcome::Stopped => {}
                 None => {
                     let text = parked_answer_message(&ask.record.title, &outcome);
-                    effects.extend(self.queue_root_answer(&ask.record.thread_id, &text, log));
+                    effects.extend(self.queue_root_answer(&ask.record.thread_id, ask.record.turn, &text, log));
                 }
             }
         }
@@ -651,6 +653,7 @@ impl Service {
             let id = record.id.clone();
             let thread_id = record.thread_id.clone();
             let title = record.title.clone();
+            let turn = record.turn;
             if let Err(err) = self.root_asks.start(record, None) {
                 // Keep the row and retry if the root helper is not up yet.
                 if err.starts_with(ROOT_HELPER_UNAVAILABLE) {
@@ -663,14 +666,14 @@ impl Service {
                     output: String::new(),
                 };
                 let text = parked_answer_message(&title, &outcome);
-                let _ = self.queue_root_answer(&thread_id, &text, log);
+                let _ = self.queue_root_answer(&thread_id, turn, &text, log);
             }
         }
     }
 
     /// The answer to a parked act goes to its thread as the thread's next
     /// message, which begins a turn once nothing else holds the thread.
-    fn queue_root_answer(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
+    fn queue_root_answer(&mut self, thread_id: &str, asked_in: u64, text: &str, log: &mut Log) -> Effects {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Effects::default();
         };
@@ -694,6 +697,7 @@ impl Service {
         };
         self.queue(
             super::queue::QueuedMessage {
+                return_from: Some(asked_in),
                 conversation: None,
                 peer_id: None,
                 catalog_folder,

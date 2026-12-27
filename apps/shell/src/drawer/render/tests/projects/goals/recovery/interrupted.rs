@@ -125,7 +125,7 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
             })
             .unwrap()
     };
-    let refresh = |d: &mut Drawer<'_>, revision: u64, finished: bool| {
+    let refresh = |d: &mut Drawer<'_>, revision: u64, state: &str, change: &str| {
         let query = d
             .commands
             .try_iter()
@@ -135,16 +135,16 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
             })
             .unwrap();
         let mut result = page(&query, revision);
-        if finished {
-            result["goals"][1]["state"] = json!("finished");
-            result["goals"][1]["change"] = json!("finish");
-        }
+        result["goals"][1]["state"] = json!(state);
+        result["goals"][1]["change"] = json!(change);
         deliver(&d.view, d.win, result);
     };
     d.keys("down");
-    for (key, revision, expected) in [
-        ("f", 1, "Finish · g-key · Revision 1"),
-        ("r", 2, "Reopen · g-key · Revision 2"),
+    for (key, revision, expected, state, change) in [
+        ("f", 1, "Finish · g-key · Revision 1", "finished", "finish"),
+        ("r", 2, "Reopen · g-key · Revision 2", "open", "reopen"),
+        ("s", 3, "Stop · g-key · Revision 3", "stopped", "stop"),
+        ("r", 4, "Resume · g-key · Revision 4", "open", "resume"),
     ] {
         d.keys(key);
         let original = request(&d);
@@ -152,7 +152,7 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
         deliver_event(&d.view, d.win, failure(&original.key, "project-changed"));
         d.keys("ctrl-shift-g");
         assert!(!has(d.win, Role::Label, expected));
-        refresh(&mut d, revision + 1, key == "f");
+        refresh(&mut d, revision + 1, state, change);
         d.keys("up");
         assert!(has(d.win, Role::Label, expected));
         assert!(has(d.win, Role::Label, "Current wording  Use the south key"));
@@ -165,12 +165,115 @@ fn a_retry_identifies_the_original_transition_after_a_lost_reply(cx: &mut TestAp
         assert_eq!(request(&d), original);
         let after = json!({"reply":"goal-changed","version":1,"key":original.key,"project":"one",
             "thread":"t-1","replayed":true,"goal":{"goal":"g-key","revision":revision + 1,
-            "state":if key == "f" {"finished"} else {"open"},"turn":2,"source":ORIGINAL,
-            "text":"Use the south key","actor":"drawer","change":if key == "f" {"finish"} else {"reopen"},
+            "state":state,"turn":2,"source":ORIGINAL,
+            "text":"Use the south key","actor":"drawer","change":change,
             "changed":3}});
         deliver(&d.view, d.win, after);
-        refresh(&mut d, revision + 1, key == "f");
+        refresh(&mut d, revision + 1, state, change);
     }
+}
+
+#[gpui::test]
+fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("down");
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 2);
+    result["idle"] = json!(false);
+    result["goals"][0]["scope"] =
+        json!({"queued":3,"groups":0,"working":0,"starting":0,"waits":0,"reports":0,"background":0});
+    result["goals"][1]["scope"] =
+        json!({"turn":4,"queued":1,"groups":2,"working":3,"starting":1,"waits":2,"reports":1,"background":1});
+    deliver(&d.view, d.win, result);
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Stop scope · Turn 4 · 1 queued message · 2 task groups · 3 attached tasks · 1 waiting to start · 2 waits · 1 background job · 1 pending report\nOther work continues. Actions may already have taken effect."
+    ));
+    assert!(has(d.win, Role::Button, "Stop goal"));
+    for (id, revision) in [("g-map", 1), ("g-key", 1)] {
+        d.intent(AgentIntent::Action(ThreadAction::Goal(GoalAction::Stop(GoalTarget {
+            id: id.into(),
+            revision,
+        }))));
+        d.no_save();
+    }
+    d.keys("f r");
+    d.no_save();
+    d.click("goal-stop");
+    let stopped = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ChangeGoal(change) => Some(change),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        stopped.change,
+        GoalChange::Stop {
+            goal: "g-key".into(),
+            expected_revision: 2
+        }
+    );
+    d.keys("s r");
+    d.no_save();
+    let goal = json!({"goal":"g-key","revision":3,"state":"stopped","turn":2,"source":ORIGINAL,
+        "text":"Use the south key","actor":"drawer","change":"stop","changed":3});
+    deliver(
+        &d.view,
+        d.win,
+        json!({"reply":"goal-changed","version":1,"key":stopped.key,"project":"one",
+        "thread":"t-1","replayed":false,"goal":goal}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 3);
+    result["idle"] = json!(false);
+    result["goals"][1] = goal;
+    deliver(&d.view, d.win, result);
+    assert!(has(d.win, Role::Button, "Resume goal"));
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Resume allows new work. Nothing restarts. Earlier waits and reports stay held. Check what already took effect."
+    ));
+    d.keys("s f enter");
+    d.no_save();
+    d.keys("r");
+    assert_eq!(
+        d.change(),
+        GoalChange::Resume {
+            goal: "g-key".into(),
+            expected_revision: 3
+        }
+    );
+    d.keys("escape");
+    d.win
+        .update(|w, cx| assert!(d.view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert_eq!(
+        d.view
+            .read_with(d.win, |v, cx| v.model.read(cx).agent.current_draft().to_owned()),
+        "Conversation draft"
+    );
 }
 
 #[test]

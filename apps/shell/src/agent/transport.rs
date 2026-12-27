@@ -819,6 +819,7 @@ pub(super) fn start_with_stream_clone(
                     retry,
                     request,
                 } => ClientRequest::Send {
+                    goal: None,
                     conversation,
                     expected_mode,
                     draft_key: None,
@@ -859,6 +860,7 @@ pub(super) fn start_with_stream_clone(
                     documents,
                     delegate,
                 } => ClientRequest::Send {
+                    goal: None,
                     conversation,
                     expected_mode,
                     draft_key,

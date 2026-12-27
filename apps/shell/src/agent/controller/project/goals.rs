@@ -221,6 +221,14 @@ impl GoalsPanel {
 
     pub(crate) fn retry_transition(&self) -> Option<(&'static str, u64, &GoalRevision)> {
         let (action, id, revision) = match &self.pending.as_ref()?.change {
+            GoalChange::Stop {
+                goal,
+                expected_revision,
+            } => ("Stop", goal, expected_revision),
+            GoalChange::Resume {
+                goal,
+                expected_revision,
+            } => ("Resume", goal, expected_revision),
             GoalChange::Finish {
                 goal,
                 expected_revision,
@@ -324,9 +332,10 @@ impl GoalsPanel {
             .as_ref()
             .is_some_and(|edit| !edit.confirmed(&self.rows, page.source.as_ref()));
         let lost_goal = self.pending.as_ref().is_some_and(|pending| match &pending.change {
-            GoalChange::Finish { goal, .. } | GoalChange::Reopen { goal, .. } => {
-                !self.rows.iter().any(|row| row.goal == *goal)
-            }
+            GoalChange::Stop { goal, .. }
+            | GoalChange::Resume { goal, .. }
+            | GoalChange::Finish { goal, .. }
+            | GoalChange::Reopen { goal, .. } => !self.rows.iter().any(|row| row.goal == *goal),
             _ => false,
         });
         let returning = !self.ready && self.edit.is_some() && self.pending.is_none();
@@ -460,10 +469,40 @@ impl GoalsPanel {
                 self.read(None, effects);
                 show(effects);
             }
+            GoalAction::Stop(target)
+                if self
+                    .current()
+                    .is_some_and(|row| target.matches(row) && row.state == GoalState::Open) =>
+            {
+                self.submit(
+                    GoalChange::Stop {
+                        goal: target.id,
+                        expected_revision: target.revision,
+                    },
+                    key(),
+                    effects,
+                );
+            }
+            GoalAction::ResumeWork(target)
+                if self
+                    .current()
+                    .is_some_and(|row| target.matches(row) && row.state == GoalState::Stopped) =>
+            {
+                self.submit(
+                    GoalChange::Resume {
+                        goal: target.id,
+                        expected_revision: target.revision,
+                    },
+                    key(),
+                    effects,
+                );
+            }
             GoalAction::Finish(target)
                 if self.idle
                     && self.selected.as_ref() == Some(&target)
-                    && self.current().is_some_and(|r| r.state == GoalState::Open) =>
+                    && self
+                        .current()
+                        .is_some_and(|r| r.state == GoalState::Open && r.scope.is_none()) =>
             {
                 self.submit(
                     GoalChange::Finish {

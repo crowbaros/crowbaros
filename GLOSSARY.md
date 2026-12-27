@@ -243,7 +243,9 @@ The ordinary thread a person opens by project name in the drawer, launcher or te
 
 A result the person wants in a project conversation. One message can be the source of several goals. Each keeps its identity, wording, optional completion and stopping conditions, and who changed it at each revision. It grants no access.
 
-A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. **Stopped** means work was halted. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
+A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. A turn sent for one goal and the work still attached to it belong to that goal. The source message alone gives a goal no control over work.
+
+**Stopped** means the goal accepts no more work. The person can resume it for new work. Earlier waits and reports stay held. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
 
 **Project notes**:
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.

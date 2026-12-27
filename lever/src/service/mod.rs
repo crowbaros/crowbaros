@@ -972,7 +972,17 @@ impl Service {
     /// Withdraws every act as root of `thread_id`: the root helper cancels
     /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
     fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
-        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
+        self.withdraw_root_asks_for(thread_id, None, why, log);
+        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not forget a thread's acts as root: {err}"),
+            );
+        }
+    }
+
+    fn withdraw_root_asks_for(&mut self, thread_id: &str, turn: Option<u64>, why: &str, log: &mut Log) {
+        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id, turn) {
             if let Err(err) = self.store.forget_root_ask(&record.id) {
                 let _ = log.write(
                     Event::Error,
@@ -994,13 +1004,6 @@ impl Service {
                     subscribe: None,
                 });
             }
-        }
-        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
-            let _ = log.write(
-                Event::Error,
-                &format!("could not forget a thread's acts as root: {err}"),
-            );
         }
     }
 

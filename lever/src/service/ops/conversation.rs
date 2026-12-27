@@ -89,6 +89,11 @@ impl Service {
                 ..Default::default()
             });
         }
+        if let Some(goal) = &send.goal {
+            record
+                .check_goal_work(&send.project, &thread, goal)
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
+        }
         if expected.is_some()
             && let Some(workspace) = workspace
         {
@@ -138,6 +143,7 @@ impl Service {
         from_surface: bool,
     ) -> Result<Option<ConversationSend>, RequestOutcome> {
         let ClientRequest::Send {
+            goal,
             conversation: Some(id),
             draft_key,
             thread,
@@ -179,8 +185,13 @@ impl Service {
                 ),
             )
             .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the message and its attachments."))?;
+            if let Some(work) = goal {
+                serde_json::to_writer(&mut hasher, work)
+                    .map_err(|_| error_outcome(ErrorCode::InvalidRequest, "Check the goal and its revision."))?;
+            }
         }
         let send = ConversationSend {
+            goal: goal.clone(),
             project: id.clone(),
             key: draft_key.clone(),
             digest: hasher.finalize().into(),

@@ -400,6 +400,14 @@ asked and how the wording changed. A reply can end while both goals stay
 open. The person can finish or reopen a goal when the conversation is
 idle. Keeping track of goals starts no work and grants no access.
 
+A person can send work for one goal. The whole turn, the tasks it
+gives out and their attached work belong to that goal. The drawer and
+terminal show what **Stop goal** will reach. Stopping the references
+leaves the endings, private Side work and independent threads alone.
+Completed results stay available. An action may already have taken
+effect. **Resume goal** allows a fresh request with the usual access
+checks. It starts nothing by itself.
+
 The arrow beside the name shows the list. **+** and **New thread** start
 fresh, even while other threads work. Summoning the drawer brings back
 the place and draft the person left. A link, request or search result

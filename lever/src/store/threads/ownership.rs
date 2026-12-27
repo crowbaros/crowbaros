@@ -1,0 +1,139 @@
+use super::{GoalTurn, Store};
+use crate::project::ProjectError;
+use crowbar_protocol::lever::GoalWork;
+use rusqlite::{OptionalExtension, params};
+
+fn failed(error: rusqlite::Error) -> String {
+    format!("Could not check which goal owns this work. {error}")
+}
+
+impl Store {
+    pub(crate) fn check_goal_work(&self, project: &str, thread: &str, work: &GoalWork) -> Result<(), ProjectError> {
+        let open = self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
+             WHERE g.project=?1 AND g.thread=?2 AND g.id=?3 AND r.revision=?4 AND r.state='open'
+               AND r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=g.id))",
+            )?
+            .query_row(
+                params![project, thread, work.goal, work.expected_revision as i64],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if open {
+            Ok(())
+        } else {
+            Err(ProjectError::Refused(
+                "Check the goal and its current revision before starting work.",
+            ))
+        }
+    }
+
+    pub(crate) fn goal_turn(&self, thread: &str, turn: u64) -> Result<GoalTurn, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=w.goal AND r.revision>w.revision
+                   AND r.state IN ('stopped','finished'))
+             FROM goal_turns w WHERE w.thread=?1 AND w.turn=?2",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_row(params![thread, turn as i64], |row| row.get(0))
+                    .optional()
+            })
+            .map(|closed| match closed {
+                Some(true) => GoalTurn::Closed,
+                Some(false) => GoalTurn::Open,
+                None => GoalTurn::Unscoped,
+            })
+            .map_err(failed)
+    }
+
+    pub(in crate::store) fn check_goal_turn(&self, thread: &str, turn: u64) -> Result<(), String> {
+        if self.goal_turn(thread, turn)? == GoalTurn::Closed {
+            Err("This work belongs to a closed goal revision. Check the goal before starting new work.".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(in crate::store) fn bind_message_goal(
+        &self,
+        thread: &str,
+        turn: u64,
+        work: Option<&GoalWork>,
+        queued: Option<&str>,
+        retry: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(work) = work {
+            self.conn
+                .execute(
+                    "INSERT INTO goal_turns(thread,turn,goal,revision) VALUES(?1,?2,?3,?4)",
+                    params![thread, turn as i64, work.goal, work.expected_revision as i64],
+                )
+                .map_err(failed)?;
+        } else if let Some(id) = queued {
+            self.conn
+                .execute(
+                    "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
+                 SELECT q.thread_id,?2,coalesce(q.goal,w.goal),coalesce(q.goal_revision,w.revision),w.assignment
+                 FROM queued q LEFT JOIN goal_turns w ON w.id=q.goal_source
+                 WHERE q.thread_id=?1 AND q.id=?3 AND (q.goal IS NOT NULL OR w.id IS NOT NULL)",
+                    params![thread, turn as i64, id],
+                )
+                .map_err(failed)?;
+            self.check_goal_turn(thread, turn)?;
+        } else if let Some(source) = retry {
+            self.inherit_goal(thread, turn, source)?;
+            self.check_goal_turn(thread, turn)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::store) fn bind_queued_return(&self, thread: &str, source: u64, id: &str) -> Result<(), String> {
+        self.check_goal_turn(thread, source)?;
+        self.conn
+            .execute(
+                "UPDATE queued SET goal_source=w.id,goal_mode=t.mode,goal_instance=t.harness_instance
+             FROM goal_turns w JOIN threads t ON w.thread=t.id
+             WHERE w.thread=?1 AND w.turn=?2 AND queued.thread_id=?1 AND queued.id=?3",
+                params![thread, source as i64, id],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(in crate::store) fn inherit_goal(&self, thread: &str, turn: u64, source: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
+             SELECT thread,?2,goal,revision,assignment FROM goal_turns WHERE thread=?1 AND turn=?3",
+                params![thread, turn as i64, source as i64],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) fn bind_assignment_goal(&self, task: &str) -> Result<(), String> {
+        self.conn.execute(
+            "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
+             SELECT t.child_thread,t.child_turn,w.goal,w.revision,t.id FROM tasks t
+             JOIN task_groups g ON g.id=t.group_id JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
+             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)",
+            [task],
+        ).map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) fn release_goal_branch(&self, thread: &str) -> Result<(), String> {
+        let mut branch = self.threads_attached_below(&[thread.to_owned()])?;
+        branch.insert(thread.to_owned());
+        self.conn.execute(
+            "DELETE FROM goal_turns WHERE assignment IS NOT NULL AND thread IN (SELECT value FROM json_each(?1))
+             AND NOT EXISTS(SELECT 1 FROM goal_revisions r WHERE r.goal=goal_turns.goal AND r.revision>goal_turns.revision
+                   AND r.state IN ('stopped','finished'))",
+            [serde_json::to_string(&branch).map_err(|e| e.to_string())?],
+        ).map_err(failed)?;
+        Ok(())
+    }
+}

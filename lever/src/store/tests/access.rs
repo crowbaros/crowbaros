@@ -436,6 +436,7 @@ fn a_waiting_message_keeps_the_mode_it_names_until_the_person_picks_one_or_moves
         let store = &run.store;
         let queued = store
             .insert_queued(NewQueuedTurn {
+                return_from: None,
                 conversation: None,
                 thread_id: "parent",
                 catalog_folder: None,

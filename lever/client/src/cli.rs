@@ -21,6 +21,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
        crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
                      [--done-when TEXT] [--stop-when TEXT]    optional on add or edit
+       crowbar-agent project PROJECT --for-goal GOAL --expect REV [--key KEY] MESSAGE
+                                              send one whole turn for this goal
+       crowbar-agent project PROJECT --stop-goal GOAL --expect REV
+                                              stop this goal and its attached work
+       crowbar-agent project PROJECT --resume-goal GOAL --expect REV
+                                              allow new work without repeating earlier actions
        crowbar-agent project PROJECT --finish-goal GOAL --expect REV
        crowbar-agent project PROJECT --reopen-goal GOAL --expect REV
                      [--key 32HEX]            retry a goal change with the same key
@@ -2086,6 +2092,17 @@ mod tests {
                 "00000000000000000000000000000001",
             ],
             &["--reopen-goal", "g-1", "--expect", "3"],
+            &["--stop-goal", "g-1", "--expect", "4"],
+            &["--resume-goal", "g-1", "--expect", "5"],
+            &[
+                "--for-goal",
+                "g-1",
+                "--expect",
+                "6",
+                "--key",
+                "chapter",
+                "Check one chapter",
+            ],
         ] {
             assert!(matches!(
                 read(&[&["project", "Book"][..], args].concat()),
@@ -2114,6 +2131,21 @@ mod tests {
             &["--finish-goal", "g-1", "--expect", "2", "--key", "short"],
             &["--finish-goal", "g-1", "--expect", "2", "--stop-when", "Later"],
             &["--reopen-goal", "g-1", "--expect", "18446744073709551615"],
+            &["--stop-goal", "g-1"],
+            &["--resume-goal", "g-1", "--expect", "0"],
+            &["--for-goal", "g-1", "--expect", "7"],
+            &["--for-goal", "g-1", "--expect", "7", "--mode", "full-access", "Start"],
+            &[
+                "--for-goal",
+                "g-1",
+                "--expect",
+                "7",
+                "--key",
+                "first",
+                "--key",
+                "second",
+                "Start",
+            ],
         ] {
             assert!(read(&[&["project", "Book"][..], args].concat()).is_err(), "{args:?}");
         }

@@ -1114,6 +1114,14 @@ impl AgentController {
             event,
             AgentEvent::Message { .. } | AgentEvent::Request { .. } | AgentEvent::ShareRequest { .. }
         );
+        let goal_work = matches!(
+            event,
+            AgentEvent::Queued { .. }
+                | AgentEvent::Task { .. }
+                | AgentEvent::TaskParent { .. }
+                | AgentEvent::Subagent { .. }
+                | AgentEvent::Act { .. }
+        );
         let place_changed = self.drawer_up
             && self.slash_menu.last_menu_kind == Some(crate::agent::slash::MenuKind::Targets)
             && matches!(&event, AgentEvent::Task { task, .. }
@@ -1130,7 +1138,7 @@ impl AgentController {
         } else if missing_thread {
             self.state.enter_list_view();
         }
-        let refresh_goals = connected || listing || activity || wait_changed || turn_ended || turn_update;
+        let refresh_goals = connected || listing || activity || wait_changed || turn_ended || turn_update || goal_work;
         if refresh_goals || is_disconnected || leaving_thread {
             self.project.check_goals(&self.state, refresh_goals, &mut effects);
         }

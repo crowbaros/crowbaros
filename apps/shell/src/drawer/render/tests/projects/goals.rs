@@ -140,10 +140,10 @@ fn reading_and_editing_goals_by_keyboard_keeps_the_draft_and_requires_no_model(c
         win.simulate_keystrokes("ctrl-shift-g");
         receive(win, None, 1);
         assert!(has(win, Role::List, "Project goals"));
-        for label in ["New goal", "Edit", "History", "Finish"] {
+        for label in ["New goal", "Edit", "History", "Finish", "Stop goal"] {
             assert!(has(win, Role::Button, label), "{label}");
         }
-        for name in ["goal-add", "goal-edit", "goal-history", "goal-finish"] {
+        for name in ["goal-add", "goal-edit", "goal-history", "goal-finish", "goal-stop"] {
             let b = control_bounds(&view, win, name).unwrap();
             assert!(
                 b.left() >= px(0.) && b.right() <= px(360.) && b.bottom() <= px(720.),

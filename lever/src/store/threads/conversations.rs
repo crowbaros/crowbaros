@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, params};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ConversationSend {
+    pub(crate) goal: Option<Box<crowbar_protocol::lever::GoalWork>>,
     pub(crate) project: String,
     pub(crate) key: Option<String>,
     pub(crate) digest: [u8; 32],
@@ -106,6 +107,10 @@ impl Store {
         if !matches!(self.conversation_target(&send.project, send.receipt()), Ok(ConversationTarget::Bound(id)) if id == thread)
         {
             return Err("The project conversation changed. Open the project again.".into());
+        }
+        if let Some(goal) = &send.goal {
+            self.check_goal_work(&send.project, thread, goal)
+                .map_err(|error| error.message().to_owned())?;
         }
         if let Some(key) = &send.key {
             self.conn

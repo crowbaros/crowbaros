@@ -1,0 +1,136 @@
+use super::{ProjectError, Store};
+use crate::store::GoalStop;
+use crowbar_protocol::lever::{GoalScope, QueuedState, TaskChild};
+use rusqlite::params;
+use std::collections::HashSet;
+
+const WORK: &str = "WITH work AS (
+    SELECT id,thread,turn,assignment FROM goal_turns WHERE goal=?1
+      AND revision>coalesce((SELECT max(revision) FROM goal_revisions
+                             WHERE goal=?1 AND revision<?2 AND state IN ('stopped','finished')),0)),
+    waiting AS (
+        SELECT id,thread_id FROM queued WHERE state='queued'
+          AND (goal=?1 OR goal_source IN (SELECT id FROM work))),
+    groups AS (
+        SELECT g.id,g.parent_thread,g.delivery FROM work w JOIN task_groups g
+          ON g.parent_thread=w.thread AND g.parent_turn=w.turn
+        WHERE NOT g.stopped AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
+            SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
+              AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))))";
+
+impl Store {
+    pub(super) fn goal_scope(&self, goal: &str, revision: u64) -> Result<Option<Box<GoalScope>>, ProjectError> {
+        let scope = self
+            .conn
+            .prepare_cached(&format!(
+                "{WORK}, attached AS (
+                SELECT t.child_thread FROM groups g JOIN tasks t ON t.group_id=g.id
+                WHERE t.ended_at IS NULL AND t.stop_scope IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))
+             SELECT (SELECT max(w.turn) FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+                       WHERE w.assignment IS NULL AND t.state='working'),
+                    (SELECT count(*) FROM waiting),
+                    (SELECT count(*) FROM groups),
+                    (SELECT count(*) FROM attached WHERE child_thread IS NOT NULL),
+                    (SELECT count(*) FROM attached WHERE child_thread IS NULL),
+                    (SELECT count(*) FROM waits WHERE goal_source IN (SELECT id FROM work)),
+                    (SELECT count(*) FROM groups WHERE delivery IN ('ready','held')),
+                    (SELECT count(*) FROM work w JOIN root_asks a ON a.thread_id=w.thread AND a.turn_number=w.turn) +
+                    (SELECT count(*) FROM work w JOIN acts a ON a.thread_id=w.thread AND a.turn_number=w.turn
+                       WHERE a.state='background') +
+                    (SELECT count(*) FROM work w JOIN subagents s ON s.thread_id=w.thread AND s.turn_number=w.turn
+                       WHERE s.state='working')"
+            ))?
+            .query_row(params![goal, revision as i64], |row| {
+                Ok(GoalScope {
+                    turn: row.get::<_, Option<i64>>(0)?.map(|turn| turn as u64),
+                    queued: row.get::<_, i64>(1)? as u64,
+                    groups: row.get::<_, i64>(2)? as u64,
+                    working: row.get::<_, i64>(3)? as u64,
+                    starting: row.get::<_, i64>(4)? as u64,
+                    waits: row.get::<_, i64>(5)? as u64,
+                    reports: row.get::<_, i64>(6)? as u64,
+                    background: row.get::<_, i64>(7)? as u64,
+                })
+            })?;
+        Ok((scope != GoalScope::default()).then(|| Box::new(scope)))
+    }
+
+    pub(super) fn stop_goal_work(&self, goal: &str, revision: u64, now: i64) -> Result<GoalStop, ProjectError> {
+        let turns = self
+            .conn
+            .prepare_cached(&format!("{WORK} SELECT thread,turn FROM work ORDER BY thread,turn"))?
+            .query_map(params![goal, revision as i64], |row| {
+                Ok(TaskChild {
+                    thread: row.get(0)?,
+                    turn: row.get::<_, i64>(1)? as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let groups = self
+            .conn
+            .prepare_cached(&format!("{WORK} SELECT parent_thread,id FROM groups"))?
+            .query_map(params![goal, revision as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+        let mut tasks = Vec::new();
+        for (owner, group) in &groups {
+            self.conn.execute(
+                "UPDATE task_groups SET delivery='suppressed',stopped=1,needs_decision=0
+                 WHERE id=?1 AND delivery<>'delivered'",
+                [group],
+            )?;
+            self.stop_group_assignments(group, false, now)
+                .map_err(ProjectError::Storage)?;
+            for task in self.group_tasks(owner, group).map_err(ProjectError::Storage)? {
+                tasks.push((owner.clone(), task));
+            }
+        }
+        let ids = self
+            .conn
+            .prepare_cached(&format!(
+                "{WORK} UPDATE waits SET held='goal',held_at=?3,pending=NULL
+             WHERE goal_source IN (SELECT id FROM work) RETURNING id"
+            ))?
+            .query_map(params![goal, revision as i64, now], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let mut waits = Vec::new();
+        for id in ids {
+            if let Some(wait) = self.wait(&id).map_err(ProjectError::Storage)? {
+                waits.push(wait);
+            }
+        }
+        self.conn.execute(
+            &format!("{WORK} DELETE FROM root_asks WHERE (thread_id,turn_number) IN (SELECT thread,turn FROM work)"),
+            params![goal, revision as i64],
+        )?;
+        let mut queued = Vec::new();
+        let mut query = self
+            .conn
+            .prepare_cached(&format!("{WORK} SELECT DISTINCT thread_id FROM waiting"))?;
+        for thread in query.query_map(params![goal, revision as i64], |row| row.get::<_, String>(0))? {
+            let thread = thread?;
+            let messages = self.queued_of(&thread, false).map_err(ProjectError::Storage)?;
+            queued.push((thread, messages));
+        }
+        let dropped = self
+            .conn
+            .prepare_cached(&format!(
+                "{WORK} UPDATE queued SET state='dropped' WHERE id IN (SELECT id FROM waiting) RETURNING id"
+            ))?
+            .query_map(params![goal, revision as i64], |row| row.get(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        for (_, messages) in &mut queued {
+            messages.retain(|(_, item)| dropped.contains(&item.id));
+            for (_, item) in messages {
+                item.state = QueuedState::Dropped;
+            }
+        }
+        Ok(GoalStop {
+            turns,
+            groups,
+            tasks,
+            waits,
+            queued,
+        })
+    }
+}

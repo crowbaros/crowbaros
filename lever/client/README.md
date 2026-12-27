@@ -24,6 +24,9 @@ crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
 crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
               [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
+crowbar-agent project PROJECT --for-goal GOAL --expect REV [--key KEY] MESSAGE
+crowbar-agent project PROJECT --stop-goal GOAL --expect REV [--key 32HEX]
+crowbar-agent project PROJECT --resume-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --finish-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent project PROJECT --reopen-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
@@ -217,6 +220,28 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.
   Neither sends a message. These commands leave your draft and
   [project notes](../README.md#project-notes) alone.
+
+  To do work for one open goal, send a message with `--for-goal`.
+  Check the folder and access. The whole turn and its attached tasks
+  belong to that goal. A message sent without this choice stays separate.
+  For example, use the current ID and revision from `--status` in
+  each command.
+
+  ```sh
+  crowbar-agent project "My book" --for-goal g-01a2b3c4d5e6 --expect 2 "Check chapter two"
+  crowbar-agent project "My book" --status
+  crowbar-agent project "My book" --stop-goal g-01a2b3c4d5e6 --expect 2
+  crowbar-agent project "My book" --resume-goal g-01a2b3c4d5e6 --expect 3
+  ```
+
+  Status shows each goal's Stop scope. Stop drops that goal's queued
+  messages, holds waits and reports and asks the attached work to stop.
+  Other goals and independent threads keep going. Check what already
+  took effect before you send another message. Resume opens a new
+  revision and starts nothing. Earlier waits and reports stay held.
+  To work on it again, send a fresh message for the new revision.
+  To check a lost reply to a message, repeat the same send with its
+  printed `--key` before the message.
 
   A change prints a retry key on standard error before saving. If the
   reply is lost, repeat the same change with the same `--key` and

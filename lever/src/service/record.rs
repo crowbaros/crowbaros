@@ -88,7 +88,7 @@ pub(super) struct RecordedGroup {
     pub(super) broadcasts: Vec<Broadcast>,
 }
 
-fn task_event(thread: String, task: TaskSummary) -> Broadcast {
+pub(super) fn task_event(thread: String, task: TaskSummary) -> Broadcast {
     Broadcast {
         thread_id: thread.clone(),
         message: WireEvent::Task {
@@ -448,6 +448,20 @@ impl<'a> Recorded<'a> {
             return Ok(());
         }
         Err(ProjectError::Changed("Reopen the project to check its conversation."))
+    }
+
+    pub(super) fn check_goal_work(
+        &self,
+        project: &str,
+        thread: &str,
+        work: &crowbar_protocol::lever::GoalWork,
+    ) -> Result<(), ProjectError> {
+        self.check_goal_owner(project, thread)?;
+        self.store.check_goal_work(project, thread, work)
+    }
+
+    pub(super) fn goal_turn(&self, thread: &str, turn: u64) -> Result<crate::store::GoalTurn, String> {
+        self.store.goal_turn(thread, turn)
     }
 
     pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
@@ -1904,13 +1918,17 @@ impl<'a> Recorded<'a> {
 
 impl<'a> Recorder<'a> {
     pub(super) fn change_goal(
-        &self,
+        &mut self,
         request: &ChangeGoal,
         idle: bool,
         actor: GoalActor,
-    ) -> Result<GoalChanged, ProjectError> {
+    ) -> Result<(GoalChanged, crate::store::GoalStop), ProjectError> {
         Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
-        self.store.change_goal(request, idle, actor, unix_now())
+        let (saved, stop) = self.store.change_goal(request, idle, actor, unix_now())?;
+        for (_, group) in &stop.groups {
+            self.journal.forget_group_return(group);
+        }
+        Ok((saved, stop))
     }
 
     pub(super) fn save_session_instructions(
@@ -2909,8 +2927,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps a wait that outlasts its turn.
-    pub(super) fn wait_kept(&mut self, wait: &WaitRecord) -> Result<(), String> {
-        self.store.insert_wait(wait)
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord, turn: u64) -> Result<(), String> {
+        self.store.insert_wait_on(wait, Some(turn))
     }
 
     /// Ends a wait, and says whether the record still had it.

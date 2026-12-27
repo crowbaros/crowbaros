@@ -324,6 +324,8 @@ pub enum ClientRequest {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Box<super::GoalWork>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         conversation: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,

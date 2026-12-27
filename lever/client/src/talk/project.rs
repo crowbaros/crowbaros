@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{commands::retry_key, places, render::mode_name};
 use crowbar_protocol::lever::{
-    CHOOSE_ACCESS, CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, ErrorCode, InstancesSnapshot, LaunchCopy,
-    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults,
+    CHOOSE_ACCESS, CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, ErrorCode, GoalWork, InstancesSnapshot,
+    LaunchCopy, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults,
     StartSource, ThreadSummary, WorkFolder, is_known_mode,
 };
 
@@ -191,6 +191,7 @@ fn check_choices(lever: &mut Connection, options: &LaunchThread, first: &Start) 
 }
 
 pub(super) struct Destination {
+    goal: Option<GoalWork>,
     id: String,
     options: LaunchThread,
     start: Option<Box<Start>>,
@@ -390,6 +391,15 @@ impl Destination {
             return Ok(Ended::Refused);
         }
         let options = &self.options;
+        if let Some(work) = &self.goal {
+            eprintln!(
+                "Goal {} · Revision {}  Stop covers this whole turn and its attached work. Actions may already have taken effect when you stop.",
+                plain(&work.goal),
+                work.expected_revision
+            );
+            eprintln!("To retry this message, use the same command with --key {key} before the message.");
+            return self.submit(lever, thread, line, key, activity, false);
+        }
         let command = format!("project {} --key {}", plain(&self.id), plain(&key));
         if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
             let other = if self.retry_options {
@@ -420,6 +430,7 @@ impl Destination {
     ) -> Result<Ended> {
         let options = &self.options;
         let request = ClientRequest::Send {
+            goal: self.goal.clone().map(Box::new),
             conversation: Some(self.id.clone()),
             request: None,
             draft_key: Some(key),
@@ -537,13 +548,22 @@ fn resolve(lever: &mut Connection, query: &str) -> Result<Option<(ProjectSummary
     Ok(Some((project.clone(), project.conversation(&threads).cloned())))
 }
 
-pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<Ended> {
+pub(crate) fn open(lever: &mut Connection, options: LaunchThread) -> Result<Ended> {
+    open_for(lever, options, None)
+}
+
+fn open_for(lever: &mut Connection, mut options: LaunchThread, goal: Option<GoalWork>) -> Result<Ended> {
     let Some((project, conversation)) = resolve(lever, options.project.as_deref().unwrap_or_default())? else {
         return Ok(Ended::Failed);
     };
     let row = conversation.as_ref();
     let message = options.message.take();
+    if goal.is_some() && row.is_none() {
+        eprintln!("Open the project conversation and check its goals before starting work.");
+        return Ok(Ended::Failed);
+    }
     let mut destination = Destination {
+        goal,
         id: project.id.clone(),
         retry_options: options.instance.is_some()
             || options.mode.is_some()

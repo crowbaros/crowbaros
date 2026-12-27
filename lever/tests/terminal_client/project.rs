@@ -994,3 +994,99 @@ fn project_status_and_goal_changes_never_prompt_or_start_a_harness() {
     assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 1);
     assert_eq!(lab.rpc_messages(), before);
 }
+
+#[test]
+fn stop_goal_names_the_live_turn_and_resume_only_accepts_new_work() {
+    let mut lab = Lab::empty();
+    let path = lab.directory.join("home/Notes");
+    fs::create_dir_all(&path).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"writer",
+            "modes":true,
+            "turns":[
+                {"steps":[{"kind":"text","text":"Ready."}]},
+                {"steps":[{"kind":"text","text":"Reading the references"}],"stall":true},
+                {"steps":[{"kind":"text","text":"New message only."}]}
+            ]
+        })),
+    );
+    let mut query = person(&lab);
+    let project = query(json!({"op":"open-project","path":path}))["project"].clone();
+    let source = lab.run(&["project", "Notes", "Read the references and the ending"], "");
+    assert_eq!(source.status, 0, "{source:?}");
+    let thread = only_thread(&lab);
+    let read = json!({"op":"project-goals","project":project,"thread":thread,"version":1});
+    for text in ["Read the references", "Read the ending"] {
+        let saved = lab.run(&["project", "Notes", "--add-goal", text, "--from", &thread, "1"], "");
+        assert_eq!(saved.status, 0, "{saved:?}");
+    }
+    let initial = query(read.clone());
+    let goal = initial["goals"][0]["goal"].as_str().unwrap();
+    let mut active = Running::start(lab.agent(&[
+        "project",
+        "Notes",
+        "--for-goal",
+        goal,
+        "--expect",
+        "1",
+        "--key",
+        "check-index",
+        "Read the index",
+    ]));
+    active.wait_for_out("Reading the references");
+    active.wait_for_err("Stop covers this whole turn");
+    let status = lab.run(&["project", "Notes", "--status"], "");
+    assert_eq!(status.status, 0, "{status:?}");
+    assert!(status.out.contains("Stop scope  Turn 2"), "{status:?}");
+    assert!(status.out.contains("No work attached") && status.out.contains("may already have taken effect"));
+    let wrong = lab.run(&["project", "Notes", "--stop-goal", goal, "--expect", "2"], "");
+    assert_eq!(wrong.status, 1);
+    assert!(active.child.try_wait().unwrap().is_none());
+    let stop = [
+        "project",
+        "Notes",
+        "--stop-goal",
+        goal,
+        "--expect",
+        "1",
+        "--key",
+        "000000000000000000000000000000ab",
+    ];
+    let stopped = lab.run(&stop, "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert!(stopped.out.contains("Stopped") && stopped.out.contains("Revision 2"));
+    active.wait_for_err("Stopped.");
+    assert_eq!(active.ended(), 130);
+    let before = lab.rpc_messages();
+    let replay = lab.run(&stop, "");
+    assert!(replay.err.contains("Already saved"));
+    let saved = query(read.clone());
+    assert_eq!(saved["goals"][1], initial["goals"][1]);
+    assert_eq!(saved["goals"][0]["state"], "stopped");
+    let old = ["project", "Notes", "--for-goal", goal, "--expect", "1", "Start again"];
+    assert_eq!(lab.run(&old, "").status, 1);
+    let resumed = lab.run(&["project", "Notes", "--resume-goal", goal, "--expect", "2"], "");
+    assert_eq!(resumed.status, 0, "{resumed:?}");
+    assert!(resumed.out.contains("Nothing restarted") && resumed.out.contains("Revision 3"));
+    assert_eq!(lab.run(&old, "").status, 1);
+    assert_eq!(lab.rpc_messages(), before);
+    let fresh = lab.run(
+        &[
+            "project",
+            "Notes",
+            "--for-goal",
+            goal,
+            "--expect",
+            "3",
+            "Check the last page",
+        ],
+        "",
+    );
+    assert_eq!(fresh.status, 0, "{fresh:?}");
+    assert_eq!(fresh.out, "New message only.\n");
+    assert_eq!(query(read)["goals"][0]["state"], "open");
+    assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 3);
+}

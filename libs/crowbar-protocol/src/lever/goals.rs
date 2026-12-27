@@ -6,6 +6,55 @@ pub const GOAL_VERSION: u8 = 1;
 /// Maximum UTF-8 bytes of wording or either condition.
 pub const MAX_GOAL_BYTES: usize = 4096;
 
+/// The one goal the person chose for a message in its project conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalWork {
+    pub goal: String,
+    pub expected_revision: u64,
+}
+
+/// Work still under this goal's control when the person read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    pub queued: u64,
+    pub groups: u64,
+    pub working: u64,
+    pub starting: u64,
+    pub waits: u64,
+    pub reports: u64,
+    pub background: u64,
+}
+
+impl GoalScope {
+    pub fn describe(&self) -> String {
+        let mut items = Vec::new();
+        if let Some(turn) = self.turn {
+            items.push(format!("Turn {turn}"));
+        }
+        for (count, one, many) in [
+            (self.queued, "queued message", "queued messages"),
+            (self.groups, "task group", "task groups"),
+            (self.working, "attached task", "attached tasks"),
+            (self.starting, "waiting to start", "waiting to start"),
+            (self.waits, "wait", "waits"),
+            (self.background, "background job", "background jobs"),
+            (self.reports, "pending report", "pending reports"),
+        ] {
+            if count > 0 {
+                items.push(format!("{count} {}", if count == 1 { one } else { many }));
+            }
+        }
+        if items.is_empty() {
+            "No work attached".into()
+        } else {
+            items.join(" · ")
+        }
+    }
+}
+
 /// Read current goals in creation order, or one goal's revisions in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +95,17 @@ pub struct GoalRevision {
     pub actor: GoalActor,
     pub change: GoalChangeKind,
     pub changed: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Box<GoalScope>>,
+}
+
+impl GoalRevision {
+    /// Work an open goal controls in a current goal listing.
+    pub fn stop_scope(&self) -> String {
+        self.scope
+            .as_deref()
+            .map_or_else(|| "No work attached".into(), GoalScope::describe)
+    }
 }
 
 impl GoalState {
@@ -77,6 +137,8 @@ impl GoalChangeKind {
             Self::Edit => "Edited",
             Self::Finish => "Finished",
             Self::Reopen => "Reopened",
+            Self::Stop => "Stopped",
+            Self::Resume => "Resumed",
             Self::Other(_) => "Changed",
         }
     }
@@ -128,6 +190,14 @@ pub enum GoalChange {
         expected_revision: u64,
     },
     Reopen {
+        goal: String,
+        expected_revision: u64,
+    },
+    Stop {
+        goal: String,
+        expected_revision: u64,
+    },
+    Resume {
         goal: String,
         expected_revision: u64,
     },

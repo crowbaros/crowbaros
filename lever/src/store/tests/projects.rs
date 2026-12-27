@@ -50,6 +50,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
         assert!(finished());
         let queued = store
             .insert_queued(NewQueuedTurn {
+                return_from: None,
                 conversation: None,
                 thread_id: delivery,
                 catalog_folder: None,

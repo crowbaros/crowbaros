@@ -8,6 +8,7 @@ mod forks;
 mod instructions;
 mod launches;
 mod order;
+mod ownership;
 mod project_queue;
 mod projects;
 mod recovery;
@@ -622,6 +623,7 @@ impl Store {
                     })
                     .map_err(|e| format!("could not lower the thread's access: {e}"))?;
             }
+            self.release_goal_branch(thread)?;
             self.forget_these_waiting_modes(thread, over)?;
             self.assignments_for_child(thread)
         })

@@ -6840,9 +6840,17 @@ its first 256 characters. Use a message link such as
   checks that the conversation and its attached work are idle when it
   commits either change. An independent Side can keep working.
   Finish takes an open goal to `finished`. Reopen takes a finished goal
-  to `open`. Only an open goal can be edited. `stopped` and
-  `awaiting-review` are separate states. None of these operations
-  sends a message, grants access, changes a note or starts work.
+  to `open`. Only an open goal can be edited. A goal with attached
+  work cannot finish.
+- `stop` and `resume` take `goal` and `expected_revision`. Stop takes
+  an open goal to `stopped`, even in a busy conversation. Lever closes
+  admission for that work, drops its queued messages, holds its waits
+  and reports and asks the attached work to stop. Earlier results stay
+  available. Actions may already have taken effect. Resume opens a new
+  revision for new work. Earlier work stays stopped. Neither change
+  applies to `awaiting-review`.
+
+A goal change starts no new work, grants no access and changes no note.
 
 Use 32 random hexadecimal digits for `key`. A refusal names the key in
 `request`. If the reply was lost, repeat the exact change with the
@@ -6860,6 +6868,41 @@ their keys. Project watchers receive one notice per accepted change.
 
 ```json
 {"event":"goals-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
+```
+
+To start work for a goal, the person includes `goal` on a
+[`send`](#send) to its existing project conversation. Name the current
+open revision, the exact thread, the displayed folder or copy, the
+displayed access and a message key. Use the same values on retry.
+The whole turn belongs to one goal. A later message waits for its own
+turn. Omitting `goal` leaves the message separate, even if it repeats
+the original wording.
+
+```json
+{"op":"send","conversation":"p-book","thread":"t-01a2b3c4d5e6","draft_key":"check-index","text":"Check the index","workspace":{"type":"root","folder":"/work/Book"},"expected_mode":"ask-first","goal":{"goal":"g-01a2b3c4d5e6","expected_revision":1}}
+```
+
+Each open goal with attached work in a current listing has a `scope`.
+Its optional `turn` is the active conversation turn. Counts include
+`queued` messages, `groups` of assignments, `working` attached tasks,
+tasks `starting` when their prerequisites are met, `waits`, pending
+`reports` and `background` work. These counts overlap. A task waiting
+for a prerequisite belongs to a group. Read the current listing again
+when work changes. History and receipts omit live counts.
+
+```json
+{"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000002","change":{"kind":"stop","goal":"g-01a2b3c4d5e6","expected_revision":1}}
+```
+
+Stop follows the original turn and stable assignments through later
+groups, returns and waits. A promoted branch stays independent. The
+source message, a link or a shared project gives no control over
+another thread. A wait held for `goal` stays held through new messages
+and resume. End it with `end-wait`. A new send after resume uses the
+usual access checks and a fresh key.
+
+```json
+{"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000003","change":{"kind":"resume","goal":"g-01a2b3c4d5e6","expected_revision":2}}
 ```
 
 #### `project-notes`, `keep-note` and `forget-note`

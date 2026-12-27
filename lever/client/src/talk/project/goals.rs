@@ -1,7 +1,8 @@
 use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused, resolve, retry_key};
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
-    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, ProjectGoals, message_link,
+    ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalWork, LaunchThread,
+    ProjectGoals, message_link,
 };
 
 #[derive(Debug, PartialEq)]
@@ -13,6 +14,11 @@ pub(crate) struct GoalCommand {
 #[derive(Debug, PartialEq)]
 enum Action {
     Read(Option<String>),
+    Work {
+        work: GoalWork,
+        message: String,
+        key: Option<String>,
+    },
     Change {
         thread: Option<String>,
         change: GoalChange,
@@ -76,6 +82,39 @@ fn action(args: &[String]) -> Option<Action> {
             let expected_revision = number(revision)?;
             let goal = goal.clone();
             let (change, key) = match flag.as_str() {
+                "--for-goal" => {
+                    let (message, tail) = rest.split_last()?;
+                    if message.trim().is_empty() || message.starts_with("--") {
+                        return None;
+                    }
+                    let key = match tail {
+                        [] => None,
+                        [flag, key] if flag == "--key" && named(key) && key.len() <= 128 => Some(key.clone()),
+                        _ => return None,
+                    };
+                    return Some(Action::Work {
+                        work: GoalWork {
+                            goal,
+                            expected_revision,
+                        },
+                        message: message.clone(),
+                        key,
+                    });
+                }
+                "--stop-goal" => (
+                    GoalChange::Stop {
+                        goal,
+                        expected_revision,
+                    },
+                    options(rest, false)?.key,
+                ),
+                "--resume-goal" => (
+                    GoalChange::Resume {
+                        goal,
+                        expected_revision,
+                    },
+                    options(rest, false)?.key,
+                ),
                 "--edit-goal" => {
                     let (text, tail) = rest.split_first()?;
                     if text.trim().is_empty() {
@@ -122,7 +161,17 @@ fn action(args: &[String]) -> Option<Action> {
 pub(crate) fn parse(project: &str, args: &[String]) -> std::result::Result<Option<GoalCommand>, String> {
     if !matches!(
         args.first().map(String::as_str),
-        Some("--status" | "--goal-history" | "--add-goal" | "--edit-goal" | "--finish-goal" | "--reopen-goal")
+        Some(
+            "--status"
+                | "--goal-history"
+                | "--add-goal"
+                | "--edit-goal"
+                | "--finish-goal"
+                | "--reopen-goal"
+                | "--for-goal"
+                | "--stop-goal"
+                | "--resume-goal"
+        )
     ) {
         return Ok(None);
     }
@@ -133,7 +182,7 @@ pub(crate) fn parse(project: &str, args: &[String]) -> std::result::Result<Optio
     }))
 }
 
-fn show(thread: &str, goal: &GoalRevision) {
+fn show(thread: &str, goal: &GoalRevision, current: bool) {
     println!(
         "\n{}  {}  Revision {}",
         goal.state.label(),
@@ -141,6 +190,27 @@ fn show(thread: &str, goal: &GoalRevision) {
         goal.revision
     );
     println!("{}", plain(&goal.text));
+    if current {
+        match goal.state {
+            GoalState::Open => {
+                println!("Stop scope  {}", goal.stop_scope());
+                println!(
+                    "Stop this goal  --stop-goal {} --expect {}",
+                    plain(&goal.goal),
+                    goal.revision
+                );
+            }
+            GoalState::Stopped => {
+                println!(
+                    "Resume for new work  --resume-goal {} --expect {}",
+                    plain(&goal.goal),
+                    goal.revision
+                );
+                println!("Resume starts nothing. Earlier waits and reports stay held.");
+            }
+            _ => {}
+        }
+    }
     if let Some(done) = &goal.done_when {
         println!("Done when  {}", plain(done));
     }
@@ -194,10 +264,15 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             }
             if page.goals.is_empty() {
                 println!("No goals yet.");
+            } else {
+                println!(
+                    "Stop covers work sent for that goal and the tasks still attached to it. Other work continues."
+                );
+                println!("Actions may already have taken effect. Check the results before starting again.");
             }
         }
         for goal in &page.goals {
-            show(&page.thread, goal);
+            show(&page.thread, goal, query.goal.is_none());
         }
         if page.next.is_none() {
             return Ok(Ended::Done);
@@ -207,6 +282,15 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
 }
 
 pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<Ended> {
+    if let Action::Work { work, message, key } = &command.action {
+        let options = LaunchThread {
+            project: Some(command.project.clone()),
+            message: Some(message.clone()),
+            request_id: key.clone(),
+            ..LaunchThread::default()
+        };
+        return super::open_for(lever, options, Some(work.clone()));
+    }
     let Some((project, row)) = resolve(lever, &command.project)? else {
         return Ok(Ended::Failed);
     };
@@ -227,6 +311,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
         return Ok(Ended::Failed);
     }
     match &command.action {
+        Action::Work { .. } => unreachable!(),
         Action::Read(goal) => {
             println!("Project  {}  {}", plain(&project.name), plain(&project.id));
             read(
@@ -274,7 +359,18 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
             if saved.replayed {
                 eprintln!("Already saved. This is the original receipt. Use --status for current goals.");
             }
-            show(&row.thread, &saved.goal);
+            show(&row.thread, &saved.goal, false);
+            if !saved.replayed {
+                match change {
+                    GoalChange::Stop { .. } => println!(
+                        "Stopped this goal. Other work continues. Actions may already have taken effect. Check the results before starting again."
+                    ),
+                    GoalChange::Resume { .. } => {
+                        println!("Open for new work. Nothing restarted. Earlier waits and reports stay held.")
+                    }
+                    _ => {}
+                }
+            }
             Ok(Ended::Done)
         }
     }

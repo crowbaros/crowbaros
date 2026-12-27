@@ -43,7 +43,12 @@ fn with_wait(check: impl FnOnce(&mut Service, &mut Log, &str)) {
         Duration::from_secs(1),
         Duration::from_secs(1),
     );
-    service.handle_mcp_set_wait("thread", &json!({"on":"notification_arrived","repeat":true}), &mut log);
+    service.handle_mcp_set_wait(
+        "thread",
+        1,
+        &json!({"on":"notification_arrived","repeat":true}),
+        &mut log,
+    );
     let id = service.store.waits(None).unwrap().remove(0).id;
     check(&mut service, &mut log, &id);
     drop(service);
@@ -126,7 +131,7 @@ fn lifting_a_rate_hold_also_clears_the_recovered_delay_but_lifting_stop_keeps_it
 #[test]
 fn one_batch_gives_the_first_notification_to_a_single_wait_and_the_last_to_a_repeating_wait() {
     with_wait(|service, log, repeat| {
-        service.handle_mcp_set_wait("thread", &json!({"on":"notification_arrived"}), log);
+        service.handle_mcp_set_wait("thread", 1, &json!({"on":"notification_arrived"}), log);
         for app in ["First", "Middle", "Last"] {
             service.handle_notified(app, log);
         }
@@ -169,6 +174,7 @@ fn set_and_list_waits_use_the_local_clock_and_reread_the_saved_format() {
         let note = "Read the report.\nTell me about errors.";
         let calendar = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({
                 "on":"time", "at":"09:30", "weekdays":["friday","monday"], "note":note
             }),
@@ -182,11 +188,12 @@ fn set_and_list_waits_use_the_local_clock_and_reread_the_saved_format() {
         assert_eq!(calendar["repeat"], true);
         assert_eq!(calendar["note"], note);
         let at = unix_now().div_euclid(86_400) * 86_400 + 86_400 + 19 * 3600 + 7 * 60;
-        let once = tool_wait(service.handle_mcp_set_wait("thread", &json!({"on":"time","at":at,"note":note}), log));
+        let once = tool_wait(service.handle_mcp_set_wait("thread", 1, &json!({"on":"time","at":at,"note":note}), log));
         assert!(once["what"].as_str().unwrap().starts_with("At 3:07 PM on "), "{once}");
         assert!(once.get("calendar").is_none());
         let interval = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","every_minutes":1440,"note":note}),
             log,
         ));
@@ -223,6 +230,7 @@ fn a_running_service_retargets_the_clock_in_both_directions_and_consumes_a_date_
         use_zone(service, "UTC");
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({
                 "on":"time", "at":"09:00", "note":"Check the report."
             }),
@@ -285,6 +293,7 @@ fn lifting_stop_discards_missed_calendar_days_and_keeps_the_same_note_and_weekda
         use_zone(service, "UTC");
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({
                 "on":"time", "at":"09:00", "weekdays":["monday"], "note":"Check the report."
             }),
@@ -312,6 +321,7 @@ fn a_restart_in_another_zone_keeps_one_missed_time_on_its_original_weekday() {
         use_zone(service, "UTC");
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({
                 "on":"time", "at":"09:00", "weekdays":["monday"], "note":"Read the weekly report."
             }),
@@ -344,6 +354,7 @@ fn a_time_that_passes_before_the_new_zone_is_noticed_still_comes() {
             let time = format!("{:02}:{:02}", due / 3600 % 24, due / 60 % 60);
             let wait = tool_wait(service.handle_mcp_set_wait(
                 "thread",
+                1,
                 &json!({"on":"time","at":time,"note":"Read the report."}),
                 log,
             ));
@@ -406,6 +417,7 @@ fn one_time_reminders_follow_the_zone_in_archive_previews_and_end_notices_before
         let at = unix_now().div_euclid(86_400) * 86_400 + 86_400 + 19 * 3600;
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","at":at,"note":"Read the report."}),
             log,
         ));
@@ -431,6 +443,7 @@ fn a_date_matched_before_a_write_failure_keeps_its_due_time_through_a_zone_chang
         let time = format!("{:02}:{:02}", when / 3600 % 24, when / 60 % 60);
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","at":time,"note":"Read the report."}),
             log,
         ));
@@ -467,6 +480,7 @@ fn lifting_stop_with_an_unreadable_zone_keeps_the_first_local_time_after_the_mes
         let time = format!("{:02}:{:02}", (due / 3600 + 20) % 24, due / 60 % 60);
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time", "at":time, "note":"Read the report."}),
             log,
         ));
@@ -499,6 +513,7 @@ fn a_skipped_date_in_the_new_zone_does_not_hide_the_following_missed_weekday() {
         use_zone(service, "UTC");
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time", "at":"09:00", "weekdays":["friday"], "note":"Read the report."}),
             log,
         ));
@@ -529,7 +544,7 @@ fn an_unreadable_zone_leaves_fixed_times_running_and_defers_only_calendar_times(
             json!({"on":"time", "at":"09:00", "note":"Check the inbox."}),
         ]
         .map(|args| {
-            let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+            let wait = tool_wait(service.handle_mcp_set_wait("thread", 1, &args, log));
             let id = wait["wait"].as_str().unwrap().to_owned();
             let mut record = service.store.wait(&id).unwrap().unwrap();
             record.next_at = Some(unix_now() - 100);
@@ -576,18 +591,21 @@ fn setting_fixed_times_does_not_require_a_zone() {
         service.later.clock.localtime = service.store.path().to_owned();
         let once = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","in_minutes":10,"note":"Send the summary."}),
             log,
         ));
         assert_eq!(once["what"], "Local time unavailable");
         let interval = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","every_minutes":60,"note":"Review the log."}),
             log,
         ));
         assert!(interval["next"].is_i64());
         let daily = service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","at":"09:00","note":"Review the log."}),
             log,
         );
@@ -602,6 +620,7 @@ fn a_stop_lifted_before_a_missed_reminder_cannot_erase_it_when_moving_east() {
             use_zone(service, "Etc/GMT+5");
             let wait = tool_wait(service.handle_mcp_set_wait(
                 "thread",
+                1,
                 &json!({"on":"time", "at":"09:00", "note":"Read the report."}),
                 log,
             ));
@@ -650,6 +669,7 @@ fn a_new_local_time_that_passes_under_stop_stays_skipped_even_if_the_zone_was_un
         let time = format!("{:02}:{:02}", due / 3600 % 24, due / 60 % 60);
         let wait = tool_wait(service.handle_mcp_set_wait(
             "thread",
+            1,
             &json!({"on":"time","at":time,"note":"Check the report."}),
             log,
         ));
@@ -682,7 +702,7 @@ fn a_schedule_write_error_cannot_leave_the_thread_held_or_deliver_a_time_that_pa
                 } else {
                     json!({"on":"time","at":future,"every_minutes":30,"note":"Check the log."})
                 };
-                let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+                let wait = tool_wait(service.handle_mcp_set_wait("thread", 1, &args, log));
                 let timer = wait["wait"].as_str().unwrap();
                 assert_eq!(wait["next"], future);
                 service.refresh_wait_clock(now, log);
@@ -753,7 +773,7 @@ fn an_interrupted_release_does_not_delay_an_independent_calendar_match() {
             json!({"on":"time","at":"09:00","note":"Check the report."}),
         ]
         .map(|args| {
-            let wait = tool_wait(service.handle_mcp_set_wait("thread", &args, log));
+            let wait = tool_wait(service.handle_mcp_set_wait("thread", 1, &args, log));
             let id = wait["wait"].as_str().unwrap().to_owned();
             let mut record = service.store.wait(&id).unwrap().unwrap();
             record.next_at = Some(now - 60);

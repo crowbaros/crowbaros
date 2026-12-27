@@ -20,10 +20,19 @@ TITLE = 'River crossing review'
 OPEN = 'Open Atlas in Files on your workspace'
 MOVE = 'Move the notes editor to workspace 2'
 READ = 'Read the map terminal'
+LABELS = 'Check the labels on the north map'
+DROPPED = 'Check the labels on the west map'
+KEY = 'Prepare the south map key'
+RELEASE = ROOT + '/goal-release'
+MAP_DRAFT = 'Keep this map draft'
 
 
 def script():
     return [
+        {'match': KEY, 'reply': 'South map key ready'},
+        {'match': LABELS, 'hold_until': RELEASE,
+         'tool_call': {'name': 'crowbar_set_wait', 'arguments': {'on': 'notification_arrived', 'repeat': True}},
+         'after_tool': 'Unexpected late wait {tool_output}'},
         {'match': READ, 'tool_call': {'name': 'crowbar_read_terminal', 'arguments_file': ROOT + '/read.json'},
          'after_tool': 'Read result {tool_output}'},
         {'match': MOVE, 'tool_call': {'name': 'crowbar_windows_move', 'arguments_file': ROOT + '/move.json'},
@@ -497,14 +506,16 @@ def conversation(stub, projects, atlas, beacon):
     session.key('ctrl', 'l')
     click(stub, 'project-heading:' + projects[BEACON])
     opened(BEACON, beacon, note)
-    session.check('the other project kept its draft', len(turns(stub)) == before + 1)
+    session.check('the other project kept its draft and both conversations stayed in place',
+                  len(turns(stub)) == before + 3 and bound_conversations(records(), bindings))
 
 
-def goals_match(page, project, thread, turn, source, expected):
+def goals_match(page, project, thread, turn, source, expected, *, idle=True, latest=None):
+    number, message = latest or (turn, source)
     rows = page.get('goals', [])
     if (page.get('reply') != 'project-goals' or page.get('version') != 1 or page.get('next') is not None
-            or page.get('project') != project or page.get('thread') != thread or not page.get('idle')
-            or page.get('latest') != dict(turn=turn, message=source, shortened=False)
+            or page.get('project') != project or page.get('thread') != thread or page.get('idle') != idle
+            or page.get('latest') != dict(turn=number, message=message, shortened=False)
             or len(rows) != len(expected)):
         return False
     return all(row.get('turn') == turn and row.get('source') == source and row.get('goal')
@@ -523,7 +534,7 @@ def project_goals(stub, projects, thread, turn, source):
     session = stub.session
     project = projects[ATLAS]
     before = len(turns(stub))
-    draft = 'Keep this map draft'
+    draft = MAP_DRAFT
     query = dict(op='project-goals', version=1, project=project, thread=thread)
 
     def shown(control):
@@ -532,10 +543,10 @@ def project_goals(stub, projects, thread, turn, source):
     def selected(goal):
         shown(f'goal-source:{goal["goal"]}:{goal["revision"]}')
 
-    def read(expected, **fields):
+    def read(expected, *, idle=True, latest=None, **fields):
         def matches():
             page = stub.lever_surface({**query, **fields})
-            return goals_match(page, project, thread, turn, source, expected) and page
+            return goals_match(page, project, thread, turn, source, expected, idle=idle, latest=latest) and page
         return session.wait('Lever keeps the exact goals in order and the original message', matches)['goals']
 
     def terminal(step, *args):
@@ -645,6 +656,76 @@ def project_goals(stub, projects, thread, turn, source):
     capture(session, '29-draft')
     session.check('reading, correcting and reopening goals started no work', len(turns(stub)) == before)
 
+    def send(goal, key, message):
+        command = ['crowbar-agent', 'project', 'Atlas', '--for-goal', goal['goal'],
+                   '--expect', str(goal['revision']), '--key', key, message]
+        session.as_app(shlex.join(command), ROOT + '/goals-' + key)
+
+    running = (turn + 1, LABELS)
+    kept = (turn + 2, KEY)
+    waiting = dict(queued=1, groups=0, working=0, starting=0, waits=0, reports=0, background=0)
+    active = dict(reopened, scope=dict(waiting, turn=running[0]))
+    stopped = dict(reopened, state='stopped', revision=4, change='stop', scope=None)
+    pending = dict(edit, scope=waiting)
+    waits = dict(op='waits', thread=thread)
+    session.check('Atlas starts without a wait', stub.lever_surface(waits)['waits'] == [])
+    try:
+        send(reopened, 'map-start', LABELS)
+        session.wait('the scripted reply is in flight for the labels turn',
+                     lambda: (requests := turns(stub)[before:]) and len(requests) == 1
+                     and LABELS in requests[0]['prompt'] and requests[0]['decision'] == 'tool_call', timeout=60)
+        send(reopened, 'map-dropped', DROPPED)
+        read([active, dict(edit, scope=None)], idle=False, latest=running)
+        send(edit, 'map-key', KEY)
+        read([active, pending], idle=False, latest=running)
+        status = terminal('busy', '--status')
+        session.check('the terminal shows a whole turn and two separate queues before Stop',
+                      f"Turn {running[0]} · 1 queued message" in status and status.count('1 queued message') == 2
+                      and f"--stop-goal {first['goal']} --expect 3" in status
+                      and 'Actions may already have taken effect' in status and draft not in status)
+        session.key('ctrl', 'shift', 'g')
+        selected(reopened)
+        shown('goal-stop')
+        capture(session, '30-stop-scope')
+        session.key('s')
+        selected(stopped)
+        shown('goal-resume-work')
+        capture(session, '31-stopped')
+    finally:
+        session.run('touch ' + RELEASE)
+    read([stopped, dict(edit, scope=None)], latest=kept)
+    session.wait('only the other goal got a new turn',
+                 lambda: (v := session.agent_view()) and completed(v, thread, kept[0])
+                 and v['state']['turns'][-2]['message'] == LABELS
+                 and v['state']['turns'][-2]['state']['kind'] == 'stopped'
+                 and v['state']['turns'][-1]['message'] == KEY
+                 and 'South map key ready' in v['state']['turns'][-1]['answer'], timeout=60)
+    status = terminal('stopped', '--status')
+    session.check('the terminal offers to resume only the stopped goal',
+                  f"--resume-goal {first['goal']} --expect 4" in status
+                  and f"--stop-goal {edit['goal']} --expect 2" in status and 'Resume starts nothing' in status)
+    session.key('r')
+    resumed = dict(reopened, revision=5, change='resume', scope=None)
+    selected(resumed)
+    read([resumed, dict(edit, scope=None)], latest=kept)
+    capture(session, '32-resumed')
+    session.key('esc')
+    shown('project-goals')
+    session.type(' again')
+    session.wait('the original draft still has focus and no goal restarted',
+                 lambda: (v := session.agent_view()) and v['draft'] == draft + ' here again'
+                 and completed(v, thread, kept[0]))
+    capture(session, '33-other-goal')
+    session.check('the late reply set no wait and the stopped queue never reached the Model',
+                  stub.lever_surface(waits)['waits'] == [] and only_goal_prompts(turns(stub)[before:]))
+
+
+def only_goal_prompts(requests):
+    return (len(requests) == 2 and LABELS in requests[0]['prompt'] and KEY in requests[1]['prompt']
+            and [r['decision'] for r in requests] == ['tool_call', 'text']
+            and all(not r['forbidden_found'] and not r['tool_output'] and DROPPED not in r['prompt']
+                    and MAP_DRAFT not in r['prompt'] for r in requests))
+
 
 def open_matching_folder(stub):
     session = stub.session
@@ -690,7 +771,7 @@ def restore_draft(stub, project):
 
 
 def run(session):
-    with StubModelSession(session, ROOT, seed_clipboard=False, rules=script(), forbidden=(HELD,)) as stub:
+    with StubModelSession(session, ROOT, seed_clipboard=False, rules=script(), forbidden=(HELD, MAP_DRAFT, DROPPED)) as stub:
         session.key(*AGENT_SUMMON)
         session.wait('the drawer reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
         projects = fixture(stub)

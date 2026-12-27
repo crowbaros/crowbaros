@@ -2068,7 +2068,7 @@ pub struct WaitWire {
     /// Whether it waits again after its turn starts.
     #[serde(default)]
     pub repeat: bool,
-    /// Why it is held, when it is: `stop`, `too-often`, or `passed` (it was
+    /// Why it is held, when it is: `stop`, `goal`, `too-often`, or `passed` (it was
     /// for once, and what it waited for came while a Stop held it: it comes
     /// never, and is kept until it is ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]

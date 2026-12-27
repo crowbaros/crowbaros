@@ -17,6 +17,7 @@ use crowbar_protocol::lever::{
 use std::time::{Duration, Instant};
 
 pub(super) struct QueuedMessage<'a> {
+    pub(super) return_from: Option<u64>,
     pub(super) conversation: Option<&'a crate::store::ConversationSend>,
     pub(super) peer_id: Option<u64>,
     pub(super) catalog_folder: Option<QueuedFolder>,
@@ -64,6 +65,10 @@ impl Service {
     pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
         let active = self.turns.working_turn(thread_id)?;
         if active.stop_asked.is_some()
+            || !matches!(
+                self.recorded().goal_turn(thread_id, active.turn),
+                Ok(crate::store::GoalTurn::Unscoped)
+            )
             || self.session_change_pending(thread_id)
             || self.compacting(thread_id, active.turn)
         {
@@ -195,6 +200,7 @@ impl Service {
             .thread_harness(thread_id)
             .is_some_and(crate::harness::Harness::requires_steer_confirmation);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            return_from: None,
             conversation: request.conversation.as_ref(),
             thread_id,
             catalog_folder,
@@ -444,6 +450,7 @@ impl Service {
         };
         let effects = self.queue(
             QueuedMessage {
+                return_from: None,
                 conversation: request.conversation.as_ref(),
                 peer_id: Some(client.peer_id),
                 catalog_folder,
@@ -679,6 +686,7 @@ impl Service {
     /// answers `peer_id` with `queued`.
     pub(super) fn queue(&mut self, msg: QueuedMessage<'_>, log: &mut Log) -> Effects {
         let QueuedMessage {
+            return_from,
             conversation,
             peer_id,
             catalog_folder,
@@ -710,6 +718,7 @@ impl Service {
             .flatten();
         let delegate_json = delegate.as_ref().and_then(|target| serde_json::to_string(target).ok());
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
+            return_from,
             conversation,
             thread_id,
             catalog_folder,

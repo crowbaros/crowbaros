@@ -36,10 +36,17 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
         match goals.current().map(|row| &row.state) {
             None => &["N new", "Esc close"],
             Some(GoalState::Finished) if goals.idle => &["↑↓ move", "N new", "H history", "R reopen", "Esc close"],
-            Some(GoalState::Open) if goals.idle => {
-                &["↑↓ move", "N new", "Enter edit", "H history", "F finish", "Esc close"]
-            }
-            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "Esc close"],
+            Some(GoalState::Stopped) => &["↑↓ move", "N new", "H history", "R resume", "Esc close"],
+            Some(GoalState::Open) if goals.idle && goals.current().is_some_and(|goal| goal.scope.is_none()) => &[
+                "↑↓ move",
+                "N new",
+                "Enter edit",
+                "H history",
+                "S stop",
+                "F finish",
+                "Esc close",
+            ],
+            Some(GoalState::Open) => &["↑↓ move", "N new", "Enter edit", "H history", "S stop", "Esc close"],
             Some(_) => &["↑↓ move", "N new", "H history", "Esc close"],
         }
     }
@@ -125,13 +132,31 @@ fn revision_actions(
             true,
         ));
         actions = match row.state {
-            GoalState::Open => actions.child(control(
-                "goal-finish",
-                "Finish",
-                "F",
-                GoalAction::Finish(target),
-                goals.idle,
-            )),
+            GoalState::Open => actions
+                .child(control(
+                    "goal-finish",
+                    "Finish",
+                    "F",
+                    GoalAction::Finish(target.clone()),
+                    goals.idle && row.scope.is_none(),
+                ))
+                .child(
+                    control("goal-stop", "Stop goal", "S", GoalAction::Stop(target), true).aria_description(format!(
+                        "{} · {}. Other work continues. Actions may already have taken effect.",
+                        row.text,
+                        row.stop_scope()
+                    )),
+                ),
+            GoalState::Stopped => actions.child(
+                control(
+                    "goal-resume-work",
+                    "Resume goal",
+                    "R",
+                    GoalAction::ResumeWork(target),
+                    true,
+                )
+                .aria_description("Allow new work. Nothing restarts."),
+            ),
             GoalState::Finished => actions.child(control(
                 "goal-reopen",
                 "Reopen",
@@ -192,6 +217,26 @@ fn row(
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.text, 0.04))))
             .on_click(cx.listener(move |this, _, w, cx| this.action(ThreadAction::Goal(select.clone()), w, cx)));
+    }
+    if goals.history.is_none() {
+        let description = match goal.state {
+            GoalState::Open => Some(format!(
+                "Stop scope · {}\nOther work continues. Actions may already have taken effect.",
+                goal.stop_scope()
+            )),
+            GoalState::Stopped => Some(
+                "Resume allows new work. Nothing restarts. Earlier waits and reports stay held. Check what already took effect.".into()
+            ),
+            _ => None,
+        };
+        if let Some(description) = description {
+            item = item.child(
+                line(description.clone(), p.muted, p)
+                    .id("goal-scope")
+                    .role(Role::Status)
+                    .aria_label(description),
+            );
+        }
     }
     for (name, text) in [("Done when", &goal.done_when), ("Stop when", &goal.stop_when)] {
         if let Some(text) = text {

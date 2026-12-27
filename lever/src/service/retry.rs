@@ -97,6 +97,9 @@ impl Recorded<'_> {
 
     pub(super) fn offered_retry(&self, thread: &ThreadRecord) -> Option<RetryOffer> {
         let turn = thread.turns.last()?;
+        if self.goal_turn(&thread.id, turn.turn).ok()? == crate::store::GoalTurn::Closed {
+            return None;
+        }
         retry_offer(thread, self.comparing_turn(&thread.id, turn.turn))
     }
 
