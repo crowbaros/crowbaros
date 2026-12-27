@@ -8086,9 +8086,8 @@ A preview changes nothing:
 | `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
 
 `threads` names other threads that reported an edit to the file during the
-turn or since. An edit reported through a link that was made or changed since
-the turn began counts for every file with that name, as `shared` or
-`unattributed`. An edit that the person made in a file while the turn's harness
+turn or since. An edit counts for the file that the reported path led to at the
+time, through any link. An edit that the person made in a file while the turn's harness
 edited the same file can't be told apart. `incomplete` says that some files
 were not looked at. `not_covered` names up to 64 paths that recovery leaves
 out, such as ignored files, and `not_covered_count` counts them all. It doesn't
@@ -8129,7 +8128,9 @@ Lever keeps the files in `recovery.db` in its state folder, readable by this
 account alone. It keeps the 32 newest points of each project and up to 1 GiB
 of contents, and drops the oldest first. It keeps no point when that would
 leave less than 512 MiB free, and says so in its log without naming files.
-Deleting a thread deletes its points. A restored file gets a new inode, so
+Deleting a thread deletes its points. While
+another turn's point needs them, the paths it reported editing stay, without its
+name, so that a file both changed is still `shared`. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
 made again gets the permissions it had, or is private when Lever doesn't know
 them. A folder that the turn made stays,

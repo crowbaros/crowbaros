@@ -216,10 +216,12 @@ impl<'a> Places<'a> {
         if let Some(rules) = copies::info_exclude(root)? {
             ignores.add(root, &rules)?;
         }
-        let (mut folder, mut at) = (folder.try_clone()?, root.clone());
+        let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
         let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
         while let Some(part) = parts.next() {
-            ignores.read(&folder, &at)?;
+            if let Some(folder) = &folder {
+                ignores.read(folder, &at)?;
+            }
             at.push(part);
             if parts.peek().is_none() {
                 return Ok(ignores.matched(&at, false));
@@ -227,9 +229,9 @@ impl<'a> Places<'a> {
             if ignores.matched(&at, true) {
                 return Ok(true);
             }
-            folder = match openat(&folder, part.as_os_str(), FOLDER, Mode::empty()) {
-                Err(Errno::NOENT) => return Ok(false),
-                next => next?.into(),
+            folder = match folder.map(|folder| openat(&folder, part.as_os_str(), FOLDER, Mode::empty())) {
+                None | Some(Err(Errno::NOENT)) => None,
+                Some(next) => Some(next?.into()),
             };
         }
         Ok(true)

@@ -864,6 +864,16 @@ CREATE TABLE recovery_points (
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     point TEXT NOT NULL UNIQUE
 );
+CREATE TABLE recovery_edits (
+    turn_id INTEGER NOT NULL,
+    thread_id TEXT,
+    turn_number INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    newest_turn INTEGER NOT NULL,
+    first_edited_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path,newest_turn)
+) WITHOUT ROWID;
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
     file INTEGER NOT NULL,

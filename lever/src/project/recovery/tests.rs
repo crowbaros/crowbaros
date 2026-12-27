@@ -19,7 +19,6 @@ struct Kit {
     keeper: Keeper,
     reported: Reported,
     registered: Vec<String>,
-    began: i64,
 }
 
 fn folder(path: &Path) -> Folder {
@@ -48,7 +47,6 @@ impl Kit {
             keeper: Keeper::start(&outer.join("state")).unwrap().0,
             reported: Reported::default(),
             registered: Vec::new(),
-            began: i64::MAX,
             root,
             outer,
         }
@@ -79,7 +77,7 @@ impl Kit {
         assert!(self.keeper.save_start(Start {
             point: point.into(),
             project: "p".into(),
-            at: self.began,
+            at: 1,
             scope: self.scope.clone(),
             snapshot: snapshot.clone(),
             large,
@@ -544,28 +542,6 @@ fn an_unfinished_turn_is_compared_in_the_folders_it_began_in() {
 }
 
 #[test]
-fn reports_made_through_a_link_to_the_folder_count() {
-    let mut kit = Kit::new();
-    kit.write("own", "before\n");
-    kit.write("shared", "before\n");
-    kit.turn(&[("own", Some(b"after\n")), ("shared", Some(b"after\n"))]);
-    let alias = kit.outer.join("alias");
-    symlink(&kit.root, &alias).unwrap();
-    let through = |path: &str| alias.join(path).to_str().unwrap().to_owned();
-    kit.reported.own = BTreeSet::from([through("own"), through("shared")]);
-    let other = BTreeSet::from(["t-other".to_owned()]);
-    kit.reported.during.insert(through("shared"), other);
-    let seen = kit.preview();
-    assert_eq!(
-        outcomes(&seen),
-        [
-            ("own", RecoveryOutcome::Restores, None),
-            ("shared", RecoveryOutcome::Conflict, Some(RecoveryConflict::Shared))
-        ]
-    );
-}
-
-#[test]
 fn old_points_wait_for_a_restore_to_finish() {
     let kit = Kit::new();
     kit.begin("point");
@@ -697,37 +673,6 @@ fn a_file_ignored_since_and_a_root_that_became_a_repository_are_left_alone() {
 }
 
 #[test]
-fn a_link_that_changed_since_the_turn_began_proves_nothing() {
-    let mut kit = Kit::new();
-    kit.began = 1;
-    for path in ["one/chapter", "two/chapter"] {
-        kit.write(path, "before\n");
-    }
-    kit.turn(&[("one/chapter", Some(b"after\n")), ("two/chapter", Some(b"after\n"))]);
-    let alias = kit.outer.join("alias");
-    symlink(kit.root.join("two"), &alias).unwrap();
-    let through = alias.join("chapter").to_str().unwrap().to_owned();
-    kit.reported.own = BTreeSet::from([through.clone(), kit.full("one/chapter")]);
-    let unattributed = Some(RecoveryConflict::Unattributed);
-    assert_eq!(
-        outcomes(&kit.preview()),
-        [
-            ("one/chapter", RecoveryOutcome::Restores, None),
-            ("two/chapter", RecoveryOutcome::Conflict, unattributed)
-        ]
-    );
-    let other = BTreeSet::from(["t-other".to_owned()]);
-    kit.reported.during.insert(through, other);
-    let seen = kit.preview();
-    assert!(
-        seen.files
-            .iter()
-            .all(|file| file.conflict == Some(RecoveryConflict::Shared)),
-        "{seen:?}"
-    );
-}
-
-#[test]
 fn clean_up_stays_inside_the_project_as_it_is_now() {
     let mut kit = Kit::new();
     kit.begin("point");
@@ -786,6 +731,32 @@ fn files_that_can_go_back_come_first_when_there_are_too_many_to_list() {
     let first = seen.files[0].path.as_str();
     assert_eq!((first, seen.files.len(), seen.more), ("z", MAX_FILES, 2));
     assert_eq!(kit.restore(&seen, &[]).restored, ["z"]);
+}
+
+#[test]
+fn a_new_ignore_rule_counts_also_where_the_folder_is_gone_and_new_coverage_needs_a_new_preview() {
+    let mut kit = Kit::new();
+    kit.write("notes/deep/draft.txt", "before\n");
+    kit.turn(&[("notes/deep/draft.txt", None)]);
+    fs::remove_dir_all(kit.root.join("notes")).unwrap();
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [("notes/deep/draft.txt", RecoveryOutcome::Restores, None)]
+    );
+    kit.write(".gitignore", "*.txt\n");
+    assert!(matches!(kit.try_restore(&seen, &[]), Ok(Recovery::Preview(now)) if now.stale));
+    assert!(!kit.root.join("notes").exists());
+
+    let kit = Kit::new();
+    kit.write(".gitignore", "local\n");
+    kit.write("a", "before\n");
+    kit.begin("point");
+    kit.write("a", "after\n");
+    let seen = kit.preview();
+    kit.write("local", "x");
+    assert!(matches!(kit.try_restore(&seen, &["a"]), Ok(Recovery::Preview(now)) if now.stale));
+    assert_eq!(kit.text("a"), "after\n");
 }
 
 #[test]

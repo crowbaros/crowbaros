@@ -180,6 +180,24 @@ impl Store {
         })
     }
 
+    /// Takes a deleted thread's name off its edits. They stay for as long as
+    /// another turn's recovery point needs them, so that its files are not
+    /// taken for that turn's alone.
+    pub(in crate::store) fn forget_recovery_thread(&self, thread: &str) -> Result<(), String> {
+        let failed = |e| format!("could not forget the thread's edits: {e}");
+        self.conn
+            .execute("UPDATE recovery_edits SET thread_id=NULL WHERE thread_id=?1", [thread])
+            .map_err(failed)?;
+        self.conn
+            .execute(
+                "DELETE FROM recovery_edits WHERE thread_id IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM recovery_points WHERE turn_id<=newest_turn)",
+                [],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
     pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
         self.conn.execute(
             "INSERT INTO turn_changes(turn_id,project,base) VALUES (?1,?2,?3)",
@@ -332,8 +350,8 @@ fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
         ..Reported::default()
     };
     let mut query = conn.prepare(
-        "SELECT e.path,w.thread_id,w.turn_number,e.first_edited_at,e.edited_at FROM turn_edits e
-         JOIN turns w ON w.id=e.turn_id WHERE e.turn_id=?1 OR e.newest_turn>=?1",
+        "SELECT path,coalesce(thread_id,''),turn_number,first_edited_at,edited_at FROM recovery_edits
+         WHERE turn_id=?1 OR newest_turn>=?1",
     )?;
     let mut rows = query.query([turn])?;
     while let Some(row) = rows.next()? {

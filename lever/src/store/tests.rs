@@ -12,6 +12,7 @@ mod notes;
 mod order;
 mod projects;
 mod promotion;
+mod recovery;
 mod related;
 mod repeat;
 mod resume;

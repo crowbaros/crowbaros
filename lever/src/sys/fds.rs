@@ -221,6 +221,16 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// The file a path leads to now, through every link. Parts that are not there
+/// stay as they are written.
+pub(crate) fn real_path(path: &Path) -> PathBuf {
+    let real = path.ancestors().find_map(|part| {
+        let rest = path.strip_prefix(part).ok()?;
+        Some(normalize_lexical(&part.canonicalize().ok()?.join(rest)))
+    });
+    real.unwrap_or_else(|| normalize_lexical(path))
+}
+
 /// Howard Hinnant's civil-from-epoch day count (`1970-01-01 => 0`).
 pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let max_day = match month {
