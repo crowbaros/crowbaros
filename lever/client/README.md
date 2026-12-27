@@ -388,8 +388,16 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [why](../README.md#what-refuses-a-copy). Use `--exclude PATH` to leave out
   part of a large folder, or `--copy none` to share the parent's folder.
   `--exclude` goes with `--copy`, so if Lever chose the copy, use
-  `--copy current --exclude PATH`. Leave `--copy` out with `--child`. A child
-  with read-only access gets no copy.
+  `--copy current --exclude PATH`. A child with read-only access gets no copy.
+
+  With `--child ID`, omit `--copy` to leave the files alone. To check a fix
+  in that child's Git copy, add `--copy commit=SHA` with a full local commit
+  ID and no other copy options. The child keeps its ignored build output.
+  `git diff lever-previous lever-start` shows what changed since the last
+  revision. If the first task used `--compare-with`,
+  `git diff lever-base lever-start` shows the whole change. Lever refuses
+  a copy with edits or commits of its own. Omit `--child` to start a fresh
+  conversation in a new copy.
 
   The work stays in the copy until you or the parent [brings it
   over](../README.md#where-a-delegate-works). Lever keeps the copy, and `tasks`

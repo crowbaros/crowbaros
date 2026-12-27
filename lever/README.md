@@ -4078,7 +4078,8 @@ when
 - `earlier_turns` comes without `messages`, or with a `context`
 - an assignment names `files` and asks for less access
 - `workspace` names a folder or an existing copy, asks for a copy together with
-  less access, or comes with `continue_child`
+  less access, or comes with `continue_child` and more than a copy's
+  `start.revision` with a full commit ID
 - an option of a copy is malformed, such as a `compare_with` that is no full
   commit ID
 - one child gets two assignments
@@ -4110,7 +4111,24 @@ refuses the assignment.
 {"op":"delegate","thread":"t-01a2b3c4d5e6","turn":2,"key":"restart","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Also check the count after a restart.","continue_child":"t-abcdef012345"}]}
 ```
 
-It keeps the access it has and never gets more. Asking for its own access is
+Leave out `workspace` to keep the files as they are. To review a fix in the
+same Git copy, give a new key and just the full local commit ID in the copy's
+`start.revision`. The same child can run a focused check with its earlier
+ignored build output. For example, one assignment might be
+
+```json
+{"instance":"work","model":"work/one","effort":"high","brief":"Check your findings against this fix and rerun the count test.","continue_child":"t-abcdef012345","workspace":{"type":"copy","start":{"revision":"617e132f5300cfb39cf6fa847e7d9c666d99d77b"}}}
+```
+
+Lever keeps the folder, branch, exclusions and original `compare_with`.
+It checks the last starting commit, index and files, including untracked
+files outside Git's ignore rules. If the copy has edits or commits of its
+own, started with uncommitted work, or an ignored file would be replaced,
+Lever refuses and offers a new copy. For an independent review leave out
+`continue_child` and give a new copy the new revision and the original base.
+That child starts without the earlier conversation.
+
+The returning child keeps the access it has and never gets more. Asking for its own access is
 fine and any other is refused. A child with its parent's access keeps the mode
 the person picked in it, as far as the parent allows now. If the two modes
 differ in when they ask the person, so that no access keeps to both, Lever
@@ -4213,7 +4231,10 @@ copy.
 
 `git diff lever-start` alone shows files that Git never tracked as deleted. With
 `compare_with`, `git diff lever-base lever-start` shows the work as it was
-given, new files included. A copy has no history from before it was made, so
+given, new files included. After an update, `git diff lever-previous lever-start`
+shows just what changed since the previous revision. Each update moves
+`lever-previous` to the last `lever-start` and leaves `lever-base` in place.
+A copy has no history from before it was made, so
 `git merge-base main HEAD` works only in the project. Files over 64 MiB, and
 everything past 256 MiB of edited and untracked files, stay out of
 `lever-start`. `left_out` names them as too large to compare. A copy of a plain
@@ -6954,8 +6975,9 @@ The copy then holds that commit as `refs/lever-base`. `git.compared` has its
 filtered commit was needed. Neither commit has its history in the copy, so
 name both sides of a diff: `git diff lever-base HEAD` shows what was
 committed since. A [delegate's copy](#where-a-delegate-works) also has
-`refs/lever-start`. A commit that
-isn't in the folder's repository gives `invalid-request`. Lever doesn't
+`refs/lever-start`. When a returning child takes a new revision,
+`git.previous_revision` names the commit at `refs/lever-previous`.
+A commit that isn't in the folder's repository gives `invalid-request`. Lever doesn't
 fetch it.
 
 ```json
