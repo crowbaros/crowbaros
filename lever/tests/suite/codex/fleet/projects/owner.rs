@@ -20,11 +20,12 @@ impl Machines {
         let owner = start(&here.0);
         let visitor = start(&there.0);
         let pair = pair_machines(&owner, &visitor);
-        let id = project(&owner, &here.0.join("lever-home/Book"), None);
+        let root = here.0.join("lever-home/Book");
+        let id = project(&owner, &root, None);
         let local = project(&visitor, &there.0.join("lever-home/Pages"), None);
         if fast {
             let mut person = handshake(&owner.person);
-            let models = call(&mut person, json!({"op":"models","instance":"fixture"}));
+            let models = call(&mut person, json!({"op":"models","instance":"fixture","cwd":root}));
             assert_eq!(models["reply"], "models", "{models}");
             let start = json!({"instance":"fixture","model":"fixture","switches":{"fast":true}});
             let saved = call(
