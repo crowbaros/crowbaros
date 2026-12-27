@@ -408,8 +408,8 @@ out. Its frames are drawn as they come, and one that comes late or broken holds
 up neither the picture nor the sound. One that gives nothing for three seconds
 is lost.
 
-When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
-displays blank until the recorder has ended them, or for 300 ms. The recorder
+When the desktop locks, Fulcrum stops the recorder's sessions and leaves every
+display blank until the recorder has ended them, or for 300 ms. The recorder
 lets go of the microphone and the camera first, so a lock screen that shows says
 that nothing listens or watches, unless the recorder was stuck for those 300 ms.
 A stuck recorder does not keep a person from the lock screen.
@@ -1260,7 +1260,10 @@ outside service where the machine is, with nobody asking it to.
 
 - **Fulcrum starts locked**, and while it is locked it shows the shell's lock
   screen and nothing else, and gives input to the lock screen alone
-  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)).
+  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The lock screen may
+  have a layer surface on each display. A display without one is blank. The
+  keyboard goes to one that asks for exclusive keyboard interactivity, or to
+  nobody.
 - **Only the unlock authority unlocks.** The unlock helper takes the
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The
@@ -1560,7 +1563,8 @@ the current choice in each process and redraws its windows on a change.
 
 The [Appearance plan](appearance/architecture.md) gives the person's
 desktop one owner in `crowbar-theme`. It keeps a copy of the applied theme,
-its wallpaper and the person's preferences in one record. A preview is
+its wallpaper, the person's preferences and the lock screen's own wallpaper
+in one record. A preview is
 temporary. Only an explicit choice changes the saved record. Generated app
 settings follow that record.
 
@@ -1696,7 +1700,8 @@ names in the active theme resolve to the shell's built-in artwork. A theme
 can use one of those names for a picture of its own.
 An unmarked image stays private until the person
 chooses what to do with it. The launcher gives the shell the header and
-bounded pixels for the same revision. It keeps personal paths out of both
+bounded pixels for the same revision, and the same for a lock screen that has
+its own wallpaper. It keeps personal paths out of both
 replies. The [reader fixtures](../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
 hold the action library, theme store, launcher and shell to that contract.
 
@@ -2823,14 +2828,25 @@ from what [Lever supports today](../lever/README.md#delegate).
   that place is still possible. The card comes first, then a check of the
   folder, the copies, a second check of folders, limits and settings, and one
   transaction that saves the task and gives the child its copy. Before that
-  transaction there is no task, child or brief, so a failure, a Stop or a
-  restart leaves only copies to remove. A task that waits for others has its place
+  transaction no new child or task has started. A failure, Stop or restart
+  can leave unused new copies to remove. A task that waits for others has its place
   decided with its request, and takes the other steps when it is due. [One
   entry](../lever/src/service/instances/projects/preparing.rs) for each request
   holds its copies and its places until then, and one way of giving it up
   answers the caller and hands the copies over for removal. The child's folder
   comes from the copy it was given. No path leads from a chosen copy to the
   shared folder: one that can't be made or verified refuses its assignment.
+- **Only an explicit revision updates a returning child's copy.** Use the
+  same copy worker and folder checks as for new work. Verify the saved branch
+  and commit, the index and the working files. Keep ignored output, the
+  original comparison commit and untouched files in place. The worker
+  [keeps the old files](../lever/src/project/copies/git/review.rs) until
+  the task and updated copy details are saved together. Giving up an update
+  restores the files it replaced and never removes the child's copy. The child
+  and the copy stay reserved through acceptance or rollback. Shutdown waits
+  for the worker to finish. If the process dies and leaves the update folder
+  in Git without its live lock, Lever refuses that copy and keeps its files
+  for inspection. Use a new copy for further work.
 - **A copy lifts no limit and adds none.** It keeps edits apart. It is no
   boundary, so with Full access a child can still reach the original. The
   original project folder stays the source of a copy at any depth, and a copy

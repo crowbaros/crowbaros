@@ -2,7 +2,7 @@
 
 use super::{
     ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, REVISION_LIMIT, Record, SavedAppearance, active_bytes,
-    backdrop::{self, NewPixels, Picture},
+    backdrop::{self, NewPixels, SavedWallpaper},
     desktop::Desktop,
     files, invalid, load, parse,
 };
@@ -45,7 +45,7 @@ fn opened(record: Option<Record>) -> (SavedAppearance, Found) {
     }
 }
 
-/// One change of the desktop. What it leaves out stays as it is saved.
+/// One change of the desktop and the lock screen. What it leaves out stays as it is saved.
 #[derive(Default)]
 pub struct DesktopChange<'a> {
     pub theme: Option<&'a Theme>,
@@ -53,6 +53,13 @@ pub struct DesktopChange<'a> {
     /// How the wallpaper is shown, after `wallpaper` and with the last word on whether it stays.
     pub setup: SetupEdits,
     pub preferences: Option<AppearancePreferences>,
+    /// The lock screen's own wallpaper. It comes after everything this change does to the desktop, so
+    /// a copy of the desktop is a copy of what this change leaves there.
+    pub lock: LockEdit<'a>,
+    /// How the lock screen's own wallpaper is shown, after `lock`. A lock screen that follows the
+    /// desktop first gets its own copy, as with [`LockEdit::Own`]. `keep` has no meaning here, because
+    /// that wallpaper always stays.
+    pub lock_setup: SetupEdits,
 }
 
 /// How a change affects the displayed wallpaper.
@@ -72,6 +79,26 @@ pub enum WallpaperEdit<'a> {
     Plain(Plain),
     /// Show the picture the shell ships for this theme, without saved pixels.
     Builtin,
+}
+
+/// How a change affects the wallpaper of the lock screen. A lock screen that followed the desktop
+/// starts from a copy of what the desktop shows, so it keeps the desktop's fit, dimming and tint.
+#[derive(Clone, Copy, Default)]
+pub enum LockEdit<'a> {
+    /// Leave the lock screen as it is.
+    #[default]
+    Keep,
+    /// Show what the desktop shows, now and after each change of the desktop.
+    FollowDesktop,
+    /// Stop following the desktop without a visible change. A lock screen with its own wallpaper
+    /// keeps it.
+    Own,
+    /// Show the person's own picture, without a record of where it came from.
+    Personal(&'a [u8]),
+    /// Show a picture of any theme or of the person's.
+    Picture { source: &'a Source, pixels: &'a [u8] },
+    /// Show the applied theme's colors without a picture, and keep them when the theme changes.
+    Plain(Plain),
 }
 
 impl AppearanceLock {
@@ -112,7 +139,7 @@ impl AppearanceLock {
             current,
             found,
         };
-        writer.save(desktop, previous, None, true)?;
+        writer.save(desktop, previous, &[], true)?;
         Ok(writer)
     }
 
@@ -134,7 +161,9 @@ impl AppearanceLock {
         let chosen = change.theme.is_some()
             || change.preferences.is_some()
             || !change.setup.is_empty()
-            || !matches!(change.wallpaper, WallpaperEdit::Keep);
+            || !matches!(change.wallpaper, WallpaperEdit::Keep)
+            || !change.lock_setup.is_empty()
+            || !matches!(change.lock, LockEdit::Keep);
         let mut desktop = current.desktop.clone();
         let keep = desktop.wallpaper.setup.keep || change.setup.keep == Some(true);
         if let Some(preferences) = change.preferences {
@@ -204,13 +233,61 @@ impl AppearanceLock {
         change.setup.apply(&mut desktop.wallpaper.setup);
         let shown = desktop.display_colors();
         desktop.wallpaper.settle(&shown);
-        let changed = pixels.is_some() || desktop != current.desktop;
+        let lock_pixels = self.change_lock_screen(&mut desktop, change.lock, change.lock_setup)?;
+        let pixels: Vec<_> = [pixels, lock_pixels].into_iter().flatten().collect();
+        let changed = !pixels.is_empty() || desktop != current.desktop;
         if !changed && (self.is_saved() || !chosen) {
             return Ok(false);
         }
         let previous = changed.then(|| current.desktop.clone());
-        self.save(desktop, previous, pixels, false)?;
+        self.save(desktop, previous, &pixels, false)?;
         Ok(true)
+    }
+
+    fn change_lock_screen<'a>(
+        &self,
+        desktop: &mut Desktop,
+        edit: LockEdit<'a>,
+        setup: SetupEdits,
+    ) -> io::Result<Option<NewPixels<'a>>> {
+        if matches!(edit, LockEdit::FollowDesktop) {
+            desktop.lock_wallpaper = None;
+        }
+        let setup = SetupEdits { keep: None, ..setup };
+        if matches!(edit, LockEdit::Keep | LockEdit::FollowDesktop) && setup.is_empty() {
+            return Ok(None);
+        }
+        let mut own = desktop
+            .lock_wallpaper
+            .take()
+            .unwrap_or_else(|| self.copy_of_desktop(desktop));
+        let dir = self.store.appearance_directory();
+        let pixels = match edit {
+            LockEdit::Keep | LockEdit::FollowDesktop | LockEdit::Own => None,
+            LockEdit::Personal(pixels) => own.show_picture(&dir, None, pixels)?,
+            LockEdit::Picture { source, pixels } => own.show_picture(&dir, Some(source), pixels)?,
+            LockEdit::Plain(kind) => {
+                own.show_plain(kind);
+                None
+            }
+        };
+        setup.apply(&mut own.setup);
+        own.setup.keep = true;
+        own.settle(&desktop.display_colors());
+        desktop.lock_wallpaper = Some(own);
+        Ok(pixels)
+    }
+
+    fn copy_of_desktop(&self, desktop: &Desktop) -> SavedWallpaper {
+        let shown = SavedAppearance {
+            revision: self.current.revision + 1,
+            desktop: desktop.clone(),
+            ..self.current.clone()
+        }
+        .identity(&self.store);
+        desktop
+            .wallpaper
+            .own_copy(&desktop.theme.id, shown.selected_background())
     }
 
     /// Return to the desktop before the last change. A second Undo returns to this one.
@@ -220,7 +297,7 @@ impl AppearanceLock {
             .undone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "There is no change to undo."))?;
         desktop.wallpaper.verify(&self.store.appearance_directory())?;
-        self.save(desktop, previous, None, false)
+        self.save(desktop, previous, &[], false)
     }
 
     pub(in crate::store) fn is_committed(&self) -> bool {
@@ -248,9 +325,9 @@ impl AppearanceLock {
 
     fn save(
         &mut self,
-        mut desktop: Desktop,
+        desktop: Desktop,
         previous: Option<Desktop>,
-        pixels: Option<NewPixels<'_>>,
+        pixels: &[NewPixels<'_>],
         reset: bool,
     ) -> io::Result<()> {
         let revision = match self.current.revision + 1 {
@@ -272,8 +349,8 @@ impl AppearanceLock {
             Found::Nothing => first = Some(first_folder(self.store.config_dir())?),
         }
         let work = first.as_ref().map_or(dir.as_path(), TempDir::path);
-        if let Some((info, bytes)) = pixels {
-            desktop.wallpaper.picture = Some(Picture::stage(work, info, bytes)?);
+        for (picture, bytes) in pixels {
+            picture.write(work, bytes)?;
         }
         let mut next = SavedAppearance {
             revision,

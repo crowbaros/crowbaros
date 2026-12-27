@@ -127,7 +127,12 @@ pub(in crate::project) fn info_exclude(root: &Path) -> Result<Option<String>> {
 
 pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
     let marker = root.join(".git");
-    open_folder(&marker)?;
+    let admin = open_folder(&marker)?;
+    match openat(&admin, "lever-update", DIRECTORY, Mode::empty()).map(File::from) {
+        Err(Errno::NOENT) => {}
+        Ok(folder) if matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => {}
+        _ => return Err(invalid(super::super::INTERRUPTED_UPDATE)),
+    }
     if file_at(&marker.join("commondir"), 4096)?.is_some()
         || file_at(&marker.join("objects/info/alternates"), 4096)?.is_some()
         || line(&marker.join("HEAD"))? != format!("ref: refs/heads/{branch}")
@@ -170,7 +175,7 @@ fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     Err(bad_git())
 }
 
-fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
+pub(super) fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     if !text(name, 1024) || !Reference::is_valid_name(name) {
         return Err(invalid("Choose a valid Git branch name."));
     }

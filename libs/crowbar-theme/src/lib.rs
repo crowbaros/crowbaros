@@ -18,6 +18,8 @@ pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
 mod json;
+mod lock_layout;
+pub mod lock_screen;
 mod names;
 pub mod preferences;
 #[cfg(feature = "procedural")]
@@ -239,6 +241,8 @@ pub struct ActiveTheme {
     pub cursor: cursor::Cursor,
     #[serde(default, skip_serializing_if = "wallpaper::Setup::is_default")]
     pub wallpaper: wallpaper::Setup,
+    #[serde(default, skip_serializing_if = "lock_screen::LockScreen::is_default")]
+    pub lock_screen: lock_screen::LockScreen,
     /// The saved revision this came from.
     #[serde(default)]
     pub generation: u64,
@@ -269,6 +273,7 @@ impl ActiveTheme {
             icons: preferences.icons,
             cursor: preferences.cursor,
             wallpaper: wallpaper::Setup::default(),
+            lock_screen: lock_screen::LockScreen::default(),
             generation: 0,
         }
     }
@@ -327,6 +332,7 @@ impl ActiveTheme {
         self.text_size = saved.text_size;
         self.icons = saved.icons;
         self.cursor = saved.cursor;
+        self.lock_screen.clone_from(&saved.lock_screen);
     }
 
     /// Built-in Nullkeel Dark, for when the person's own choice is unavailable.

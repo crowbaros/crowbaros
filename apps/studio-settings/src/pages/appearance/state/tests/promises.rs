@@ -7,6 +7,7 @@ use crowbar_actions::appearance::{AppearanceRevision, Wallpaper};
 use crowbar_theme::{
     cursor::CursorEdits,
     icons::IconEdits,
+    lock_screen::LockScreenLayout,
     style::StyleEdits,
     typography::FontEdits,
     wallpaper::{Adjustments, Fit, Ground, Origin},
@@ -28,7 +29,7 @@ enum Act {
     Dim(u8),
     Release,
     Remove(usize),
-    Prefer(PreferenceEdits),
+    Prefer(Box<PreferenceEdits>),
     Undo,
     Draw,
     Close,
@@ -68,7 +69,7 @@ enum Other {
     Plain(Plain),
     Keep(bool),
     Dim(u8),
-    Prefer(PreferenceEdits),
+    Prefer(Box<PreferenceEdits>),
     Undo,
     Damage,
 }
@@ -164,6 +165,7 @@ fn preference() -> impl Strategy<Value = PreferenceEdits> {
             }
         }),
         one(&[true, false], |e, v| e.reduced_motion = v),
+        one(&LockScreenLayout::ALL, |e, v| e.lock_layout = v),
     ])
 }
 
@@ -211,7 +213,7 @@ fn quiet_act() -> impl Strategy<Value = Act> {
         3 => dim().prop_map(Act::Dim),
         2 => Just(Act::Release),
         1 => (0..OWN).prop_map(Act::Remove),
-        5 => preference().prop_map(Act::Prefer),
+        5 => preference().prop_map(|edits| Act::Prefer(Box::new(edits))),
         5 => Just(Act::Undo),
         1 => Just(Act::Close),
         6 => Just(Act::Write),
@@ -228,7 +230,7 @@ fn any_act() -> impl Strategy<Value = Act> {
         1 => plain().prop_map(Other::Plain),
         2 => any::<bool>().prop_map(Other::Keep),
         1 => dim().prop_map(Other::Dim),
-        3 => preference().prop_map(Other::Prefer),
+        3 => preference().prop_map(|edits| Other::Prefer(Box::new(edits))),
         2 => Just(Other::Undo),
         1 => Just(Other::Damage),
     ];
@@ -730,7 +732,7 @@ impl Window {
                 Ok(())
             }
             Act::Prefer(_) if ignores => Ok(()),
-            Act::Prefer(edits) => {
+            Act::Prefer(ref edits) => {
                 self.state.edit(|preferences| edits.apply(preferences));
                 edits.apply(&mut self.model.shown.preferences);
                 self.chose(true)
@@ -968,7 +970,7 @@ impl Window {
             Other::Plain(kind) => change.wallpaper = Some(WallpaperChange::Plain(*kind)),
             Other::Keep(keep) => change.setup.keep = Some(*keep),
             Other::Dim(percent) => change.setup.dim = Dim::new(*percent),
-            Other::Prefer(edits) => change.preferences = *edits,
+            Other::Prefer(edits) => change.preferences = **edits,
             Other::Own => {
                 let (picture, name) = self.take_picture();
                 change.wallpaper = Some(WallpaperChange::Personal(picture));

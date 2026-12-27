@@ -90,6 +90,7 @@ impl Service {
                     source: source.into(),
                     state,
                     launch,
+                    update: None,
                     until: None,
                 },
             ),

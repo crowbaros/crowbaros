@@ -262,6 +262,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
                 original_family: Some("ember".into()),
             },
             wallpaper: Some(picture.info.clone()),
+            lock_wallpaper: None,
         },
         image: picture.into_render_image(),
     }

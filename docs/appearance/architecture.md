@@ -8,9 +8,9 @@ There are two things, and each has one owner.
 
 - **The library** holds every theme the person can use. A theme is one
   design in one tone, dark or light: a palette, credits and wallpapers.
-- **The desktop** is one record: a copy of the applied theme, its wallpaper
-  and the person's preferences. It holds the desktop before the last change
-  too, for Undo.
+- **The desktop** is one record: a copy of the applied theme, its wallpaper,
+  the person's preferences and the lock screen's own wallpaper, if it has one.
+  It holds the desktop before the last change too, for Undo.
 
 Editing changes the library and never the desktop. Applying copies a theme
 from the library to the desktop and never changes the library. A theme that
@@ -47,6 +47,16 @@ Follow theme wallpaper checks the pinned wallpaper and applied theme before
 it saves. The person's [other wallpapers](#wallpapers) are read from their
 folder each time. A built-in wallpaper must decode from the same asset the shell
 draws. Missing or damaged artwork leaves the pin in place.
+
+## The lock screen's wallpaper
+
+The [lock screen](../../libs/crowbar-theme/README.md#lock-screen) follows the
+desktop's wallpaper and its adjustments, or has its own. Its own is saved like a
+pinned one, with its own Fit, Dim and Tint, and no change of the desktop reaches
+it. The launcher sends its header and pixels beside the desktop's, also before
+anyone has unlocked. Its layout is a preference. Undo returns both with the
+desktop they were saved with. A damaged picture falls back to the desktop's
+wallpaper, because nothing about a picture may keep a person from unlocking.
 
 ## Wallpaper on each display
 
@@ -118,6 +128,7 @@ theme. Every other choice is the person's and holds for all themes.
 | Fit, dim and tint of the wallpaper | The person's choice, for every wallpaper |
 | Style, density, corners, window borders, bar and dock size | The person's preferences. **By style** and **By density** follow the first two. The shadow belongs to the style |
 | Fonts, text size, icons, cursor | The person's preferences |
+| Lock screen | The person's layout. Its own wallpaper with its own fit, dim and tint, else the desktop's |
 | Reduced motion | The person's preference. A theme cannot turn motion back on |
 | Protected asks | Fulcrum. It takes only the canvas tone |
 

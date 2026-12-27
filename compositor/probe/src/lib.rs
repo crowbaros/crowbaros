@@ -839,6 +839,17 @@ impl Client {
     /// Makes a layer surface, as the shell does: placement, an empty commit,
     /// the configure, then a buffer of the size it was given.
     pub fn open_layer(&mut self, request: LayerRequest<'_>, argb: u32) -> Result<LayerWindow, Error> {
+        self.open_layer_on(None, request, argb)
+    }
+
+    /// The same, on the display of this `wl_output`, or where the compositor
+    /// puts it.
+    pub fn open_layer_on(
+        &mut self,
+        output: Option<u32>,
+        request: LayerRequest<'_>,
+        argb: u32,
+    ) -> Result<LayerWindow, Error> {
         use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
         let shell = match self.bound.get(zwlr_layer_shell_v1::NAME) {
             Some(id) => *id,
@@ -855,7 +866,7 @@ impl Client {
             zwlr_layer_shell_v1::Request::GetLayerSurface {
                 id: layer,
                 surface: fulcrum_wire::ObjectId(surface),
-                output: None,
+                output: output.map(fulcrum_wire::ObjectId),
                 layer: request.layer,
                 namespace: request.namespace.into(),
             },

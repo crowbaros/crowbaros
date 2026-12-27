@@ -87,7 +87,7 @@ impl Service {
                     broadcasts.extend(self.copy_not_made(task, error, now, log));
                     continue;
                 }
-                Some(Slot::Ordered(_)) | None => None,
+                Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
             let waits = if copy.is_some() {
                 Ok(false)
@@ -159,6 +159,7 @@ impl Service {
             return Ok(true);
         };
         if record.group_stop_pending(group)
+            || self.updating_review(parent)
             || meta.has_pending_move()
             || self.giver_changes(parent)
             || self.turn_starting(parent)

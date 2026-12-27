@@ -176,14 +176,15 @@ person with a single link. Paths cannot traverse symbolic links.
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
 | `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
 
-A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper and the
-person's preferences. Changing or removing a theme's folder leaves it as it is.
+A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper, the
+person's preferences and the [lock screen's own wallpaper](#lock-screen), if it has
+one. Changing or removing a theme's folder leaves it as it is.
 `SavedAppearance::is_theme` says whether a theme is the applied one, and
 `shows_edition` whether the desktop has its present name, tone and colors with
 any of its wallpapers.
 
 `AppearanceLock::publish` saves a `DesktopChange`: a theme, a wallpaper,
-preferences or any of them together. The desktop it replaces is kept for
+preferences, the lock screen's wallpaper or any of them together. The desktop it replaces is kept for
 `undo`, and a second Undo returns. A change that would leave the desktop as it is
 saves nothing, so it does not use up the Undo. A new picture is written before the
 record that names it, and one rename publishes the record. The pictures of the
@@ -294,6 +295,30 @@ theme stays until another theme is applied, unless `keep` is on. A kept picture
 has no `source` again once the theme that lists it is applied: it is that theme's
 own background, so it no longer stays when `keep` goes off.
 
+### Lock screen
+
+[`LockScreenLayout`](src/lock_layout.rs) is `centered`, `left`, `split` or
+`minimal`. It is one of the desktop-wide preferences, `lock_layout`.
+
+The lock screen follows the desktop while the record has no `lock_wallpaper`: it
+shows the same wallpaper with the same adjustments, now and after each change.
+Its own wallpaper has the same `Setup` and pixels as the desktop's, always with
+`keep`, so it stays when the theme changes and a plain one keeps its colors. Its
+`source` is recorded even for a background of the applied theme, because another
+theme can be applied later. `ActiveTheme::lock_screen` and
+`SavedAppearance::lock_wallpaper` give it to readers.
+
+A `DesktopChange` makes its lock screen part last. `LockEdit::Own` therefore
+copies the desktop as the same change leaves it, and the copy names the
+desktop's pixel file. A picture, a plain color or an adjustment for a lock screen
+that follows the desktop starts from the same copy, so what the change does not
+name looks as before. The desktop is never edited through it.
+
+A picture of the lock screen that is missing or damaged is an error only to
+`lock_wallpaper_bytes`. The desktop still loads, changes and goes back with Undo,
+and the shell shows the desktop's wallpaper in its place. A `lock_wallpaper` that
+cannot be read at all counts as following the desktop.
+
 ### Pictures across themes
 
 A personal picture from another program or an image with an unverified origin
@@ -341,15 +366,15 @@ revision stays the same.
 ## Recovery
 
 A record that is missing from an existing folder, damaged or from a newer
-version, whose revision is 2^53 or more, or whose picture is missing, blocks
-ordinary edits. A display that cannot
-read it shows embedded Nullkeel Dark. A strict query such as
+version, whose revision is 2^53 or more, or whose desktop picture is missing,
+blocks ordinary edits. A missing lock screen picture does not. A display that
+cannot read the record shows embedded Nullkeel Dark. A strict query such as
 `crowbar appearance get` reports an error.
 
 [`crowbar appearance reset`](../crowbar-actions/README.md#recover-a-readable-desktop)
 works whatever state the files are in. It publishes embedded Nullkeel Dark with
-built-in Signal Feather and the default preferences, keeps the person's reduced
-motion choice, and needs no catalog lookup. A record that could be read becomes the
+built-in Signal Feather and the default preferences, with a centered lock screen that
+follows the desktop, keeps the person's reduced motion choice, and needs no catalog lookup. A record that could be read becomes the
 desktop to Undo to. One that could not is renamed `active.unreadable.json`, in
 place of an older one. A reset of a desktop that a reset left
 keeps the Undo of the first one. If no revision

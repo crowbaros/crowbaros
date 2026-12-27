@@ -102,6 +102,7 @@ impl Service {
         let task = task.filter(|task| task.id == expected).ok_or_else(|| refused(GONE))?;
         if task.state.is_active()
             || self.thread_busy(thread)
+            || self.updating_review(thread)
             || record.holds_work(thread)
             || record.task_pending(thread)
         {

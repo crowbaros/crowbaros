@@ -1,4 +1,5 @@
 mod objects;
+pub(super) mod review;
 mod source;
 mod start;
 
@@ -485,6 +486,7 @@ pub(super) fn prepare(
         source_branch: git.branch,
         source_revision: git.revision.map(|oid| oid.to_string()),
         base_revision: base.map(|base| base.id.to_string()),
+        previous_revision: None,
         compared: compared.map(|(commit, _)| commit),
     }))
 }

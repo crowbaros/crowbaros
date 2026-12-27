@@ -539,12 +539,15 @@ impl State {
             .expect("a surface lives as long as its object")
     }
 
-    /// Keep the focused lock screen, or use the first mapped one.
-    pub(crate) fn lock_screen(&self) -> Option<SurfaceId> {
+    pub(crate) fn lock_surfaces_that_ask(&self) -> impl Iterator<Item = SurfaceId> {
         self.mapped_layers()
-            .filter(|layer| self.is_lock_screen(layer.surface))
-            .min_by_key(|layer| self.seat.keyboard_focus() != Some(layer.surface))
+            .filter(|layer| layer.asks_for_every_key() && self.is_lock_screen(layer.surface))
             .map(|layer| layer.surface)
+    }
+
+    pub(crate) fn lock_screen_with_keys(&self) -> Option<SurfaceId> {
+        self.lock_surfaces_that_ask()
+            .max_by_key(|surface| self.seat.keyboard_focus() == Some(*surface))
     }
 
     #[expect(
@@ -571,7 +574,7 @@ impl State {
         self.mapped_layers()
             .filter(|layer| {
                 layer.layer() >= zwlr_layer_shell_v1::layer::TOP
-                    && layer.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
+                    && layer.asks_for_every_key()
                     && !self.is_lock_screen(layer.surface)
             })
             .max_by_key(|layer| layer.layer())

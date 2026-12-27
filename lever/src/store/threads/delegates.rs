@@ -930,6 +930,11 @@ impl Store {
                 {
                     return Err(taken.into());
                 }
+                if choice.workspace.is_some() {
+                    let copy = &copy.as_ref().ok_or(taken)?.copy;
+                    self.update_task_copy(child, copy)
+                        .map_err(|error| error.message().to_owned())?;
+                }
                 self.set_thread_mode(child, mode, now)?;
             }
             _ => {}
@@ -1072,7 +1077,7 @@ impl Store {
         };
         let copy = copy
             .as_ref()
-            .filter(|_| session_id.is_none())
+            .filter(|_| session_id.is_none() || choice.workspace.is_some())
             .map(|taken| taken.saved())
             .transpose()
             .map_err(|e| e.to_string())?;

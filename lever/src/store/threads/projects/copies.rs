@@ -356,6 +356,42 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn update_task_copy(
+        &self,
+        child: &str,
+        copy: &ProjectCopy,
+    ) -> Result<(), ProjectError> {
+        let old = self.thread_copy(child)?.ok_or_else(copy_mismatch)?;
+        let git = copy.git.as_ref().ok_or_else(copy_mismatch)?;
+        let previous = old.git.as_ref().ok_or_else(copy_mismatch)?;
+        let comparison = if git.base_revision == previous.base_revision {
+            &previous.previous_revision
+        } else {
+            &previous.base_revision
+        };
+        if old.id != copy.id
+            || old.working != copy.working
+            || old.source != copy.source
+            || old.project != copy.project
+            || old.from != copy.from
+            || old.requested_exclusions != copy.requested_exclusions
+            || git.branch != previous.branch
+            || git.compared != previous.compared
+            || git.base_revision.is_none()
+            || &git.previous_revision != comparison
+        {
+            return Err(copy_mismatch());
+        }
+        let updated = self.conn.execute(
+            "UPDATE project_copies SET details=?1 WHERE id=?2 AND project=?3",
+            params![encode(copy)?, copy.id, copy.project],
+        )?;
+        if updated != 1 {
+            return Err(copy_mismatch());
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_task_copy(
         &self,
         request: &CreateProjectCopy,
@@ -738,6 +774,20 @@ impl Store {
             && folders
                 .first()
                 .is_some_and(|checked| Path::new(&checked.path) == Path::new(cwd)))
+    }
+
+    pub(crate) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
+             ORDER BY copy_id IS NULL,archived,id",
+        )?;
+        let rows = stmt.query_map(params![copy.id, copy.working.path], |r| {
+            Ok(CopyUser {
+                thread: r.get(0)?,
+                title: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {

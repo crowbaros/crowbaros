@@ -266,7 +266,7 @@ fn store_picture(paths: &AppearancePaths, generated: bool, name: &str, bytes: &[
 
 /// Copy a picture to the person's wallpapers and leave the original as it is. A picture that is
 /// there already is not copied twice, and a new one never takes the name of a picture that the
-/// desktop or Undo still shows. The desktop does not change.
+/// desktop, the lock screen or Undo still shows. The desktop does not change.
 pub fn add_wallpaper(paths: &AppearancePaths, args: &WallpaperAddArgs) -> Result<Source, ActionError> {
     if !args.path.is_absolute() {
         return Err(ActionError::invalid_input("Choose an absolute local image path."));
@@ -315,7 +315,7 @@ pub fn keep_generated(paths: &AppearancePaths, picture: &Picture, prompt: &str) 
     store_picture(paths, true, &name, &bytes)
 }
 
-/// Move one of the person's own wallpapers to the Trash. A desktop that shows it keeps showing it.
+/// Move one of the person's own wallpapers to the Trash. A desktop or a lock screen that shows it keeps showing it.
 pub fn remove_wallpaper(paths: &AppearancePaths, source: &Source) -> Result<(), ActionError> {
     if !source.is_own() {
         return Err(ActionError::invalid_input(
