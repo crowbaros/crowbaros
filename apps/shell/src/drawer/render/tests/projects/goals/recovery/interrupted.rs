@@ -224,6 +224,56 @@ fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn goal_review_drawer_can_stop_the_thread_when_only_scheduled_jobs_remain(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    let warning = "Scheduled jobs continue. Stop thread ends them.";
+    let wait = json!({"wait":"w-session","thread":"t-1","on":"session","what":"Check the map"});
+    for keyboard in [false, true] {
+        assert!(!has(d.win, Role::Button, "Stop thread"));
+        deliver(&d.view, d.win, json!({"event":"wait","state":"waiting","wait":wait}));
+        let query = d
+            .commands
+            .try_iter()
+            .find_map(|command| match command {
+                AgentCommand::ProjectGoals(query) => Some(query),
+                _ => None,
+            })
+            .unwrap();
+        let mut result = page(&query, 1);
+        result["idle"] = json!(false);
+        result["session_jobs"] = json!(true);
+        deliver(&d.view, d.win, result);
+        assert!(has(d.win, Role::Status, warning));
+        assert!(has(d.win, Role::Button, "Stop goal"));
+        assert!(has(d.win, Role::Button, "Stop thread"));
+        let bounds = control_bounds(&d.view, d.win, "stop").unwrap();
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(360.) && bounds.bottom() <= px(720.));
+        if keyboard {
+            crate::drawer::render::tests::focus_button(d.win, "Stop thread");
+            d.keys("enter");
+        } else {
+            d.click("stop");
+        }
+        let sent: Vec<_> = d.commands.try_iter().collect();
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: None }] if thread == "t-1"),
+            "{sent:?}"
+        );
+        deliver(
+            &d.view,
+            d.win,
+            json!({"event":"wait","state":"ended","why":"ended","wait":wait}),
+        );
+        d.receive(1);
+        assert!(!has(d.win, Role::Status, warning));
+        assert!(!has(d.win, Role::Button, "Stop thread"));
+        assert!(has(d.win, Role::Button, "Stop goal"));
+    }
+    d.keys("s");
+    assert!(matches!(d.change(), GoalChange::Stop {goal, expected_revision: 1} if goal == "g-map"));
+}
+
+#[gpui::test]
 fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(cx: &mut TestAppContext) {
     let mut d = Drawer::open(cx);
     d.keys("down");
