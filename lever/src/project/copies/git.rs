@@ -1,4 +1,6 @@
 mod objects;
+mod review;
+pub(super) use review::{GitWork, Version};
 mod source;
 mod start;
 
@@ -471,10 +473,13 @@ pub(super) fn prepare(
     }
     snapshot.index.write()?;
     let compared = compared(source, &objects, (dest, &repository), id, progress)?;
-    if progress.task.is_some() {
+    let start_revision = if progress.task.is_some() {
         let tip = base.as_ref().map(|base| base.id);
-        start::save(&repository, &snapshot.index, &snapshot.crlf, tip, progress)?;
-    }
+        let start = start::save(&repository, &snapshot.index, &snapshot.crlf, tip, progress)?;
+        (Some(start) != tip).then(|| start.to_string())
+    } else {
+        None
+    };
     write_shallow(&repository, &[base.as_ref(), compared.as_ref().map(|(_, based)| based)])?;
     drop(snapshot);
     objects.close()?;
@@ -485,6 +490,7 @@ pub(super) fn prepare(
         source_branch: git.branch,
         source_revision: git.revision.map(|oid| oid.to_string()),
         base_revision: base.map(|base| base.id.to_string()),
+        start_revision,
         compared: compared.map(|(commit, _)| commit),
     }))
 }

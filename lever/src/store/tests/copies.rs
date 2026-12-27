@@ -769,3 +769,178 @@ fn what_changed_in_a_copy_is_the_childs_work_only_while_no_other_thread_was_ther
     }
     copies.tree.close();
 }
+
+mod removal {
+    use super::*;
+    use crate::project::copies::removal::Outcome;
+    use crowbar_protocol::lever::{COPY_REMOVED, ReviewCopies};
+
+    fn attached(copies: &Copies, id: &str, child: &str) -> TaskSummary {
+        let (request, mut copy) = copies.unheld(id);
+        copy.from.push(copy.source.clone());
+        copies.tree.store.save_task_copy(&request, &copy, "top").unwrap();
+        copies.give("top", &folder(), child, Some(taken(&copy, "", 1)))
+    }
+
+    #[test]
+    fn only_the_giver_can_propose_a_finished_task_and_its_history_survives_removal() {
+        let copies = Copies::new("copies-retained");
+        let task = attached(&copies, "c-note", "a");
+        let store = &copies.tree.store;
+        let target = ReviewCopies::Task { task: task.id.clone() };
+        let group = ReviewCopies::Group {
+            group: task.group.clone(),
+        };
+        let project = ReviewCopies::Project {
+            project: "p".into(),
+            before: None,
+        };
+        let direct = ReviewCopies::Copy {
+            project: "p".into(),
+            id: "c-note".into(),
+        };
+        for choice in [target.clone(), group.clone(), project.clone(), direct.clone()] {
+            let current = store.removal_plan(choice.clone(), None).unwrap();
+            assert!(current.review.copies[0].blocked.as_ref().unwrap().contains("turn"));
+            assert!(store.begin_removal(&current, None, &["seal".into()]).is_err());
+            assert!(store.removal_plan(choice, Some("a")).is_err());
+        }
+        copies.tree.end("a", &TurnState::Done);
+        let listed = store.removal_plan(project.clone(), None).unwrap();
+        assert_eq!(listed.review.copies[0].used_by.as_ref().unwrap().thread, "a");
+        assert!(store.begin_removal(&listed, None, &["seal".into()]).is_err());
+        for choice in [project.clone(), direct.clone()] {
+            assert!(store.removal_plan(choice, Some("top")).is_err());
+        }
+        for choice in [target.clone(), group.clone()] {
+            let plan = store.removal_plan(choice, Some("top")).unwrap();
+            assert_eq!(plan.review.copies[0].blocked, None);
+            assert!(store.begin_removal(&plan, Some("a"), &["seal".into()]).is_err());
+        }
+        let plan = store.removal_plan(group.clone(), Some("top")).unwrap();
+        let intent = store.begin_removal(&plan, Some("top"), &["seal".into()]).unwrap();
+        assert_eq!(store.interrupted_removals().unwrap(), intent);
+        assert!(store.begin_removal(&plan, Some("top"), &["seal".into()]).is_err());
+        assert!(store.managed_copy("p", "c-note").is_err());
+        assert!(store.check_kept_copy("a").is_err());
+        store.settle_removals(&intent, &[Outcome::Interrupted]).unwrap();
+        assert_eq!(store.interrupted_removals().unwrap(), intent);
+        let changed = store.settle_removals(&intent, &[Outcome::Removed]).unwrap();
+        assert_eq!(changed.threads.into_iter().collect::<Vec<_>>(), ["a", "top"]);
+        assert!(store.interrupted_removals().unwrap().is_empty());
+        assert!(store.removal_plan(project, None).unwrap().review.copies.is_empty());
+        assert!(store.removal_plan(group, None).is_err());
+        assert_eq!(store.check_kept_copy("a").unwrap_err().message(), COPY_REMOVED);
+        assert!(store.check_kept_copy("top").is_ok());
+        let history = store.get_thread_turns("a", 1, 1).unwrap().unwrap();
+        assert!(history.copy.unwrap().copy_removed);
+        assert_eq!(history.turns.len(), 1);
+        let summary = store.list_threads().unwrap().into_iter().find(|t| t.id == "a").unwrap();
+        assert!(summary.copy.unwrap().copy_removed);
+        let saved = store.group_tasks("top", &task.group).unwrap().remove(0);
+        assert!(saved.copy.unwrap().made.unwrap().copy_removed);
+        assert!(store.copy_plan(&copies.unheld("c-note").0).is_err());
+        copies.tree.close();
+    }
+
+    #[test]
+    fn shared_subfolders_commands_waiting_tasks_and_new_turns_invalidate_a_review() {
+        let copies = Copies::new("copies-reservations");
+        let task = attached(&copies, "c-shared", "a");
+        let store = &copies.tree.store;
+        copies.tree.end("a", &TurnState::Done);
+        let target = ReviewCopies::Group { group: task.group };
+        let original = store.removal_plan(target.clone(), None).unwrap();
+        assert_eq!(original.review.copies[0].blocked, None);
+        let cwd = &original.review.copies[0].copy.working.path;
+        begin_thread(store, "b", "Other");
+        store
+            .conn
+            .execute("UPDATE threads SET cwd=?1 WHERE id='b'", [format!("{cwd}/sub")])
+            .unwrap();
+        let current = || store.removal_plan(target.clone(), None).unwrap();
+        let blocked = |why: &str| {
+            let active = current();
+            assert!(
+                active.review.copies[0].blocked.as_ref().unwrap().contains(why),
+                "{active:?}"
+            );
+            assert!(store.begin_removal(&original, None, &["seal".into()]).is_err());
+            assert!(store.begin_removal(&active, None, &["seal".into()]).is_err());
+        };
+        blocked("turn");
+        copies.tree.end("b", &TurnState::Done);
+        assert!(store.begin_removal(&original, None, &["seal".into()]).is_err());
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+            VALUES ('command','b',1,'run','command','Build','background',1);",
+            )
+            .unwrap();
+        blocked("command");
+        store
+            .conn
+            .execute_batch("DELETE FROM acts; UPDATE tasks SET state='starting',ended_at=NULL;")
+            .unwrap();
+        blocked("waiting");
+        store
+            .conn
+            .execute_batch("UPDATE tasks SET state='done',ended_at=22;")
+            .unwrap();
+        let plan = current();
+        let intent = store.begin_removal(&plan, None, &["seal".into()]).unwrap();
+        store.settle_removals(&intent, &[Outcome::Removed]).unwrap();
+        assert_eq!(store.check_kept_copy("b").unwrap_err().message(), COPY_REMOVED);
+        assert!(
+            store
+                .get_thread_turns("b", 1, 1)
+                .unwrap()
+                .unwrap()
+                .copy
+                .unwrap()
+                .copy_removed
+        );
+        copies.tree.close();
+    }
+
+    #[test]
+    fn the_copy_of_a_prerequisite_stays_while_its_dependent_is_waiting_to_start() {
+        let copies = Copies::new("copies-prerequisite");
+        let store = &copies.tree.store;
+        let (asked, mut copy) = copies.unheld("c-before");
+        copy.from.push(copy.source.clone());
+        store.save_task_copy(&asked, &copy, "top").unwrap();
+        let mut request = copies.tree.request("top", 2, &TaskReport::Each);
+        request.assignments[1].after = vec![1];
+        let later = DelegatePlan::Waits {
+            access: DelegateAccess::Parent,
+            mode: "full-access".into(),
+            carries_tools: false,
+            allowed: true,
+            why: None,
+            copy: None,
+        };
+        let plans = [plan("a", None, Some(taken(&copy, "", 1))), later];
+        let tasks = copies.begin(&request, &folder(), &plans).unwrap();
+        copies.tree.end("a", &TurnState::Done);
+        assert!(copies.tree.summary(&tasks[1].id).waits_to_start());
+        let target = ReviewCopies::Task {
+            task: tasks[0].id.clone(),
+        };
+        let held = store.removal_plan(target.clone(), None).unwrap();
+        assert!(held.review.copies[0].blocked.as_ref().unwrap().contains("waiting"));
+        assert!(store.begin_removal(&held, None, &["seal".into()]).is_err());
+        store
+            .begin_waiting(&tasks[1].id, &plan("b", None, None), 21)
+            .unwrap()
+            .unwrap();
+        copies.tree.end("b", &TurnState::Done);
+        assert!(
+            store.removal_plan(target, None).unwrap().review.copies[0]
+                .blocked
+                .is_none()
+        );
+        copies.tree.close();
+    }
+}

@@ -1,0 +1,165 @@
+use super::copies::{CopyUser, ProjectCopy};
+use super::words::on_one_line;
+use serde::{Deserialize, Serialize};
+
+pub const COPY_REMOVED: &str = "This copy was removed. Start a new thread in the project to continue.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ReviewCopies {
+    Project {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    Copy {
+        project: String,
+        id: String,
+    },
+    Group {
+        group: String,
+    },
+    Task {
+        task: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveCopies {
+    pub confirmation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyReview {
+    pub target: ReviewCopies,
+    pub copies: Vec<ReviewedCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
+    pub discard: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewedCopy {
+    pub copy: ProjectCopy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<CopyUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    pub work: CopyWork,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CopyWork {
+    #[default]
+    Unchecked,
+    Missing,
+    Clean,
+    Unique {
+        edits: u64,
+        paths: Vec<String>,
+        commits: u64,
+        revisions: Vec<String>,
+    },
+}
+
+impl CopyWork {
+    pub fn unique(&self) -> bool {
+        matches!(self, Self::Unique { .. })
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Unchecked => "Lever couldn’t check for unique work.".into(),
+            Self::Missing => "Folder already gone. Only the record will be cleared.".into(),
+            Self::Clean => "No unique edits or commits.".into(),
+            Self::Unique {
+                edits,
+                paths,
+                commits,
+                revisions,
+            } => {
+                let mut lines = Vec::new();
+                for (count, examples, noun) in [(*edits, paths, "file"), (*commits, revisions, "commit")] {
+                    if count > 0 {
+                        let suffix = if count == 1 { "" } else { "s" };
+                        let more = if count > examples.len() as u64 { ", …" } else { "" };
+                        lines.push(format!("{count} unique {noun}{suffix} · {}{more}", examples.join(", ")));
+                    }
+                }
+                lines.join("\n")
+            }
+        }
+    }
+}
+
+impl ReviewedCopy {
+    pub fn owner(&self) -> String {
+        self.used_by.as_ref().map_or_else(
+            || "No thread".into(),
+            |user| format!("{} ({})", on_one_line(&user.title), user.thread),
+        )
+    }
+
+    pub fn size(&self) -> String {
+        let Some(bytes) = self.bytes else {
+            return "Size unknown".into();
+        };
+        for (unit, name) in [
+            (1_u64 << 40, "TiB"),
+            (1 << 30, "GiB"),
+            (1 << 20, "MiB"),
+            (1 << 10, "KiB"),
+        ] {
+            if bytes >= unit {
+                return format!("{:.1} {name}", bytes as f64 / unit as f64);
+            }
+        }
+        format!("{bytes} B")
+    }
+
+    pub fn heading(&self) -> String {
+        format!("{} · {}", self.owner(), self.size())
+    }
+}
+
+impl CopyReview {
+    pub fn question(&self) -> &'static str {
+        if self.discard {
+            "Discard the unique work too?"
+        } else if self.copies.len() == 1 {
+            "Remove this copy?"
+        } else {
+            "Remove these copies?"
+        }
+    }
+
+    pub fn consequence(&self) -> &'static str {
+        if self.discard {
+            "These edits or commits will be lost. This can’t be undone."
+        } else if self.copies.iter().any(|copy| copy.work.unique()) {
+            "You’ll decide separately about unique work. Nothing goes until then."
+        } else {
+            "The project stays as it is. You can still read the threads, but you can’t continue them."
+        }
+    }
+
+    pub fn action(&self) -> &'static str {
+        if self.discard {
+            "Discard and remove"
+        } else if self.copies.iter().any(|copy| copy.work.unique()) {
+            "Review unique work"
+        } else if self.copies.len() == 1 {
+            "Remove copy"
+        } else {
+            "Remove copies"
+        }
+    }
+}

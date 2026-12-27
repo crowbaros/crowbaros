@@ -411,6 +411,9 @@ impl AgentController {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
+        if self.state.copy_removed() && !is_slash_command {
+            return self.refuse(crowbar_protocol::lever::COPY_REMOVED.into(), effects);
+        }
         let (staged_quotes, staged_images, staged_documents, staged_delegate) = if is_slash_command {
             (Vec::new(), Vec::new(), Vec::new(), None)
         } else {

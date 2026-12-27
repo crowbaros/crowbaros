@@ -1,0 +1,236 @@
+use super::super::git::{GitWork, Version};
+use super::super::{Ignores, MAX_FILE, stage::pinned, verify};
+use super::{CHANGED, CopyWork, DIRECTORY, File, Path, ProjectCopy, Result, UNCHECKED, failure, identity, under};
+use crate::project::entries::unchanged;
+use git2::{ObjectType, Oid};
+use rustix::fs::{AtFlags, Dir, FileType, OFlags, Stat, statat};
+use rustix::io::Errno;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::time::Instant;
+
+const EXAMPLES: usize = 6;
+const INSPECT: OFlags = OFlags::PATH.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
+const MAX_FILES: usize = 2_000_000;
+pub(super) const DEPTH: usize = 128;
+
+pub(super) struct Measured {
+    pub(super) bytes: u64,
+    pub(super) work: CopyWork,
+    pub(super) seal: String,
+}
+
+struct Walk {
+    until: Instant,
+    remaining: usize,
+    bytes: u64,
+    links: HashSet<(u64, u64)>,
+    edits: u64,
+    paths: Vec<String>,
+    seal: Sha256,
+    ignores: Ignores,
+    git: Option<GitWork>,
+    source: File,
+}
+
+fn version(file: &File) -> Result<Version> {
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err(failure(UNCHECKED));
+    }
+    let id = Oid::hash_file(ObjectType::Blob, pinned(file))?;
+    unchanged(file, &meta)?;
+    let mode = if meta.mode() & 0o100 == 0 { 0o100644 } else { 0o100755 };
+    Ok(Version { id, mode })
+}
+
+fn named(path: &Path) -> String {
+    let name = path.as_os_str().as_encoded_bytes().escape_ascii().to_string();
+    if name.len() > 200 {
+        format!("{}…{}", &name[..96], &name[name.len() - 96..])
+    } else {
+        name
+    }
+}
+
+fn source_file(source: &File, path: &Path) -> Result<Option<Version>> {
+    match under(source, path, INSPECT) {
+        Ok(file) if file.metadata()?.is_file() => version(&file).map(Some),
+        Ok(_) | Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
+        Err(_) => Err(failure(UNCHECKED)),
+    }
+}
+
+impl Walk {
+    fn remember(&mut self, path: &Path) {
+        self.edits += 1;
+        self.seal.update(b"edit");
+        self.seal.update(path.as_os_str().as_bytes());
+        if self.paths.len() < EXAMPLES {
+            self.paths.push(named(path));
+        }
+    }
+
+    fn charge(&mut self, path: &Path, stat: &Stat) {
+        if stat.st_nlink <= 1 || self.links.insert((stat.st_dev, stat.st_ino)) {
+            self.bytes = self.bytes.saturating_add((stat.st_blocks as u64).saturating_mul(512));
+        }
+        let name = path.as_os_str().as_bytes();
+        self.seal.update(name.len().to_le_bytes());
+        self.seal.update(name);
+        self.seal.update(stat.st_dev.to_le_bytes());
+        self.seal.update(stat.st_ino.to_le_bytes());
+        self.seal.update(stat.st_mode.to_le_bytes());
+        self.seal.update(stat.st_size.to_le_bytes());
+        self.seal.update(stat.st_ctime.to_le_bytes());
+        self.seal.update(stat.st_ctime_nsec.to_le_bytes());
+    }
+
+    fn check_file(&mut self, parent: &File, name: &OsStr, stat: &Stat, path: &Path) -> Result<()> {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            if let Some(git) = &mut self.git {
+                git.tracked.remove(path);
+            }
+            self.remember(path);
+            return Ok(());
+        }
+        let file = under(parent, Path::new(name), INSPECT)?;
+        let meta = file.metadata()?;
+        if meta.ino() != stat.st_ino || meta.dev() != stat.st_dev {
+            return Err(failure(CHANGED));
+        }
+        let current = version(&file)?;
+        self.seal.update(current.id.as_bytes());
+        let source = source_file(&self.source, path)?;
+        let unique = match &mut self.git {
+            Some(git) => git.differs(path, Some(current), source),
+            None => Some(current) != source,
+        };
+        if unique {
+            self.remember(path);
+        }
+        Ok(())
+    }
+
+    fn names(&mut self, dir: &File) -> Result<Vec<OsString>> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(dir)? {
+            let entry = entry?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
+            }
+            self.remaining = self.remaining.checked_sub(1).ok_or_else(|| failure(UNCHECKED))?;
+            names.push(name.to_owned());
+        }
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    fn folder(&mut self, dir: &File, at: &Path, hidden: bool) -> Result<()> {
+        if at.components().count() > DEPTH || Instant::now() >= self.until {
+            return Err(failure(UNCHECKED));
+        }
+        let before = dir.metadata()?;
+        let level = self.ignores.stack.len();
+        if self.git.is_some() && !hidden {
+            self.ignores.read(dir, at)?;
+        }
+        for name in self.names(dir)? {
+            if Instant::now() >= self.until {
+                return Err(failure(UNCHECKED));
+            }
+            let path = at.join(&name);
+            let stat = statat(dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            self.charge(&path, &stat);
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            let folder = kind == FileType::Directory;
+            let git_meta = self.git.is_some() && path.starts_with(".git");
+            if git_meta && !matches!(kind, FileType::RegularFile | FileType::Directory) {
+                return Err(failure(UNCHECKED));
+            }
+            let ignored = hidden || git_meta || self.ignores.matched(&path, folder);
+            if folder {
+                let sub = under(dir, Path::new(&name), DIRECTORY)?;
+                if sub.metadata()?.ino() != stat.st_ino {
+                    return Err(failure(CHANGED));
+                }
+                self.folder(&sub, &path, ignored)?;
+            } else if !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
+                self.check_file(dir, &name, &stat, &path)?;
+            }
+        }
+        self.ignores.stack.truncate(level);
+        unchanged(dir, &before)
+    }
+
+    fn missing(&mut self) -> Result<()> {
+        let paths = self
+            .git
+            .as_mut()
+            .map(|git| std::mem::take(&mut git.tracked))
+            .unwrap_or_default();
+        for path in paths {
+            let source = source_file(&self.source, &path)?;
+            if self.git.as_mut().is_some_and(|git| git.differs(&path, None, source)) {
+                self.remember(&path);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Measured {
+        let ids: BTreeSet<_> = self.git.map(|git| git.commits).unwrap_or_default();
+        for id in &ids {
+            self.seal.update(id.as_bytes());
+        }
+        let work = if ids.is_empty() && self.edits == 0 {
+            CopyWork::Clean
+        } else {
+            CopyWork::Unique {
+                edits: self.edits,
+                paths: self.paths,
+                commits: ids.len() as u64,
+                revisions: ids.iter().take(EXAMPLES).map(ToString::to_string).collect(),
+            }
+        };
+        Measured {
+            bytes: self.bytes,
+            work,
+            seal: format!("{:x}", self.seal.finalize()),
+        }
+    }
+}
+
+pub(super) fn measure(copy: &ProjectCopy, dir: &File, working: &Path, until: Instant) -> Result<Measured> {
+    let source = verify(&copy.source)?;
+    let mut ignores = Ignores::default();
+    let git = copy
+        .git
+        .as_ref()
+        .map(|_| GitWork::read(copy, working, &mut ignores, until))
+        .transpose()?;
+    let mut walk = Walk {
+        source,
+        until,
+        remaining: MAX_FILES,
+        bytes: dir.metadata()?.blocks().saturating_mul(512),
+        links: HashSet::new(),
+        edits: 0,
+        paths: Vec::new(),
+        seal: Sha256::new(),
+        git,
+        ignores,
+    };
+    walk.seal.update(copy.working.identity.as_bytes());
+    walk.folder(dir, Path::new(""), false)?;
+    walk.missing()?;
+    verify(&copy.source)?;
+    if identity(&super::super::open_folder(working)?)? != copy.working.identity {
+        return Err(failure(CHANGED));
+    }
+    Ok(walk.finish())
+}

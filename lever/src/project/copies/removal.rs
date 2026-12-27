@@ -1,0 +1,160 @@
+mod erase;
+mod inspect;
+
+use super::stage::{self, DIRECTORY};
+use super::{File, Path, ProjectCopy, ProjectError, Result, failure, identity};
+use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewedCopy};
+pub(crate) use erase::{Outcome, remove};
+use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+pub(crate) const REMOVING: &str = "Lever is removing this copy. Start a new thread in the project to continue.";
+pub(crate) const CHANGED: &str = "The copy or its work changed. Review it again before removing it.";
+const REPLACED: &str = "The copy’s folder was replaced or is a link. Lever left it alone. Check its location.";
+const UNCHECKED: &str = "Lever couldn’t check every file. Check access to both folders and try again.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) review: CopyReview,
+    pub(crate) users: Vec<Vec<String>>,
+    pub(crate) parents: Vec<String>,
+    pub(crate) used: Vec<bool>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Inspection {
+    pub(crate) review: CopyReview,
+    pub(crate) seals: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Removal {
+    pub(crate) batch: String,
+    pub(crate) nonce: String,
+    pub(crate) seal: String,
+    pub(crate) used: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Approved {
+    pub(crate) copy: ProjectCopy,
+    pub(crate) removal: Removal,
+}
+
+#[derive(Default)]
+pub(crate) struct Settled {
+    pub(crate) threads: BTreeSet<String>,
+    pub(crate) groups: BTreeSet<(String, String)>,
+}
+
+impl Plan {
+    pub(crate) fn approved(&self, seals: &[String]) -> Result<Vec<Approved>> {
+        if matches!(
+            self.review.target,
+            crowbar_protocol::lever::ReviewCopies::Project { .. }
+        ) || self.review.copies.len() != seals.len()
+            || self.used.len() != seals.len()
+            || seals.is_empty()
+        {
+            return Err(failure(CHANGED));
+        }
+        let batch = crate::sys::random_hex(16);
+        self.review
+            .copies
+            .iter()
+            .zip(&self.used)
+            .zip(seals)
+            .map(|((row, used), seal)| {
+                if row.blocked.is_some() || seal.is_empty() {
+                    return Err(failure(CHANGED));
+                }
+                Ok(Approved {
+                    copy: row.copy.clone(),
+                    removal: Removal {
+                        batch: batch.clone(),
+                        nonce: crate::sys::random_hex(16),
+                        seal: seal.clone(),
+                        used: *used,
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+fn under(dir: &File, name: &Path, flags: OFlags) -> rustix::io::Result<File> {
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV;
+    openat2(dir, name, flags, Mode::empty(), resolve).map(File::from)
+}
+
+fn root(parent: &File, name: &str, copy: &ProjectCopy) -> Result<Option<File>> {
+    let directory = match under(parent, Path::new(name), DIRECTORY) {
+        Ok(dir) => dir,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(failure(REPLACED)),
+    };
+    if identity(&directory)? != copy.working.identity {
+        return Err(failure(REPLACED));
+    }
+    Ok(Some(directory))
+}
+
+fn parent(copy: &ProjectCopy) -> Result<Option<File>> {
+    let path = Path::new(&copy.working.path);
+    if !copy.id.starts_with("c-")
+        || !copy.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        || path.file_name().is_none_or(|id| id != copy.id.as_str())
+        || copy.working.identity == copy.source.identity
+    {
+        return Err(failure(REPLACED));
+    }
+    let parent = path.parent().ok_or_else(|| failure(REPLACED))?;
+    stage::copies_folder(parent).map_err(|_| failure(REPLACED))
+}
+
+fn measure(row: &mut ReviewedCopy, until: Instant) -> Result<String> {
+    let copy = &row.copy;
+    let opened = parent(copy)?;
+    let dir = opened
+        .as_ref()
+        .map(|parent| root(parent, &copy.id, copy))
+        .transpose()?
+        .flatten();
+    let Some(dir) = dir else {
+        if let Some(parent) = &opened
+            && root(parent, &format!(".preparing-{}", copy.id), copy)?.is_some()
+        {
+            return Err(failure("This copy is still being prepared. Wait for it to finish."));
+        }
+        row.bytes = Some(0);
+        row.work = CopyWork::Missing;
+        return Ok("missing".into());
+    };
+    let measured = inspect::measure(copy, &dir, Path::new(&copy.working.path), until)?;
+    row.bytes = Some(measured.bytes);
+    row.work = measured.work;
+    Ok(measured.seal)
+}
+
+pub(crate) fn inspect(mut review: CopyReview) -> Inspection {
+    let until = Instant::now() + super::TIME_LIMIT;
+    let seals = review
+        .copies
+        .iter_mut()
+        .map(|row| {
+            measure(row, until).unwrap_or_else(|error| {
+                let message = match error.message() {
+                    REPLACED => REPLACED,
+                    CHANGED => CHANGED,
+                    _ => UNCHECKED,
+                };
+                row.blocked.get_or_insert_with(|| message.to_owned());
+                String::new()
+            })
+        })
+        .collect();
+    Inspection { review, seals }
+}

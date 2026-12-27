@@ -25,8 +25,9 @@ crowbar-agent files-before THREAD TURN [--undo RESTORE]
 crowbar-agent files-before THREAD TURN [--undo RESTORE] --restore PREVIEW [--include FILE]...
                                        # put them back as that preview showed
 crowbar-agent copies PROJECT [--folder DIR]
-                                       # show who works in a project's folder, what a copy
-                                       # can start from and the copies there are
+                                       # show copies, threads, disk use and unique work
+crowbar-agent remove-copy PROJECT COPY
+crowbar-agent remove-copy --group GROUP
 crowbar-agent launch PROJECT|--no-project [--folder DIR]
               [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
               [--exclude PATH]... [--branch NAME] [--use-copy ID]
@@ -162,6 +163,18 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [run in a new copy](../README.md#setup-during-launch) has them reviewed
   before the message goes. Use `--copy none` or a copy from `copies` to
   start without them.
+- **Removing finished copies.** `crowbar-agent copies Book` shows each
+  copy’s ID, thread, group, disk use and any unique files or commits. Use
+  `--folder DIR` to see copies of just that project folder. To remove one,
+  run `crowbar-agent remove-copy Book COPY` with its ID. For all the copies
+  of one group, run `crowbar-agent remove-copy --group GROUP`.
+
+  Review the list. Type `yes` to confirm. If any copy holds unique work,
+  Lever names it and asks again before discarding it. Any other answer or
+  end of input keeps the whole group. Stop a turn or command or finish a
+  waiting task before removing the copy it needs. The same command can
+  clear a missing folder. You can still read a thread whose copy was
+  removed. Start a new thread in the project to continue.
 - **Starting choices.** When exactly one project matches, a fresh thread
   uses its [saved choices](../README.md#set-project-start) before the
   defaults in Lever Settings. Explicit `--harness`, `--model` and

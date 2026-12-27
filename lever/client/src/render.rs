@@ -184,7 +184,7 @@ pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
 pub(crate) const OWN_COPY: &str = "own copy";
 
 pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
-    let folder = copy.made.as_ref().map(|made| {
+    let folder = copy.made.as_ref().filter(|made| !made.copy_removed).map(|made| {
         let branch = made.copy_branch.as_deref();
         let branch = branch.map_or_else(String::new, |branch| format!(", branch {branch}"));
         format!("{}{branch}", made.copy_path)
@@ -250,7 +250,14 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str(" · ");
         line.push_str(&access_name(task.access, &task.mode));
         let shared = shared.filter(|_| writes_in_a_shared_folder(task));
-        if let Some(place) = copy.map(|_| OWN_COPY).or(shared) {
+        let place = copy.map(|copy| {
+            if copy.made.as_ref().is_some_and(|made| made.copy_removed) {
+                "copy removed"
+            } else {
+                OWN_COPY
+            }
+        });
+        if let Some(place) = place.or(shared) {
             line.push_str(" · ");
             line.push_str(place);
         }

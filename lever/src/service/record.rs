@@ -18,6 +18,7 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
+use crate::project::copies::removal::{Approved, Outcome, Plan};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
@@ -33,7 +34,7 @@ use crate::store::{
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin,
-    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
+    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, ReviewCopies,
     SetProjectStart,
 };
 use crowbar_protocol::lever::{
@@ -278,6 +279,17 @@ impl<'a> Recorded<'a> {
         self.store.copy_plan(request)
     }
 
+    pub(super) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan, ProjectError> {
+        self.store.removal_plan(target, caller)
+    }
+
+    pub(super) fn interrupted_removals(&self) -> Result<Vec<Approved>, ProjectError> {
+        self.store.interrupted_removals()
+    }
+
+    pub(super) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
+        self.store.check_kept_copy(thread)
+    }
     pub(super) fn copies_directory(&self) -> Result<std::path::PathBuf, ProjectError> {
         self.store.copies_directory()
     }
@@ -1902,6 +1914,43 @@ impl<'a> Recorder<'a> {
         self.store.choose_fork_copy(checked, folders, unix_now())
     }
 
+    pub(super) fn begin_removal(
+        &self,
+        plan: &Plan,
+        caller: Option<&str>,
+        seals: &[String],
+    ) -> Result<Vec<Approved>, ProjectError> {
+        self.store.begin_removal(plan, caller, seals)
+    }
+
+    pub(super) fn settle_removals(
+        &self,
+        entries: &[Approved],
+        outcomes: &[Outcome],
+    ) -> Result<Vec<Broadcast>, ProjectError> {
+        let settled = self.store.settle_removals(entries, outcomes)?;
+        let mut events: Vec<_> = settled
+            .threads
+            .into_iter()
+            .map(|thread| thread_updated(&thread, ThreadChange::default()))
+            .collect();
+        for (parent, group) in settled.groups {
+            if let Ok(tasks) = self.store.group_tasks(&parent, &group) {
+                events.extend(
+                    tasks
+                        .into_iter()
+                        .filter(|task| {
+                            task.copy
+                                .as_ref()
+                                .and_then(|c| c.made.as_ref())
+                                .is_some_and(|copy| copy.copy_removed)
+                        })
+                        .map(|task| task_event(parent.clone(), task)),
+                );
+            }
+        }
+        Ok(events)
+    }
     pub(super) fn save_copy(
         &self,
         request: &CreateProjectCopy,

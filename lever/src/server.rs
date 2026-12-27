@@ -764,6 +764,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     }
     service.set_cgroups(cgroups);
     service.clear_unfinished_copies(log);
+    service.resume_copy_removals(log);
     if let Some(path) = options.services_report {
         service.set_services_report(path);
     }

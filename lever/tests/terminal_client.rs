@@ -3133,6 +3133,53 @@ impl GivesCopies {
 }
 
 #[test]
+fn terminal_copy_removal_keeps_unique_work_on_eof_and_clears_a_group_only_after_two_yeses() {
+    let mut fixture = GivesCopies::new();
+    let given = Ran::of(run(fixture.delegate(&["--copy", "current"]), ""));
+    assert_eq!(given.status, 0, "{given:?}");
+    let child = given.out.trim_end().rsplit(' ').next().unwrap();
+    let page = fixture.ask(json!({"op":"review-copies","type":"project","project":fixture.project}));
+    let row = &page["copies"][0];
+    let id = row["copy"]["id"].as_str().unwrap();
+    let group = row["group"].as_str().unwrap();
+    let path = Path::new(row["copy"]["working"]["path"].as_str().unwrap());
+    let blocked = Ran::of(run(fixture.agent(&["remove-copy", "Book", id]), "yes\n"));
+    assert_ne!(blocked.status, 0);
+    assert!(blocked.err.contains("turn"), "{blocked:?}");
+    assert!(path.exists());
+    fs::write(path.join("late"), "notes").unwrap();
+    fs::write(fixture.lab.directory.join("go"), "").unwrap();
+    wait_for("the task to finish", || fixture.tasks().contains(" · done · "));
+    let list = fixture.run(&["copies", "Book"]);
+    for text in [id, group, child, "unique file", "late", "KiB"] {
+        assert!(list.out.contains(text), "{text} {list:?}");
+    }
+    for input in ["", "no\n", "yes\n", "yes\nno\n"] {
+        let kept = Ran::of(run(fixture.agent(&["remove-copy", "Book", id]), input));
+        assert_ne!(kept.status, 0, "{kept:?}");
+        assert!(kept.err.contains("Remove this copy?"), "{kept:?}");
+        assert_eq!(
+            kept.err.contains("Discard the unique work too?"),
+            input.starts_with("yes")
+        );
+        assert_eq!(fs::read(path.join("late")).unwrap(), b"notes");
+    }
+    let removed = Ran::of(run(fixture.agent(&["remove-copy", "--group", group]), "yes\nyes\n"));
+    assert_eq!(removed.status, 0, "{removed:?}");
+    assert_eq!(removed.out, format!("Removed {id}\n"));
+    assert_eq!(removed.err.matches("Type yes to confirm").count(), 2);
+    assert_eq!(fixture.copies(), 0);
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
+    assert!(fixture.run(&["--list"]).out.contains("copy removed"));
+    assert!(fixture.tasks().contains("Its copy was removed."));
+    let history = fixture.ask(json!({"op":"resume","thread":child}));
+    assert_eq!(history["turns"][0]["answer"], json!(path));
+    let refused = fixture.run(&["--resume", child, "Try again"]);
+    assert_ne!(refused.status, 0, "{refused:?}");
+    assert!(refused.err.contains("Start a new thread in the project"), "{refused:?}");
+}
+
+#[test]
 fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child_works() {
     let mut gives = GivesCopies::new();
     let book = gives.book.display().to_string();

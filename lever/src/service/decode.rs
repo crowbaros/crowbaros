@@ -339,6 +339,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::ReviewCopies(_)
+        | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
         | ClientRequest::RestoreRecoveryPoint(_)
@@ -1185,7 +1187,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request) => request,
             Err(_) => return refused("Check the project, the note and its revision."),
         },
-        "create-project-copy" | "project-copies" | "check-work-folder" | "cancel-project-copy" | "choose-fork-copy" => {
+        "create-project-copy"
+        | "project-copies"
+        | "review-copies"
+        | "remove-copies"
+        | "check-work-folder"
+        | "cancel-project-copy"
+        | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");
             };
@@ -2400,6 +2408,23 @@ mod tests {
                 project: "p-book".into(),
                 before: some("c-one"),
                 id: None,
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Project {
+                project: "p-book".into(),
+                before: None,
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Project {
+                project: "p-book".into(),
+                before: some("c-one"),
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Copy {
+                project: "p-book".into(),
+                id: "c-one".into(),
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Group { group: "team".into() }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Task { task: "one".into() }),
+            ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
+                confirmation: "choice".into(),
             }),
             ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
                 project: "p-book".into(),

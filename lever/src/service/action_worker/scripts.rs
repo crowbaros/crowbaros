@@ -33,6 +33,12 @@ impl Running {
 }
 
 impl PendingActions {
+    pub(in crate::service) fn running_in_copy(&self, folder: &str) -> bool {
+        self.scripts
+            .values()
+            .any(|entry| std::path::Path::new(&entry.current.cwd).starts_with(folder))
+    }
+
     pub(in crate::service) fn running_script(&self, thread: &str) -> bool {
         self.scripts.values().any(|entry| entry.matches(thread, None))
     }

@@ -1,5 +1,6 @@
 mod giver;
 mod limits;
+mod removal;
 pub(super) mod repository;
 
 use super::*;

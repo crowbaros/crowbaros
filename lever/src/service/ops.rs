@@ -2785,6 +2785,9 @@ impl Service {
                 "Lever is still saving the Stop. Try again once it is saved.",
             ));
         }
+        if let Err(error) = self.recorded().check_kept_copy(tid) {
+            return Err(error_outcome(error.code(), error.message()));
+        }
         let mut meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {

@@ -585,6 +585,14 @@ impl TaskSummary {
     /// None when a file elsewhere changed too or may have, also when not every
     /// file is named.
     pub fn only_in_its_copy(&self) -> Option<&'static str> {
+        if self
+            .copy
+            .as_ref()
+            .and_then(|copy| copy.made.as_ref())
+            .is_some_and(|copy| copy.copy_removed)
+        {
+            return Some("Its copy was removed.");
+        }
         let own = self.changes.iter().flat_map(|changes| {
             [
                 (&changes.reported, changes.reported_count),

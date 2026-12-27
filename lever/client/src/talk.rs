@@ -1090,6 +1090,9 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
         onboarding::show_access(id);
     }
     show_switched_on(&resumed.switches);
+    if resumed.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
+        eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
+    }
     let mut more = resumed.more;
     while more {
         let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {

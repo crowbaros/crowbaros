@@ -131,7 +131,7 @@ pub(super) fn save(
     crlf: &BTreeMap<Oid, LineEnds>,
     tip: Option<Oid>,
     progress: &mut Progress<'_>,
-) -> Result<()> {
+) -> Result<Oid> {
     let Some(folder) = repository.workdir() else {
         return Err(super::failure("Missing Git working folder."));
     };
@@ -200,7 +200,7 @@ pub(super) fn save(
         }
     };
     repository.reference("refs/lever-start", commit, false, "start of the copy")?;
-    Ok(())
+    Ok(commit)
 }
 
 #[cfg(test)]

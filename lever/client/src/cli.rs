@@ -2,7 +2,7 @@ use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RestoreRecoveryPoint, Switches, TaskReport,
+    RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport,
 };
 use std::collections::BTreeMap;
 
@@ -20,8 +20,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent notes PROJECT forget NOTE --expect REV
                                               keep, correct or forget a note
        crowbar-agent copies PROJECT [--folder DIR]
-                                              show who works in a project's folder, what a copy
-                                              can start from and the copies there are
+                                              show folders, copies, disk use and unique work
+       crowbar-agent remove-copy PROJECT COPY
+       crowbar-agent remove-copy --group GROUP
+                                              review and confirm removal of finished copies
        crowbar-agent files-before THREAD TURN [--undo RESTORE]
                                               show which files can go back to before a turn, or
                                               to before an earlier restore
@@ -190,6 +192,7 @@ pub(crate) enum Command {
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
     Copies(CheckWorkFolder),
+    RemoveCopy(ReviewCopies),
     FilesBefore(PreviewRecoveryPoint),
     RestoreFiles(RestoreRecoveryPoint),
     Lifecycle {
@@ -547,6 +550,19 @@ fn parse_copies(args: &[String]) -> Result<Command, String> {
         folder,
         request_id: None,
     }))
+}
+
+fn parse_remove_copy(args: &[String]) -> Result<Command, String> {
+    let named = |s: &str| !s.trim().is_empty() && !s.starts_with('-') && !s.contains(char::is_control);
+    let target = match args {
+        [flag, group] if flag == "--group" && named(group) => ReviewCopies::Group { group: group.clone() },
+        [project, id] if named(project) && named(id) => ReviewCopies::Copy {
+            project: project.clone(),
+            id: id.clone(),
+        },
+        _ => return Err("Use remove-copy PROJECT COPY or remove-copy --group GROUP.".into()),
+    };
+    Ok(Command::RemoveCopy(target))
 }
 
 fn parse_files_before(args: &[String]) -> Result<Command, String> {
@@ -919,6 +935,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "files-before" {
             return parse_files_before(&args[1..]);
+        }
+        if first == "remove-copy" {
+            return parse_remove_copy(&args[1..]);
         }
         if first == "copies" {
             return parse_copies(&args[1..]);
@@ -1488,6 +1507,32 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn removal_names_one_copy_or_group_and_has_no_shortcut_past_confirmation() {
+        assert_eq!(
+            read(&["remove-copy", "Book", "c-page"]),
+            Ok(Command::RemoveCopy(ReviewCopies::Copy {
+                project: "Book".into(),
+                id: "c-page".into()
+            }))
+        );
+        assert_eq!(
+            read(&["remove-copy", "--group", "g-book"]),
+            Ok(Command::RemoveCopy(ReviewCopies::Group { group: "g-book".into() }))
+        );
+        for args in [
+            &["remove-copy"][..],
+            &["remove-copy", "Book"],
+            &["remove-copy", "--group"],
+            &["remove-copy", "Book", "--all"],
+            &["remove-copy", "--yes", "g-book"],
+            &["remove-copy", "--group", "g-book", "--yes"],
+            &["remove-copy", "Book", "c-page", "--force"],
+        ] {
+            assert!(read(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

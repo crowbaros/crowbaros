@@ -4,11 +4,11 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
+use crate::agent::types::{CopyResponse, LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
-    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun,
-    RunProjectScript, ThreadState, UpdateProject, WorkFolder, thread_link,
+    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun, RemoveCopies,
+    ReviewCopies, RunProjectScript, ThreadState, UpdateProject, WorkFolder, thread_link,
 };
 use std::{
     collections::HashSet,
@@ -218,6 +218,27 @@ impl ProjectActions {
             Some(Reply::WorkFolder(folder)) => Ok(folder),
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("Lever did not answer.".into()),
+        }
+    }
+
+    pub(super) fn manage_copies(
+        &self,
+        target: ReviewCopies,
+        confirmation: Option<String>,
+    ) -> Result<CopyResponse, String> {
+        let deadline = Instant::now() + COPY_DEADLINE;
+        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
+        let request = match confirmation {
+            Some(confirmation) => ClientRequest::RemoveCopies(RemoveCopies { confirmation }),
+            None => ClientRequest::ReviewCopies(target.clone()),
+        };
+        match exchange(&mut stream, &request, deadline) {
+            Some(Reply::CopyReview(review)) if review.target == target => Ok(CopyResponse::Review(review)),
+            Some(Reply::CopiesRemoved { copies }) if matches!(request, ClientRequest::RemoveCopies(_)) => {
+                Ok(CopyResponse::Removed(copies))
+            }
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Lever didn’t confirm the result. Check the copies again.".into()),
         }
     }
 

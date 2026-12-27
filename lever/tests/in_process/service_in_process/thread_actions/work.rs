@@ -16,6 +16,7 @@ mod order;
 mod orders;
 mod overlaps;
 mod places;
+mod removal;
 mod starts;
 
 const PERSON: u64 = 5;

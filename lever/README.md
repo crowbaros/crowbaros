@@ -4221,9 +4221,10 @@ folder has none of this. Compare the two folders.
 
 **Bringing work back.** Lever brings nothing over and calls no work integrated.
 The parent or the person does it and runs the checks again in the project, since
-a check in the copy proves only the copy. Lever keeps every copy that a task was
-given, also one without changes and after its child is archived, deleted or made
-independent. It removes only a copy whose task never started.
+a check in the copy proves only the copy. Archiving, deleting or making a
+child independent leaves its copy in place. The person can [remove a finished
+copy or a group’s copies](#review-copies-remove-copies). Lever automatically
+clears a delegate’s copy only if no task took it.
 
 **From a copy.** A thread that works in a copy gives work like any other. Its
 delegates share that copy or get a copy of it. `copy_source` stays the original
@@ -5091,10 +5092,13 @@ and [checks with reused and independent children](../docs/development/lever-hand
 
 A main OpenCode, Codex, Claude Code or Antigravity session can give work to
 other threads while it works.
-Lever offers four task tools and two [message tools](#task-messages)
+Lever offers task tools and two [message tools](#task-messages)
 on eligible parent threads, and on delegates that have [a level
-left](#passing-work-on). Native subagents cannot use the four. At the last level a thread keeps
-`task_result` and `cancel_task` for work it has given. The authenticated
+left](#passing-work-on). Native subagents cannot use the task tools. At the
+last level a thread keeps `task_result` and `cancel_task` for work it has
+given. A main session responding to the person can also propose
+[removing that work’s copies](#review-copies-remove-copies) with
+`remove_task_copies`. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -7080,6 +7084,61 @@ operation falls back to working in the original. A copy can't start from an
 earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
 
+#### `review-copies`, `remove-copies`
+
+In the drawer choose **Review copies** on a task group. Review the whole
+group or just one copy. For a project, start a draft, choose **Change** by
+the working folder, then **Manage copies**. The [terminal client](client/README.md)
+offers `copies`, `remove-copy` and `remove-copy --group`. The person and
+surface sockets use the same two operations.
+
+| `review-copies` fields | What Lever checks |
+| --- | --- |
+| `"type":"project"`, `project` and optional `before` | One page of the project’s copies, newest first. Use the reply’s `before` for the next page. A list gives no permission to remove anything. |
+| `"type":"copy"`, `project` and `id` | One copy of that project |
+| `"type":"task"` and `task` | The copy given to that task |
+| `"type":"group"` and `group` | All remaining copies given to the group |
+
+The `copy-review` reply repeats the `target` and lists `copies`. Each row
+has the saved `copy`, the thread that used it in `used_by` and a `group`
+when known, disk use in `bytes`, and `work`. Disk use counts allocated
+blocks once per file in a copy, including ignored builds. Copies can share
+blocks with the project. Removing one may free less space than it shows.
+
+- `clean` means Lever found no unique work. In an ordinary folder it compares
+  each file with the project at the same relative path, including whether it
+  can run. A file missing in the project counts as unique.
+- `unique` gives counts in `edits` and `commits`, with up to six examples of
+  each in `paths` and `revisions`. Git checks include staged and unstaged
+  changes, untracked files and commits beyond the reach of the project’s
+  references, even on a detached head. Ignored build output does not count.
+  A tracked file still counts if its name matches an ignore rule. Lever
+  records a delegate’s own starting snapshot in `git.start_revision` when
+  it differs from the base. It protects the files in that snapshot too.
+  An older copy without that record can show the snapshot as a unique commit.
+- `missing` lets the person clear the record when the folder is already gone.
+  `unchecked` means Lever could not check the work safely. A `blocked` row
+  says why the copy must stay. A replaced folder or link, a turn, a command,
+  a waiting task or a reserved launch can block a whole group.
+
+Show the review before sending `remove-copies` with its `confirmation`.
+That value works once and expires after five minutes or a restart. When
+there is unique work, Lever returns another `copy-review` with `discard`
+true and a new `confirmation`. Show the named work and get a separate
+decision before sending it. Keeping the work at either step leaves all
+copies in place. If a copy or its work changes, review it again.
+
+The `copies-removed` reply lists the removed IDs in `copies`. The project
+and thread histories stay. Affected tasks and threads say `copy_removed`.
+Read the answers as usual. Start a new thread in the project to continue.
+
+Only when the person asks, the Agent calls `remove_task_copies` with one
+`task` or `group` ID from its own receipt. Lever checks the main session,
+the person’s live turn and the original giver of each copy. A task result,
+a scheduled turn, another thread’s work or a child made independent cannot
+authorize removal. Lever shows the same decisions to the person even with
+Full access. The tool returns the IDs in `removed`.
+
 #### `check-work-folder`
 
 Ask what a new thread finds in a project's folder before it starts there.
@@ -8972,6 +9031,11 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   do. Lever's next start removes both. `copies/.preparing-<copy-id>` is complete and waits to be
   published. Lever keeps it, unless it was made for a delegate and no task
   took it. Such a copy is removed under either name.
+  For [removal on request](#review-copies-remove-copies), Lever first records
+  the decision and keeps new work out. `copies/.review-<nonce>` holds a copy
+  while Lever rechecks the group. Under `copies/.discard-<nonce>` deletion
+  can resume after a restart. Lever checks the recorded folder identity at
+  each step. The record stays to identify the threads that used the copy.
   The `projects`, `project_folders` and `project_copies` tables in
   the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row

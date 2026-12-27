@@ -55,9 +55,10 @@ fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowb
     };
     Ok(Some(Box::new(crowbar_protocol::lever::ThreadCopy {
         copy_id,
-        copy_path: row.get("cwd")?,
+        copy_path: row.get("copy_path")?,
         copy_source: row.get("copy_source")?,
         copy_branch: row.get("copy_branch")?,
+        copy_removed: row.get("copy_removed")?,
     })))
 }
 
@@ -3162,7 +3163,9 @@ impl Store {
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
-                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
+                        c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
+                        coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        json_extract(c.setup,'$') IS 'removed' AS copy_removed,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
                         t.finished
                  FROM threads t
@@ -3172,7 +3175,9 @@ impl Store {
                      SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
                  )
                  LEFT JOIN task_groups g ON g.id=a.group_id
-                 LEFT JOIN project_copies c ON c.id=t.copy_id
+                 LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                    (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
+                     (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
                  LEFT JOIN thread_forks f ON f.thread_id=t.id
                  WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
@@ -3448,10 +3453,14 @@ impl Store {
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
-                        f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
+                        f.source, f.boundary, f.message, f.before, f.native, c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
+                        coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        json_extract(c.setup,'$') IS 'removed' AS copy_removed, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
                         t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history, switches \
-                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
+                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                    (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
+                     (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END) WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {

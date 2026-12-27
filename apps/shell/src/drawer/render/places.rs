@@ -58,7 +58,17 @@ impl<'a> WorksIn<'a> {
         !matches!(self, Self::Project(_))
     }
 
+    fn removed(self) -> bool {
+        match self {
+            Self::ParentsCopy(copy) | Self::OwnCopy { made: Some(copy), .. } => copy.copy_removed,
+            _ => false,
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
+        if self.removed() {
+            return "Copy removed";
+        }
         match self {
             Self::Project(_) => "Project folder",
             Self::ParentsCopy(_) => "Parent’s copy",
@@ -71,6 +81,9 @@ impl<'a> WorksIn<'a> {
     }
 
     pub(super) fn reads(self) -> &'static str {
+        if self.removed() {
+            return crowbar_protocol::lever::COPY_REMOVED;
+        }
         match self {
             Self::Project(_) => "Reads the project folder.",
             Self::ParentsCopy(_) => "Reads its parent’s copy.",
@@ -79,6 +92,9 @@ impl<'a> WorksIn<'a> {
     }
 
     pub(super) fn details(self, home: Option<&str>) -> String {
+        if self.removed() {
+            return crowbar_protocol::lever::COPY_REMOVED.into();
+        }
         let (whose, made, why) = match self {
             Self::Project(folder) => {
                 return format!("Works in the project folder.\n{}", display_folder_path(folder, home));

@@ -160,6 +160,8 @@ impl AgentRenderSnapshot {
         let state = &self.state;
         if !state.configured() || !state.connected() {
             Some("Waiting for the Agent to reconnect")
+        } else if state.copy_removed() {
+            Some(crowbar_protocol::lever::COPY_REMOVED)
         } else if state.stopping(&self.stopping) {
             Some("Wait for this turn to stop")
         } else if self

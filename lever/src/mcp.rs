@@ -37,10 +37,11 @@ pub use crowbar_protocol::lever::{
     TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
     TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES,
     TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
-    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REQUEST_SECRET,
-    TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
-    TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE,
-    TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REMOVE_TASK_COPIES,
+    TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT,
+    TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD,
+    TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT,
+    TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -241,6 +242,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_TASK_MESSAGES
             | TOOL_TASK_MESSAGE
             | TOOL_CANCEL_TASK
+            | TOOL_REMOVE_TASK_COPIES
             | TOOL_SEND_THREAD
             | TOOL_STOP_THREAD
             | TOOL_RUN_AS_ROOT
@@ -261,6 +263,7 @@ pub(crate) const MAIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,
     TOOL_CANCEL_TASK,
+    TOOL_REMOVE_TASK_COPIES,
     TOOL_LAUNCH_THREAD,
     TOOL_SEND_THREAD,
     TOOL_STOP_THREAD,
@@ -790,6 +793,13 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
                     "description":"Byte offset in the answer. Omit to start. To continue, pass the next_task_result object from the report or previous page as the arguments."}
             },"required":["task"],"additionalProperties":false},
             "annotations":read
+        }),
+        json!({
+            "name": TOOL_REMOVE_TASK_COPIES,
+            "description":"Only when the person asks, propose removing a finished copy made by this thread’s task, or all copies made by one of its groups. Give one task or group ID from its receipt. Lever checks for work, asks the person to confirm and asks separately before discarding unique edits or commits. Threads stay readable. Never delete a copy by hand.",
+            "inputSchema":{"type":"object","properties":{"task":name,"group":name},
+                "minProperties":1,"maxProperties":1,"additionalProperties":false},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}
         }),
         json!({
             "name": TOOL_CANCEL_TASK,

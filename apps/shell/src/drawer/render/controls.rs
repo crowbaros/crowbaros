@@ -150,6 +150,16 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             use crate::agent::controller::FolderAction;
             use crowbar_protocol::lever::CopyStart;
             match action {
+                FolderAction::Manage => "manage-copies".into(),
+                FolderAction::Review(target) => match target {
+                    crowbar_protocol::lever::ReviewCopies::Project { .. } => "review-copies".into(),
+                    crowbar_protocol::lever::ReviewCopies::Copy { id, .. } => format!("review-copy:{id}"),
+                    crowbar_protocol::lever::ReviewCopies::Task { task } => format!("review-task-copy:{task}"),
+                    crowbar_protocol::lever::ReviewCopies::Group { group } => format!("review-group-copies:{group}"),
+                },
+                FolderAction::ConfirmRemoval { discard, .. } => {
+                    if *discard { "discard-copy-work" } else { "remove-copies" }.into()
+                }
                 FolderAction::Show | FolderAction::ShowFork => "work-folder".into(),
                 FolderAction::More => "copy-more".into(),
                 FolderAction::Branches => "copy-branches".into(),

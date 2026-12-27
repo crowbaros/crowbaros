@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
 use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
-use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus};
+use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus, ReviewCopies};
 
 const SHOWN_BRANCHES: usize = 5;
 
@@ -203,6 +203,157 @@ impl AgentSurface {
             })
     }
 
+    fn copy_review(
+        &self,
+        picker: &FolderPicker,
+        connected: bool,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(12.)).px(px(8.));
+        let Some(review) = &picker.review else {
+            let message = picker.removed.as_deref().unwrap_or_default().to_owned();
+            return list
+                .child(
+                    div()
+                        .id("copy-removal-result")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .child(message),
+                )
+                .child(div().flex().child(self.button(
+                    "manage-copies",
+                    "Check copies",
+                    ThreadAction::WorkFolder(FolderAction::Manage),
+                    connected,
+                    p,
+                    cx,
+                )));
+        };
+        let page = matches!(review.target, ReviewCopies::Project { .. });
+        if page && review.copies.is_empty() {
+            return list.child("This project has no copies.");
+        }
+        if !page {
+            let consequence = review.consequence();
+            list = list.child(
+                div()
+                    .id("copy-consequence")
+                    .role(Role::Label)
+                    .aria_label(consequence)
+                    .text_color(rgb(p.text))
+                    .child(consequence),
+            );
+        }
+        if let ReviewCopies::Group { group } = &review.target {
+            list = list.child(format!("Group {group}"));
+        }
+        let mut groups = std::collections::HashSet::new();
+        for row in &review.copies {
+            let id = &row.copy.id;
+            let mut details = vec![row.heading(), id.clone()];
+            if let Some(git) = &row.copy.git {
+                details.push(format!("Branch {}", git.branch));
+            }
+            if page && let Some(group) = &row.group {
+                details.push(format!("Group {group}"));
+            }
+            details.extend(row.work.describe().lines().map(str::to_owned));
+            details.extend(row.blocked.clone());
+            let label = details.join("\n");
+            let mut item = div().w_full().min_w_0().flex().flex_col().gap(px(4.)).child(
+                div()
+                    .id(SharedString::from(format!("copy-details:{id}")))
+                    .role(Role::Group)
+                    .aria_label(label)
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(details.into_iter().enumerate().map(|(i, text)| {
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .when(i == 0, |line| {
+                                line.text_color(rgb(p.text)).font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(text)
+                    })),
+            );
+            if page || !review.discard && review.copies.len() > 1 {
+                let target = ReviewCopies::Copy {
+                    project: row.copy.project.clone(),
+                    id: id.clone(),
+                };
+                let text = if page {
+                    "Review removal"
+                } else {
+                    "Review just this copy"
+                };
+                let button = self
+                    .button(
+                        SharedString::from(format!("review-copy:{id}")),
+                        text,
+                        ThreadAction::WorkFolder(FolderAction::Review(target)),
+                        connected && row.blocked.is_none(),
+                        p,
+                        cx,
+                    )
+                    .aria_label(format!("{text} · {id}"));
+                let (button, focus) = track_picker_focus_with(button, None, window, cx);
+                let mut buttons = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(button.when(focus.reveal, |button| {
+                        button.child(reveal_picker_row(&[self.project_review_scroll()]))
+                    }));
+                if page
+                    && let Some(group) = &row.group
+                    && groups.insert(group)
+                {
+                    let target = ReviewCopies::Group { group: group.clone() };
+                    let button = self
+                        .button(
+                            SharedString::from(format!("review-group-copies:{group}")),
+                            "Review group",
+                            ThreadAction::WorkFolder(FolderAction::Review(target)),
+                            connected,
+                            p,
+                            cx,
+                        )
+                        .aria_label(format!("Review group {group}"));
+                    let (button, focus) = track_picker_focus_with(button, None, window, cx);
+                    buttons = buttons.child(button.when(focus.reveal, |button| {
+                        button.child(reveal_picker_row(&[self.project_review_scroll()]))
+                    }));
+                }
+                item = item.child(buttons);
+            }
+            list = list.child(item);
+        }
+        if let ReviewCopies::Project { project, .. } = &review.target
+            && let Some(before) = &review.before
+        {
+            let target = ReviewCopies::Project {
+                project: project.clone(),
+                before: Some(before.clone()),
+            };
+            list = list.child(div().flex().child(self.button(
+                "review-copies",
+                "Earlier copies",
+                ThreadAction::WorkFolder(FolderAction::Review(target)),
+                connected,
+                p,
+                cx,
+            )));
+        }
+        list
+    }
+
     fn folder_choices(
         &self,
         picker: &FolderPicker,
@@ -224,6 +375,17 @@ impl AgentSurface {
                     .child(error.clone()),
             );
         }
+        if picker.managing {
+            return list.child(self.copy_review(picker, connected, p, window, cx));
+        }
+        list = list.child(div().flex().child(self.button(
+            "manage-copies",
+            "Manage copies",
+            ThreadAction::WorkFolder(FolderAction::Manage),
+            connected,
+            p,
+            cx,
+        )));
         if let Some(reason) = &picker.unchecked {
             let text = unchecked(reason, picker.checking);
             let again = self.button(
@@ -352,7 +514,22 @@ impl AgentSurface {
         let size = window.viewport_size();
         let connected = controller.state.connected();
         let home = controller.project.browse_home.as_deref();
-        let status = if picker.copying() {
+        let confirmation = picker
+            .review
+            .as_ref()
+            .filter(|review| review.confirmation.is_some() && !picker.busy());
+        let title = if let Some(review) = confirmation {
+            review.question()
+        } else if picker.managing {
+            "Project copies"
+        } else {
+            "Where to work"
+        };
+        let status = if picker.removing() {
+            "Checking your decision…"
+        } else if picker.managing && picker.busy() {
+            "Checking disk use and unique work…"
+        } else if picker.copying() {
             "Copying the folder…"
         } else if picker.busy() {
             "Checking your choice…"
@@ -371,18 +548,29 @@ impl AgentSurface {
         } else {
             self.button(
                 "work-folder-close",
-                "Close",
+                if confirmation.is_some() { "Keep" } else { "Close" },
                 ThreadAction::WorkFolder(FolderAction::Close),
-                !picker.busy(),
+                !picker.busy() || picker.managing && !picker.removing(),
                 p,
                 cx,
             )
         };
+        let confirm = confirmation.and_then(|review| {
+            let confirmation = review.confirmation.clone()?;
+            let discard = review.discard;
+            let action = ThreadAction::WorkFolder(FolderAction::ConfirmRemoval { confirmation, discard });
+            if !discard && review.copies.iter().any(|row| row.work.unique()) {
+                Some(self.primary_button("remove-copies", review.action(), action, connected, p, cx))
+            } else {
+                let id = if discard { "discard-copy-work" } else { "remove-copies" };
+                Some(self.danger_button(id, review.action(), action, connected, p, cx))
+            }
+        });
         let panel = div()
             .id("work-folder-panel")
             .track_focus(self.work_place_focus())
             .role(Role::Dialog)
-            .aria_label("Where to work")
+            .aria_label(title)
             .w((size.width - px(28.)).min(p.grow(440.)))
             .max_h(size.height - px(32.))
             .p(px(14.))
@@ -401,7 +589,7 @@ impl AgentSurface {
                     .px(px(8.))
                     .text_size(p.interface.px(style::TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Where to work"),
+                    .child(title),
             )
             .child(
                 div()
@@ -442,7 +630,8 @@ impl AgentSurface {
                             .text_color(rgb(p.muted))
                             .child(status),
                     )
-                    .child(end),
+                    .child(end)
+                    .children(confirm),
             );
         div().size_full().flex().items_center().justify_center().child(panel)
     }
@@ -454,6 +643,20 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        if controller.state.copy_removed() {
+            let note = crowbar_protocol::lever::COPY_REMOVED;
+            return Some(
+                div()
+                    .id("copy-removed")
+                    .role(Role::Status)
+                    .aria_label(note)
+                    .w_full()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(17.))
+                    .text_color(rgb(p.muted))
+                    .child(note),
+            );
+        }
         let place = controller
             .work_place
             .as_ref()

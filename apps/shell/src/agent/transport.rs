@@ -432,6 +432,10 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
                 AgentCommand::Launch(_) => "launch-thread",
+                AgentCommand::ManageCopies {
+                    confirmation: Some(_), ..
+                } => "remove-copies",
+                AgentCommand::ManageCopies { .. } => "review-copies",
                 AgentCommand::ProjectCopies(_) | AgentCommand::FindCopy { .. } => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
                 AgentCommand::CancelProjectCopy(_) => "cancel-project-copy",
@@ -522,6 +526,19 @@ pub(super) fn start_with_stream_clone(
                     std::thread::spawn(move || {
                         let outcome = projects.launch(*request, &control, &events);
                         let _ = events.send(AgentEvent::LaunchFinished { key, outcome });
+                    });
+                    continue;
+                }
+                AgentCommand::ManageCopies {
+                    key,
+                    target,
+                    confirmation,
+                } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let result = projects.manage_copies(target, confirmation);
+                        let _ = events.send(AgentEvent::CopiesChecked { key, result });
                     });
                     continue;
                 }

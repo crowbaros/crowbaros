@@ -1820,7 +1820,13 @@ impl AgentSurface {
         };
         if matches!(
             action,
-            ThreadAction::WorkFolder(agent::controller::FolderAction::Show | agent::controller::FolderAction::ShowFork)
+            ThreadAction::WorkFolder(
+                agent::controller::FolderAction::Show
+                    | agent::controller::FolderAction::ShowFork
+                    | agent::controller::FolderAction::Manage
+                    | agent::controller::FolderAction::Review(_)
+                    | agent::controller::FolderAction::ConfirmRemoval { .. }
+            )
         ) {
             self.project_folder_input.review_scroll.set_offset(Point::default());
         }

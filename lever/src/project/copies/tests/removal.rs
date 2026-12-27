@@ -1,0 +1,300 @@
+use super::repository::{at, delegate, git, put};
+use super::{Fixture, ProjectCopy, folder, fs, request, symlink};
+use crate::project::copies::removal::{Approved, Inspection, Outcome, Plan, inspect, remove};
+use crowbar_protocol::lever::{CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
+use proptest::prelude::*;
+use std::path::Path;
+
+fn made(fixture: &Fixture) -> ProjectCopy {
+    fixture.made(&request(), folder(&fixture.source)).unwrap()
+}
+
+fn plan(copies: &[&ProjectCopy]) -> Plan {
+    let rows = copies
+        .iter()
+        .map(|copy| ReviewedCopy {
+            copy: (*copy).clone(),
+            used_by: None,
+            group: None,
+            bytes: None,
+            work: CopyWork::Unchecked,
+            blocked: None,
+        })
+        .collect();
+    let review = CopyReview {
+        target: ReviewCopies::Group { group: "group".into() },
+        copies: rows,
+        before: None,
+        confirmation: None,
+        discard: false,
+    };
+    Plan {
+        review,
+        users: vec![vec![]; copies.len()],
+        parents: vec![],
+        used: vec![false; copies.len()],
+    }
+}
+
+fn checked(copy: &ProjectCopy) -> ReviewedCopy {
+    let Inspection { mut review, .. } = inspect(plan(&[copy]).review);
+    let row = review.copies.remove(0);
+    assert_eq!(row.blocked, None);
+    row
+}
+
+fn approved(copies: &[&ProjectCopy]) -> Vec<Approved> {
+    let plan = plan(copies);
+    let inspection = inspect(plan.review.clone());
+    assert!(
+        inspection.review.copies.iter().all(|row| row.blocked.is_none()),
+        "{inspection:?}"
+    );
+    plan.approved(&inspection.seals).unwrap()
+}
+
+fn work(copy: &ProjectCopy) -> (Vec<String>, Vec<String>) {
+    match checked(copy).work {
+        CopyWork::Clean => (vec![], vec![]),
+        CopyWork::Unique {
+            edits,
+            paths,
+            commits,
+            revisions,
+        } => {
+            assert_eq!((edits, commits), (paths.len() as u64, revisions.len() as u64));
+            (paths, revisions)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    #[test]
+    fn a_plain_file_is_unique_unless_its_contents_and_executable_bit_exist_in_the_project(
+        original in proptest::option::of(prop::collection::vec(any::<u8>(), 0..100)),
+        bytes in prop::collection::vec(any::<u8>(), 0..100),
+        same in any::<bool>(),
+        executable in any::<bool>()
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new();
+        let copy = made(&fixture);
+        let contents = if same { original.as_ref().unwrap_or(&bytes) } else { &bytes };
+        if let Some(original) = &original {
+            put(&fixture.source, "extra", original);
+        }
+        put(at(&copy), "extra", contents);
+        if executable {
+            fs::set_permissions(at(&copy).join("extra"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let expected = original.as_ref() != Some(contents) || executable;
+        prop_assert_eq!(checked(&copy).work.unique(), expected);
+        let approved = approved(&[&copy]);
+        put(at(&copy), "late", &bytes);
+        prop_assert!(matches!(remove(&approved).as_slice(), [Outcome::Kept(_)]));
+        prop_assert_eq!(fs::read(at(&copy).join("late")).unwrap(), bytes);
+        prop_assert_eq!(fs::read(fixture.source.join("extra")).ok(), original);
+    }
+}
+
+#[test]
+fn a_link_in_a_copy_is_named_and_only_the_link_goes() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture);
+    symlink(&fixture.source, at(&copy).join("outside")).unwrap();
+    assert_eq!(work(&copy).0, ["outside"]);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    fixture.empty();
+}
+
+#[test]
+fn the_whole_group_is_kept_if_one_member_changed_or_was_replaced() {
+    let fixture = Fixture::new();
+    let first = made(&fixture);
+    let second = made(&fixture);
+    let entries = approved(&[&first, &second]);
+    let saved = fixture.root.join("save");
+    fs::rename(at(&second), &saved).unwrap();
+    for replacement in ["folder", "link", "file"] {
+        match replacement {
+            "folder" => put(at(&second), "mine", "mine"),
+            "link" => symlink(&fixture.source, at(&second)).unwrap(),
+            _ => fs::write(at(&second), "mine").unwrap(),
+        }
+        let check = inspect(plan(&[&second]).review);
+        assert!(check.review.copies[0].blocked.as_ref().unwrap().contains("replaced"));
+        assert!(
+            remove(&entries)
+                .iter()
+                .all(|outcome| matches!(outcome, Outcome::Kept(_)))
+        );
+        assert_eq!(fs::read(at(&first).join("page")).unwrap(), b"original");
+        assert_eq!(fs::read(saved.join("page")).unwrap(), b"original");
+        assert_eq!(fs::read(fixture.source.join("page")).unwrap(), b"original");
+        match replacement {
+            "folder" => {
+                assert_eq!(fs::read(at(&second).join("mine")).unwrap(), b"mine");
+                fs::remove_dir_all(at(&second)).unwrap();
+            }
+            _ => fs::remove_file(at(&second)).unwrap(),
+        }
+    }
+    fs::rename(&saved, at(&second)).unwrap();
+    put(at(&second), "page", "finished later");
+    assert!(
+        remove(&entries)
+            .iter()
+            .all(|outcome| matches!(outcome, Outcome::Kept(_)))
+    );
+    assert_eq!(fs::read(at(&second).join("page")).unwrap(), b"finished later");
+    assert!(
+        remove(&approved(&[&first, &second]))
+            .iter()
+            .all(|outcome| matches!(outcome, Outcome::Removed))
+    );
+    fixture.empty();
+}
+
+#[test]
+fn a_missing_folder_clears_only_while_gone_and_interrupted_steps_resume_by_exact_identity() {
+    for phase in ["missing", "review", "discard"] {
+        let fixture = Fixture::new();
+        let copy = made(&fixture);
+        let entries = approved(&[&copy]);
+        let nonce = &entries[0].removal.nonce;
+        let staged = at(&copy).with_file_name(format!(".{phase}-{nonce}"));
+        fs::rename(at(&copy), &staged).unwrap();
+        if phase == "missing" {
+            assert_eq!(checked(&copy).work, CopyWork::Missing);
+            let was_missing = approved(&[&copy]);
+            fs::rename(&staged, at(&copy)).unwrap();
+            assert!(matches!(remove(&was_missing).as_slice(), [Outcome::Kept(_)]));
+            assert!(at(&copy).join("page").exists());
+            fs::remove_dir_all(at(&copy)).unwrap();
+            assert!(matches!(remove(&was_missing).as_slice(), [Outcome::Removed]));
+        } else {
+            if phase == "discard" {
+                fs::remove_file(staged.join("page")).unwrap();
+            }
+            assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
+        }
+        assert!(matches!(remove(&entries).as_slice(), [Outcome::Removed]));
+        fixture.empty();
+    }
+}
+
+fn save(root: &Path, name: &str) -> String {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", name]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn ignored_builds_charge_disk_space_but_edits_and_staged_work_are_named() {
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "target/\n");
+    put(&fixture.source, "target/tracked", "initial");
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    let before = checked(&copy);
+    assert_eq!(before.work, CopyWork::Clean);
+    put(root, "target/build", vec![99_u8; 256 * 1024]);
+    let after = checked(&copy);
+    assert_eq!(after.work, CopyWork::Clean);
+    assert!(after.bytes.unwrap() > before.bytes.unwrap());
+    put(root, "target/tracked", "changed");
+    put(root, "page", "staged");
+    git(root, &["add", "page"]);
+    put(root, "page", "original");
+    put(root, "untracked", "new");
+    assert_eq!(work(&copy).0, ["page", "target/tracked", "untracked"]);
+    assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+    fixture.empty();
+}
+
+#[test]
+fn detached_packed_and_abandoned_commits_are_unique_until_reachable_in_the_project() {
+    let fixture = Fixture::repository();
+    let original = fixture.commit("start");
+    let copy = made(&fixture);
+    let root = at(&copy);
+    put(root, "page", "mine");
+    let first = save(root, "first");
+    git(root, &["branch", "saved"]);
+    git(root, &["switch", "-q", "--detach", &original]);
+    put(root, "page", "elsewhere");
+    let second = save(root, "second");
+    git(root, &["reset", "--hard", &original]);
+    git(root, &["repack", "-ad"]);
+    let mut commits = vec![first.clone(), second.clone()];
+    commits.sort();
+    assert_eq!(work(&copy), (vec![], commits));
+    git(&fixture.source, &["fetch", "-q", root.to_str().unwrap(), "saved:kept"]);
+    assert_eq!(work(&copy), (vec![], vec![second]));
+    git(&fixture.source, &["branch", "-D", "kept"]);
+    assert!(work(&copy).1.contains(&first));
+}
+
+#[test]
+fn a_snapshot_of_uncommitted_work_is_only_unique_if_the_project_loses_it() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    put(&fixture.source, "page", "before");
+    put(&fixture.source, "notes", "my notes");
+    let copy = made(&fixture);
+    assert_eq!(checked(&copy).work, CopyWork::Clean);
+    fs::remove_file(fixture.source.join("notes")).unwrap();
+    put(&fixture.source, "page", "original");
+    assert_eq!(work(&copy), (vec!["notes".into(), "page".into()], vec![]));
+}
+
+#[test]
+fn only_the_recorded_start_snapshot_is_exempt_and_its_files_are_still_protected() {
+    for unborn in [false, true] {
+        let fixture = Fixture::repository();
+        if !unborn {
+            fixture.commit("start");
+        }
+        put(&fixture.source, "draft", "early text");
+        let copy = fixture.made(&request(), delegate(&fixture.source)).unwrap();
+        let root = at(&copy);
+        let start = git(root, &["rev-parse", "lever-start"]);
+        assert_eq!(
+            copy.git.as_ref().unwrap().start_revision.as_deref(),
+            Some(start.as_str())
+        );
+        assert_eq!(checked(&copy).work, CopyWork::Clean);
+        fs::remove_file(fixture.source.join("draft")).unwrap();
+        fs::remove_file(root.join("draft")).unwrap();
+        assert_eq!(work(&copy), (vec!["draft".to_owned()], vec![]));
+        put(root, "another", "other");
+        let abandoned = save(root, "The files this copy started with");
+        git(root, &["update-ref", "refs/lever-start", &abandoned]);
+        assert_eq!(work(&copy).1, [abandoned]);
+        assert!(matches!(remove(&approved(&[&copy])).as_slice(), [Outcome::Removed]));
+        fixture.empty();
+    }
+}
+
+#[test]
+fn staged_deletions_tracked_ignored_files_and_changed_source_work_need_a_fresh_review() {
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "page\n");
+    fixture.commit("start");
+    let copy = fixture.made(&request(), delegate(&fixture.source)).unwrap();
+    let root = at(&copy);
+    git(root, &["rm", "--cached", "-q", "page"]);
+    assert_eq!(work(&copy).0, ["page"]);
+    git(root, &["reset", "-q", "HEAD", "--", "page"]);
+    put(root, "draft", "shared");
+    put(&fixture.source, "draft", "shared");
+    assert_eq!(checked(&copy).work, CopyWork::Clean);
+    let reviewed = approved(&[&copy]);
+    fs::remove_file(fixture.source.join("draft")).unwrap();
+    assert!(matches!(remove(&reviewed).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read(root.join("draft")).unwrap(), b"shared");
+    assert_eq!(work(&copy).0, ["draft"]);
+}
