@@ -2531,8 +2531,9 @@ exercise the choices and verify which prompts reach the harness.
   It follows the applied theme and style, and keeps Manrope and its own
   sizes. The [shared face](../../libs/crowbar-ui/README.md#lock-screen)
   chooses the ink of the clock and the date from the pixels behind them. The
-  shell [makes it ready](src/lock/look.rs) for each display on a background
-  thread when the appearance, a display or the time format changes, so the
+  shell [makes it ready](src/lock/look.rs) for each display, at the size
+  and scale its wallpaper layer has, on a background thread. It does so when
+  the appearance, a display, its scale or the time format changes, so the
   lock screen opens finished. Theme previews never reach it. Until the
   launcher sends the first appearance it shows the plain canvas color. If
   its own picture cannot be read, it shows the desktop's.
