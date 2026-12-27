@@ -51,6 +51,10 @@ pub(super) struct LaterTurn {
     pub(super) text: String,
 }
 
+fn repeating_wait_tail(id: &str) -> String {
+    format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
+}
+
 fn matching_event(repeat: bool, mut matches: impl DoubleEndedIterator<Item = Value>) -> Option<Value> {
     if repeat { matches.next_back() } else { matches.next() }
 }
@@ -813,7 +817,7 @@ impl Service {
             if ends {
                 format!("The wait {id} has ended.")
             } else {
-                format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
+                repeating_wait_tail(id)
             }
         );
         record.fired.retain(|t| *t > now - 3600);
@@ -829,6 +833,28 @@ impl Service {
             return None;
         }
         Some(LaterTurn { record, text })
+    }
+
+    pub(super) fn retried_wait(&mut self, thread: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
+        let Some(tail) = message.lines().next_back() else {
+            return Vec::new();
+        };
+        self.load_later_waits(log);
+        let Some((id, _)) = self.later.live.iter().find(|(id, live)| {
+            live.thread_id == thread
+                && live.repeat
+                && matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
+                && tail == repeating_wait_tail(id)
+        }) else {
+            return Vec::new();
+        };
+        let id = id.clone();
+        self.drain_machine_sources_fully();
+        let before = self.later_wait_came(&id, unix_now());
+        if let Some(live) = self.later.live.get_mut(&id) {
+            live.started_turn = Some(turn);
+        }
+        before.map_or_else(Vec::new, |event| self.later_wait_has_event(&id, event, log))
     }
 
     pub(super) fn later_turn_sent(

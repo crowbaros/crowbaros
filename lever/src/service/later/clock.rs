@@ -301,6 +301,7 @@ impl Clock {
         details.remove("date");
         details.insert("time".into(), json!(self.zone.as_ref().map(|_| self.stamp(at, true))));
         details.insert("now".into(), json!(local));
+        details.insert("delivered_at".into(), json!(now));
         details.insert("late_by_seconds".into(), json!(late));
         let event = Value::Object(details);
         let status = if now < at {

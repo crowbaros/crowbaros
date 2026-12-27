@@ -11872,6 +11872,7 @@ fn a_matched_interval_does_not_repeat_its_instant_after_the_clock_moves_back() {
     let timing: serde_json::Value =
         serde_json::from_str(text.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
     assert_eq!(timing["late_by_seconds"], 0);
+    assert!(timing["delivered_at"].as_i64().unwrap() < at);
     assert_eq!(timing["at"], at);
     let reply = svc
         .handle_request(1, false, false, &json!({"op":"waits","thread":tid}), &mut log)

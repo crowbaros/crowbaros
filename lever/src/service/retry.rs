@@ -136,14 +136,14 @@ impl Recorded<'_> {
 fn retry_offer(thread: &ThreadRecord, comparing: bool) -> Option<RetryOffer> {
     let turn = thread.turns.last()?;
     let ended = matches!(turn.state, TurnState::Failed | TurnState::Interrupted);
-    let personal = matches!(turn.origin, None | Some(TurnOrigin::Launch));
+    let retryable = matches!(turn.origin, None | Some(TurnOrigin::Launch | TurnOrigin::Wait));
     let sent = !turn.message.trim().is_empty() || !turn.images.is_empty() || !turn.documents.is_empty();
     let assigned = turn.turn == 1 && thread.parent.is_some();
     let inherited = thread
         .fork
         .as_ref()
         .is_some_and(|fork| turn.turn <= fork.inherited_turns());
-    (ended && personal && sent && !assigned && !inherited).then(|| RetryOffer {
+    (ended && retryable && sent && !assigned && !inherited).then(|| RetryOffer {
         ask: ask_first(turn, comparing),
         leaves_out_shares: !turn.shares.is_empty(),
     })

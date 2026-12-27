@@ -2025,9 +2025,9 @@ ACP today:
     every 5 s until it can; when its thread moves to
     another project, Lever watches the same `path` under the new folder. What
     changed while it was not watched is not known. What changes while the
-    turn a file wait started still works adds nothing to that wait: the turn
-    is already looking, and its own edits would start the next. It comes
-    again for what changes after.
+    turn a file wait started is working, including on Retry, adds nothing
+    to that wait. Its own edits would otherwise start the next turn. The
+    wait comes again for what changes after.
   - `time` waits for an instant, a fixed interval or a local time of day.
     For one turn, give `at` as an RFC 3339 time with its offset or seconds
     since 1970, or give `in_minutes`. With `every_minutes` the interval
@@ -2065,12 +2065,13 @@ ACP today:
     If the machine or Lever was off, the first missed time starts one
     turn when Lever is back. A schedule then moves to the next time
     after the turn starts. Its prompt includes the due instant (`at` in
-    seconds since 1970), the due time (`time`) and the current time
+    seconds since 1970), the delivery instant (`delivered_at` in the same
+    units), the due time (`time`) and the current time
     (`now`) in the person's local clock format, and the elapsed delay
     (`late_by_seconds`). The delay includes time waiting for a busy thread.
     If the clock moves back between a match and its turn, the prompt
     reports that correction and the delay is zero. The drawer shows the
-    local time the turn started. For a delay of a minute or more it shows
+    original delivery time even on Retry. For a delay of a minute or more it shows
     when the reminder was due and how late it came, with the date if the
     reminder was due on a different day.
 
@@ -7657,6 +7658,11 @@ stays that Agent's. It runs on the thread's harness, Model, effort and
 mode as they are now. The earlier turn keeps its place in the record with what
 it ran. Shares, desktop context and allowances for one use are not repeated.
 
+If a wait started the turn, Retry sends the original note and event again.
+It keeps `"origin":"wait"` and omits the `wait` field on the new message.
+A one-time wait stays ended. A repeating wait keeps its next time, even if
+the new turn fails.
+
 `"retry":{"ask":"..."}` says that work may happen twice. Lever asks unless the
 record shows that nothing ran. It asks after any act, subagent, assignment,
 changed file, partial reply or later message the turn took, and after a request
@@ -7673,8 +7679,8 @@ the person must share again.
 Lever checks the turn again as it begins the new one, so a second request, from
 the same surface or another, is `refused`. It gets `working` while a turn, a
 subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
-assignment's own turn, a turn a wait or the harness began, and one a fork
-copied. [Recovery](#recover-tasks) is for assignments.
+assignment's own turn, a turn the harness began, and one a fork copied.
+[Recovery](#recover-tasks) is for assignments.
 
 Messages that wait behind the turn keep their order. They wait for the person
 after an interruption. They also wait after a turn that can be sent again and

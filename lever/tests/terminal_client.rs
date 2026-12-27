@@ -1171,7 +1171,6 @@ fn retry_names_what_ran_and_repeats_it_only_after_a_yes() {
 
 #[test]
 fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
-    let turns = json!([{"turn":1,"message":"Find the backup","state":"failed","error":"It broke","retry":{}}]);
     let changes = "Lever is still checking which files this turn changed.";
     let retry = |stream: &mut UnixStream| {
         let sent = read_framed(stream);
@@ -1179,9 +1178,18 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
         assert_eq!(sent["retry"]["turn"], 1, "{sent}");
         sent["retry"]["repeat"] == true
     };
-    for (typed, goes) in [("yes", true), ("no", false)] {
+    for (typed, state, origin) in [
+        ("yes", "failed", None),
+        ("no", "failed", None),
+        ("yes", "failed", Some("wait")),
+        ("no", "interrupted", Some("wait")),
+    ] {
+        let turns = json!([{
+            "turn":1,"message":"Find the backup","state":state,"origin":origin,"error":"It broke","retry":{}
+        }]);
         let lab = Lab::empty();
         let (mut client, mut lever) = resume_for_links(&lab, turns.clone());
+        client.wait_for_err("Send it again with");
         let mut input = client.child.stdin.take().unwrap();
         write!(input, "/retry\n{typed}\n").unwrap();
         assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
@@ -1193,7 +1201,7 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
         );
         client.wait_for_err(&format!("{changes}\nTo go on instead, send a message such as: "));
         client.wait_for_err("Send the message again? Type yes to confirm: ");
-        if goes {
+        if typed == "yes" {
             assert!(retry(&mut lever));
             write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":2}));
             write_framed(

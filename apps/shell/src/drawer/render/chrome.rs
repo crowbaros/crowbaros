@@ -36,10 +36,11 @@ pub(super) fn wait_came_line(message: &str, started: Option<i64>, format: TimeFo
             .and_then(|at| chrono::Local.timestamp_opt(at, 0).single())
     {
         let late = event["late_by_seconds"].as_i64().unwrap_or(0).max(0);
-        let arrived = chrono::Local
-            .timestamp_opt(started.unwrap_or_else(|| at.timestamp().saturating_add(late)), 0)
-            .single()
-            .unwrap_or(at);
+        let delivered = event["delivered_at"].as_i64().unwrap_or_else(|| {
+            let inferred = at.timestamp().saturating_add(late);
+            started.map_or(inferred, |start| start.min(inferred))
+        });
+        let arrived = chrono::Local.timestamp_opt(delivered, 0).single().unwrap_or(at);
         let title = if event.get("now").is_some_and(serde_json::Value::is_null) {
             if late < 60 {
                 "A wait came".into()
