@@ -173,6 +173,10 @@ fn all_of_void_explains_both_missing_repositories_and_unread_installations(cx: &
     let tree = page.tree();
     tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
     tree.assert_visible(Role::Alert, CANNOT);
+    go(&mut page, Route::Item(ItemId::Package("local-only".into())));
+    let tree = page.tree();
+    tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Alert, CANNOT);
     page.app.update_in(page.win, |app, w, cx| {
         app.act(Act::Retry(Part::Void), w, cx);
         assert_eq!(app.shelf.full_index(), Loaded::Loading);

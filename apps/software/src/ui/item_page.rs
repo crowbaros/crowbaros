@@ -140,8 +140,8 @@ pub(super) fn absent(view: &View<'_>, name: &str, w: &Window, cx: &mut App) -> D
 pub(super) fn unread(view: &View<'_>, w: &Window, cx: &mut App) -> Div {
     let pen = view.pen;
     let packages = pen.unread(&view.shelf.packages, Part::Packages, w, cx);
-    let unread = pen.unread(&view.shelf.full_index(), Part::Void, w, cx).or(packages);
-    page().child(back(view, w, cx)).children(unread)
+    let of_void = pen.unread(&view.shelf.full_index(), Part::Void, w, cx);
+    page().child(back(view, w, cx)).children(of_void).children(packages)
 }
 
 pub(super) fn top(view: &View<'_>, title: &Title<'_>, end: Option<AnyElement>, w: &mut Window, cx: &mut App) -> Div {
