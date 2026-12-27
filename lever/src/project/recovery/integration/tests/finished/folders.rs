@@ -55,9 +55,8 @@ fn a_deleted_file_recovers_in_a_recreated_empty_folder_without_changing_its_acce
     recover_deleted(true);
 }
 
-#[test]
-fn shared_missing_ancestors_are_made_once_with_their_own_permissions() {
-    let mut kit = Kit::new(&[("docs/part/a", b"one"), ("docs/part/b", b"two")], 1);
+fn missing_ancestors() -> (Kit, String) {
+    let kit = Kit::new(&[("docs/part/a", b"one"), ("docs/part/b", b"two")], 1);
     let docs = kit.root.join("docs");
     let part = docs.join("part");
     fs::set_permissions(&docs, fs::Permissions::from_mode(0o710)).unwrap();
@@ -66,6 +65,14 @@ fn shared_missing_ancestors_are_made_once_with_their_own_permissions() {
     let point = applied(&kit, kit.all()).point;
     fs::remove_dir(&part).unwrap();
     fs::remove_dir(&docs).unwrap();
+    (kit, point)
+}
+
+#[test]
+fn shared_missing_ancestors_are_made_once_with_their_own_permissions() {
+    let (mut kit, point) = missing_ancestors();
+    let docs = kit.root.join("docs");
+    let part = docs.join("part");
     kit.restart();
     let saved = kit.recover(&point);
     assert_eq!(saved.state, IntegrationState::Recovered);
@@ -74,6 +81,79 @@ fn shared_missing_ancestors_are_made_once_with_their_own_permissions() {
     assert_eq!(fs::read(part.join("b")).unwrap(), b"two");
     assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o710);
     assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o750);
+}
+
+#[test]
+fn a_stopped_recovery_can_finish_in_the_folders_it_created_without_replaying_a_write() {
+    use crate::project::recovery::tests::staging::{self, Stop};
+    for stopped in [false, true] {
+        let (mut kit, point) = missing_ancestors();
+        let docs = kit.root.join("docs");
+        let part = docs.join("part");
+        let job = kit.job(recovery(&kit, &point));
+        if stopped {
+            staging::interrupt(Stop::Written);
+            let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _ = job.run(|| true);
+            }));
+            assert!(interrupted.is_err());
+        } else {
+            let mut calls = 0;
+            let View::Receipt(saved) = job
+                .run(|| {
+                    calls += 1;
+                    calls < 3
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(saved.state, IntegrationState::Interrupted);
+        }
+        kit.restart();
+        let (saved, preview, _) = kit.review(&point);
+        assert_eq!(saved.restored, ["docs/part/a"]);
+        assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o710);
+        assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o750);
+        assert!(preview.digest.is_some(), "{preview:?}");
+        assert_eq!(preview.files.len(), 1);
+        assert_eq!(preview.files[0].path, "docs/part/b");
+        fs::write(part.join("a"), "later").unwrap();
+        assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+        assert_eq!(fs::read(part.join("a")).unwrap(), b"later");
+        assert_eq!(fs::read(part.join("b")).unwrap(), b"two");
+    }
+}
+
+#[test]
+fn a_folder_moved_after_the_first_swap_stays_private_and_keeps_the_completed_write() {
+    let (kit, point) = missing_ancestors();
+    let docs = kit.root.join("docs");
+    let away = kit.state.join("away");
+    let mut calls = 0;
+    let View::Receipt(saved) = kit
+        .job(recovery(&kit, &point))
+        .run(|| {
+            calls += 1;
+            if calls == 3 {
+                fs::rename(&docs, &away).unwrap();
+                fs::create_dir_all(docs.join("part")).unwrap();
+                fs::write(docs.join("part/b"), "mine").unwrap();
+            }
+            true
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(saved.state, IntegrationState::Interrupted);
+    assert_eq!(saved.restored, ["docs/part/a"]);
+    assert_eq!(fs::read(away.join("part/a")).unwrap(), b"one");
+    assert_eq!(fs::metadata(&away).unwrap().mode() & 0o7777, 0o700);
+    assert_eq!(fs::metadata(away.join("part")).unwrap().mode() & 0o7777, 0o700);
+    assert_eq!(fs::read(docs.join("part/b")).unwrap(), b"mine");
+    assert!(!away.join("part/b").exists());
+    assert!(!docs.join("part/a").exists());
 }
 
 #[test]
