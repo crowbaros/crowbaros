@@ -717,6 +717,37 @@ fn an_unsettled_review_refuses_a_recheck_and_an_ordinary_message() {
 }
 
 #[test]
+fn a_new_thread_cannot_start_directly_in_an_unsettled_review_folder() {
+    let (mut working, path, _) = pending_review(false);
+    for cwd in [&path, &path.join(".git")] {
+        let send = json!({"op":"send","text":"Read the files","cwd":cwd,"mode":FULL,"instance":"fake"});
+        let reply = by_person(&mut working.pair, &send);
+        assert_eq!(reply["reply"], "error", "{reply}");
+    }
+    working.pair.service.shutdown(&mut working.pair.log).unwrap();
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+}
+
+#[test]
+fn a_fresh_assignment_from_the_person_cannot_start_in_a_review_awaiting_acceptance() {
+    let (mut working, path, idle) = pending_review(false);
+    let assignment = with("fake", &json!({"workspace":{"type":"root"}}));
+    let give = json!({"op":"delegate","thread":working.child,"turn":1,"key":"nested","assignments":[assignment]});
+    let reply = by_person(&mut working.pair, &give);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("updating"), "{reply}");
+    assert_eq!(working.pair.count("tasks"), 1);
+    working.pair.service.on_peer_gone(TOOL);
+    working.pair.until("the update rolls back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && !path.join(INDEX_LOCK).exists()
+    });
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
+    let allowed = by_person(&mut working.pair, &give);
+    assert_eq!(allowed["reply"], "delegated", "{allowed}");
+}
+
+#[test]
 fn only_the_group_that_reserved_an_update_can_start_the_returning_reviewer() {
     let mut working = working(project(FULL));
     let base = repository(&working.pair.project);
