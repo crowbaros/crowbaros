@@ -1,3 +1,5 @@
+mod recreated;
+
 use super::*;
 use crate::project::entries::group_fixture;
 

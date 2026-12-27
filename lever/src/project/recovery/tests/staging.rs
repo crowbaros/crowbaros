@@ -14,6 +14,7 @@ thread_local! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::project::recovery) enum Stop {
     Created,
+    Staged,
     Written,
 }
 
