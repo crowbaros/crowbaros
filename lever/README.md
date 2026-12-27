@@ -7637,10 +7637,12 @@ Request:
   turn or queue entry. This expectation grants no access. An explicit
   `mode` still chooses access.
   An accepted key returns its receipt even if the mode has since changed.
-  While a thread needs a new access choice, repeat the original message
+  To check a receipt while a thread needs a new access choice or after
+  its folder changed within the project, repeat the original message
   and options with its `thread`, `conversation` and `draft_key`. Set
-  `expected_mode` to `choose-access` to recover the receipt. This cannot
-  start or queue work.
+  `expected_mode` to `choose-access`. This cannot start or queue work,
+  even with an explicit `mode`. The terminal omits the old location
+  when checking a receipt after a move.
 - Lever records the binding and receipt with the first turn. A competing
   first send can join the same thread when the place, access and starting
   choices agree. Check the destination again if Lever refuses a conflict.

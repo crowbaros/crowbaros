@@ -51,11 +51,7 @@ fn copy(lever: &mut Connection, project: &str, id: &str) -> Result<Option<Projec
     Ok(copies.into_iter().find(|row| row.copy.id == id).map(|row| row.copy))
 }
 
-fn continuing(lever: &mut Connection, options: &LaunchThread, row: &ThreadSummary, id: &str) -> Result<bool> {
-    if row.archived {
-        eprintln!("Restore this project conversation in the drawer before sending.");
-        return Ok(false);
-    }
+fn same_place(lever: &mut Connection, options: &LaunchThread, row: &ThreadSummary, id: &str) -> Result<bool> {
     eprintln!("Thread  {}", plain(&row.thread));
     let source = match &row.copy {
         Some(copy) => {
@@ -90,11 +86,7 @@ fn continuing(lever: &mut Connection, options: &LaunchThread, row: &ThreadSummar
             }
         }
     };
-    if !same || options.cwd.as_ref().is_some_and(|folder| folder != source) {
-        eprintln!("This conversation keeps its working folder. Use launch for a separate thread.");
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(same && options.cwd.as_ref().is_none_or(|folder| folder == source))
 }
 
 fn show_access(mode: &str) {
@@ -412,11 +404,28 @@ impl Destination {
         } else {
             eprintln!("To retry this message, use {command} with the same message and no other options.");
         }
+        self.submit(lever, thread, line, key, activity, false)
+    }
+
+    fn submit(
+        &mut self,
+        lever: &mut Connection,
+        thread: &mut Option<String>,
+        line: String,
+        key: String,
+        activity: &mut ThreadActivity,
+        moved: bool,
+    ) -> Result<Ended> {
+        let options = &self.options;
         let request = ClientRequest::Send {
             conversation: Some(self.id.clone()),
             request: None,
             draft_key: Some(key),
-            expected_mode: self.access.clone(),
+            expected_mode: if moved {
+                Some(CHOOSE_ACCESS.into())
+            } else {
+                self.access.clone()
+            },
             expected_start: self.start.as_deref().map(|first| Box::new(first.project.clone())),
             project: thread.is_none().then(|| self.id.clone()),
             thread: thread.clone(),
@@ -441,6 +450,18 @@ impl Destination {
             let mut last = Ended::Done;
             follow(lever, &id, Some(&self.id), Typing::Waits, activity, &mut last)?.unwrap_or(last)
         } else {
+            if thread.is_some()
+                && matches!(
+                    reply,
+                    Reply::Error {
+                        code: ErrorCode::ProjectError,
+                        ..
+                    }
+                )
+            {
+                refused(&reply);
+                return Ok(Ended::Failed);
+            }
             let changed = matches!(
                 reply,
                 Reply::Error {
@@ -448,6 +469,10 @@ impl Destination {
                     ..
                 }
             );
+            if moved && changed {
+                eprintln!("No matching receipt. Open the project again to check the working folder before sending.");
+                return Ok(Ended::Failed);
+            }
             let outcome = after_delivery(lever, thread, reply, activity)?;
             if changed && !self.interactive && self.options.instance.is_some() && self.options.mode.is_none() {
                 eprintln!("If the selected harness needs different access, choose it with --mode.");
@@ -537,7 +562,25 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
     };
     eprintln!("Project conversation  {}  {}", plain(&project.name), plain(&project.id));
     let access = if let Some(row) = row {
-        if !continuing(lever, &destination.options, row, &project.id)? {
+        if row.archived {
+            eprintln!("Restore this project conversation in the drawer before sending.");
+            return Ok(Ended::Failed);
+        }
+        if !same_place(lever, &destination.options, row, &project.id)? {
+            if let (Some(line), Some(key)) = (message, destination.options.request_id.take()) {
+                eprintln!("The conversation is in a different folder or copy. Checking only for a saved receipt.");
+                destination.options.cwd = None;
+                destination.options.workspace = None;
+                return destination.submit(
+                    lever,
+                    &mut Some(row.thread.clone()),
+                    line,
+                    key,
+                    &mut ThreadActivity::default(),
+                    true,
+                );
+            }
+            eprintln!("This conversation keeps its working folder. Use launch for a separate thread.");
             return Ok(Ended::Failed);
         }
         destination.options.cwd = None;

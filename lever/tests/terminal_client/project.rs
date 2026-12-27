@@ -412,6 +412,9 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     );
     let copy = thread["copy_id"].as_str().unwrap();
     assert!(hint.contains(&format!("--use-copy {copy}")), "{hint}");
+    let replay = lab.run(&["project", id, "--key", key, "the ending"], "");
+    assert_eq!(replay.status, 0, "{replay:?}");
+    assert!(replay.err.contains("already accepted"), "{replay:?}");
     wait_for("the second line to finish", || {
         person(&lab)(json!({"op":"list"}))["threads"][0]["state"] == "done"
     });
@@ -425,13 +428,32 @@ fn a_terminal_retry_of_the_second_project_line_omits_first_message_options() {
     let replay = retry(key, "the ending");
     assert_eq!(replay.status, 0, "{replay:?}");
     assert!(replay.err.contains("already accepted"), "{replay:?}");
-    assert_eq!(retry("unknown", "the ending").status, 1);
+    let unknown = retry("unknown", "the ending");
+    assert_eq!(unknown.status, 1, "{unknown:?}");
+    assert!(unknown.err.contains("No matching receipt"), "{unknown:?}");
+    let mode = lab.run(
+        &[
+            "project",
+            id,
+            "--key",
+            "fresh",
+            "--mode",
+            "full-access",
+            "--use-copy",
+            copy,
+            "the ending",
+        ],
+        "",
+    );
+    assert_eq!(mode.status, 1, "{mode:?}");
+    assert!(mode.err.contains("No matching receipt"), "{mode:?}");
     assert_eq!(retry(key, "other words").status, 1);
     assert_eq!(lab.run(&["project", id, "--use-copy", copy, "unkeyed"], "").status, 1);
     let row = &person(&lab)(json!({"op":"list"}))["threads"][0];
     assert_eq!(row["turns"], 2);
     assert_ne!(row["queued"], true);
     assert_eq!(row["cwd"], json!(folder));
+    assert_eq!(row["mode"], thread["mode"]);
     assert_eq!(lab.rpc_messages(), before);
 }
 

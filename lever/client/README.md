@@ -153,7 +153,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   folder, use `crowbar-agent project ID --key KEY "the later line"`.
   In a copy, include the printed `--use-copy ID` as well. The project ID keeps
   the destination clear even if the name changes. Lever returns the saved
-  thread when it already accepted that message. If a different harness
+  thread when it already accepted that message. If the conversation
+  moved within the project, include the message on the command line
+  with the printed key and copy ID. This only checks for the receipt.
+  A new key cannot send the message to the other folder.
+  If a different harness
   needs an access choice, the same key and message still recover the
   receipt. New work waits for your choice. Use a fresh key for a
   different message or to send one you took back or stopped while queued.
