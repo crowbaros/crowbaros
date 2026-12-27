@@ -81,11 +81,11 @@ pub(crate) mod tests {
     use crowbar_ipc::secret::Secret;
 
     #[derive(Default)]
-    pub(super) struct FakeSettingsBridge {
+    pub(crate) struct FakeSettingsBridge {
         pub(super) cursor: AtomicBool,
         input: Mutex<InputSettings>,
         power: Mutex<PowerSettings>,
-        pub(super) on_lock: Mutex<Option<OnLock>>,
+        pub(crate) on_lock: Mutex<Option<OnLock>>,
     }
 
     type OnLock = Box<dyn Fn() -> Result<(), FulcrumError> + Send>;

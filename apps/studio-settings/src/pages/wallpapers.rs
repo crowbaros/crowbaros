@@ -178,6 +178,12 @@ impl WallpapersPage {
         window.focus(self.tabs.focus(), cx);
     }
 
+    pub(crate) fn leave_lock_screen(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.target() == WallpaperTarget::Lock {
+            self.open_tab(WallpaperTarget::Desktop, window, cx);
+        }
+    }
+
     pub(crate) fn open(&mut self, section: WallpaperSection, window: &mut Window, cx: &mut Context<Settings>) {
         self.show_tab(WallpaperTarget::Desktop, cx);
         match section {
@@ -231,14 +237,13 @@ impl WallpapersPage {
     pub(super) fn go_on(&mut self, cx: &mut Context<Settings>) {
         self.appearance.go_on(cx);
         self.remove_next(cx);
-        self.lock_once_saved(cx);
         if self.appearance.state.closes(self.busy()) {
             cx.quit();
         }
     }
 
     fn busy(&self) -> bool {
-        self.adding.is_some() || !self.removing.is_empty() || self.create.running()
+        self.adding.is_some() || !self.removing.is_empty() || self.create.running() || self.lock_screen.locking
     }
 
     pub(crate) fn close_once_idle(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -794,8 +799,20 @@ impl WallpapersPage {
     fn lock_now(&mut self, cx: &mut Context<Settings>) {
         self.release_dim(cx);
         self.move_on();
-        self.lock_screen.ask_to_lock();
-        self.lock_once_saved(cx);
+        let Some(asked) = self.lock_screen.ask_to_lock(cx) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.wallpapers;
+                if let Some(refusal) = page.lock_screen.answered(answer) {
+                    page.appearance.state.refuse(refusal);
+                }
+                page.go_on(cx);
+            });
+        })
+        .detach();
     }
 
     fn control_beside_lost(&self, window: &Window) -> Option<FocusHandle> {

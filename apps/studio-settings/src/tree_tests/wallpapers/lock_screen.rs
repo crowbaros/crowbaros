@@ -349,9 +349,17 @@ async fn the_preview_has_the_picture_of_the_lock_screen_and_the_desktops_once_th
     cx.condition(&view, |this, _| shows(this, true)).await;
     let store = account.paths.theme_store();
     let (saved, _) = appearance::load_for_edit(&account.paths).unwrap();
-    fs::write(saved.choice().lock_wallpaper_file(&store).unwrap(), b"damaged").unwrap();
-    keypress(cx, "f5");
-    cx.condition(&view, |this, _| shows(this, false)).await;
+    let file = saved.choice().lock_wallpaper_file(&store).unwrap();
+    let whole = fs::read(&file).unwrap();
+    let mut one_pixel_off = whole.clone();
+    *one_pixel_off.last_mut().unwrap() ^= 1;
+    for damaged in [&b"damaged"[..], &one_pixel_off] {
+        for (bytes, picture) in [(damaged, false), (&whole, true)] {
+            fs::write(&file, bytes).unwrap();
+            keypress(cx, "f5");
+            cx.condition(&view, |this, _| shows(this, picture)).await;
+        }
+    }
 }
 
 struct Locks {
@@ -379,7 +387,7 @@ fn opened_with_a_lock(refuses: bool, cx: &mut TestAppContext) -> (Account, Locks
 }
 
 #[gpui::test]
-fn lock_now_locks_once_what_the_page_shows_is_saved(cx: &mut TestAppContext) {
+fn lock_now_locks_once_a_press_and_saves_the_dim_that_is_still_being_set(cx: &mut TestAppContext) {
     for refuses in [false, true] {
         let (account, locks, cx) = opened_with_a_lock(refuses, cx);
         click_control(cx, Role::RadioButton, "Wallpaper: Solid");
@@ -392,7 +400,7 @@ fn lock_now_locks_once_what_the_page_shows_is_saved(cx: &mut TestAppContext) {
         let saw = locks.saw.lock().unwrap().clone();
         assert_eq!(saw.len(), 1);
         assert_eq!(saw[0].wallpaper_choice.as_deref(), Some("@solid"));
-        assert_eq!(saw[0].wallpaper_adjustments.dim.percent(), 5);
+        assert_eq!(account.locks_with().wallpaper_adjustments.dim.percent(), 5);
         assert_eq!(
             told(cx, Role::Status, "The desktop was not locked. Try again"),
             locks.refuses
@@ -403,31 +411,139 @@ fn lock_now_locks_once_what_the_page_shows_is_saved(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn a_link_opens_the_tab_and_appearance_leads_to_the_desktops(cx: &mut TestAppContext) {
-    let (_account, view, cx) = Account::open(cx, |_, _| ());
-    let go = |cx: &mut VisualTestContext, target: &str| {
-        let request = ControlRequest::Navigate {
-            target: Some(target.into()),
-        };
-        view.update_in(cx, |this, window, cx| {
-            this.handle_external_navigation(request, window, cx)
-        });
-        cx.run_until_parked();
+fn follow_link(cx: &mut VisualTestContext, view: &Entity<Settings>, target: Option<&str>) {
+    let request = ControlRequest::Navigate {
+        target: target.map(str::to_owned),
     };
+    view.update_in(cx, |this, window, cx| {
+        this.handle_external_navigation(request, window, cx)
+    });
+    cx.run_until_parked();
+}
+
+fn open_tab_is(cx: &mut VisualTestContext, name: &str) -> bool {
+    let tree = assert_window_tree(cx);
+    tree.find(Role::Tab, name).unwrap().selected == Some(true)
+}
+
+#[gpui::test]
+fn a_link_opens_the_tab_it_names_and_one_without_a_page_keeps_it(cx: &mut TestAppContext) {
+    let (_account, view, cx) = Account::open(cx, |_, _| ());
     for from in ["wallpapers", "displays", "lock-screen"] {
-        go(cx, from);
-        go(cx, LOCK_SCREEN_TAB.uri);
+        follow_link(cx, &view, Some(from));
+        follow_link(cx, &view, Some(LOCK_SCREEN_TAB.uri));
         focused(cx, Role::Tab, "Lock Screen");
         assert!(on(cx, Role::Switch, FOLLOW));
+        follow_link(cx, &view, None);
+        assert!(open_tab_is(cx, "Lock Screen"));
+    }
+    for (from, target) in [
+        ("lock-screen", "crowbar-studio-settings://wallpapers"),
+        ("displays", "wallpaper"),
+    ] {
+        follow_link(cx, &view, Some(from));
+        follow_link(cx, &view, Some(target));
+        focused(cx, Role::Tab, "Desktop");
+        assert!(open_tab_is(cx, "Desktop"), "{target} after {from}");
+        follow_link(cx, &view, Some(LOCK_SCREEN_TAB.uri));
     }
     view.update_in(cx, |this, window, cx| {
         this.open_wallpapers(crate::pages::WallpaperSection::All, window, cx);
     });
     cx.run_until_parked();
-    let tree = assert_window_tree(cx);
-    assert_eq!(tree.find(Role::Tab, "Desktop").unwrap().selected, Some(true));
+    assert!(open_tab_is(cx, "Desktop"));
     focused(cx, Role::RadioButton, "Wallpaper: Signal Feather");
+}
+
+#[gpui::test]
+fn a_link_takes_the_place_of_the_list_of_pages_and_of_the_details_of_an_error(cx: &mut TestAppContext) {
+    let (_account, view, cx) = Account::open(cx, |_, _| ());
+    resize(cx, 460., 700.);
+    for (panel, tab) in [
+        ("Error details", "Lock Screen"),
+        ("Error details", "Desktop"),
+        ("Settings pages: Wallpapers", "Lock Screen"),
+    ] {
+        follow_link(
+            cx,
+            &view,
+            Some(if tab == "Desktop" { "lock-screen" } else { "wallpapers" }),
+        );
+        view.update(cx, |this, cx| {
+            this.pages.wallpapers.appearance.state.error = Some("Something failed.".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click_control(cx, Role::Button, panel);
+        assert!(assert_window_tree(cx).find(Role::Tab, tab).is_none());
+        if panel == "Error details" {
+            follow_link(cx, &view, None);
+            assert!(
+                assert_window_tree(cx).find(Role::Tab, tab).is_none(),
+                "the person still reads it"
+            );
+        }
+        follow_link(
+            cx,
+            &view,
+            Some(if tab == "Desktop" { "wallpapers" } else { "lock-screen" }),
+        );
+        focused(cx, Role::Tab, tab);
+        assert!(open_tab_is(cx, tab), "{panel}");
+    }
+}
+
+#[gpui::test]
+fn the_preview_has_the_shape_of_the_display_beside_controls_of_any_height(cx: &mut TestAppContext) {
+    let (account, view, cx) = open(cx);
+    let display = cx.update(|window, cx| crate::display_size(window, cx)).unwrap();
+    let shape = f32::from(display.width) / f32::from(display.height);
+    for text in [14, 20] {
+        let preferences = PreferenceEdits {
+            text_size: TextSize::new(text),
+            ..Default::default()
+        };
+        set(&account.paths, preferences);
+        crate::tree_tests::tests::notify(cx, &view);
+        for (width, height) in [
+            (316., 700.),
+            (460., 700.),
+            (980., 700.),
+            (1050., 720.),
+            (1280., 800.),
+            (1800., 900.),
+            (2600., 1400.),
+        ] {
+            resize(cx, width, height);
+            unfold(cx);
+            let picture = part(cx, "Lock screen preview").unwrap().size;
+            let tall = f32::from(picture.width) / shape;
+            assert!(
+                (f32::from(picture.height) - tall).abs() < 1.,
+                "{picture:?} at {width}, text {text}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn the_controls_stand_right_below_the_name_on_both_tabs(cx: &mut TestAppContext) {
+    let (_account, _, cx) = open(cx);
+    for width in [1200., 1600., 1800., 2600.] {
+        resize(cx, width, 1000.);
+        let gaps = [
+            ("Desktop", "Wallpaper: Signal Feather", "Fill"),
+            ("Lock Screen", "Lock screen wallpaper: Signal Feather", "Centered"),
+        ]
+        .map(|(tab, name, first)| {
+            click_control(cx, Role::Tab, tab);
+            let scale = f64::from(cx.update(|window, _| window.scale_factor()));
+            let tree = assert_window_tree(cx);
+            let bounds = |role, name: &str| tree.find(role, name).unwrap().bounds.unwrap();
+            (bounds(Role::RadioButton, first).y0 - bounds(Role::Heading, name).y1) / scale
+        });
+        assert!((gaps[0] - gaps[1]).abs() < 1. && gaps[0] < 24., "{gaps:?} at {width}");
+    }
 }
 
 #[gpui::test]

@@ -8,7 +8,13 @@ use crate::{
     theme::Palette,
 };
 use chrono::Timelike;
-use crowbar_actions::{appearance::WallpaperTarget, fulcrum::FulcrumBridge, power, time_format::clock};
+use crowbar_actions::{
+    ActionError,
+    appearance::WallpaperTarget,
+    fulcrum::FulcrumBridge,
+    power::{self, PowerLocked},
+    time_format::clock,
+};
 use crowbar_theme::{
     lock_screen::LockScreenLayout,
     style::SurfaceStyle,
@@ -27,13 +33,6 @@ const NOT_LOCKED: &str = "The desktop was not locked. Try again, or choose Lock 
 const DISPLAY: (f32, f32) = (1920., 1080.);
 const CORNER: f32 = 8.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Locking {
-    No,
-    OnceSaved,
-    Asked,
-}
-
 #[derive(PartialEq)]
 struct Drawn {
     geometry: Geometry,
@@ -51,7 +50,7 @@ pub(crate) struct LockScreen {
     pub(super) follows: FocusHandle,
     pub(super) lock_now: FocusHandle,
     bridge: Arc<dyn FulcrumBridge>,
-    locking: Locking,
+    pub(super) locking: bool,
     person: SharedString,
     face: Option<(Drawn, Face)>,
     ticking: Option<Task<()>>,
@@ -64,16 +63,33 @@ impl LockScreen {
             follows: tab_focus(cx),
             lock_now: tab_focus(cx),
             bridge,
-            locking: Locking::No,
+            locking: false,
             person: person.into(),
             face: None,
             ticking: None,
         }
     }
 
-    pub(super) fn ask_to_lock(&mut self) {
-        if self.locking == Locking::No {
-            self.locking = Locking::OnceSaved;
+    pub(super) fn ask_to_lock(&mut self, cx: &mut Context<Settings>) -> Option<Task<Result<PowerLocked, ActionError>>> {
+        if std::mem::replace(&mut self.locking, true) {
+            return None;
+        }
+        let bridge = Arc::clone(&self.bridge);
+        let asked = async move { power::lock_with(bridge.as_ref()) };
+        Some(cx.background_executor().spawn(asked))
+    }
+
+    pub(super) fn answered(&mut self, answer: Result<PowerLocked, ActionError>) -> Option<&'static str> {
+        self.locking = false;
+        match answer {
+            Ok(_) => {
+                log::info!("STUDIO event=locked");
+                None
+            }
+            Err(error) => {
+                log::warn!("STUDIO event=lock-failed {error}");
+                Some(NOT_LOCKED)
+            }
         }
     }
 
@@ -162,6 +178,7 @@ impl LockScreen {
             .debug_selector(|| "Lock screen preview".into())
             .relative()
             .flex_none()
+            .self_start()
             .child(face.still(words))
             .child(edge);
         Some(picture)
@@ -185,33 +202,6 @@ impl WallpapersPage {
         let style = p.surface_style(preferences.visuals);
         self.lock_screen.draw(geometry, p, style, wallpaper, window);
     }
-
-    pub(super) fn lock_once_saved(&mut self, cx: &mut Context<Settings>) {
-        if self.lock_screen.locking != Locking::OnceSaved || self.appearance.state.unsaved() {
-            return;
-        }
-        self.lock_screen.locking = Locking::Asked;
-        let bridge = Arc::clone(&self.lock_screen.bridge);
-        let asked = cx
-            .background_executor()
-            .spawn(async move { power::lock_with(bridge.as_ref()) });
-        cx.spawn(async move |this, cx| {
-            let locked = asked.await;
-            let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.wallpapers;
-                page.lock_screen.locking = Locking::No;
-                match locked {
-                    Ok(_) => log::info!("STUDIO event=locked"),
-                    Err(error) => {
-                        log::warn!("STUDIO event=lock-failed {error}");
-                        page.appearance.state.refuse(NOT_LOCKED);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
 fn lock_button(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<Div> {
@@ -224,17 +214,18 @@ fn lock_button(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<Div> {
 }
 
 fn layout_field(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+    let state = &page.appearance.state;
     let layouts = Control {
         id: "lock-screen-layout",
         name: "Layout",
-        enabled: page.appearance.state.editable(),
+        enabled: state.editable(),
         focus: |page: &WallpapersPage| &page.lock_screen.layouts,
         label: LockScreenLayout::label,
         choose: WallpapersPage::set_layout,
     };
-    let current = page.appearance.state.preferences().lock_layout;
+    let current = state.preferences().lock_layout;
     let control = header::segments(page, layouts, LockScreenLayout::ALL, current, tools);
-    header::field("Layout", control, header::LAYOUT_LABEL, tools)
+    header::field("Layout", control, header::LAYOUT_LABEL, state.editable(), tools)
 }
 
 pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
@@ -259,4 +250,106 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .child(layout_field(page, tools))
         .child(header::adjustments(page, tools));
     header::side_by_side(page, preview, sample, (lock_button(page, tools), buttons), below, tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::WallpapersPage, NOT_LOCKED};
+    use crate::{
+        Settings,
+        pages::PageId,
+        tree_tests::tests::{FakeSettingsBridge, fake_backends},
+    };
+    use crowbar_actions::{appearance, fulcrum::FulcrumError};
+    use crowbar_theme::{lock_screen::LockScreenLayout, wallpaper::Dim};
+    use gpui::{Context, Entity, TestAppContext, VisualTestContext};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn open(
+        refuses: bool,
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        appearance::AppearancePaths,
+        Arc<AtomicUsize>,
+        Entity<Settings>,
+        &mut VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        let (bridge, asked) = (FakeSettingsBridge::default(), Arc::new(AtomicUsize::new(0)));
+        let count = asked.clone();
+        *bridge.on_lock.lock().unwrap() = Some(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            if refuses {
+                return Err(FulcrumError::Unavailable("nobody answers".into()));
+            }
+            Ok(())
+        }));
+        backends.settings_bridge = Arc::new(bridge);
+        let kept = paths.clone();
+        let page = PageId::Wallpapers;
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, page, window, cx));
+        cx.run_until_parked();
+        (dir, kept, asked, view, cx)
+    }
+
+    fn act(
+        view: &Entity<Settings>,
+        cx: &mut VisualTestContext,
+        act: impl FnOnce(&mut WallpapersPage, &mut Context<Settings>),
+    ) {
+        cx.update(|_, cx| view.update(cx, |this, cx| act(&mut this.pages.wallpapers, cx)));
+    }
+
+    #[gpui::test]
+    fn a_lock_waits_for_no_write_and_a_dim_that_is_held_is_saved_with_it(cx: &mut TestAppContext) {
+        let (_dir, paths, asked, view, cx) = open(false, cx);
+        act(&view, cx, |page, cx| {
+            page.hold_dim(Dim::new(10).unwrap(), None, cx);
+            page.lock_now(cx);
+            page.lock_now(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one request is under way at a time");
+        let dim = appearance::get(&paths).unwrap().wallpaper_adjustments.dim;
+        assert_eq!(dim.percent(), 10);
+
+        act(&view, cx, |page, cx| {
+            let state = &mut page.appearance.state;
+            state.edit(|preferences| preferences.lock_layout = LockScreenLayout::Split);
+            assert!(state.next().is_some() && state.sending());
+            page.lock_now(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        cx.read(|cx| assert!(view.read(cx).pages.wallpapers.appearance.state.sending()));
+    }
+
+    #[gpui::test]
+    fn closing_waits_for_a_lock_that_is_not_answered_and_comes_back_when_it_is_refused(cx: &mut TestAppContext) {
+        for refuses in [false, true] {
+            let (_dir, _, asked, view, cx) = open(refuses, cx);
+            act(&view, cx, WallpapersPage::lock_now);
+            let close = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| view.update(cx, |this, cx| this.request_window_close(window, cx)))
+            };
+            cx.update(|window, cx| view.update(cx, |this, cx| this.select_page(PageId::About, window, cx)));
+            assert!(!close(cx), "the answer has not come");
+            cx.run_until_parked();
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            cx.read(|cx| {
+                let this = view.read(cx);
+                let told = this.pages.wallpapers.appearance.state.error.as_deref();
+                assert_eq!(told, refuses.then_some(NOT_LOCKED));
+                let page = if refuses { PageId::Wallpapers } else { PageId::About };
+                assert_eq!(this.page, page);
+            });
+            assert!(close(cx));
+        }
+    }
 }

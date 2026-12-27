@@ -1247,7 +1247,9 @@ impl Window {
         prop_assert_eq!(self.model.waiting.len(), self.state.queue.ahead.len());
         if self.sent.is_none() {
             self.sent = self.state.next();
-            if matches!(self.sent, Some(Step::Apply(..))) {
+            if let Some(Step::Apply(change, _)) = &self.sent {
+                let follows = change.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop);
+                prop_assert!(!follows || change.lock_setup.is_empty(), "{change:?}");
                 self.model.send();
             }
         }

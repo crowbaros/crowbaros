@@ -224,27 +224,35 @@ impl Settings {
                 };
             }
             self.select_page(next, window, cx);
-            self.open_part(part, window, cx);
+            self.open_part(next, part, window, cx);
             return ControlReply::Ok {
                 outcome: NavigateOutcome::Navigated,
             };
         }
 
-        if self.navigation.panel == Some(Panel::Pages) {
+        let covered = match self.navigation.panel {
+            Some(Panel::Pages) => true,
+            Some(Panel::Error) => requested_page.is_some(),
+            None => false,
+        };
+        if covered {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
         }
-        self.open_part(part, window, cx);
+        if let Some(page) = requested_page {
+            self.open_part(page, part, window, cx);
+        }
         cx.notify();
         ControlReply::Ok {
             outcome: NavigateOutcome::Navigated,
         }
     }
 
-    fn open_part(&mut self, part: Option<PagePart>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_part(&mut self, page: PageId, part: Option<PagePart>, window: &mut Window, cx: &mut Context<Self>) {
         match part {
             Some(PagePart::TimeZonePicker) => self.pages.date_time.pick_time_zone(window, cx),
             Some(PagePart::LockScreen) => self.pages.wallpapers.open_tab(WallpaperTarget::Lock, window, cx),
+            None if page == PageId::Wallpapers => self.pages.wallpapers.leave_lock_screen(window, cx),
             None => {}
         }
     }
@@ -1011,7 +1019,7 @@ fn main() -> std::process::ExitCode {
             },
             move |w, cx| {
                 let entity = cx.new(|cx| Settings::new_at_page(paths, Backends::system(), initial_page, w, cx));
-                entity.update(cx, |this, cx| this.open_part(part, w, cx));
+                entity.update(cx, |this, cx| this.open_part(initial_page, part, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))

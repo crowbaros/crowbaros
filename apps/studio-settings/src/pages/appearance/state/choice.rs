@@ -318,10 +318,6 @@ impl AppearanceState {
         }
     }
 
-    pub(in crate::pages) fn unsaved(&self) -> bool {
-        self.queue.unsaved()
-    }
-
     pub(in crate::pages) fn sending(&self) -> bool {
         self.queue.sending.is_some()
     }

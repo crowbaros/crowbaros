@@ -286,7 +286,6 @@ pub(super) fn side_by_side(
         .min_w_0()
         .flex()
         .flex_col()
-        .justify_between()
         .gap(px(12.))
         .child(title)
         .child(controls);
@@ -380,13 +379,20 @@ fn adjust_button(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<Div> 
         .child(crowbar_ui::compact::disclosure(tools.palette, open))
 }
 
-pub(super) fn field(label: &'static str, control: impl IntoElement, width: f32, tools: &Tools<'_, '_>) -> Div {
+pub(super) fn field(
+    label: &'static str,
+    control: impl IntoElement,
+    width: f32,
+    enabled: bool,
+    tools: &Tools<'_, '_>,
+) -> Div {
     let p = tools.palette;
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .min_h(p.grow(32.))
+        .when(!enabled, |field| field.opacity(0.5))
         .child(
             div()
                 .w(p.grow(width))
@@ -398,7 +404,7 @@ pub(super) fn field(label: &'static str, control: impl IntoElement, width: f32, 
         .child(control)
 }
 
-pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+fn adjustment_rows(page: &WallpapersPage, tools: &Tools<'_, '_>) -> (Div, Div, Stateful<Div>) {
     let target = page.target();
     let setup = page.appearance.state.setup_on(target);
     let label = label_width(target);
@@ -411,8 +417,18 @@ pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         label: Fit::label,
         choose: WallpapersPage::set_fit,
     };
+    let enabled = fits.enabled;
     let fit = segments(page, fits, Fit::ALL, setup.adjustments.fit, tools);
-    let tint = switch_row(page, Switch::Tint, setup.adjustments.tint, pictured, tools);
+    (
+        field("Fit", fit, label, enabled, tools),
+        field("Dim", dim_slider(page, tools), label, page.dims(), tools),
+        switch_row(page, Switch::Tint, setup.adjustments.tint, pictured, tools),
+    )
+}
+
+pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+    let target = page.target();
+    let (fit, dim, tint) = adjustment_rows(page, tools);
     let column = || div().flex().flex_col().gap(px(8.));
     let switches = column().w(px(switches_width(target, tools)));
     div()
@@ -420,17 +436,13 @@ pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(8.))
-        .child(column().child(field("Fit", fit, label, tools)).child(field(
-            "Dim",
-            dim_slider(page, tools),
-            label,
-            tools,
-        )))
+        .child(column().child(fit).child(dim))
         .child(match target {
             WallpaperTarget::Desktop => {
+                let keep = page.appearance.state.setup().keep;
                 switches
                     .child(tint)
-                    .child(switch_row(page, Switch::Keep, setup.keep, true, tools))
+                    .child(switch_row(page, Switch::Keep, keep, true, tools))
             }
             WallpaperTarget::Lock => switches
                 .child(switch_row(page, Switch::Follow, page.follows_desktop(), true, tools))
@@ -472,8 +484,7 @@ pub(super) fn segments<T: Copy + PartialEq + 'static, const N: usize>(
         .flex_wrap()
         .p(px(FIT_FRAME))
         .rounded(px(8.))
-        .bg(rgb(p.surface))
-        .when(!enabled, |group| group.opacity(0.5));
+        .bg(rgb(p.surface));
     for (index, choice) in all.into_iter().enumerate() {
         let selected = choice == current;
         let focus = &focus_of(page)[index];
@@ -688,7 +699,6 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .flex()
         .items_center()
         .gap(px(DIM_GAP))
-        .when(!enabled, |row| row.opacity(0.5))
         .child(slider)
         .child(
             div()
@@ -749,4 +759,68 @@ fn track_drag(cx: &Context<Settings>) -> impl IntoElement {
     )
     .absolute()
     .size_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adjustment_rows;
+    use crate::{
+        Settings,
+        pages::{
+            PageId,
+            appearance::{state::Choice, tools::Tools},
+            wallpapers::WallpapersPage,
+        },
+        tree_tests::tests::fake_backends,
+    };
+    use crowbar_actions::appearance::WallpaperTarget;
+    use crowbar_theme::wallpaper::Plain;
+    use crowbar_ui::FontBook;
+    use gpui::{Context, Styled, TestAppContext};
+
+    #[gpui::test]
+    fn an_adjustment_that_is_off_dims_its_label_with_its_control(cx: &mut TestAppContext) {
+        type Act = fn(&mut WallpapersPage, &mut Context<Settings>);
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let page = PageId::Wallpapers;
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new_at_page(paths, backends, page, window, cx));
+        cx.run_until_parked();
+        let steps: [(&str, Act, [bool; 3]); 4] = [
+            ("the desktop has a picture", |_, _| (), [true; 3]),
+            (
+                "the lock screen follows it",
+                |page, cx| page.show_tab(WallpaperTarget::Lock, cx),
+                [false; 3],
+            ),
+            (
+                "the lock screen has its own",
+                |page, cx| page.follow_desktop(false, cx),
+                [true; 3],
+            ),
+            (
+                "its own is plain",
+                |page, cx| {
+                    let plain = Choice::Plain(Plain::Solid);
+                    assert!(page.appearance.state.choose_wallpaper_on(WallpaperTarget::Lock, &plain));
+                    page.appearance.send(cx);
+                },
+                [false, true, false],
+            ),
+        ];
+        for (what, act, enabled) in steps {
+            cx.update(|_, cx| view.update(cx, |this, cx| act(&mut this.pages.wallpapers, cx)));
+            cx.run_until_parked();
+            let rows = cx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    let page = &this.pages.wallpapers;
+                    let palette = page.appearance.palette(&FontBook::current(cx));
+                    let (mut fit, mut dim, mut tint) = adjustment_rows(page, &Tools { palette, window, cx });
+                    [fit.style().opacity, dim.style().opacity, tint.style().opacity]
+                })
+            });
+            assert_eq!(rows, enabled.map(|enabled| (!enabled).then_some(0.5)), "{what}");
+        }
+    }
 }

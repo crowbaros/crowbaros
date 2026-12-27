@@ -362,8 +362,9 @@ turns that off. A wallpaper of its own stays when you change the theme, and a
 solid color or gradient keeps the colors it had when you chose it. Choose it
 again to take the colors of the new theme.
 
-**Lock Now** saves what the page shows and locks the desktop, so that you can
-see the result. Your password brings you back to the page.
+**Lock Now** locks the desktop at once, so that you can see the result. A
+change that is still being saved shows there a moment later. Your password
+brings you back to the page.
 
 ### Your own images
 
@@ -902,8 +903,12 @@ wallpapers and the gallery, `style/` the desktop-wide choices and
 their way to it, for Appearance and Wallpapers alike.
 
 The window shows a choice before it is written. `state/queue.rs` holds what is
-on its way, in this order: the one write in progress, at most one Undo of it
-and the newest choice. Ten quick clicks save the first and the last. A write
+on its way, in this order: the one write in progress, at most one Undo of it,
+the choices that need a write of their own and the newest choice. Ten quick
+clicks save the first and the last. A choice for the desktop gets a write of its
+own when a lock screen wallpaper waits before it, because a lock screen that
+stops following copies the desktop as it was then. So does a wallpaper for the
+lock screen while turning **Follow desktop wallpaper** on still waits. A write
 sends only what changed, so [changes made
 elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits) merge.
 `state/choice.rs` takes each act and each result. `state/look.rs` works out
@@ -916,8 +921,11 @@ these rules:
 - A wallpaper is applied to the theme it was chosen under or not at all.
 - If another program changed the desktop first, a wallpaper or **Keep across
   theme changes** is given up and the window says so, also when a theme was
-  chosen with it. A theme alone, **Fit**, **Dim**, **Tint to theme** and the
-  settings in **Style & Text** merge with that change.
+  chosen with it. So is every choice about the lock screen's wallpaper, its
+  **Fit**, **Dim** and **Tint to theme** included: each is sent with the
+  revision that the window shows. A theme alone, the desktop's **Fit**, **Dim** and
+  **Tint to theme**, the lock screen's **Layout** and the settings in **Style &
+  Text** merge with that change.
 - One Undo takes back one change, whichever of Themes, Style & Text and
   Wallpapers made it. If it is refused, a second one behind it is dropped too.
 - A step of **Dim** waits until it settles. The next choice, leaving the page
@@ -927,8 +935,8 @@ these rules:
 - Installing, adding or removing a font or an icon pack is no such choice. It
   waits for no write and holds none up, and Undo leaves it alone. A font or a
   pack that is chosen stays chosen when it is removed.
-- Closing the window waits for every choice, and for images that are still
-  copied or moved to the Trash. A refusal keeps it open, and a reason that was
+- Closing the window waits for every choice, for the answer to **Lock Now**,
+  and for images that are still copied or moved to the Trash. A refusal keeps it open, and a reason that was
   never on show brings the page forward first.
 
 When the control with the keyboard goes away, `Settings::restore_focus` asks
