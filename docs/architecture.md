@@ -4103,15 +4103,18 @@ own room, and work started inside a reservation shares it.
   stalls reaches 10%. A missing reading is unknown and holds nothing back.
 - **Reservations.** Subtract what running work has reserved and has yet to
   use. Count only resident anonymous memory in each process tree as used, so
-  mapped files cannot count twice. A build or test asks for 2 GiB plus
+  mapped files cannot count twice. Use the proportional share of anonymous
+  pages where Linux reports it, so a fork does not count shared pages in
+  full for both processes. A build or test asks for 2 GiB plus
   0.75 GiB per job, a proof for 1 GiB plus 1.5 GiB per job. `--memory`
   replaces the estimate. A guest asks for its configured memory plus 0.5 GiB
   (4.5 GiB in all). Until one asks, builds can use all the available memory.
 - **Order.** Requests start in the order they asked. A checkout runs one
   guest at a time. A guest waiting for its checkout lets others pass. When
   a guest asks during a build, test or proof, eligible guests go first, in
-  order, ahead of even the builds already in line. Once the running builds,
-  tests and proofs end, new guests join the back of the line.
+  order, ahead of even the builds already in line. When no work of those
+  kinds is running, a new guest lets the oldest queued build, test or
+  proof start first. It keeps its place ahead of all the others.
 - **Guest wait.** With its checkout free and earlier guests served, a guest
   that asked during a build starts on the first check with room. If the work
   already running gives back enough memory within T seconds, the bound is

@@ -210,6 +210,22 @@ class Readings(unittest.TestCase):
         running = [active(jobs=3, memory=5 * GIB, used=used)]
         self.assertIsNone(decide('build', '/a', None, Limits(12, 6 * GIB, None), running).jobs)
 
+    def test_forked_processes_share_credit_for_anonymous_pages(self):
+        for pid, parent in ((20, 1), (21, 20)):
+            folder = self.proc / str(pid)
+            folder.mkdir()
+            (folder / 'stat').write_text(f'{pid} (build) S {parent} ' + '0 ' * 17 + '100 0 0\n')
+            (folder / 'status').write_text('RssAnon: 65536 kB\n')
+            (folder / 'smaps_rollup').write_text('Pss_Anon: 32768 kB\n')
+        table = capacity.processes(self.proc)
+        used = capacity._tree_bytes(table, [20])
+        self.assertEqual(used, 64 << 20)
+        running = [active(jobs=1, memory=GIB, used=used)]
+        tight = Limits(12, 15 * GIB // 4 - (96 << 20), 0.0)
+        self.assertIsNone(decide('build', '/a', None, tight, running).jobs)
+        (self.proc / '21/smaps_rollup').write_text('Pss_Anon: 0 kB\n')
+        self.assertEqual(capacity._tree_bytes(table, [20]), 32 << 20)
+
     def test_missing_and_malformed_readings_are_unknown(self):
         self.assertEqual(self.read(), Limits(16, None, None))
         (self.proc / 'meminfo').write_text('MemAvailable:\n')
@@ -330,6 +346,23 @@ class Shared(unittest.TestCase):
         with self.reserve(jobs=8, sleep=advance):
             self.assertEqual(len(self.live()), 1)
         self.assertEqual(self.live(), [])
+
+    def test_a_guest_arriving_between_builds_waits_for_only_the_next_build(self):
+        ledger = capacity.Ledger(self.folder)
+        running = self.enterContext(self.reserve(jobs=8))
+        template = dict(self.live()[0], active=False, jobs=0, memory=0)
+
+        def queue(kind, place):
+            path, file = ledger.add(dict(template, kind=kind, place=place, name=place))
+            return self.enterContext(capacity.Reservation(None, ledger, path, file))
+
+        first = queue('build', 'first')
+        queue('build', 'second')
+        running.release()
+        queue('guest', 'guest')
+        self.assertEqual(capacity._first_in_line(self.live())['name'], 'first')
+        first.release()
+        self.assertEqual(capacity._first_in_line(self.live())['name'], 'guest')
 
     def test_a_guest_starts_on_the_first_poll_with_room_and_later_work_cannot_take_it(self):
         tight = Limits(12, 11 * GIB, 0.0)

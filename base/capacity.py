@@ -4,9 +4,10 @@
 `capacity.py run -- <command>` waits for room, tells Cargo how many jobs it may
 start, and gives the room back when the command ends. `capacity.py status`
 shows who holds room and who is waiting. Requests start in the order they came.
-A guest that asks during a build goes ahead of queued builds once its checkout
-is free. A request is a locked file, so the kernel frees it when its owner dies,
-and a command that outlives its owner keeps it until the command ends.
+A guest goes ahead of queued builds once its checkout is free, leaving
+the first build its place if none is running. A request is a locked file, so
+the kernel frees it when its owner dies. A command that outlives its owner
+keeps the reservation until the command ends.
 """
 import argparse
 import contextlib
@@ -230,6 +231,13 @@ def processes(proc=Path("/proc")):
     return found
 
 
+def _anonymous_bytes(folder):
+    share = _bytes_from_kib(folder / "smaps_rollup", "Pss_Anon:")
+    if share is not None:
+        return share
+    return _bytes_from_kib(folder / "status", "RssAnon:") or 0
+
+
 def _tree_bytes(table, roots):
     children = {}
     for pid, (parent, _, _) in table.items():
@@ -240,7 +248,7 @@ def _tree_bytes(table, roots):
         if pid in table and pid not in seen:
             seen.add(pid)
             waiting += children.get(pid, [])
-    return sum(_bytes_from_kib(table[pid][2] / "status", "RssAnon:") or 0 for pid in seen)
+    return sum(_anonymous_bytes(table[pid][2]) for pid in seen)
 
 
 def state_folder():
@@ -306,8 +314,9 @@ class Ledger:
     def add(self, entry):
         with self.gate():
             if entry["kind"] == "guest":
-                entry["during_build"] = any(other["active"] and other["kind"] != "guest"
-                                            for other in self.entries())
+                builds = [other for other in self.entries() if other["kind"] != "guest"]
+                if builds and not any(other["active"] for other in builds):
+                    entry["after_build"] = builds[0]["id"]
             taken = [int(path.name.split("-")[0]) for path in self.requests()]
             path = self.folder / f"{max(taken, default=0) + 1:012d}-{os.getpid()}.request"
             file = path.open("x+")
@@ -378,8 +387,9 @@ def _first_in_line(live):
     occupied = {entry["place"] for entry in live if entry["active"] and entry["kind"] == "guest"}
     waiting = [entry for entry in live if not entry["active"]
                and (entry["kind"] != "guest" or entry["place"] not in occupied)]
-    if any(entry.get("during_build") for entry in waiting):
-        return next(entry for entry in waiting if entry["kind"] == "guest")
+    guest = next((entry for entry in waiting if entry["kind"] == "guest"), None)
+    if guest and all(entry["id"] != guest.get("after_build") for entry in waiting):
+        return guest
     return waiting[0] if waiting else None
 
 
