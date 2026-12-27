@@ -642,9 +642,10 @@ CREATE TABLE subagents (
     created_at INTEGER NOT NULL,
     ended_at INTEGER,
     seq INTEGER NOT NULL,
-    at INTEGER,
-    UNIQUE(thread_id, harness_session_id)
+    at INTEGER
 );
+CREATE UNIQUE INDEX live_subagent_session ON subagents(thread_id, harness_session_id) WHERE state='working';
+CREATE INDEX subagent_runs ON subagents(thread_id, harness_session_id, seq DESC);
 CREATE INDEX subagents_by_turn ON subagents(thread_id, turn_number);
 CREATE INDEX working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';
 CREATE TABLE subagent_messages (

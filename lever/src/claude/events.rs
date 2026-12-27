@@ -1326,6 +1326,11 @@ impl ClaudeHarness {
                     if call_id.is_empty() || name.is_empty() {
                         continue;
                     }
+                    if let Some(ref task_id) = child_task {
+                        self.tool_owner_subagent
+                            .entry(call_id.clone())
+                            .or_insert_with(|| task_id.clone());
+                    }
                     if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode") {
                         continue;
                     }
@@ -1412,9 +1417,6 @@ impl ClaudeHarness {
                             .observe_request(value, &call_id, session, child_task.as_deref(), &input);
                     }
                     if let Some(ref task_id) = child_task {
-                        self.tool_owner_subagent
-                            .entry(call_id.clone())
-                            .or_insert_with(|| task_id.clone());
                         events.push(HarnessEvent::SubagentAct {
                             thread_id: thread_id.clone(),
                             harness_subagent_id: task_id.clone(),
@@ -1502,7 +1504,7 @@ impl ClaudeHarness {
         Some(session)
     }
 
-    fn superseded_run(&self, value: &Value) -> bool {
+    fn stale_subagent_event(&self, value: &Value) -> bool {
         let Some(task) = value["task_id"].as_str() else {
             return false;
         };
@@ -1513,11 +1515,11 @@ impl ClaudeHarness {
             .as_str()
             .and_then(|id| self.launcher_to_task.get(id))
         {
-            return session != current
-                && self
-                    .task_to_thread
-                    .get(session)
-                    .is_some_and(|owner| owner.native_task == task);
+            return self.task_to_thread.get(session).is_some_and(|owner| {
+                owner.native_task == task
+                    && (session != current
+                        || value["subtype"] == "task_started" && owner.run.as_deref() == value["run_id"].as_str())
+            });
         }
         value["run_id"].as_str().is_some_and(|run| {
             self.task_to_thread
@@ -1689,7 +1691,7 @@ impl ClaudeHarness {
         if matches!(
             subtype,
             "task_started" | "task_progress" | "task_updated" | "task_notification"
-        ) && self.superseded_run(value)
+        ) && self.stale_subagent_event(value)
         {
             return;
         }

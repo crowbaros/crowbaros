@@ -1236,6 +1236,7 @@ mod tests {
         let (_, sub) = store
             .upsert_subagent(
                 &SubagentPatch {
+                    origin: crate::store::SubagentOrigin::Launch,
                     thread_id: "t-one",
                     turn_number: first,
                     harness_session_id: "helper",
@@ -1398,6 +1399,7 @@ mod tests {
             .store
             .upsert_subagent(
                 &SubagentPatch {
+                    origin: crate::store::SubagentOrigin::Launch,
                     thread_id: "t-1",
                     turn_number: t1,
                     harness_session_id: "sub-ses-1",

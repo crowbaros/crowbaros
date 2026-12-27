@@ -481,7 +481,7 @@ pub(super) struct TurnTracker {
     /// session says after their turn ended is a turn the harness began.
     subagent_threads: HashSet<String>,
     held_stops: HashMap<String, StopUntil>,
-    current_turn_stops: HashMap<String, u64>,
+    current_turn_stops: HashMap<String, HashSet<u64>>,
     task_parents: HashMap<String, (String, Option<u64>)>,
     side_parents: HashMap<String, String>,
     /// How long an assignment waits before its second start, where it is not
@@ -490,7 +490,7 @@ pub(super) struct TurnTracker {
     task_starts: retries::TaskStarts,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
-    harness_children: HashMap<String, HashMap<String, Option<SubagentRun>>>,
+    harness_children: HashMap<String, HashMap<String, Vec<SubagentRun>>>,
     /// What `activity` last said: threads working, and threads waiting.
     activity: (Vec<String>, Vec<String>),
 }
@@ -896,16 +896,21 @@ impl TurnTracker {
         subagent: WorkingSubagent,
     ) -> Option<WorkingSubagent> {
         if !self.working_subagents.contains_key(&subagent_id)
-            && let Some(run) = self
+            && let Some(runs) = self
                 .harness_children
                 .get_mut(&subagent.thread_id)
                 .and_then(|sessions| sessions.get_mut(&subagent.harness_session_id))
         {
-            *run = Some(SubagentRun {
-                subagent_id: subagent_id.clone(),
-                turn: subagent.turn,
-                stop: SubagentStop::from_request(subagent.stop_asked.is_some()),
-            });
+            let stop = SubagentStop::from_request(subagent.stop_asked.is_some());
+            if let Some(run) = runs.last_mut().filter(|run| run.subagent_id == subagent_id) {
+                run.stop = stop;
+            } else {
+                runs.push(SubagentRun {
+                    subagent_id: subagent_id.clone(),
+                    turn: subagent.turn,
+                    stop,
+                });
+            }
         }
         self.working_subagents.insert(subagent_id, subagent)
     }
@@ -1436,7 +1441,11 @@ impl TurnTracker {
     }
 
     pub(super) fn stop_deadline_ends_harness(&self, thread: &str, turn: u64) -> bool {
-        self.stop_held(thread) || self.current_turn_stops.get(thread) == Some(&turn)
+        self.stop_held(thread)
+            || self
+                .current_turn_stops
+                .get(thread)
+                .is_some_and(|covered| covered.contains(&turn))
     }
 
     fn hold_stop(&mut self, thread_id: String) {
@@ -1627,14 +1636,14 @@ impl TurnTracker {
     pub(super) fn insert_harness_child(&mut self, thread_id: &str, child_sid: &str) -> bool {
         let sessions = self.harness_children.entry(thread_id.to_string()).or_default();
         if let hash_map::Entry::Vacant(slot) = sessions.entry(child_sid.to_string()) {
-            slot.insert(None);
+            slot.insert(Vec::new());
             return true;
         }
         false
     }
 
     fn subagent_stop(&self, thread_id: &str, session: &str) -> Option<SubagentStop> {
-        Some(self.harness_children.get(thread_id)?.get(session)?.as_ref()?.stop)
+        Some(self.harness_children.get(thread_id)?.get(session)?.last()?.stop)
     }
 
     pub(super) fn may_resume_subagent(&self, thread_id: &str, session: &str) -> bool {
@@ -1660,12 +1669,13 @@ impl TurnTracker {
                 .and_then(|id| self.launcher_stopped(thread_id, id))
                 .map_or(SubagentStop::CheckRecord, SubagentStop::from_request)
         };
-        if let Some(run) = self
+        if let Some(runs) = self
             .harness_children
             .get_mut(thread_id)
             .and_then(|children| children.get_mut(session))
+            && runs.last().is_none_or(|run| run.subagent_id != subagent_id)
         {
-            run.get_or_insert_with(|| SubagentRun {
+            runs.push(SubagentRun {
                 subagent_id: subagent_id.into(),
                 turn,
                 stop,
@@ -2460,7 +2470,14 @@ impl Service {
         if hold && leaves_nothing && (current || stops_beside) {
             self.turns.hold_stop(thread_id.to_string());
         } else if current && let Some(turn) = requested_turn {
-            self.turns.current_turn_stops.insert(thread_id.into(), turn);
+            let waiting = self
+                .turns
+                .working_turn(thread_id)
+                .and_then(WorkingTurn::waiting_prompt)
+                .map(|prompt| prompt.turn);
+            let covered = self.turns.current_turn_stops.entry(thread_id.into()).or_default();
+            covered.insert(turn);
+            covered.extend(waiting);
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
         if !child_sessions_to_cancel.is_empty()
@@ -4353,6 +4370,40 @@ mod tests {
             started: 1,
             stop_asked: None,
         }
+    }
+
+    #[test]
+    fn goal_shutdown_stopping_a_report_keeps_the_waiting_prompts_deadline() {
+        let dir = TempDir::new();
+        let (mut service, _db) = stopped_launcher(&dir);
+        let mut log = Log::open(dir.0.join("test.log")).unwrap();
+        service.stop_timeout = Duration::ZERO;
+        service.turns.hold_working_subagent("old".into(), worker("old", 1));
+        let meta = service.recorded().meta("thread").unwrap().unwrap();
+        let prompt = WorkingTurn::harness(
+            2,
+            meta.clone(),
+            TurnDispatch::PromptInFlight {
+                session_id: "root".into(),
+            },
+        );
+        let report = WorkingTurn::harness(
+            3,
+            meta,
+            TurnDispatch::HarnessStarted {
+                session_id: "root".into(),
+                report_from: Some(1),
+                waiting: Some(Box::new(prompt)),
+                last_heard: Instant::now(),
+                open_acts: HashSet::new(),
+            },
+        );
+        service.turns.begin_working_turn("thread".into(), report);
+        service.stop_turn("thread", Some(3), true, &mut log);
+        assert_eq!(service.turns_overdue_to_stop(), [("thread".into(), 3)]);
+        service.turns.take_working_turn("thread");
+        assert!(!service.recorded().subagent_stop_asked("old"));
+        assert_eq!(service.turns_overdue_to_stop(), [("thread".into(), 2)]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::turns::WorkingSubagent;
 use super::wire::{Broadcast, Effects, UNFOLLOWED_MESSAGE, subagent_event, unix_now};
 use super::{HarnessKey, Service};
 use crate::log::Log;
-use crate::store::{SubagentPatch, SubagentRecord};
+use crate::store::{SubagentOrigin, SubagentPatch, SubagentRecord};
 use crowbar_protocol::lever::SubagentState;
 use std::time::Instant;
 
@@ -87,6 +87,7 @@ impl Service {
         thread_id: &str,
         harness_subagent_id: &str,
         title: Option<&str>,
+        call: Option<&str>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) -> Option<(u64, SubagentRecord)> {
@@ -102,6 +103,7 @@ impl Service {
             turn_number: turn,
             harness_session_id: harness_subagent_id,
             title,
+            origin: call.map_or(SubagentOrigin::Update, SubagentOrigin::Call),
             state: None,
             error: None,
         };
@@ -154,6 +156,19 @@ impl Service {
             .ok()
             .flatten();
         // Mark pre-restart subagents resumed only via launcher as failed (UNFOLLOWED_MESSAGE) since Lever gets no events.
+        if from_launcher
+            && state.is_none()
+            && before
+                .as_ref()
+                .is_some_and(|(_, state, _)| *state != SubagentState::Working)
+        {
+            return Effects::default();
+        }
+        let origin = if state == Some(SubagentState::Working) || from_launcher && state == Some(SubagentState::Failed) {
+            SubagentOrigin::Launch
+        } else {
+            SubagentOrigin::Update
+        };
         let first_heard = self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
         let (state, error) =
             if from_launcher && first_heard && before.is_some() && state == Some(SubagentState::Working) {
@@ -192,6 +207,7 @@ impl Service {
             turn_number: turn,
             harness_session_id: harness_subagent_id,
             title,
+            origin,
             state: effective_state.clone(),
             error,
         };

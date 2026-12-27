@@ -311,9 +311,14 @@ impl Service {
             return effects;
         }
         let (recorded_turn, subagent_id, act) = if let Some(child_sid) = harness_subagent_id {
-            let Some((sub_turn, sub)) =
-                self.ensure_subagent(thread_id, child_sid, subagent_title, &mut effects.broadcasts, log)
-            else {
+            let Some((sub_turn, sub)) = self.ensure_subagent(
+                thread_id,
+                child_sid,
+                subagent_title,
+                Some(harness_call_id),
+                &mut effects.broadcasts,
+                log,
+            ) else {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }

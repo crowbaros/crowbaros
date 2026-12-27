@@ -1672,7 +1672,7 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let mut broadcasts = Vec::new();
-        let Some((turn, sub)) = self.ensure_subagent(thread_id, harness_subagent_id, title, &mut broadcasts, log)
+        let Some((turn, sub)) = self.ensure_subagent(thread_id, harness_subagent_id, title, None, &mut broadcasts, log)
         else {
             return Effects::default();
         };
@@ -1708,9 +1708,14 @@ impl Service {
             detail: _,
         } = fields;
         let mut broadcasts = Vec::new();
-        let Some((turn, sub)) =
-            self.ensure_subagent(thread_id, harness_subagent_id, subagent_title, &mut broadcasts, log)
-        else {
+        let Some((turn, sub)) = self.ensure_subagent(
+            thread_id,
+            harness_subagent_id,
+            subagent_title,
+            Some(harness_call_id),
+            &mut broadcasts,
+            log,
+        ) else {
             return Effects::default();
         };
         self.observe_command(thread_id, turn, Some(&sub.id), harness_call_id, fields);

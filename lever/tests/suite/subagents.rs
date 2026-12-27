@@ -2450,6 +2450,43 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
 }
 
 #[test]
+fn goal_shutdown_a_completed_session_can_be_resumed_directly_after_a_nested_launch() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_parent","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","launched_by":"ses_parent"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"subagent_end","subagent":"ses_parent","status":"completed"},
+                {"kind":"text","text":"Checked."}
+            ]},
+            {"match":"Next","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"second"},
+                {"kind":"text","text":"Checking."}
+            ],"after":[{"kind":"subagent_stall","subagent":"ses_check"}]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    assert_eq!(turn_events(&mut peer, &thread, first).last().unwrap()["event"], "done");
+    let (_, next) = send(&mut peer, Some(&thread), "Next");
+    assert_eq!(turn_events(&mut peer, &thread, next).last().unwrap()["event"], "done");
+    let record = resume(&mut peer, &thread);
+    let past = &record["turns"][0]["subagents"][1];
+    let current = &record["turns"][1]["subagents"][0];
+    assert_eq!(past["state"], "done", "{record}");
+    assert_eq!(past["title"], "Dates", "{record}");
+    assert_eq!(current["state"], "working", "{record}");
+    assert_eq!(current["title"], "Names", "{record}");
+    assert_eq!(current["messages"][0]["text"], "Check names", "{record}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on() {
     let dir = TempDir::new();
     let script = write_script(
@@ -2520,6 +2557,8 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
     read_until(&mut peer, |v| v["event"] == "stopped" && v["turn"] == again + 1);
     let record = resume(&mut peer, &thread);
     assert_eq!(record["turns"][1]["answer"], "Took it up again.", "{record}");
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "done", "{record}");
+    assert_eq!(record["turns"][1]["subagents"][0]["state"], "failed", "{record}");
     let listed = ask_lever(&mut peer, json!({ "op": "list" }));
     assert_eq!(listed["threads"][0]["working"], false, "{listed}");
 

@@ -781,6 +781,12 @@ impl AcpHarness {
         }
         if self.child_to_thread.contains_key(session_id) {
             self.child_launchers.insert(cid.clone(), session_id.to_string());
+        } else if self
+            .session_to_thread
+            .get(session_id)
+            .is_some_and(|owner| owner == thread_id)
+        {
+            self.child_launchers.remove(&cid);
         }
         let state = end
             .map(str::to_string)

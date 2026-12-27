@@ -88,7 +88,7 @@ impl Store {
     ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
         self.conn
             .query_row(
-                "SELECT title, state, error FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2",
+                "SELECT title, state, error FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2 ORDER BY seq DESC LIMIT 1",
                 params![thread_id, harness_session_id],
                 |r| Ok((r.get(0)?, SubagentState::from(r.get::<_, String>(1)?), r.get(2)?)),
             )
@@ -100,7 +100,7 @@ impl Store {
     pub fn subagent_turn(&self, thread_id: &str, harness_session_id: &str) -> Result<Option<u64>, String> {
         self.conn
             .query_row(
-                "SELECT turn_number FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2",
+                "SELECT turn_number FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2 ORDER BY seq DESC LIMIT 1",
                 params![thread_id, harness_session_id],
                 |r| Ok(r.get::<_, i64>(0)? as u64),
             )
@@ -124,12 +124,21 @@ impl Store {
             Option<u64>,
             Option<u64>,
         );
+        let call = match patch.origin {
+            SubagentOrigin::Call(id) if !id.is_empty() => Some(id),
+            _ => None,
+        };
         let existing: Option<Row> = self
             .conn
             .query_row(
                 "SELECT id, turn_number, title, state, error, created_at, ended_at, at, seq \
-                 FROM subagents WHERE thread_id = ?1 AND harness_session_id = ?2",
-                params![patch.thread_id, patch.harness_session_id],
+                 FROM subagents WHERE id = COALESCE(
+                     (SELECT s.id FROM subagents s JOIN subagent_acts a ON a.subagent_id=s.id
+                      WHERE ?3 IS NOT NULL AND s.thread_id=?1 AND s.harness_session_id=?2 AND a.harness_call_id=?3
+                      ORDER BY s.seq DESC LIMIT 1),
+                     (SELECT id FROM subagents WHERE thread_id=?1 AND harness_session_id=?2 ORDER BY seq DESC LIMIT 1)
+                 )",
+                params![patch.thread_id, patch.harness_session_id, call],
                 |r| {
                     Ok((
                         r.get(0)?,
@@ -147,6 +156,11 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query subagent: {e}"))?;
 
+        let existing = existing.filter(|(_, turn, _, state, ..)| {
+            *turn == patch.turn_number
+                || *state == SubagentState::Working
+                || !matches!(patch.origin, SubagentOrigin::Launch)
+        });
         let (turn_number, record) = if let Some((
             id,
             orig_turn,

@@ -35,6 +35,91 @@ fn compare(book: &mut Book, thread: &str, goal: &Value) {
 }
 
 #[test]
+fn goal_native_work_a_resumed_helper_works_for_the_goal_that_resumes_it() {
+    for stop_first in [true, false] {
+        let (mut book, thread, [first, second]) = working();
+        book.harness
+            .push_events([task_helper(&thread, "working"), task_helper(&thread, "done")]);
+        compare(&mut book, &thread, &second);
+        book.harness.push_event(task_helper(&thread, "working"));
+        book.svc.on_harness_readable(&mut book.log);
+        let status = book.call(book.goals(&thread));
+        assert_eq!(status["goals"][1]["scope"]["background"], 1, "{status}");
+        assert!(status["goals"][0].get("scope").is_none());
+        let turns = book.call(json!({"op":"resume","thread":thread}))["turns"].clone();
+        assert_eq!(turns[1]["subagents"][0]["state"], "done");
+        assert_eq!(turns[2]["subagents"][0]["state"], "working");
+        stop(&mut book, &thread, if stop_first { &first } else { &second });
+        let cancelled = task_cancellations(&book.harness);
+        assert_eq!(cancelled.contains(&"helper".into()), !stop_first, "{cancelled:?}");
+    }
+}
+
+#[test]
+fn goal_native_work_a_late_call_keeps_its_completed_run_when_the_session_is_reused() {
+    let (mut book, thread, [first, second]) = working();
+    let act = |call: &str, state: &str| HarnessEvent::SubagentAct {
+        thread_id: thread.clone(),
+        harness_subagent_id: "helper".into(),
+        subagent_title: None,
+        harness_call_id: call.into(),
+        kind: Some("command".into()),
+        title: Some(call.into()),
+        state: Some(state.into()),
+        detail: None,
+    };
+    book.harness.push_events([
+        task_helper(&thread, "working"),
+        act("citations", "working"),
+        task_helper(&thread, "done"),
+    ]);
+    compare(&mut book, &thread, &second);
+    let mut started = task_helper(&thread, "working");
+    if let HarnessEvent::SubagentUpdated { from_launcher, .. } = &mut started {
+        *from_launcher = false;
+    }
+    book.harness
+        .push_events([started, act("ending", "working"), act("ending", "background")]);
+    book.svc.on_harness_readable(&mut book.log);
+    stop(&mut book, &thread, &first);
+    assert!(task_cancellations(&book.harness).is_empty());
+    assert!(book.harness.take_stopped_commands().is_empty());
+    book.harness.push_events([
+        act("citations", "background"),
+        HarnessEvent::PermissionRequested {
+            thread_id: thread.clone(),
+            harness_subagent_id: Some("helper".into()),
+            subagent_title: None,
+            handle: 77,
+            harness_call_id: "citations".into(),
+            kind: Some("command".into()),
+            title: "Check".into(),
+            detail: None,
+            path: None,
+            answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
+        },
+    ]);
+    book.svc.on_harness_readable(&mut book.log);
+    assert_eq!(book.harness.take_stopped_commands(), ["citations"]);
+    assert!(book.harness.take_calls().iter().any(|c| matches!(
+        c,
+        RecordedCall::AnswerPermission {
+            handle: 77,
+            answer: None
+        }
+    )));
+    let status = book.call(book.goals(&thread));
+    assert_eq!(status["goals"][1]["scope"]["background"], 2, "{status}");
+    let turns = book.call(json!({"op":"resume","thread":thread}))["turns"].clone();
+    for (turn, name) in [(1, "citations"), (2, "ending")] {
+        let acts = &turns[turn]["subagents"][0]["acts"];
+        assert_eq!(acts.as_array().unwrap().len(), 1, "{acts}");
+        assert_eq!(acts[0]["title"], name);
+    }
+}
+
+#[test]
 fn goal_native_work_a_helper_timeout_spares_the_other_goals_active_turn() {
     let (mut book, thread, [first, second]) = working();
     book.harness.push_event(task_helper(&thread, "working"));

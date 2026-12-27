@@ -176,37 +176,49 @@ fn goal_shutdown_a_finished_run_and_its_stale_stop_cannot_affect_a_new_launch() 
 
 #[test]
 fn goal_shutdown_a_resumed_helper_can_ask_only_for_its_new_call() {
-    let (mut h, _) = person();
-    let ask = |call: &str| {
-        json!({"type":"control_request","request_id":call,"request":{
-            "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cat draft.txt"},
-            "tool_use_id":call,"agent_id":"helper"
-        }})
-    };
-    for (run, call) in [("first", "old"), ("second", "fresh")] {
-        for frame in launch(true, "helper", run, run) {
-            heard(&mut h, frame);
-        }
-        let mut bash = assistant(call, "Bash", json!({"command":"cat draft.txt"}));
-        bash["parent_tool_use_id"] = json!(run);
-        heard(&mut h, bash);
-        if call == "old" {
-            h.cancel_session("helper");
-            heard(
-                &mut h,
-                json!({"type":"system","subtype":"task_notification","session_id":"s",
+    for (tool, input) in [
+        ("Bash", json!({"command":"cat draft.txt"})),
+        ("AskUserQuestion", json!({"questions":[{"question":"Which draft?"}]})),
+        ("EnterPlanMode", json!({})),
+        ("ExitPlanMode", json!({"plan":"Read the draft"})),
+        ("Agent", json!({"prompt":"Read the draft"})),
+        ("Task", json!({"prompt":"Read the draft"})),
+    ] {
+        let (mut h, _) = person();
+        let ask = |call: &str| {
+            json!({"type":"control_request","request_id":call,"request":{
+                "subtype":"can_use_tool","tool_name":tool,"input":input,
+                "tool_use_id":call,"agent_id":"helper"
+            }})
+        };
+        for (run, call) in [("first", "old"), ("second", "fresh")] {
+            for frame in launch(true, "helper", run, run) {
+                heard(&mut h, frame);
+            }
+            let mut usage = assistant(call, tool, input.clone());
+            usage["parent_tool_use_id"] = json!(run);
+            heard(&mut h, usage);
+            if call == "old" {
+                h.cancel_session("helper");
+                heard(
+                    &mut h,
+                    json!({"type":"system","subtype":"task_notification","session_id":"s",
                 "task_id":"helper","run_id":run,"tool_use_id":run,"status":"stopped"}),
-            );
+                );
+            }
         }
+        assert!(heard(&mut h, ask("old")).is_empty());
+        assert!(
+            matches!(
+                heard(&mut h, ask("fresh")).as_slice(),
+                [HarnessEvent::PermissionRequested {
+                    harness_subagent_id: Some(id),
+                    ..
+                }] if id != "helper"
+            ),
+            "{tool}"
+        );
     }
-    assert!(heard(&mut h, ask("old")).is_empty());
-    assert!(matches!(
-        heard(&mut h, ask("fresh")).as_slice(),
-        [HarnessEvent::PermissionRequested {
-            harness_subagent_id: Some(_),
-            ..
-        }]
-    ));
 }
 
 #[test]
@@ -218,7 +230,8 @@ fn goal_shutdown_a_delayed_notice_of_an_earlier_launch_cannot_retire_the_next_re
         "tool_use_id":"start-first","run_id":"first","patch":{"status":"stopped"}});
     let mut by_run = update.clone();
     by_run.as_object_mut().unwrap().remove("tool_use_id");
-    for stale in [Value::Null, start.clone(), ended.clone(), update, by_run] {
+    let current = launch(true, "helper", "second", "start-second")[1].clone();
+    for stale in [Value::Null, start.clone(), ended.clone(), update, by_run, current] {
         let (mut h, command) = person();
         for event in [tool.clone(), start.clone(), ended.clone()]
             .into_iter()

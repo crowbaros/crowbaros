@@ -1296,9 +1296,17 @@ pub struct SubagentRecord {
     pub acts: Vec<ActRecord>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SubagentOrigin<'a> {
+    Launch,
+    Call(&'a str),
+    Update,
+}
+
 /// Fields carried when creating or updating a subagent in Lever's record.
 #[derive(Debug, Clone)]
 pub struct SubagentPatch<'a> {
+    pub(crate) origin: SubagentOrigin<'a>,
     pub thread_id: &'a str,
     pub turn_number: u64,
     pub harness_session_id: &'a str,
