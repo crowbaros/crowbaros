@@ -4647,10 +4647,11 @@ then new work and messages to idle children are refused.
   when the answer waits and name the tasks to read. A child whose turn has ended then
   shows **Waiting for you** in the thread list too. If Lever restarts before work
   that was brought back later has reached the child, that work is on hold in the
-  child's thread until the person decides again. **Result on hold** in the thread
-  list opens that thread, even after its task ends. The same mark appears on a
-  thread you started. Resume the work or return its results there. The mark
-  clears when nothing else waits for your decision.
+  child's thread until the person decides again. The thread list shows
+  **Result on hold** even after the child's task ends. The same mark appears on
+  a thread you started. In the drawer, use the **on hold** count to reach the
+  thread that gave the work. Resume the work or return its results there.
+  The mark clears when nothing else waits for your decision.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.
