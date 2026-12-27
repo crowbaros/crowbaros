@@ -11,6 +11,7 @@ use crate::service::share_audit_state::CaptureId;
 use crate::store::ActPlace;
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
+use crowbar_protocol::video_embed::is_picture;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
 use std::fs::{File, Metadata};
@@ -480,10 +481,20 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Result<(ViewedPicture, Vec<[u8;
     let bytes = returned.or(file.map(|(_, bytes)| bytes)).ok_or(NotSeen::Unreadable)?;
     let digest = Sha256::digest(&bytes).into();
     digests.push(digest);
-    let format = sniff_image_format(&bytes).ok_or(NotSeen::Unreadable)?;
-    let decoded = decode_picture(&bytes, format, "This picture").map_err(|_| NotSeen::Unreadable)?;
+    let picture = decoded_picture(&bytes, digest, name, original)?;
+    Ok((picture, digests))
+}
+
+fn decoded_picture(
+    bytes: &[u8],
+    digest: [u8; 32],
+    name: Option<String>,
+    original: Option<PictureFile>,
+) -> Result<ViewedPicture, NotSeen> {
+    let format = sniff_image_format(bytes).ok_or(NotSeen::Unreadable)?;
+    let decoded = decode_picture(bytes, format, "This picture").map_err(|_| NotSeen::Unreadable)?;
     let (thumbnail, copy) = viewed_pngs(decoded.image, decoded.orientation).map_err(|_| NotSeen::Unreadable)?;
-    let picture = ViewedPicture {
+    Ok(ViewedPicture {
         sha256: hex(&digest),
         width: decoded.width,
         height: decoded.height,
@@ -491,8 +502,7 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Result<(ViewedPicture, Vec<[u8;
         copy,
         name,
         original,
-    };
-    Ok((picture, digests))
+    })
 }
 
 /// Whether an act is one of Lever's own tools, whose pictures are shares or
@@ -638,12 +648,39 @@ impl Sight {
             Opening::Unread => return FileSeen::Unread,
             Opening::Opened { path, file } => (path, file),
         };
-        let mut bytes = Vec::new();
-        match file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
-            Ok(_) if bytes.len() as u64 <= MAX_FILE_BYTES => FileSeen::Read { path: opened, bytes },
-            _ => FileSeen::Unread,
+        match read_bytes(file) {
+            Some(bytes) => FileSeen::Read { path: opened, bytes },
+            None => FileSeen::Unread,
         }
     }
+
+    pub(super) fn reply_picture(&self, path: &Path) -> Option<(ViewedPicture, [u8; 32])> {
+        let Opening::Opened { path: real, file } = self.open(path, Some(MAX_FILE_BYTES)) else {
+            return None;
+        };
+        let real = real.into_os_string().into_string().ok()?;
+        if !is_picture(&real) {
+            return None;
+        }
+        let bytes = read_bytes(file)?;
+        let digest = Sha256::digest(&bytes).into();
+        let original = PictureFile {
+            path: real,
+            sha256: hex(&digest),
+            bytes: bytes.len() as u64,
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| sanitize_label(Some(&name.to_string_lossy())));
+        let picture = decoded_picture(&bytes, digest, name, Some(original)).ok()?;
+        Some((picture, digest))
+    }
+}
+
+fn read_bytes(file: File) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_FILE_BYTES).then_some(bytes)
 }
 
 /// Whether a folder of Lever's, or one inside it, has `file` under any name.
@@ -812,6 +849,51 @@ mod tests {
                 assert_eq!(given, (first..captures).map(image).collect::<Vec<_>>());
             }
         }
+    }
+
+    #[test]
+    fn a_reply_picture_must_be_a_bounded_picture_by_its_opened_name_and_contents() {
+        let root = std::env::temp_dir().join(format!("crowbar-reply-{}", crate::sys::random_hex(6)));
+        let private = root.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        let sight = Sight {
+            refused: vec![private.clone()],
+            only_beneath: Some(root.clone()),
+            ..Sight::default()
+        }
+        .resolved();
+        let bytes = png(9);
+        let file = root.join("chart.png");
+        let link = root.join("alias.png");
+        std::fs::write(&file, &bytes).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let (picture, digest) = sight.reply_picture(&link).unwrap();
+        assert_eq!(picture.width, 9);
+        assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(&bytes)));
+        assert_eq!(
+            picture.original.unwrap().path,
+            file.canonicalize().unwrap().to_str().unwrap()
+        );
+        let hidden = private.join("hidden.png");
+        std::fs::hard_link(&file, &hidden).unwrap();
+        assert!(sight.reply_picture(&link).is_none());
+        std::fs::remove_file(&hidden).unwrap();
+        let other = root.join("other.txt");
+        std::fs::rename(&file, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert!(sight.reply_picture(&link).is_none());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, b"damaged").unwrap();
+        assert!(sight.reply_picture(&link).is_none());
+        std::fs::write(&file, &bytes).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        assert!(sight.reply_picture(&link).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
