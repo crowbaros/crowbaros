@@ -5324,9 +5324,10 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    a read-only assignment, a locked session or a lost connection cannot
    redirect the request. Fulcrum checks the owner, placement, numbered
    workspace and current visit again when it acts. It protects the person’s
-   keyboard while they type. A fresh request can reconnect. A confirmation
-   cannot carry over to a new connection. These actions give the parent no
-   input or capture rights.
+   keyboard while they type. If Fulcrum reconnects while Lever gets the
+   desktop, the old session cannot act. Try again from a fresh turn.
+   A confirmation cannot carry over to a new connection. These actions
+   give the parent no input or capture rights.
 
 Cancelling work and arranging a child’s windows follow the harness’s rules for changes. For giving work,
 Lever's own card is the only question, on every harness. One card covers the

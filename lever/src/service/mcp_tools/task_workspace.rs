@@ -150,6 +150,9 @@ impl Service {
         let (socket, desktop) = self
             .desktop_for_thread_action(thread, reviewed, log)
             .ok_or_else(|| refused(NO_DESKTOP))?;
+        if caller.action_mode(self, thread).as_ref() != Some(&mode) {
+            return Err(refused(caller::STALE));
+        }
         let (target, plan) = selection.resolve(&desktop).ok_or_else(|| refused(UNAVAILABLE))?;
         if !self.assigned_child(thread, &selection.task, &target.thread) {
             return Err(refused(UNAVAILABLE));
