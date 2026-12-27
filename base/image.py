@@ -175,13 +175,18 @@ def rust_toolchain():
     """Where the Rust that builds the desktop is installed: Rust's own release
     at `rust_url`, checked against its pin. Void's `rust` package can trail
     the Rust that GPUI needs, so the build root takes this one and links with
-    Void's gcc. It is installed once for each pin, beside the archive.
+    Void's gcc."""
+    return pinned_rust(rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"])
+
+
+def pinned_rust(url, sha256):
+    """Install Rust once for each pin, beside the archive.
 
     Only the archive and the installed toolchain are kept. Each install
     unpacks the archive in a directory of its own and removes it after, so
     builds that share the cache never remove what another is reading."""
-    name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
-    toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
+    name = url.rsplit("/", 1)[1].removesuffix(".tar.xz")
+    toolchain = rootfs.CACHE / f"rust-{sha256}-toolchain"
     parts = ("bin/cargo", "bin/rustc", "lib/rustlib/x86_64-unknown-linux-gnu/lib")
 
     def whole():
@@ -189,7 +194,7 @@ def rust_toolchain():
 
     if whole():
         return toolchain
-    archive = rootfs.pinned_file(rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"])
+    archive = rootfs.pinned_file(url, sha256)
     with tempfile.TemporaryDirectory(prefix=toolchain.name + ".unpacked.", dir=rootfs.CACHE) as unpacked:
         with tarfile.open(archive) as tar:
             tar.extractall(unpacked, filter="data")
