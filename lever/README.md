@@ -1265,9 +1265,9 @@ ACP today:
   `set-free-models` does not wait for that, because Lever refuses the whole
   instance's requests until its harnesses restart.
 
-  When Claude Code announces that a background task has ended, Lever
-  allows up to `--wake-quiet-ms` for a report to begin before sending the
-  next message. A single report can cover several completions. Finishing
+  Each new background task completion Claude Code announces gives Lever
+  up to `--wake-quiet-ms` to wait for a report before sending the next
+  message. A single report can cover several completions. Finishing
   the current turn also releases the wait. Lever keeps the task's origin
   even if the report arrives later.
 
@@ -1277,6 +1277,11 @@ ACP today:
   for the report to end. Lever checks the folder again before sending it.
   If the message has already reached Claude Code and still awaits
   acknowledgement, Lever keeps it there and never sends a second copy.
+  Both turns appear in the record in the order they began. If turn 4
+  reports on earlier work while turn 3 waits, turn 4 is current until it
+  ends. Turn 3 then continues with its own reply and steps. Stop thread
+  stays available. If turn 3 was withdrawn first, turn 4 stays current.
+
   When neither belongs to a goal, Claude Code can take the person's message
   into the run and send one `result` marked `task-notification` for both.
   Once it has said it `started` the message, that `result` ends the
@@ -6275,9 +6280,11 @@ Reply:
 {"reply":"list","threads":[{"thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","started":1764000000,"updated":1764000005,"order":1,"turns":1,"state":"done","working":false,"waiting":false,"mode":"ask-first"}]}
 ```
 
-- `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
+- `state`: the current turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
   of this thread is still working or a command of it runs in the background.
+  A message that continues after a report can have a lower number than
+  that report. `turns` still counts both.
 - `working`: `true` while a turn, a subagent, a background command or a
   listening server is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
@@ -6977,8 +6984,14 @@ the original wording.
 ```
 
 Each open goal with attached work in a current listing has a `scope`.
-Its optional `turn` is the active conversation turn. Counts include
-`queued` messages, `groups` of assignments, `working` attached tasks,
+Its optional `turn` names the conversation turn the goal controls. If
+the same goal owns a report and the message waiting for it to end,
+`turn` names the report and `waiting_turn` names the message. The drawer
+and terminal show both, for example `Turn 4 · Turn 3 waiting`. Stop goal
+then stops both. The waiting turn already has a number and does not
+count as a queued message.
+
+Counts include `queued` messages, `groups` of assignments, `working` attached tasks,
 tasks `starting`, `waits`, pending `reports` and `background` work.
 These counts overlap. A task counts as starting until it has a child
 thread, including while it waits for a prerequisite. A child working
@@ -7308,8 +7321,9 @@ returns `project-error`.
 The person can start an independent conversation in the same project
 or without a project if the source has none. Both client sockets accept
 the request. The thread list includes `last_reply` when a completed
-answer is available. Use that turn for **Fork** so the displayed choice
-stays fixed even while the next turn finishes.
+answer is available. It names the reply that finished last, even when
+an earlier turn continued after a report. Use that turn for **Fork** so
+the displayed choice stays fixed even while the next turn finishes.
 
 ```json
 {"op":"fork-thread","thread":"t-book","key":"ending-2","point":{"turn":2,"message":"reply"}}
@@ -8491,9 +8505,11 @@ destination and send it again.
 
 ##### Sending a message again
 
-A thread's newest turn carries `"retry":{}` when it failed or was interrupted
+A thread's current turn carries `"retry":{}` when it failed or was interrupted
 and the person may send its message again. Only the person can, and Lever
-never does it by itself.
+never does it by itself. If a report ended while the message waited,
+use the turn that carries the offer. The message keeps its place ahead
+of queued follow-ups, including after a restart.
 
 ```json
 {"op":"send","thread":"t-01a2b3c4d5e6","text":"","retry":{"turn":1}}
@@ -8739,7 +8755,11 @@ The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
 works, has a command in the background, or holds a request, a Share card, or a
-message that waits, or the newest turn while an act of it is still open), however long that makes it.
+message that waits, or the current turn while an act of it is still open), however long that makes it.
+It also includes the turn that offers Retry. Read every turn in the
+reply, including reports after a working turn. While two turns work,
+follow the higher number first. When either ends, keep following the
+other. Reply and step events name the turn they belong to.
 Every turn older than the reply holds has ended. A harness can still finish
 an act it left open in an older turn, and an `act` event then says so. A turn
 goes whole into a part, so a part can be longer than 1 MiB, and one that can
@@ -8770,7 +8790,7 @@ Reply:
 
 When a turn ended with `"state":"failed"`, the turn object also carries
 `"error":"..."`. A turn with a [known cause](#the-harness) carries
-`"failure":{...}`, and the newest turn carries `"retry":{...}` when its message
+`"failure":{...}`, and the current turn carries `"retry":{...}` when its message
 [can be sent again](#sending-a-message-again). When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
 `"effort":"..."`. `"switches":{...}` has each switch the person chose or the

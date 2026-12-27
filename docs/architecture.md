@@ -2394,8 +2394,11 @@ today from the deliveries that establish these guarantees.
   expiring its origin. Keep a verified report separate from a goal's
   message during preparation and until the harness acknowledges that
   message. Preserve the original message, its turn and its own access
-  checks. A late callback with no verified source still
-  observes the preceding turn's Stop. Keep the original turn on a
+  checks. Keep turn numbers in opening order. Record which prompt
+  continues after a report so Stop, Retry and queued messages follow
+  that prompt, including across a restart. Show both turns in the Stop
+  scope when a single goal owns both. A late callback with no verified
+  source still observes the preceding turn's Stop. Keep the original turn on a
   wait or parked answer. A correction sent to a working child follows
   its assignment even when queued. Promotion releases the independent
   branch and its queued corrections.
