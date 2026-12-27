@@ -1475,7 +1475,6 @@ impl Store {
             self.touch_thread(thread_id, now)
         })?;
         Ok(QueuedRecord {
-            goal_access_changed: false,
             id,
             text: text.to_string(),
             from_surface,
@@ -1600,9 +1599,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender,
-                    (goal IS NOT NULL OR goal_source IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM threads t
-                        WHERE t.id=queued.thread_id AND t.mode=queued.goal_mode AND t.harness_instance=queued.goal_instance)
+                "SELECT turn_number, id, text, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode, sender
                  FROM queued WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1614,7 +1611,6 @@ impl Store {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
-                        goal_access_changed: r.get(13)?,
                         id: r.get(1)?,
                         text: r.get(2)?,
                         from_surface: r.get::<_, i64>(3)? != 0,
@@ -1685,13 +1681,13 @@ impl Store {
     }
 
     fn move_queued(&self, thread_id: &str, id: &str, from: &QueuedState, to: &QueuedState) -> Result<bool, String> {
+        if *to == QueuedState::Going && self.queued_goal_access_changed(thread_id, id)? {
+            return Ok(false);
+        }
         let moved = self
             .conn
             .execute(
-                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3
-                 AND (?4<>'going' OR (goal IS NULL AND goal_source IS NULL)
-                     OR EXISTS(SELECT 1 FROM threads t WHERE t.id=?1 AND t.mode=queued.goal_mode
-                               AND t.harness_instance=queued.goal_instance))",
+                "UPDATE queued SET state = ?4 WHERE thread_id=?1 AND id=?2 AND state=?3",
                 params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;

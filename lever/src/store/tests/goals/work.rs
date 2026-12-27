@@ -531,7 +531,7 @@ fn a_new_message_does_not_release_a_stopped_goal_wait_or_reuse_its_approval() {
     tree.store.set_thread_mode("book", "full-access", 24).unwrap();
     let after = tree.store.queued_of("book", false).unwrap();
     assert_eq!(after[0].1.id, queued.id);
-    assert!(after[0].1.goal_access_changed);
+    assert!(tree.store.queued_goal_access_changed("book", &after[0].1.id).unwrap());
     assert!(take(&tree, &queued).is_err());
     assert_eq!(after[1].1, ordinary);
     assert!(tree.store.lift_waits("book", 25).unwrap().is_empty());
@@ -539,6 +539,33 @@ fn a_new_message_does_not_release_a_stopped_goal_wait_or_reuse_its_approval() {
     let held = tree.store.wait(&saved.id).unwrap().unwrap();
     assert_eq!(held.held.as_deref(), Some("goal"));
     assert!(held.pending.is_none());
+    tree.close();
+}
+
+#[test]
+fn a_thread_stop_can_drop_goal_and_ordinary_messages_without_reading_the_thread() {
+    let (tree, _, [first, second]) = setup("goal-stop-unreadable");
+    let turn = start(&tree, &message(&first, 1, "one")).unwrap();
+    let scoped = queue(&tree, Some(&message(&second, 1, "queued")));
+    let ordinary = queue(&tree, None);
+    tree.store
+        .conn
+        .execute_batch("ALTER TABLE threads RENAME TO threads_away")
+        .unwrap();
+    assert!(tree.store.queued_goal_access_changed("book", &scoped.id).is_err());
+    let dropped = tree.store.drop_queued("book", None).unwrap();
+    assert_eq!(dropped.len(), 2);
+    for ((behind, item), expected) in dropped.iter().zip([scoped, ordinary]) {
+        assert_eq!(*behind, turn);
+        assert_eq!(item.id, expected.id);
+        assert_eq!(item.state, QueuedState::Dropped);
+    }
+    assert!(tree.store.drop_queued("book", None).unwrap().is_empty());
+    tree.store
+        .conn
+        .execute_batch("ALTER TABLE threads_away RENAME TO threads")
+        .unwrap();
+    assert!(tree.store.queued_of("book", false).unwrap().is_empty());
     tree.close();
 }
 

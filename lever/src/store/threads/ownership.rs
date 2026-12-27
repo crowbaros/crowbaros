@@ -90,6 +90,18 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn queued_goal_access_changed(&self, thread: &str, id: &str) -> Result<bool, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM queued q WHERE q.thread_id=?1 AND q.id=?2
+                    AND (q.goal IS NOT NULL OR q.goal_source IS NOT NULL)
+                    AND NOT EXISTS(SELECT 1 FROM threads t WHERE t.id=q.thread_id
+                        AND t.mode=q.goal_mode AND t.harness_instance=q.goal_instance))",
+            )
+            .and_then(|mut query| query.query_row(params![thread, id], |row| row.get(0)))
+            .map_err(failed)
+    }
+
     pub(in crate::store) fn bind_queued_return(&self, thread: &str, source: u64, id: &str) -> Result<(), String> {
         self.check_goal_turn(thread, source)?;
         self.conn

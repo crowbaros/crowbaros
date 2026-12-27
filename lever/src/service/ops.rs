@@ -871,11 +871,19 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        if queued.goal_access_changed {
-            self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
-            let note = "The harness or access changed. Check the goal before sending the queued message again.";
-            broadcasts.extend(self.record().note(thread_id, behind, note, note, true, log));
-            return;
+        match self.recorded().queued_goal_access_changed(thread_id, &queued.id) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
+                let note = "The harness or access changed. Check the goal before sending the queued message again.";
+                broadcasts.extend(self.record().note(thread_id, behind, note, note, true, log));
+                return;
+            }
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
         }
         let person_retry = matches!(drain, Drain::Person(_) | Drain::Delegate { person_retry: true, .. });
         if !person_retry || !queued.from_person {

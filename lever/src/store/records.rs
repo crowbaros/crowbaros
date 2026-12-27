@@ -1053,7 +1053,6 @@ pub struct QueuedRecord {
     pub from_surface: bool,
     pub from_person: bool,
     pub(crate) requires_caller: bool,
-    pub(crate) goal_access_changed: bool,
     /// True when the person attached an explicit Share when queueing this
     /// message (metadata only; raw payloads live strictly in memory and are
     /// cleared on Lever restart).
