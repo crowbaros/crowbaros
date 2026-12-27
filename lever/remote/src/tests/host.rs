@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-mod client;
-mod person;
+pub(crate) mod client;
+pub(crate) mod person;
 
 use super::*;
 use client::{Phone, now};
@@ -33,7 +33,7 @@ fn start() -> Host {
     let stream = stream::Stream::new().unwrap();
     let feed = stream.feed();
     let bridge = bridge::start(path, stream).unwrap();
-    let server = server::serve(tcp, auth, bridge, feed).unwrap();
+    let server = server::serve(tcp, std::sync::Arc::new(std::sync::Mutex::new(auth)), bridge, feed).unwrap();
     let person = Person::accept(&listener, "Initial");
     let phone = Phone::pair(address, grant);
     let reader = Phone::pair(address, read);
@@ -266,12 +266,11 @@ fn an_evicted_socket_cursor_resyncs_to_the_latest_answer() {
 }
 
 #[test]
-fn the_service_requires_an_explicit_local_port_and_https_origin() {
+fn manual_settings_must_use_a_valid_local_port_and_https_origin() {
     let dir = TempDir::new().unwrap();
     let home = dir.path();
     let config = crowbar_fs::config::person_config_dir(home);
     fs::create_dir_all(&config).unwrap();
-    assert!(run(home).is_err());
     for invalid in [
         json!({"port":0, "origin":ORIGIN}),
         json!({"port":12345,"origin":"http://example.org"}),

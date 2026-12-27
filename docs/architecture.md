@@ -55,7 +55,7 @@ in `PROGRAMS`.
 | The recorder, `crowbar-recorder` | runit, in the launcher's environment for apps ([`recorder-run`](../base/desktop/recorder-run)) | The person's account |
 | The update check, `crowbar-vendor-updates` | runit, in the launcher's environment for apps ([`vendor-updates-run`](../base/desktop/vendor-updates-run)). It runs the `crowbar` command's `software check` every 6 hours, and takes out of what is ready each update another program made | The person's account |
 | The zone suggestions, `crowbar-zone-suggestions` | runit, in the launcher's environment for apps ([`zone-suggestions-run`](../base/desktop/zone-suggestions-run)). It looks up the time zone of each new network once and offers it in a notification | The person's account |
-| Remote access, [`crowbar-remote`](../lever/remote/README.md) | runit, only when enabled ([`remote-run`](../base/desktop/remote-run)) | The person's account |
+| Remote access, [`crowbar-remote`](../lever/remote/README.md) | runit for local control, network off by default ([`remote-run`](../base/desktop/remote-run)) | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
 | The `crowbar` command | The person at a terminal, Lever for a thread's action, or the update check | The person's account |
@@ -574,6 +574,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, `crowbar-remote`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
+| `/run/user/<uid>/crowbar-remote/control` | `crowbar-remote`, for the person outside Lever and the buses | `crowbar-actions` for `crowbar remote` | One versioned, length-prefixed request and reply, [local control](../libs/crowbar-protocol/src/remote/control.rs) |
 | `127.0.0.1`, on the configured TCP port | `crowbar-remote`, disabled by default | Paired clients through the person's HTTPS proxy | HTTP/1.1 and WebSocket with key-bound authorization, [remote v1](../libs/crowbar-protocol/fixtures/remote/v1/README.md) |
 | `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process and a program one of the person's buses started, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
@@ -3458,19 +3459,25 @@ proposed work from what Lever supports today.
 The [remote access plan](development/remote-access.md) and
 [delivery checks](development/remote-access-issues.md) describe the
 [host service](../lever/remote/README.md) and the work that follows it.
-The local command, Serve setup and mobile client are separate deliveries.
+The [local command](../lever/remote/README.md#use-remote-access) sets up Serve. The mobile client lives in a separate repository.
 
 - **Dedicated companion service.** Remote access runs as a separate service,
   `crowbar-remote`, under the person's account rather than adding HTTP,
   WebSocket or device-auth handling to Lever's event loop. It connects locally
-  to Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and is
-  shipped as an opt-in runit service, disabled by default and bound strictly
-  to `127.0.0.1` when enabled.
+  to Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and
+  binds strictly to `127.0.0.1` when enabled. The runit service keeps only
+  local control available while remote access is off, including on a fresh
+  install. Enabling starts the listener and Lever connection. Disabling
+  closes the listener and live streams, cancels outstanding grants and
+  tickets and keeps paired devices for the next time.
 - **Transport without cloud relays or Base bloat.** `crowbar-remote` exposes
   its loopback listener through the user's installed `tailscale` CLI via
   `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
-  collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
-  fallback and no cloud relay sits between the phone and the machine.
+  collisions). The service records its own HTTPS origin and local port.
+  It only removes the matching Serve handler. If that fails, the listener
+  stays off and the person can retry cleanup. Base does not bundle Tailscale,
+  v1 permits no plain-HTTP LAN fallback and no cloud relay sits between the
+  phone and the machine.
 - **Wire types in Foundation.** [`crowbar_protocol::remote`](../libs/crowbar-protocol/src/remote.rs)
   defines the v1 routes, identity, scope rules, authentication payloads and
   stream envelopes. Its Lever allowlist is separate from the local socket
@@ -3505,11 +3512,12 @@ The local command, Serve setup and mobile client are separate deliveries.
 - **Agent isolation and desktop trust boundary.** Lever's person-only
   `remote-status` read identifies pending harness prompts, secret requests
   and the threads waiting on Fulcrum or a share. A desktop wait carries
-  no answer ID. The planned local Unix control socket must check
-  `SO_PEERCRED` and refuse any caller inside Lever's control group or
-  the buses' (matching `crowbar-recorder`).
-  `crowbar remote` actions must be marked `person_only` in `crowbar-actions` so Lever never exposes
-  them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
+  no answer ID. The local Unix control socket checks the person's UID
+  with `SO_PEERCRED` and refuses callers inside Lever's control group or
+  the buses', as `crowbar-recorder` does. If the peer cannot be identified
+  the service closes the connection before reading a command.
+  `crowbar-actions` marks every `crowbar remote` action `person_only`
+  so Lever never exposes them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
   v1: root asks display read-only as *"Waiting on desktop"*, desktop window
   shares stay desktop-only, and remote access continues working while the
   desktop is locked.

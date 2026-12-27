@@ -95,13 +95,11 @@ GROW
 install_services() {
   install -d "$SV"
   install -D -m 644 "$DESKTOP/crowbar-identity.conf" "$R/usr/share/dbus-1/system.d/crowbar-identity.conf"
-  for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
+  for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever remote pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
     install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
     install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
     ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
   done
-  install -D -m 755 "$DESKTOP/remote-run" "$R/etc/sv/crowbar-remote/run"
-  install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-remote/log/run"
   install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"
   install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"
   install -m 755 "$DESKTOP/apps-finish" "$R/etc/sv/crowbar-apps/finish"

@@ -217,7 +217,7 @@ def clock_is_kept(out):
 
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
-                    "crowbar-unlock", "crowbar-identity", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
+                    "crowbar-unlock", "crowbar-identity", "crowbar-root-helper", "crowbar-lever", "crowbar-remote", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
                     "crowbar-recorder", "crowbar-vendor-updates", "crowbar-zone-suggestions")
 STAYED_UP = 3
@@ -1899,7 +1899,7 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "identity", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
+                   "lever", "remote", "pipewire", "monitor-status", "apps", "transfer", "recorder",
                    "vendor-updates", "zone-suggestions")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"

@@ -130,6 +130,27 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
 }
 
 #[test]
+fn remote_commands_are_only_for_the_person_and_explain_their_arguments() {
+    let home = TempHome::new("describe-remote");
+    let output = home.run(&["describe", "remote"], None);
+    assert!(output.status.success());
+    let catalog: CatalogDescription = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(catalog.actions.len(), 7);
+    assert_eq!(catalog.person_only.len(), 7);
+    for action in catalog.actions {
+        assert_eq!(action.thing, "remote");
+        assert!(catalog.person_only.contains(&format!("remote {}", action.act)));
+        assert_eq!(action.mutates, !matches!(action.act.as_str(), "status" | "devices"));
+        assert!(!action.needs_root);
+        let help = home.run(&["remote", &action.act, "--help"], None);
+        assert!(help.status.success());
+        let usage = String::from_utf8(help.stdout).unwrap();
+        assert!(usage.starts_with(&format!("Usage: crowbar remote {}", action.act)));
+        assert!(usage.contains(&action.description));
+    }
+}
+
+#[test]
 fn describe_prints_the_entries_it_is_asked_for_and_refuses_what_it_does_not_know() {
     let home = TempHome::new("describe-one");
     let full = crowbar_actions::describe();

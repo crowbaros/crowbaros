@@ -2170,14 +2170,14 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
+            'for service in compositor shell launcher unlock identity ctrl-alt-del root-helper lever remote pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
         self.assertRegex(script, r'\nSYSTEM_SERVICES="[^"]*\bseatd\b')
         command = next(command for name, command, *_ in boot_checks.CHECKS
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
-                        'crowbar-unlock', 'crowbar-identity', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
+                        'crowbar-unlock', 'crowbar-identity', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-remote', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
                         'crowbar-recorder', 'crowbar-vendor-updates', 'crowbar-zone-suggestions'):
             self.assertIn(f'/var/service/{service}', command)

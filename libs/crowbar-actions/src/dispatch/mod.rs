@@ -46,6 +46,7 @@ use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerLockArgs, Po
 use crate::record::{
     self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
 };
+use crate::remote::{self, RemoteArgs, RemoteEnableArgs, RemoteNameArgs, RemotePairArgs, RemoteRevokeArgs};
 #[cfg(test)]
 use crate::root_helper;
 use crate::services::{self, ServiceAct, ServiceNameArgs, ServicesListArgs};
@@ -317,6 +318,13 @@ pub fn run_json_streaming_in(
             | ActionId::DisplaysConfigure
             | ActionId::DisplaysKeep
             | ActionId::DisplaysRevert
+            | ActionId::RemoteEnable
+            | ActionId::RemoteDisable
+            | ActionId::RemoteStatus
+            | ActionId::RemotePair
+            | ActionId::RemoteDevices
+            | ActionId::RemoteRevoke
+            | ActionId::RemoteName
             | ActionId::RecordStart
             | ActionId::RecordStop
             | ActionId::RecordStatus
@@ -798,6 +806,45 @@ pub fn run_json_streaming_in(
             let parsed: TransferSendArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer send: {e}")))?;
             serde_json::json!(transfer::send(&parsed)?)
+        }
+        ActionId::RemoteEnable => {
+            let parsed: RemoteEnableArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote enable: {e}")))?;
+            remote::enable(&parsed)?;
+            serde_json::json!({})
+        }
+        ActionId::RemoteDisable => {
+            let parsed: RemoteArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote disable: {e}")))?;
+            remote::disable(&parsed)?;
+            serde_json::json!({})
+        }
+        ActionId::RemoteStatus => {
+            let parsed: RemoteArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote status: {e}")))?;
+            serde_json::json!(remote::status(&parsed)?)
+        }
+        ActionId::RemotePair => {
+            let parsed: RemotePairArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote pair: {e}")))?;
+            serde_json::json!(remote::pair(&parsed)?)
+        }
+        ActionId::RemoteDevices => {
+            let parsed: RemoteArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote devices: {e}")))?;
+            serde_json::json!(remote::devices(&parsed)?)
+        }
+        ActionId::RemoteRevoke => {
+            let parsed: RemoteRevokeArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote revoke: {e}")))?;
+            remote::revoke(&parsed)?;
+            serde_json::json!({})
+        }
+        ActionId::RemoteName => {
+            let parsed: RemoteNameArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for remote name: {e}")))?;
+            remote::name(&parsed)?;
+            serde_json::json!({})
         }
         ActionId::RecordStart => {
             let parsed: RecordStartArgs = serde_json::from_value(args)

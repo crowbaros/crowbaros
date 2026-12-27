@@ -9,7 +9,7 @@ use smol::{LocalExecutor, Timer, future, lock::Semaphore, net::TcpStream, prelud
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, TcpListener},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -23,14 +23,16 @@ pub(crate) fn bind(port: u16) -> io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
 }
 
+pub(crate) type SharedAuth = Arc<Mutex<Auth>>;
+
 pub(crate) struct Server {
     stop: async_channel::Sender<()>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Server {
-    pub(crate) fn wait(mut self) -> io::Result<()> {
-        self.join()
+    pub(crate) fn running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
     fn join(&mut self) -> io::Result<()> {
@@ -50,7 +52,7 @@ impl Drop for Server {
     }
 }
 
-pub(crate) fn serve(listener: TcpListener, auth: Auth, bridge: Bridge, feed: Feed) -> io::Result<Server> {
+pub(crate) fn serve(listener: TcpListener, auth: SharedAuth, bridge: Bridge, feed: Feed) -> io::Result<Server> {
     if listener.local_addr()?.ip() != Ipv4Addr::LOCALHOST {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -102,23 +104,28 @@ pub(crate) fn serve(listener: TcpListener, auth: Auth, bridge: Bridge, feed: Fee
 
 type Check = Box<dyn FnOnce(&mut Auth, u64) + Send>;
 
-fn authorize(mut auth: Auth, work: mpsc::Receiver<Check>) {
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn authorize(auth: SharedAuth, work: mpsc::Receiver<Check>) {
     let mut next = Instant::now();
     loop {
-        let now = || {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-        };
         if Instant::now() >= next {
-            if auth.expire(now()).is_err() {
+            let Ok(mut owner) = auth.lock() else { return };
+            if owner.expire(now()).is_err() {
                 eprintln!("Could not save remote session expiry");
             }
             next = Instant::now() + EXPIRY_INTERVAL;
         }
         match work.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(check) => check(&mut auth, now()),
+            Ok(check) => {
+                let Ok(mut owner) = auth.lock() else { return };
+                check(&mut owner, now());
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }

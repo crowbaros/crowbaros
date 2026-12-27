@@ -110,7 +110,7 @@ fn revocation_cuts_off_a_quiet_socket_and_the_socket_accepts_no_mutations() {
 
     thread::scope(|scope| {
         let (checks, work) = mpsc::sync_channel(MAX_CLIENTS);
-        scope.spawn(move || authorize(auth, work));
+        scope.spawn(move || authorize(Arc::new(Mutex::new(auth)), work));
         let host = Host {
             checks,
             bridge,

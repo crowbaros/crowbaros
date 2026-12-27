@@ -25,6 +25,7 @@ fulcrum-wire = { path = "../../compositor/wire" }
 image = { workspace = true, features = ["png"] }
 jiff = { workspace = true }
 libc = { workspace = true }
+qrcode = { workspace = true }
 resvg = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process", "time"] }
 serde = { workspace = true }

@@ -143,7 +143,7 @@ impl Operation {
 
 impl Auth {
     fn prove(&mut self, request: &Request<'_>, token: Option<&str>, now: u64) -> Result<(State, String), Error> {
-        let uri = format!("{}{}", self.origin, request.target);
+        let uri = format!("{}{}", self.origin.as_deref().ok_or(Unauthorized)?, request.target);
         let proof = proof::verify(request.dpop, request.method, &uri, token, now)?;
         self.expire(now)?;
         if proof.expires_at <= self.state.last_replay_expiry || self.state.replay.contains_key(&proof.replay) {
@@ -156,7 +156,7 @@ impl Auth {
 
     /// Authorize and commit a single v1 operation before returning its result for dispatch.
     pub fn handle(&mut self, request: Request<'_>, now: u64) -> Result<Outcome, Error> {
-        request.check_transport(&self.origin)?;
+        request.check_transport(self.origin.as_deref().ok_or(Unauthorized)?)?;
         if (request.method, request.target) == ("POST", routes::EXCHANGE) {
             if request.authorization.is_some() {
                 return Err(Unauthorized);

@@ -16,14 +16,14 @@ pub(super) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
 }
 
-pub(super) struct Phone {
+pub(crate) struct Phone {
     address: SocketAddr,
     key: Key,
     token: Secret,
 }
 
 impl Phone {
-    pub(super) fn pair(address: SocketAddr, grant: PairingGrant) -> Self {
+    pub(crate) fn pair(address: SocketAddr, grant: PairingGrant) -> Self {
         let mut phone = Self {
             address,
             key: Key::new(),
@@ -98,14 +98,14 @@ impl Phone {
         assert!(body.is_empty());
     }
 
-    pub(super) fn refused(&self, request: Value, status: u16) {
+    pub(crate) fn refused(&self, request: Value, status: u16) {
         assert!(
             self.call(routes::LEVER, &serde_json::to_vec(&request).unwrap(), status)
                 .is_empty()
         );
     }
 
-    pub(super) fn subscribe(&self, after: Option<Cursor>) -> Socket {
+    pub(crate) fn subscribe(&self, after: Option<Cursor>) -> Socket {
         let ticket: Ticket = decode(&self.call(routes::TICKET, &[], 200)).unwrap();
         let stream = self.send(routes::STREAM, Some(ticket.ticket.as_str()), &[], 101);
         let mut ws = WebSocket::from_raw_socket(stream, Role::Client, None);
@@ -115,7 +115,7 @@ impl Phone {
     }
 }
 
-pub(super) struct Socket(WebSocket<TcpStream>);
+pub(crate) struct Socket(WebSocket<TcpStream>);
 
 impl Socket {
     pub(super) fn read(&mut self) -> Frame {
@@ -123,10 +123,20 @@ impl Socket {
         decode(text.as_bytes()).unwrap()
     }
 
-    pub(super) fn snapshot(&mut self) -> (Cursor, Value) {
+    pub(crate) fn snapshot(&mut self) -> (Cursor, Value) {
         let Frame::Resync { cursor, snapshot } = self.read() else {
             panic!("expected resync")
         };
         (cursor, serde_json::to_value(snapshot).unwrap())
+    }
+}
+
+impl Socket {
+    pub(crate) fn assert_closed(&mut self) {
+        match self.0.get_mut().read(&mut [0]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected the server to disconnect, got {other:?}"),
+        }
     }
 }
