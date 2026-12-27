@@ -2098,7 +2098,7 @@ impl AgentSurface {
                 self.action(ThreadAction::Goal(GoalAction::Back), window, cx);
             }
             ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals => {
-                self.action(ThreadAction::CancelMakeProject, window, cx)
+                self.action(ThreadAction::CancelMakeProject, window, cx);
             }
             ProjectStep::Name | ProjectStep::Folder => {
                 self.show_project_step(ProjectStep::Sources, cx);

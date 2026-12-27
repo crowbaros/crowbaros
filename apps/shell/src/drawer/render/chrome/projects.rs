@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, GoalsPanel, ProjectFormState, ProjectPanel};
 use crate::drawer::{ProjectCursor, review_gate::Reading, run_output::stay_at_end};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
@@ -857,7 +857,7 @@ impl AgentSurface {
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals)
-            || proj.goals().is_some_and(|panel| panel.back())
+            || proj.goals().is_some_and(GoalsPanel::back)
             || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(

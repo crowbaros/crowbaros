@@ -268,7 +268,20 @@ impl GoalsPanel {
             .map(GoalTarget::from);
         self.idle = page.idle;
         self.latest = page.latest;
-        if !self.ready && self.edit.is_some() && self.pending.is_none() {
+        let lost_source = self.edit.as_ref().is_some_and(|edit| {
+            self.latest.as_ref().is_none_or(|latest| latest.turn < edit.source.turn)
+                || edit
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| !self.rows.iter().any(|row| row.goal == target.id))
+        });
+        if lost_source {
+            self.edit = None;
+            self.pending = None;
+            self.retry = false;
+            self.error = Some("The goal or its original message is no longer available.".into());
+            show(effects);
+        } else if !self.ready && self.edit.is_some() && self.pending.is_none() {
             effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
         }
         self.ready = true;
