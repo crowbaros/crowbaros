@@ -26,6 +26,7 @@ pub(super) struct PeerState {
     surface_peers: HashMap<u64, Option<String>>,
     searches: search::Searches,
     fleet: crate::fleet::Fleet,
+    linked: fleet::Projects,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
@@ -554,6 +555,7 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::LinkedProject(request) => self.handle_linked_project(peer_id, *request),
             ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
             ClientRequest::AgentHome(request) => {
                 if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
@@ -875,6 +877,7 @@ impl Service {
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
         self.peers.fleet.disconnect(peer_id);
+        self.peers.linked.remove(peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");

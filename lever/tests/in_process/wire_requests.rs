@@ -128,6 +128,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
+        | ClientRequest::LinkedProject(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -671,6 +672,9 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
         ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
+        ClientRequest::LinkedProject(Box::new(crowbar_protocol::lever::LinkedProjectRequest::Links {
+            local: None,
+        })),
         ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },

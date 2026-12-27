@@ -843,6 +843,33 @@ CREATE TABLE project_folders (
 CREATE UNIQUE INDEX primary_folder ON project_folders(project) WHERE main=1;
 CREATE INDEX folder_identity ON project_folders(identity);
 CREATE INDEX folders_by_path ON project_folders(path);
+CREATE TABLE project_links (
+    local TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    project TEXT NOT NULL,
+    link TEXT NOT NULL,
+    PRIMARY KEY(local,owner),
+    UNIQUE(owner,project)
+);
+CREATE TABLE linked_messages (
+    operation BLOB PRIMARY KEY NOT NULL,
+    destination BLOB NOT NULL,
+    digest BLOB,
+    thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    turn INTEGER NOT NULL,
+    start TEXT
+);
+CREATE INDEX linked_thread ON linked_messages(thread);
+CREATE TRIGGER retire_linked_thread AFTER UPDATE OF project_id,cwd ON threads
+WHEN NEW.project_id IS NOT OLD.project_id OR NEW.cwd IS NOT OLD.cwd
+BEGIN
+    UPDATE linked_messages SET thread=NULL,digest=NULL,start=NULL WHERE thread=OLD.id;
+END;
+CREATE TRIGGER forget_linked_message AFTER UPDATE OF thread ON linked_messages
+WHEN NEW.thread IS NULL AND OLD.thread IS NOT NULL
+BEGIN
+    UPDATE linked_messages SET digest=NULL,start=NULL WHERE operation=NEW.operation;
+END;
 CREATE TABLE project_copies (
     sequence INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,

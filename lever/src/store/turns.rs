@@ -54,6 +54,7 @@ pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub sent_by: Option<i64>,
     pub draft_key: Option<&'a str>,
+    pub(crate) linked: Option<&'a super::LinkedMessage>,
     pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
@@ -260,6 +261,9 @@ impl Store {
             attachments.queued_id,
             attachments.retried_turn,
         )?;
+        if let Some(linked) = attachments.linked {
+            self.accept_linked_message(linked, thread_id, turn)?;
+        }
         if let Some(send) = attachments.conversation {
             self.accept_conversation(send, thread_id, new_thread.is_some(), None)?;
         } else if let Some(key) = attachments.draft_key {

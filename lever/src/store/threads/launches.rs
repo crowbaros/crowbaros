@@ -404,6 +404,9 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not record the launch origin: {e}"))?;
+            if let Some(linked) = launch.linked {
+                self.accept_linked_message(linked, thread, 1)?;
+            }
             if let Some(key) = &launch.request.request_id {
                 let recorded = self.conn
                     .execute(

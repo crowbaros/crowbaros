@@ -76,6 +76,7 @@ pub(super) enum DiscussionAction {
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) linked: Option<Box<crate::store::LinkedMessage>>,
     pub(super) conversation: Option<crate::store::ConversationSend>,
     pub(super) queued_id: Option<String>,
     pub(super) sent_by: Option<i64>,
@@ -181,6 +182,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            linked: None,
             conversation: None,
             sent_by: None,
             queued_id: None,
@@ -376,6 +378,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Instances
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
+        | ClientRequest::LinkedProject(_)
         | ClientRequest::Guidance(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
@@ -750,6 +753,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "linked-project" => match ClientRequest::deserialize(value) {
+            Ok(request @ ClientRequest::LinkedProject(_)) => request,
+            _ => return refused("Check the linked project, destination and action."),
+        },
         "fleet" => match ClientRequest::deserialize(value) {
             Ok(request @ ClientRequest::Fleet(_)) => request,
             _ => return refused("Check the machines, address and fleet action."),
@@ -1803,6 +1810,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
         Some(_) => return refused("Check project preferences only for a first message in a folder."),
     };
     Ok(SendRequest {
+        linked: None,
         conversation: None,
         queued_id: None,
         sent_by: None,
@@ -2779,6 +2787,9 @@ mod tests {
             },
             ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
             ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
+            ClientRequest::LinkedProject(Box::new(crowbar_protocol::lever::LinkedProjectRequest::Links {
+                local: None,
+            })),
             ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },

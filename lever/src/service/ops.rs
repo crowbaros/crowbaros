@@ -2051,6 +2051,7 @@ impl Service {
                     None
                 };
                 let request = SendRequest {
+                    linked: None,
                     conversation,
                     sent_by: None,
                     queued_id: None,
@@ -2958,6 +2959,20 @@ impl Service {
         } else {
             None
         };
+        if request.linked.is_some()
+            && (busy
+                || steer_pending
+                || woken.is_some()
+                || first_queued.is_some()
+                || self.recorded().task_pending(tid)
+                || meta.needs_history
+                || meta.has_pending_move())
+        {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Wait for the current work to finish, then open the thread again.",
+            ));
+        }
         let outside_home = meta.cwd != default_cwd();
         if let Some(folder) = request.catalog_folder {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
@@ -3875,6 +3890,7 @@ impl Service {
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
                     draft_key: request.draft_key.as_deref(),
+                    linked: request.linked.as_deref(),
                     conversation: request.conversation.as_ref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),

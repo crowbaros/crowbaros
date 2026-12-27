@@ -1,3 +1,6 @@
+mod projects;
+
+pub(super) use projects::Projects;
 #[cfg(test)]
 mod tests;
 
@@ -98,6 +101,22 @@ impl Service {
                 "Only the person can pair machines or route requests.",
             );
         }
+        let job = match &request {
+            FleetRequest::ShareProject { project, .. } => match self.project_route(project) {
+                Ok(job) => job,
+                Err(outcome) => return outcome,
+            },
+            FleetRequest::Contact {
+                operation: FleetCall::Project(_),
+                ..
+            } => {
+                return wire::error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Use the saved project link for this destination.",
+                );
+            }
+            _ => crate::fleet::ProjectJob::None,
+        };
         if let FleetRequest::Route { thread, .. } = &request
             && !self.can_route(thread)
         {
@@ -111,9 +130,12 @@ impl Service {
         let Some(state) = self.store_dir() else {
             return wire::error_outcome(ErrorCode::StorageError, "Lever could not open the fleet record.");
         };
-        match self.peers.fleet.submit(peer, state, request) {
+        match self.peers.fleet.submit(peer, state, request, job) {
             Ok(stopped) => {
                 for (peer, reason) in stopped {
+                    if self.peers.linked.remove(peer) {
+                        self.cancel_peer_work(peer, "Project sharing ended.");
+                    }
                     self.peers.keep_reply(reply(peer, Err(reason)));
                 }
                 wire::RequestOutcome::default()
@@ -129,9 +151,17 @@ impl Service {
         let mut effects = wire::Effects::default();
         for update in self.peers.fleet.collect() {
             match update {
-                Update::Reply { peer, result } => effects.replies.push(reply(peer, result)),
+                Update::Reply {
+                    peer,
+                    result,
+                    suggestions,
+                } => effects
+                    .replies
+                    .push(self.finish_project_request(peer, result, suggestions)),
+                Update::Project { peer, contact } => self.project_contact(peer, *contact, log, &mut effects),
                 Update::Incoming { route, call, reply } => {
                     let response = match call {
+                        FleetCall::Project(_) => FleetReport::VerificationOnly {},
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {
                             self.answer_from_peer(&route, ticket, answer, log, &mut effects)

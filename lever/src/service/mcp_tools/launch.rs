@@ -66,6 +66,7 @@ enum Stage {
 }
 
 pub(super) struct PendingLaunch {
+    linked: Option<Box<crate::store::LinkedMessage>>,
     args: LaunchThread,
     source: Option<Source>,
     destination: Destination,
@@ -205,8 +206,18 @@ impl Service {
     pub(in super::super) fn handle_launch(
         &mut self,
         peer: u64,
+        args: LaunchThread,
+        source: Option<Source>,
+    ) -> RequestOutcome {
+        self.begin_launch_request(peer, args, source, None)
+    }
+
+    pub(in crate::service) fn begin_launch_request(
+        &mut self,
+        peer: u64,
         mut args: LaunchThread,
         source: Option<Source>,
+        linked: Option<Box<crate::store::LinkedMessage>>,
     ) -> RequestOutcome {
         let bridge = source.is_some();
         let asked = args.switches.take_if(|_| bridge).unwrap_or_default();
@@ -231,6 +242,7 @@ impl Service {
             let destination = workspace.destination(self, &args, destination)?;
             let revision = self.folder_rules(destination.cwd.clone()).revision;
             let launch = PendingLaunch {
+                linked,
                 args,
                 source,
                 destination,
@@ -494,6 +506,16 @@ impl Service {
         }
         let allowed = folders.launch_instances(result.matches().ok_or_else(|| refused(CHANGED))?);
         let checked = result.launch_folders().ok_or_else(|| refused(CHANGED))?;
+        if launch.linked.as_deref().is_some_and(|linked| {
+            linked.revision != folders.revision
+                || !linked.matches(checked)
+                || launch.destination.project_id() != Some(&linked.place.project)
+                || launch.destination.cwd != linked.place.folder
+                || launch.source.is_some()
+                || !matches!(launch.workspace, Workspace::Root(_))
+        }) {
+            return Err(refused(CHANGED));
+        }
         if launch
             .selection
             .as_ref()
@@ -572,6 +594,7 @@ impl Service {
             .destination
             .receipt(&launch.args, choice, launch.workspace.copy(), thread)?;
         let record = LaunchRecord {
+            linked: launch.linked.as_deref(),
             configured_access,
             project_baseline: project_baseline.as_deref(),
             request: &launch.args,
@@ -953,6 +976,7 @@ mod tests {
             };
             let revision = self.service.project_revision();
             PendingLaunch {
+                linked: None,
                 args,
                 source,
                 destination,

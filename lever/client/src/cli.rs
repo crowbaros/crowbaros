@@ -63,7 +63,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               make a thread a project in ~/Projects/N or DIR
        crowbar-agent --stop ID                stop a thread and its attached work
        crowbar-agent home --help              manage personal instructions, skills and their history
-       crowbar-agent fleet --help             pair machines and answer a question on another machine
+       crowbar-agent fleet --help             pair machines, answer questions and link projects
        crowbar-agent harnesses                list harness instances and their state
        crowbar-agent harnesses check [ID]     re-check harness instance state
        crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]

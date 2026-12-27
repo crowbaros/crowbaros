@@ -7,6 +7,7 @@ mod discussion;
 mod forks;
 mod instructions;
 mod launches;
+mod links;
 mod order;
 mod project_queue;
 mod projects;
@@ -21,6 +22,7 @@ pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, Place
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
+pub(crate) use links::LinkedMessage;
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};

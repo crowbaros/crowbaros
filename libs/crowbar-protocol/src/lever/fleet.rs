@@ -1,4 +1,7 @@
+mod projects;
+
 use super::harness::SecretValue;
+pub use projects::*;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
@@ -121,6 +124,7 @@ pub enum FleetAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
+    Project(Box<FleetProjectCall>),
     Verify {},
     Pending {},
     Answer { ticket: FleetTicket, answer: FleetAnswer },
@@ -129,6 +133,7 @@ pub enum FleetCall {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
+    Project(Box<FleetProjectReport>),
     Verified {},
     Question(Box<FleetDecision>),
     VerificationOnly {},
@@ -143,6 +148,8 @@ impl FleetCall {
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
+            (Self::Project(call), FleetReport::Project(answer)) => call.accepts(pair, answer),
+            (Self::Project(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
             (Self::Verify {}, FleetReport::Verified {})
             | (Self::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {} | FleetReport::VerificationOnly {}) => {
                 true
@@ -189,6 +196,11 @@ pub enum FleetRequest {
         thread: String,
         listen: SocketAddr,
     },
+    ShareProject {
+        pair: FleetPair,
+        project: String,
+        listen: SocketAddr,
+    },
     Contact {
         destination: FleetDestination,
         operation: FleetCall,
@@ -225,6 +237,11 @@ pub enum FleetReply {
     Routing {
         pair: FleetPair,
         thread: String,
+        address: SocketAddr,
+    },
+    SharingProject {
+        pair: FleetPair,
+        project: String,
         address: SocketAddr,
     },
     Received {

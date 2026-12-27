@@ -1,3 +1,5 @@
+mod projects;
+
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
 use crate::ended::Ended;
@@ -19,14 +21,30 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet answer ID IP:PORT            read and answer one question on that machine
        crowbar-agent fleet remove ID                    revoke a pairing here
 
+       crowbar-agent fleet share-project ID PROJECT IP:PORT
+       crowbar-agent fleet inspect ID IP:PORT
+       crowbar-agent fleet link LOCAL ID IP:PORT PROJECT
+       crowbar-agent fleet links [LOCAL]
+       crowbar-agent fleet unlink LOCAL ID
+       crowbar-agent fleet threads LOCAL ID [QUERY]
+       crowbar-agent fleet open LOCAL ID THREAD [BEFORE]
+       crowbar-agent fleet launch LOCAL ID KEY MESSAGE [--require-images]
+       crowbar-agent fleet reply LOCAL ID THREAD KEY MESSAGE
+       crowbar-agent fleet resolve LOCAL ID KEY
+       crowbar-agent fleet stop LOCAL ID THREAD TURN
+
+LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the folder.
+Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
+
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
-Use a specific local IP for offer, listen and route. Port 0 chooses a free port.
+Use a specific local IP for offer, listen, route and share-project. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
 Ctrl+C cancels a wait or closes a route. The thread stays on its own machine.";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
     List,
+    Project(projects::Action),
     Offer(String, SocketAddr),
     Pair(String, SocketAddr),
     Peer(MachineId, Operation),
@@ -65,7 +83,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
         ["check", id, at] => peer(id, Operation::Check(address(at)?)),
         ["answer", id, at] => peer(id, Operation::Answer(address(at)?)),
         ["remove", id] => peer(id, Operation::Remove),
-        _ => Err("Check the fleet action and its arguments. Enter the code only at the hidden prompt.".into()),
+        _ => projects::parse(&words).map(Action::Project),
     }
 }
 
@@ -101,6 +119,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
         return Ok(Ended::Refused);
     }
     match action {
+        Action::Project(action) => projects::execute(lever, action),
         Action::Offer(name, listen) => {
             let Some(FleetReply::Offered {
                 local,

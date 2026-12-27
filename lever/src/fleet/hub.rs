@@ -1,5 +1,5 @@
 use super::trust::Trust;
-use super::worker::{News, Route, Worker};
+use super::worker::{News, ProjectContact, ProjectJob, Route, Worker};
 use super::{Failure, Result};
 use crowbar_protocol::lever::{FleetCall, FleetPair, FleetReply, FleetReport, FleetRequest};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,11 @@ pub(crate) enum Update {
     Reply {
         peer: u64,
         result: Result<FleetReply>,
+        suggestions: Vec<String>,
+    },
+    Project {
+        peer: u64,
+        contact: Box<ProjectContact>,
     },
     Incoming {
         route: Route,
@@ -52,7 +57,13 @@ impl Fleet {
         }
     }
 
-    pub(crate) fn submit(&mut self, peer: u64, state: PathBuf, request: FleetRequest) -> Result<Vec<(u64, Failure)>> {
+    pub(crate) fn submit(
+        &mut self,
+        peer: u64,
+        state: PathBuf,
+        request: FleetRequest,
+        project: ProjectJob,
+    ) -> Result<Vec<(u64, Failure)>> {
         let expired = self.expired.remove(&peer);
         if matches!(
             request,
@@ -79,9 +90,10 @@ impl Fleet {
             }
         );
         let pair = match &request {
-            FleetRequest::Revoke { pair } | FleetRequest::Listen { pair, .. } | FleetRequest::Route { pair, .. } => {
-                Some(pair.clone())
-            }
+            FleetRequest::Revoke { pair }
+            | FleetRequest::ShareProject { pair, .. }
+            | FleetRequest::Listen { pair, .. }
+            | FleetRequest::Route { pair, .. } => Some(pair.clone()),
             FleetRequest::Contact { destination, .. } => Some(destination.pair.clone()),
             _ => None,
         };
@@ -103,7 +115,7 @@ impl Fleet {
         let (send, news) = mpsc::channel();
         std::thread::Builder::new()
             .name("lever-fleet".into())
-            .spawn(move || Worker::run(trust, stop, send, receive, request))
+            .spawn(move || Worker::run(trust, stop, send, receive, request, project))
             .map_err(|_| Failure::Busy)?;
         let mut stopped = Vec::new();
         if removing {
@@ -146,13 +158,19 @@ impl Fleet {
                     job.pending = false;
                     updates.push(Update::Reply {
                         peer,
+                        suggestions: Vec::new(),
                         result: Ok(answer),
                     });
                 }
                 Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming { route, call, reply }),
-                Ok(News::Done(result)) => {
+                Ok(News::Project(contact)) => updates.push(Update::Project { peer, contact }),
+                Ok(News::Done(result, suggestions)) => {
                     if job.pending {
-                        updates.push(Update::Reply { peer, result });
+                        updates.push(Update::Reply {
+                            peer,
+                            result,
+                            suggestions,
+                        });
                     } else if matches!(result, Err(Failure::Expired)) {
                         self.expired.insert(peer);
                     }
@@ -162,6 +180,7 @@ impl Fleet {
                     if job.pending {
                         updates.push(Update::Reply {
                             peer,
+                            suggestions: Vec::new(),
                             result: Err(if job.answering {
                                 Failure::UnknownAnswer
                             } else {

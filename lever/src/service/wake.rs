@@ -316,7 +316,8 @@ impl Service {
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
                 ProjectCheck::Launch { folders, .. } => {
                     let Some(peer) = peer_id else { continue };
-                    self.checked_launch(peer, &folders, &result, log)
+                    self.checked_linked_reply(peer, &folders, &result, log)
+                        .unwrap_or_else(|| self.checked_launch(peer, &folders, &result, log))
                 }
                 ProjectCheck::LaunchPrompt {
                     thread,
@@ -572,6 +573,7 @@ impl Service {
         self.tell_threads_above(&mut effects.broadcasts, log);
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
+        self.finish_linked_project_calls(&mut effects);
         self.close_idle_windows(log);
         self.gather_departing();
         effects
