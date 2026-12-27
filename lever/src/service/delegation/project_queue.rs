@@ -13,15 +13,22 @@ impl Service {
     }
 
     pub(super) fn project_budget(&self, thread: &str) -> Result<Option<ProjectCapacity>, RequestOutcome> {
+        self.project_load(thread).map_err(storage)
+    }
+
+    fn project_load(&self, thread: &str) -> Result<Option<ProjectCapacity>, String> {
         let record = self.recorded();
         record
-            .delegation_project(thread)
-            .and_then(|project| {
-                project
-                    .map(|id| record.project_capacity(&id, self.assignment_limit(Some(&id))))
-                    .transpose()
-            })
-            .map_err(storage)
+            .delegation_project(thread)?
+            .map(|id| record.project_capacity(&id, self.assignment_limit(Some(&id))))
+            .transpose()
+    }
+
+    pub(super) fn answer_needs_project_place(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.recorded().waits_for_delegates(thread)
+            && self
+                .project_load(thread)?
+                .is_some_and(|project| project.active >= usize::from(project.limit)))
     }
 
     pub(super) fn take_project_place<'a>(

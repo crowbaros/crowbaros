@@ -323,3 +323,61 @@ fn after_a_restart_unrelated_parents_still_share_the_original_project_queue() {
     assert_eq!(give_to(&mut plan.working, &first, "last")["child"], final_child);
     assert_eq!(plan.working.pair.count("tasks"), 3);
 }
+
+#[test]
+fn a_delegate_needs_a_place_again_when_answering_its_parent() {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    settings(&mut working, json!({"per_project":2}));
+    let top = working.parent.clone();
+    let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+    let (bottom, _) = working.child_of(&middle, "nested", &assign("fake"));
+    working.finishes(&middle, 1);
+    let other = working.pair.target.clone();
+    let work = give_to(&mut working, &other, "another");
+    let task = work["task"].as_str().unwrap();
+    working.rows_until(|working| !child_of(working, task).is_empty());
+    let child = child_of(&working, task);
+    working.opens(&child, 1, MODEL);
+    settings(&mut working, json!({"per_project":1}));
+    working.finishes(&bottom, 1);
+    working.rows_until(|working| working.task_of(&bottom) == "done");
+    assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
+    assert_eq!(
+        working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &middle),
+        "1"
+    );
+    working.finishes(&child, 1);
+    let answer = working.prompt_in(&middle, 2).unwrap();
+    assert!(answer.contains(&format!("Answer 1 of {bottom}.")), "{answer}");
+    assert_eq!(capacity(&mut working, &top)["project"]["active"], 1);
+    working.finishes(&middle, 2);
+}
+
+#[test]
+fn a_project_wait_makes_its_approved_copy_only_when_the_place_opens() {
+    use super::super::copies::{own, repository};
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let source = working.pair.project.join("text");
+    std::fs::write(&source, "original").unwrap();
+    repository(&working.pair.project);
+    settings(&mut working, json!({"per_project":1}));
+    let work = [assign("fake"), with("fake", &own())];
+    let mut plan = Plan::on(working, "group", &work);
+    plan.open(0);
+    plan.waits(1);
+    assert_eq!(plan.row(1)["project_limit"], 1);
+    assert_eq!(plan.row(1)["copy"], json!({}));
+    assert!(plan.working.pair.copies().is_empty());
+    std::fs::write(&source, "ready to check").unwrap();
+    plan.ends(0, "Written.", TurnOutcome::Done);
+    plan.open(1);
+    let child = plan.child(1).unwrap();
+    let (id, folder) = plan.working.copy_of(&child);
+    assert_eq!(
+        std::fs::read_to_string(PathBuf::from(folder).join("text")).unwrap(),
+        "ready to check"
+    );
+    assert_eq!(plan.give(&request("group", &work))["tasks"][1]["copy"]["copy_id"], id);
+    assert_eq!(plan.working.pair.copies().len(), 1);
+    assert_eq!(plan.working.pair.count("tasks"), 2);
+}

@@ -1027,6 +1027,9 @@ impl Service {
         {
             return Ok(TaskDelivery::Hold);
         }
+        if self.answer_needs_project_place(&target.parent)? {
+            return Ok(TaskDelivery::Wait);
+        }
         for result in &mut results {
             result.task.return_pending = false;
             if let Some(child) = result.task.child.as_ref().filter(|_| !result.task.access.limited()) {
