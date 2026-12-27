@@ -21,6 +21,13 @@ enum Cancel {
     Group(String),
 }
 
+#[derive(Serialize)]
+struct GroupStopAdvice<'a> {
+    #[serde(flatten)]
+    outcome: &'a WireReply,
+    message: &'a str,
+}
+
 pub(super) enum TaskTool {
     Targets {
         instance: Option<String>,
@@ -442,10 +449,7 @@ impl Service {
             TaskTool::StopGroup(stop) => {
                 let group = stop.group.clone();
                 let mut outcome = self.stop_group(stop, log);
-                if matches!(
-                    outcome.reply.as_ref().and_then(ReplyFrame::as_reply),
-                    Some(WireReply::Ok)
-                ) {
+                if let Some(reply @ WireReply::Ok) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
                     let message = match self.recorded().group_tasks(thread, &group) {
                         Err(_) => Some("Group Stop saved. Check the assignments before reporting what stopped."),
                         Ok(tasks)
@@ -460,7 +464,10 @@ impl Service {
                         Ok(_) => None,
                     };
                     if let Some(message) = message {
-                        outcome.reply = Some(tool_json(&serde_json::json!({"reply":"ok","message":message})));
+                        outcome.reply = Some(tool_json(&GroupStopAdvice {
+                            outcome: reply,
+                            message,
+                        }));
                         return outcome;
                     }
                 }

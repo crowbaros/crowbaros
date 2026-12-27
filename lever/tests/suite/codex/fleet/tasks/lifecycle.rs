@@ -103,14 +103,24 @@ fn asking_for_a_decision_never_sends_or_retries_an_assignment() {
     let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
     let task = &tasks[0];
     let question = json!({"op":"fleet","action":"task-question","thread":origin.thread,"task":task,"address":address});
-    let refused = call(&mut origin.person, question.clone());
+    let refused = call(&mut origin.person, question);
     assert_eq!(refused["code"], "refused", "{refused}");
     assert!(refused["message"].as_str().unwrap().contains("sent"), "{refused}");
     assert_eq!(origin.tasks()[0]["fleet"]["state"], "unsent");
     assert!(owner.tasks().is_empty());
     miss_contact(&mut origin, task);
-    let unknown = call(&mut origin.person, question);
-    assert_eq!(unknown["reply"], "error", "{unknown}");
+    let unknown = receipt(request(
+        &mut origin.person,
+        FleetRequest::TaskQuestion {
+            thread: origin.thread.clone(),
+            task: task.clone(),
+            address,
+        },
+    ));
+    assert_eq!(unknown.id.task, *task);
+    assert_eq!(unknown.state, State::Unconfirmed);
+    assert!(unknown.child.is_none() && unknown.decision.is_none());
+    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
     assert!(owner.tasks().is_empty());
     assert_eq!(origin.status(task, address, false).state, State::Working);
     assert_eq!(owner.tasks().len(), 1);
