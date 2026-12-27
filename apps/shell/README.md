@@ -1710,6 +1710,13 @@ exercise the choices and verify which prompts reach the harness.
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
+- **Result on hold** means the person can bring back a result that would
+  otherwise stay there, including one for a child whose own task ended.
+  The **on hold** count above the list opens the thread that gave the work
+  or offers a choice of threads. A folded project shows its own count.
+  Each count includes a thread once, even when it holds several results.
+  A parent row can show a child's hold without adding to that count.
+  A question still shows **Waiting for you**.
 - **Results for turn 2** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Retry**. **Stop all** in the

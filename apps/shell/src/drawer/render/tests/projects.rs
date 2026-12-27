@@ -1382,7 +1382,7 @@ fn the_list_opens_one_held_result_at_its_owner_and_forgets_it_on_release(cx: &mu
         rows["threads"][1]["result_on_hold"] = json!(true);
         deliver(&view, win, rows.clone());
         win.simulate_keystrokes("ctrl-l");
-        assert!(has(win, Role::Status, "Result on hold"));
+        assert!(has(win, Role::Status, "1 on hold"));
         assert!(has(
             win,
             Role::Button,
@@ -1397,10 +1397,16 @@ fn the_list_opens_one_held_result_at_its_owner_and_forgets_it_on_release(cx: &mu
             win,
             json!({"event":"thread-changes","threads":[released],"removed":[]}),
         );
-        assert!(!has(win, Role::Status, "Result on hold"));
+        assert!(!has(win, Role::Status, "1 on hold"));
         assert!(control_bounds(&view, win, target).is_none());
         deliver(&view, win, rows);
-        click_drawer_control(&view, win, target);
+        if target == "held" {
+            click_drawer_control(&view, win, "filter");
+            win.simulate_keystrokes("tab enter");
+            win.run_until_parked();
+        } else {
+            click_drawer_control(&view, win, target);
+        }
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.state().thread(), Some("child"));
             assert!(

@@ -51,9 +51,6 @@ impl Kind {
         if !activity.waiting.is_empty() {
             return Some(Self::Waiting);
         }
-        if !activity.held.is_empty() {
-            return Some(Self::Held);
-        }
         group.more?;
         if activity.failed.is_empty() && activity.unread.is_empty() {
             return None;
@@ -486,8 +483,7 @@ impl AgentSurface {
         let label = match (kind, count) {
             (_, 0) if global => kind.empty().into(),
             (_, 0) => "Resolved".into(),
-            (Kind::Held, 1) => "Result on hold".into(),
-            (Kind::Held, _) => format!("Results on hold in {count} threads"),
+            (Kind::Held, _) => format!("{count} on hold"),
             (Kind::Unread, 1) if global && updates => "1 update".into(),
             (Kind::Unread, _) if global && updates => format!("{count} updates"),
             (Kind::Unread, 1) if global => "1 new reply".into(),
