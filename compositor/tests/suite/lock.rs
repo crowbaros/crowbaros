@@ -1011,6 +1011,43 @@ fn a_lock_surface_that_does_not_ask_gets_no_keys_until_it_does() {
 }
 
 #[test]
+fn the_first_display_can_go_while_its_lock_surface_has_the_keyboard() {
+    for asks_first in [true, false] {
+        let mut room = Room::new(2);
+        room.lock();
+        let active = room.lock_surface(0, EXCLUSIVE);
+        let other = room.lock_surface(1, NONE);
+        assert_eq!(room.typed_into(), [active.surface]);
+        if asks_first {
+            room.ask(other, EXCLUSIVE);
+        }
+        room.unplug(0);
+        if !asks_first {
+            assert_eq!(room.typed_into(), []);
+            room.ask(other, EXCLUSIVE);
+        }
+        assert_eq!(room.typed_into(), [other.surface]);
+        room.click(0);
+        room.shell.pointer();
+        assert_eq!(room.shell.pointer_on, Some(other.surface));
+        assert_eq!(room.shows(0), [COLORS[1]]);
+    }
+}
+
+#[test]
+fn where_several_ask_as_the_session_locks_the_last_mapped_has_the_keyboard() {
+    let mut room = Room::new(2);
+    room.lock();
+    let first = room.lock_surface(0, EXCLUSIVE);
+    let second = room.lock_surface(1, EXCLUSIVE);
+    room.click(0);
+    assert_eq!(room.typed_into(), [first.surface]);
+    room.unlock();
+    room.lock();
+    assert_eq!(room.typed_into(), [second.surface]);
+}
+
+#[test]
 fn a_recorder_that_is_stuck_keeps_every_display_blank_and_not_for_long() {
     let mut room = Room::new(3);
     let mut recorder = room.compositor.recorder();

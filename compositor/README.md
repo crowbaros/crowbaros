@@ -390,12 +390,13 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **Lock**: the shell's `lock` request,
   the shell request or `--lock-after` seconds without input lock the session, unless
   a shown surface inhibits idle. Locked, the shell's lock screen (its layer
-  surfaces of namespace `crowbaros-lock`, one for each display) is all that is
-  drawn, a display without one is blank, and input goes to it alone, at once:
+  surfaces of namespace `crowbaros-lock`, at most one for each display) is all
+  that is drawn, a display without one is blank, and input goes to it alone, at once:
   the person types their password with nothing first. The pointer reaches the
   lock surface under it. The keyboard goes to the one that asks for exclusive
-  keyboard interactivity: where several ask, the one that asked or was clicked
-  last, and where none does, nobody. An unlock authority ends it: a part of
+  keyboard interactivity. Where several ask, that is the last mapped as the
+  session locks, and then the one that asked or was clicked last. Where none
+  does, it is nobody. An unlock authority ends it: a part of
   Base at `--unlock-socket`, checked against `--unlock-uid`, that checks the
   person's password and says `unlock`. With one, the shell's `unlock` is
   refused, and `--start-locked` starts the session locked; without one, the

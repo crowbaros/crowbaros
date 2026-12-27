@@ -273,9 +273,7 @@ impl State {
         let moving_cards = pins && layer.mapped && has_buffer && layer.current == placement;
         let focus_changed = layer.mapped != has_buffer
             || (has_buffer && (layer.current.keyboard != placement.keyboard || layer.current.layer != placement.layer));
-        let asked_before = layer.mapped && layer.asks_for_every_key();
         layer.current = placement;
-        let asks_for_every_key = !asked_before && layer.asks_for_every_key();
         if !layer.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {
@@ -308,6 +306,7 @@ impl State {
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
+        let asks_for_every_key = layer.asks_for_every_key();
         if newly_mapped
             && layer.namespace == CAPTURE_NAMESPACE
             && let Some(ScreenshotOutput::Preview(_, since)) = &mut self.screenshot_output
