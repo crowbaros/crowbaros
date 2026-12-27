@@ -215,23 +215,33 @@ impl Sink {
                     self.buffers = Some(buffers);
                     return Ok(());
                 }
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
-                Err(error) => failure = error,
+                Err(error) if matches!(retry(error.kind()), Retry::NextMode) => failure = error,
+                Err(error) => return Err(error),
             }
         }
         Err(failure)
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Retry {
+    Commit,
+    NextMode,
+    Never,
+}
+
+fn retry(error: io::ErrorKind) -> Retry {
+    match error {
+        io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Retry::Commit,
+        io::ErrorKind::PermissionDenied => Retry::Never,
+        _ => Retry::NextMode,
+    }
+}
+
 fn retry_busy(mut commit: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for delay in [4, 8, 16, 32] {
         match commit() {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
+            Err(error) if matches!(retry(error.kind()), Retry::Commit) => {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
             }
             result => return result,
@@ -291,20 +301,21 @@ fn light(
 
 #[cfg(test)]
 mod tests {
-    use super::{Flip, Image, Snapshot, io, retry_busy, scale};
+    use super::{Flip, Image, Retry, Snapshot, io, retry, retry_busy, scale};
 
     #[test]
-    fn a_busy_card_can_take_the_frame_without_another_hotplug() {
-        for (error, retry) in [
-            (io::ErrorKind::ResourceBusy, true),
-            (io::ErrorKind::WouldBlock, true),
-            (io::ErrorKind::Interrupted, true),
-            (io::ErrorKind::PermissionDenied, false),
-            (io::ErrorKind::InvalidInput, false),
+    fn a_busy_card_retries_the_commit_without_exhausting_every_mode() {
+        for (error, action) in [
+            (io::ErrorKind::ResourceBusy, Retry::Commit),
+            (io::ErrorKind::WouldBlock, Retry::Commit),
+            (io::ErrorKind::Interrupted, Retry::Commit),
+            (io::ErrorKind::PermissionDenied, Retry::Never),
+            (io::ErrorKind::InvalidInput, Retry::NextMode),
         ] {
+            assert_eq!(retry(error), action);
             let mut refusal = Some(error);
             let result = retry_busy(|| refusal.take().map_or(Ok(()), |kind| Err(io::Error::from(kind))));
-            assert_eq!(result.is_ok(), retry);
+            assert_eq!(result.is_ok(), action == Retry::Commit);
         }
     }
 
