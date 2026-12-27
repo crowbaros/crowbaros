@@ -1324,6 +1324,7 @@ pub(super) fn summary(
 ) -> ThreadSummary {
     ThreadSummary {
         conversation: false,
+        result_on_hold: false,
         finished: false,
         copy: None,
         side: None,

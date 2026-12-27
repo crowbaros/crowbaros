@@ -3,7 +3,13 @@
 use std::time::Duration;
 
 pub(crate) const HUD_DURATION: Duration = Duration::from_millis(1400);
+pub(crate) const READING_TIME_PER_CHARACTER: Duration = Duration::from_millis(60);
 pub(crate) const ZOOM_STEP: f32 = 1.2;
+
+pub(crate) fn reading_time(message: &str) -> Duration {
+    let characters = u32::try_from(message.chars().count()).unwrap_or(u32::MAX);
+    HUD_DURATION.max(READING_TIME_PER_CHARACTER.saturating_mul(characters))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Panel {

@@ -5,6 +5,7 @@ use crate::input::{
     REPEAT_RATE_MIN,
 };
 use crate::power::{LOCK_AFTER_MAX_SECS, SUSPEND_AFTER_MAX_SECS};
+use crowbar_theme::lock_screen::LockScreenLayout;
 use serde_json::{Value, json};
 
 pub(super) enum Action {
@@ -17,6 +18,7 @@ pub(super) enum Action {
     InputSet,
     PowerGet,
     PowerSet,
+    PowerLock,
     IdleArtGet,
     IdleArtSet,
     IdleArtDisable,
@@ -72,8 +74,40 @@ fn app_support() -> Value {
     })
 }
 
+fn pixel_revision() -> Value {
+    json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" })
+}
+
+fn wallpaper_origin() -> Value {
+    json!({ "type": "string", "enum": ["built-in", "plain", "bundled", "personal", "ambiguous"], "description": "Plain is a solid color or a gradient from the theme." })
+}
+
+fn lock_layout() -> Value {
+    json!({
+        "type": "string", "enum": LockScreenLayout::ALL.map(LockScreenLayout::slug),
+        "description": "Centered stacks the clock and the sign-in controls. Left puts them at the left. Split puts the clock at the top left and the controls at the bottom right. Minimal is small, with a clock at the top and controls at the bottom."
+    })
+}
+
+fn lock_screen() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["layout", "follows_desktop", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_choice", "wallpaper_adjustments"],
+        "description": "The lock screen and the wallpaper on show there.",
+        "properties": {
+            "layout": lock_layout(),
+            "follows_desktop": { "type": "boolean", "description": "It shows the desktop's wallpaper and adjustments, so these are the desktop's. False when it has its own." },
+            "wallpaper": { "type": "string", "enum": Wallpaper::ALL },
+            "wallpaper_origin": wallpaper_origin(),
+            "wallpaper_revision": pixel_revision(),
+            "wallpaper_choice": { "type": ["string", "null"] },
+            "wallpaper_adjustments": super::wallpaper::adjustments()
+        }
+    })
+}
+
 pub(super) fn appearance_output_schema() -> Value {
-    let pixels = json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" });
+    let pixels = pixel_revision();
     json!({
         "type": "object",
         "properties": {
@@ -88,12 +122,13 @@ pub(super) fn appearance_output_schema() -> Value {
             "background_revision": pixels,
             "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "The background on screen, or null if it shows another picture." },
             "wallpaper": { "type": "string", "enum": Wallpaper::ALL, "description": "The built-in picture that is drawn when wallpaper_origin is built-in." },
-            "wallpaper_origin": { "type": "string", "enum": ["built-in", "plain", "bundled", "personal", "ambiguous"], "description": "Plain is a solid color or a gradient from the theme." },
+            "wallpaper_origin": wallpaper_origin(),
             "wallpaper_revision": pixels,
             "wallpaper_pinned": { "type": "boolean", "description": "The wallpaper stays when the theme changes." },
             "custom_wallpaper": { "type": "boolean", "description": "Separate saved wallpaper pixels." },
             "wallpaper_choice": { "type": ["string", "null"], "description": "What wallpaper set takes to show this wallpaper again. Null for a pinned picture without a file." },
             "wallpaper_adjustments": super::wallpaper::adjustments(),
+            "lock_screen": lock_screen(),
             "visuals": visuals_schema(),
             "typography": super::typography::choices(),
             "text_size": super::typography::text_size("Body text size in pixels. Other text keeps its proportion to it. Independent of display scale."),
@@ -105,7 +140,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "changed_by_agent": { "type": "boolean", "description": "An Agent thread made the last change." },
             "automation_paused": { "type": "boolean", "description": "Recovery paused automatic changes." }
         },
-        "required": ["revision", "theme_id", "theme_name", "appearance", "theme_changed", "accent", "contrast_adjusted", "background", "background_revision", "selected_background", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "custom_wallpaper", "wallpaper_choice", "wallpaper_adjustments", "visuals", "typography", "text_size", "icons", "cursor", "reduced_motion", "apps", "can_undo", "changed_by_agent", "automation_paused"],
+        "required": ["revision", "theme_id", "theme_name", "appearance", "theme_changed", "accent", "contrast_adjusted", "background", "background_revision", "selected_background", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "custom_wallpaper", "wallpaper_choice", "wallpaper_adjustments", "lock_screen", "visuals", "typography", "text_size", "icons", "cursor", "reduced_motion", "apps", "can_undo", "changed_by_agent", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -139,6 +174,10 @@ pub(super) fn appearance_set_output_schema() -> Value {
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         props.insert("applications".into(), app_report_schema());
         props.insert("warnings".into(), app_warnings_schema());
+        props.insert(
+            "lock_screen_change".into(),
+            json!({ "type": "string", "description": "What this change did to the lock screen. Absent if nothing." }),
+        );
     }
     schema
 }
@@ -253,7 +292,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision, the applied theme, its tone and whether it was edited since. Includes the wallpaper, the origin and revision of a separate picture, and the choices that hold for every theme: style, density, fonts, text size, icons, cursor and reduced motion. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision, the applied theme, its tone and whether it was edited since. Includes the wallpaper, the origin and revision of a separate picture, the lock screen's layout and wallpaper, and the choices that hold for every theme: style, density, fonts, text size, icons, cursor and reduced motion. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -281,7 +320,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Return to the desktop before the last change.".into(),
-            description: "Swap the saved theme, wallpaper and preferences with those before the last change. A second undo brings the change back. Pass expected_revision, from the change to reverse, to leave later changes alone. Themes in the library stay as they are, and a deleted theme does not come back.".into(),
+            description: "Swap the saved theme, wallpaper, preferences and lock screen with those before the last change. A second undo brings the change back. Pass expected_revision, from the change to reverse, to leave later changes alone. Themes in the library stay as they are, and a deleted theme does not come back.".into(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -304,7 +343,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting in one saved revision. Settings you leave out stay as they are. Theme takes an ID from theme list and wallpaper a background of that theme, or of the applied one. A pinned picture stays unless wallpaper is set. Style, density, fonts, text size, icons, cursor and reduced motion hold for every theme. For high contrast apply the theme high-contrast-dark or high-contrast-light. Colors and the accent belong to a theme: change them with theme edit. Reverse the change with appearance undo. App theme files update as needed.".to_string(),
+            description: "Change at least one setting in one saved revision. Settings you leave out stay as they are. Theme takes an ID from theme list and wallpaper a background of that theme, or of the applied one. A pinned picture stays unless wallpaper is set. Style, density, fonts, text size, icons, cursor and reduced motion hold for every theme. The lock_ settings change the lock screen alone. For high contrast apply the theme high-contrast-dark or high-contrast-light. Colors and the accent belong to a theme: change them with theme edit. Reverse the change with appearance undo. App theme files update as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -322,6 +361,9 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "icons": super::icons::edits(),
                     "cursor": super::cursor::edits(),
                     "reduced_motion": { "type": "boolean", "description": "Prefer less motion." },
+                    "lock_layout": lock_layout(),
+                    "lock_wallpaper": super::wallpaper::lock_choice(),
+                    "lock_adjustments": super::wallpaper::lock_adjustments(),
                     "expected_revision": expected_revision("Zero means no saved choice. Include a setting to change.")
                 },
                 "minProperties": 1,
@@ -429,6 +471,27 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: power_output_schema(),
+        },
+        Action::PowerLock => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Lock the desktop now.".to_string(),
+            description: "Lock the desktop now. Returns once the session is locked. Works only for the person's own programs, never for an Agent's thread. Apps keep running, but nothing can use the desktop until the person signs in again, and no action unlocks it. Locking ends a recording, which is saved, and clears the clipboard history. Locking a locked desktop changes nothing.".to_string(),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "locked": { "type": "boolean", "description": "Whether the desktop is locked now." }
+                },
+                "required": ["locked"],
+                "additionalProperties": false
+            }),
         },
         Action::IdleArtGet => ActionDescriptor {
             thing: id.thing().into(),

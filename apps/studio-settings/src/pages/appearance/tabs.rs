@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The row that stays in view above the page: its tabs or its name, and Undo.
+//! The row that stays in view above the page: its tabs and Undo.
 
 use super::{
     state::AppearanceState,
@@ -11,11 +11,12 @@ use crate::{
     pages::common::{fresh_click, tab_focus},
     theme::Palette,
 };
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_ui::{
     ButtonLabel, Icon,
     compact::{TextTab, text_tab, text_tabs},
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px};
+use gpui::{Context, Div, FocusHandle, KeyDownEvent, Stateful, Window, div, prelude::*, px};
 
 const HEIGHT: f32 = 44.;
 const COMPACT_HEIGHT: f32 = 30.;
@@ -28,8 +29,18 @@ pub(crate) enum Tab {
     Style,
 }
 
-impl Tab {
+pub(in crate::pages) trait View: Copy + PartialEq + 'static {
+    const ALL: [Self; 2];
+    const LIST: (&'static str, &'static str);
+
+    fn label(self) -> &'static str;
+    fn id(self) -> &'static str;
+    fn open(self, settings: &mut Settings, window: &mut Window, cx: &mut Context<Settings>);
+}
+
+impl View for Tab {
     const ALL: [Self; 2] = [Self::Themes, Self::Style];
+    const LIST: (&'static str, &'static str) = ("appearance-tabs", "Appearance");
 
     fn label(self) -> &'static str {
         match self {
@@ -44,10 +55,37 @@ impl Tab {
             Self::Style => "style-tab",
         }
     }
+
+    fn open(self, settings: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) {
+        settings.pages.wallpapers.appearance.open_tab(self, window, cx);
+    }
 }
 
-pub(super) struct Tabs {
-    pub(super) current: Tab,
+impl View for WallpaperTarget {
+    const ALL: [Self; 2] = [Self::Desktop, Self::Lock];
+    const LIST: (&'static str, &'static str) = ("wallpaper-tabs", "Wallpapers");
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop",
+            Self::Lock => "Lock Screen",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop-tab",
+            Self::Lock => "lock-screen-tab",
+        }
+    }
+
+    fn open(self, settings: &mut Settings, window: &mut Window, cx: &mut Context<Settings>) {
+        settings.pages.wallpapers.open_tab(self, window, cx);
+    }
+}
+
+pub(in crate::pages) struct Tabs<T> {
+    pub(in crate::pages) current: T,
     focus: [FocusHandle; 2],
 }
 
@@ -75,65 +113,58 @@ pub(super) fn scrolled_away(p: Palette, window: &Window) -> f32 {
     }
 }
 
-impl Tabs {
-    pub(super) fn new(cx: &mut Context<Settings>) -> Self {
+impl<T: View> Tabs<T> {
+    pub(in crate::pages) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            current: Tab::Themes,
+            current: T::ALL[0],
             focus: [tab_focus(cx), cx.focus_handle()],
         }
     }
 
-    pub(super) fn focus(&self) -> &FocusHandle {
-        &self.focus[self.current as usize]
+    pub(in crate::pages) fn focus(&self) -> &FocusHandle {
+        &self.focus[usize::from(self.current != T::ALL[0])]
     }
 
-    fn tab(&self, tab: Tab, compact: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    fn tab(&self, index: usize, compact: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
+        let tab = T::ALL[index];
         let Tools { palette: p, window, cx } = *tools;
         let selected = self.current == tab;
-        let focus = self.focus[tab as usize].clone().tab_stop(selected);
+        let focus = self.focus[index].clone().tab_stop(selected);
         let shown = TextTab {
             id: tab.id().into(),
             label: tab.label().into(),
             selected,
             focus: &focus,
         };
-        let open = cx.listener(move |this: &mut Settings, _, window, cx| {
-            this.pages.wallpapers.appearance.open_tab(tab, window, cx);
-        });
+        let open = cx.listener(move |this: &mut Settings, _, window, cx| tab.open(this, window, cx));
         text_tab(shown, compact, p, window, open)
             .map(|d| crate::scroll::target(d, focus.is_focused(window) && !stays_in_view(window)))
     }
 
-    pub(super) fn list(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    pub(in crate::pages) fn list(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let compact = compact(tools.palette, tools.window);
-        text_tabs("appearance-tabs", "Appearance", compact)
+        let (id, name) = T::LIST;
+        text_tabs(id, name, compact)
             .ml(px(-4.))
             .h_full()
-            .on_key_down(tools.cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let tab = match event.keystroke.key.as_str() {
-                    "left" => Tab::Themes,
-                    "right" => Tab::Style,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.pages.wallpapers.appearance.open_tab(tab, window, cx);
-            }))
-            .children(Tab::ALL.map(|tab| self.tab(tab, compact, tools)))
+            .on_key_down(
+                tools
+                    .cx
+                    .listener(|this: &mut Settings, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let tab = match event.keystroke.key.as_str() {
+                            "left" => T::ALL[0],
+                            "right" => T::ALL[1],
+                            _ => return,
+                        };
+                        cx.stop_propagation();
+                        tab.open(this, window, cx);
+                    }),
+            )
+            .children([0, 1].map(|index| self.tab(index, compact, tools)))
     }
-}
-
-pub(in crate::pages) fn page_name(name: &'static str, tools: &Tools<'_, '_>) -> Stateful<Div> {
-    let p = tools.palette;
-    div()
-        .id("page-name")
-        .role(Role::Heading)
-        .aria_label(name)
-        .text_size(p.interface.px(if compact(p, tools.window) { 13. } else { 14. }))
-        .font_weight(FontWeight::BOLD)
-        .child(name)
 }
 
 pub(super) fn bar(state: &AppearanceState, undo: &FocusHandle, start: impl IntoElement, tools: &Tools<'_, '_>) -> Div {

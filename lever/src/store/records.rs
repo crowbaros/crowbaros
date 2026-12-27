@@ -590,6 +590,7 @@ pub struct ThreadSummary {
     pub working: bool,
     /// A request of this thread waits for the person.
     pub waiting: bool,
+    pub result_on_hold: bool,
     pub mode: String,
     /// How many subagents this thread has.
     pub subagents: u64,

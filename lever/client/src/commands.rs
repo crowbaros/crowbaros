@@ -1780,13 +1780,18 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
         } else {
             ""
         };
+        let held = if thread.result_on_hold {
+            "  (result on hold)"
+        } else {
+            ""
+        };
         let removed = if thread.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
             "  (copy removed)"
         } else {
             ""
         };
         println!(
-            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{independent}{removed}",
+            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{held}{independent}{removed}",
             plain(&thread.thread),
             ago(now.saturating_sub(updated)),
             thread.turns,

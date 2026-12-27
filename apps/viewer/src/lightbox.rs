@@ -7,6 +7,7 @@ mod view;
 
 use super::*;
 use crate::app::{Document, Raster};
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_ui::quote::{self, QuoteDestination, QuoteOffer, QuoteRequest};
 use source::{Input, Position};
 pub(crate) use source::{Item, Launch};
@@ -251,6 +252,7 @@ impl Lightbox {
                         Ok(Some("Opened in Theme Studio."))
                     } else {
                         wallpaper::change(
+                            WallpaperTarget::Desktop,
                             shown.ok_or("Wallpaper settings unavailable.")?,
                             Some(wallpaper::Photo::Winner(&item.raster)),
                             &cancelled,
@@ -321,7 +323,7 @@ pub(crate) fn open(view: &mut Viewer, launch: Launch, cx: &mut Context<Viewer>) 
                     }
                     s.status.clear();
                 }
-                Err(e) => s.status = e,
+                Err(e) => s.report(e, cx),
             }
             cx.notify();
         });
@@ -349,10 +351,10 @@ pub(crate) fn hold(view: &mut Viewer, cx: &mut Context<Viewer>) {
             s.busy = false;
             match result {
                 Ok(item) => {
-                    s.status = "Choose another view and press Compare.".into();
+                    s.report("Choose another view and press Compare.", cx);
                     s.held = Some(item);
                 }
-                Err(e) => s.status = e,
+                Err(e) => s.report(e, cx),
             }
             cx.notify();
         });
@@ -368,7 +370,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
     let current = match view.document.is_some().then(|| Input::current(view)).transpose() {
         Ok(input) => input,
         Err(e) => {
-            view.status = e;
+            view.report(e, cx);
             cx.notify();
             return;
         }
@@ -422,7 +424,7 @@ pub(crate) fn choose(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
                     );
                 }
                 Ok(Ok(None)) => {}
-                _ => s.status = format!("Choose up to {limit} local files."),
+                _ => s.report(format!("Choose up to {limit} local files."), cx),
             }
             cx.notify();
         });

@@ -10,7 +10,7 @@ use crate::{
 };
 use crowbar_actions::ErrorKind;
 use crowbar_actions::appearance::{
-    self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperAddArgs, WallpaperChange,
+    self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperAddArgs, WallpaperChange, WallpaperTarget,
 };
 use crowbar_theme::{
     accessibility::ContrastMode,
@@ -228,6 +228,7 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
         let mut saved = appearance::get(&account.paths).unwrap();
         saved.background_revision = None;
         saved.wallpaper_revision = None;
+        saved.lock_screen.wallpaper_revision = None;
         saved
     });
     assert_eq!(mine, theirs);
@@ -276,7 +277,7 @@ fn a_waiting_choice_is_given_up_aloud_when_the_record_turns_out_unreadable() {
     let account = Account::new();
     account.apply_theme("nord", "signal-feather.png");
     let mut state = account.open();
-    state.hold_dim(Dim::new(40).unwrap());
+    state.hold_dim(WallpaperTarget::Desktop, Dim::new(40).unwrap());
     assert!(state.queue.unsaved() && state.next().is_none());
     fs::write(account.paths.theme_store().active_path(), b"partial").unwrap();
     account.read(&mut state);
@@ -422,7 +423,7 @@ fn a_kept_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chosen(
     account.settle(&mut state);
     assert!(state.saved().wallpaper_pinned());
     assert_ne!(state.picture_file(), Some(&copy), "the desktop keeps its own pixels");
-    assert_eq!(state.listed_file(), Some(&copy));
+    assert_eq!(state.listed_file_on(WallpaperTarget::Desktop), Some(&copy));
     assert_eq!(state.selected_background(), None);
 
     assert!(choose(&mut state, "nullkeel-light"));

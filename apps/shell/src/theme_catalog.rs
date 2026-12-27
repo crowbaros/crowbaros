@@ -5,7 +5,7 @@ mod previews;
 mod recovery;
 pub(crate) use locks::LockReporter;
 pub(crate) use previews::Preview;
-pub(crate) use recovery::{Recovery, reset};
+pub(crate) use recovery::{Recovery, SavedLook, reset};
 #[cfg(test)]
 pub(crate) use recovery::{fallback, showing};
 
@@ -14,7 +14,7 @@ use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
 use crowbar_protocol::launcher::AppearanceChanged;
-use crowbar_theme::ActiveTheme;
+use crowbar_theme::{ActiveTheme, wallpaper::Info};
 use std::{
     io,
     os::unix::net::UnixStream,
@@ -26,7 +26,10 @@ use std::{
 pub(crate) struct Update {
     pub(crate) saved: Appearance,
     pub(crate) image: Option<RenderedWallpaper>,
+    pub(crate) lock_image: Option<RenderedWallpaper>,
 }
+
+type Picture = anyhow::Result<Option<RenderedWallpaper>>;
 
 pub(crate) struct Watch {
     pub(crate) locks: LockReporter,
@@ -170,6 +173,7 @@ struct Delivery {
 pub(crate) enum News {
     IconPacks,
     Fonts,
+    Saved,
 }
 
 struct Installed {
@@ -258,21 +262,27 @@ impl Delivery {
                 self.clear_trial();
                 return Ok(());
             }
+            if self.recovery.learn(&saved) {
+                (self.installed.hear)(News::Saved);
+            }
             if !self.recovery.published(&saved) {
                 return Ok(());
             }
-            let load = || {
+            let load = |info: Option<&Info>, other: Option<&Picture>| {
+                let other = other.and_then(|picture| picture.as_ref().ok()?.as_ref());
+                let sent = self.sent.iter().flat_map(|last| [&last.image, &last.lock_image]);
                 wallpaper::load(
                     |revision| stream.picture(launcher, stop, &self.recovery, &saved, revision),
-                    saved.wallpaper.as_ref(),
-                    self.sent.as_ref().and_then(|last| last.image.as_ref()),
+                    info,
+                    other.into_iter().chain(sent.flatten()),
                 )
             };
-            let mut image = load();
+            let mut image = load(saved.wallpaper.as_ref(), None);
+            let mut lock_image = load(saved.lock_wallpaper.as_ref(), Some(&image));
             loop {
                 match wait(stop, Some(stream), Some(Duration::ZERO))? {
                     Wake::Stopped => return Ok(()),
-                    Wake::Retry => return self.update(saved, image),
+                    Wake::Retry => return self.update(saved, image, lock_image),
                     Wake::Changed => {
                         let Some(next) = stream.next(stop)? else { return Ok(()) };
                         event = next;
@@ -288,7 +298,10 @@ impl Delivery {
                             }
                         }
                         if image.is_err() && self.recovery.accepts_snapshot(&saved) {
-                            image = load();
+                            image = load(saved.wallpaper.as_ref(), None);
+                        }
+                        if lock_image.is_err() && self.recovery.accepts_snapshot(&saved) {
+                            lock_image = load(saved.lock_wallpaper.as_ref(), Some(&image));
                         }
                     }
                 }
@@ -309,7 +322,7 @@ impl Delivery {
         }
     }
 
-    fn update(&mut self, saved: Appearance, image: anyhow::Result<Option<RenderedWallpaper>>) -> anyhow::Result<()> {
+    fn update(&mut self, saved: Appearance, image: Picture, lock_image: Picture) -> anyhow::Result<()> {
         if !self.recovery.accepts_snapshot(&saved) {
             return Ok(());
         }
@@ -326,15 +339,26 @@ impl Delivery {
                 || active.cursor != next.cursor
                 || active.icons.treatment != next.icons.treatment
         });
-        self.retry_picture = image.is_err();
-        let image = image.unwrap_or_else(|error| {
-            log::warn!("Loading the wallpaper: {error}");
-            None
-        });
-        if previous.is_some_and(|last| last.saved == saved && last.image.is_some() == image.is_some()) {
+        self.retry_picture = image.is_err() || lock_image.is_err();
+        let [image, lock_image] =
+            [("wallpaper", image), ("lock screen's wallpaper", lock_image)].map(|(name, picture)| {
+                picture.unwrap_or_else(|error| {
+                    log::warn!("Loading the {name}: {error}");
+                    None
+                })
+            });
+        if previous.is_some_and(|last| {
+            last.saved == saved
+                && last.image.is_some() == image.is_some()
+                && last.lock_image.is_some() == lock_image.is_some()
+        }) {
             return Ok(());
         }
-        self.send(Update { saved, image })?;
+        self.send(Update {
+            saved,
+            image,
+            lock_image,
+        })?;
         if frame || self.retry_frame {
             self.frame();
         }
@@ -361,19 +385,26 @@ impl Delivery {
             && let Some(last) = &self.sent
             && self.recovery.accepts_snapshot(&last.saved)
         {
-            let result = wallpaper::load(
-                |revision| stream.picture(launcher, stop, &self.recovery, &last.saved, revision),
-                last.saved.wallpaper.as_ref(),
-                None,
-            );
+            let load = |info: Option<&Info>, have: &Option<RenderedWallpaper>| {
+                wallpaper::load(
+                    |revision| stream.picture(launcher, stop, &self.recovery, &last.saved, revision),
+                    info,
+                    have,
+                )
+            };
+            let saved = &last.saved;
+            let image = load(saved.wallpaper.as_ref(), &last.image).unwrap_or_default();
+            let lock_image = load(saved.lock_wallpaper.as_ref(), &last.lock_image).unwrap_or_default();
+            let found = image.is_some() != last.image.is_some() || lock_image.is_some() != last.lock_image.is_some();
             match wait(stop, Some(stream), Some(Duration::ZERO))? {
                 Wake::Changed => self.retry_picture = true,
                 Wake::Stopped => {}
                 Wake::Retry => {
-                    if let Ok(Some(image)) = result {
+                    if found {
                         self.send(Update {
                             saved: last.saved.clone(),
-                            image: Some(image),
+                            image,
+                            lock_image,
                         })?;
                     }
                 }

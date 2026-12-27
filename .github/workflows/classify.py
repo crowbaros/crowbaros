@@ -175,6 +175,7 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-protocol/src/notifications.rs",
     b"libs/crowbar-protocol/src/quote.rs",
     b"libs/crowbar-protocol/src/recorder.rs",
+    b"libs/crowbar-protocol/src/settings/mod.rs",
     b"libs/crowbar-theme/src/builtin.rs",
 }
 

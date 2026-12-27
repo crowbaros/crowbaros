@@ -57,6 +57,13 @@ fn request(file: &PictureFile, size: ThumbnailSize) -> ThumbnailRequest {
     }
 }
 
+fn other_size(size: ThumbnailSize) -> ThumbnailSize {
+    match size {
+        ThumbnailSize::Standard => ThumbnailSize::Dense,
+        ThumbnailSize::Dense => ThumbnailSize::Standard,
+    }
+}
+
 impl Pictures {
     pub(in crate::pages) fn new(paths: Option<&AppearancePaths>, cx: &mut Context<Settings>) -> Self {
         let queue = paths.map(|paths| {
@@ -94,13 +101,26 @@ impl Pictures {
         else {
             return;
         };
+        let replaces = self.loaded.contains_key(&request) || self.standin(file, request.size).is_some();
         let loaded = Loaded {
             file: file.clone(),
             image,
-            arrived: (!self.loaded.contains_key(&request)).then(Instant::now),
+            arrived: (!replaces).then(Instant::now),
         };
-        if let Some(old) = self.loaded.insert(request, loaded).and_then(|old| old.image) {
-            cx.drop_image(old, None);
+        let other = ThumbnailRequest {
+            size: other_size(request.size),
+            ..request.clone()
+        };
+        let other_wanted = self
+            .wanted
+            .iter()
+            .any(|(file, size)| *size == other.size && file.path == other.file);
+        let replaced = self.loaded.insert(request, loaded);
+        let outgrown = (!other_wanted).then(|| self.loaded.remove(&other)).flatten();
+        for old in [replaced, outgrown].into_iter().flatten() {
+            if let Some(image) = old.image {
+                cx.drop_image(image, None);
+            }
         }
         cx.notify();
     }
@@ -154,10 +174,16 @@ impl Pictures {
                 .any(|(next, next_size)| size == next_size && file.path == next.path && file.stamp != next.stamp)
         };
         let restart = self.wanted.iter().any(replaced);
+        let awaited: Vec<_> = wanted
+            .iter()
+            .filter(|(file, size)| self.loaded(file, *size).is_none())
+            .map(|(file, _)| file.path.clone())
+            .collect();
         self.loaded.retain(|request, picture| {
-            let kept = wanted
-                .iter()
-                .any(|(file, size)| *size == request.size && file.path == request.file);
+            let kept = awaited.contains(&request.file)
+                || wanted
+                    .iter()
+                    .any(|(file, size)| *size == request.size && file.path == request.file);
             if !kept && let Some(image) = picture.image.take() {
                 let _ = window.drop_image(image);
             }
@@ -176,6 +202,19 @@ impl Pictures {
         self.wanted = wanted;
     }
 
+    #[cfg(test)]
+    pub(super) fn holds_only_what_is_on_show(&self) -> bool {
+        self.loaded.keys().all(|held| {
+            let mut files = self.wanted.iter().filter(|(file, _)| file.path == held.file);
+            files.any(|(file, size)| *size == held.size || self.loaded(file, *size).is_none())
+        })
+    }
+
+    fn standin(&self, file: &PictureFile, size: ThumbnailSize) -> Option<&Loaded> {
+        self.loaded(file, other_size(size))
+            .filter(|picture| picture.image.is_some())
+    }
+
     fn loaded(&self, file: &PictureFile, size: ThumbnailSize) -> Option<&Loaded> {
         self.loaded.get(&request(file, size))
     }
@@ -186,12 +225,8 @@ impl Pictures {
     }
 
     pub(in crate::pages) fn shown(&self, file: &PictureFile, size: ThumbnailSize) -> Option<Shown> {
-        let other = match size {
-            ThumbnailSize::Standard => ThumbnailSize::Dense,
-            ThumbnailSize::Dense => ThumbnailSize::Standard,
-        };
         let exact = self.loaded(file, size);
-        let standin = self.loaded(file, other).filter(|picture| picture.image.is_some());
+        let standin = self.standin(file, size);
         let settled = |picture: &&Loaded| !self.motion || picture.opacity() >= 1.;
         let shown = exact.filter(settled).or(standin).or(exact)?;
         let opacity = if self.motion { shown.opacity() } else { 1. };
@@ -199,7 +234,9 @@ impl Pictures {
     }
 
     pub(in crate::pages) fn missing(&self, file: &PictureFile, size: ThumbnailSize) -> bool {
-        self.loaded(file, size).is_some_and(|picture| picture.image.is_none())
+        self.loaded(file, size)
+            .or_else(|| self.loaded(file, other_size(size)))
+            .is_some_and(|picture| picture.image.is_none())
     }
 }
 

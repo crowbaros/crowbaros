@@ -384,7 +384,7 @@ struct RowPlace<'a> {
 
 fn stand_color(stand: &Stand, p: Palette) -> u32 {
     match stand {
-        Stand::Waiting => p.warning(),
+        Stand::Waiting | Stand::Held => p.warning(),
         Stand::Working => p.focus,
         Stand::Queued => p.text,
         Stand::Failed | Stand::Interrupted => p.danger(),

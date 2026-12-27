@@ -15,6 +15,7 @@ pub(crate) const PAGE_SIZE: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ActivityTarget {
     Request(RequestLink),
+    Holder(String),
     Thread(String, u64),
     Finished(String, FinishedTurn),
 }
@@ -34,7 +35,7 @@ impl ActivityTarget {
     pub(crate) fn thread(&self) -> &str {
         match self {
             Self::Request(link) => &link.thread,
-            Self::Thread(id, _) | Self::Finished(id, _) => id,
+            Self::Holder(id) | Self::Thread(id, _) | Self::Finished(id, _) => id,
         }
     }
 }
@@ -42,6 +43,7 @@ impl ActivityTarget {
 #[derive(Default)]
 pub(crate) struct Activity {
     pub(crate) waiting: Vec<ActivityTarget>,
+    pub(crate) held: Vec<ActivityTarget>,
     pub(crate) working: Vec<ActivityTarget>,
     pub(crate) stopping: Vec<ActivityTarget>,
     pub(crate) queued: Vec<ActivityTarget>,
@@ -74,6 +76,9 @@ impl Activity {
         }
         if thread.queued {
             self.queued.push(target());
+        }
+        if thread.result_on_hold {
+            self.held.push(ActivityTarget::Holder(thread.thread.clone()));
         }
     }
 
@@ -110,10 +115,15 @@ impl Activity {
                     observed.insert(id.clone());
                 }
                 activity.include(thread, false, &controller.stopping);
-            } else if !thread.unread || controller.looked_at.as_ref() == Some(id) {
-                observed.remove(id);
-            } else if observed.contains(id) {
-                activity.include(thread, false, &controller.stopping);
+            } else {
+                if !thread.unread || controller.looked_at.as_ref() == Some(id) {
+                    observed.remove(id);
+                }
+                if observed.contains(id) {
+                    activity.include(thread, false, &controller.stopping);
+                } else if thread.result_on_hold {
+                    activity.held.push(ActivityTarget::Holder(id.clone()));
+                }
             }
         }
         if activity.has_live_work() {
@@ -394,6 +404,7 @@ fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Opt
                 group.selected = Some(row);
             }
             if thread.waiting
+                || thread.result_on_hold
                 || thread.working
                 || thread.queued
                 || group.selected == Some(row)

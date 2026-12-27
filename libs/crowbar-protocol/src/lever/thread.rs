@@ -1151,6 +1151,9 @@ pub struct ThreadSummary {
     pub working: bool,
     #[serde(default)]
     pub waiting: bool,
+    /// This thread owns a result that waits for the person to release it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub result_on_hold: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<PendingRequest>,
     #[serde(default, skip_serializing_if = "is_false")]

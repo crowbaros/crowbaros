@@ -244,17 +244,27 @@ fn saved_header(path: &Path) -> io::Result<Info> {
     wallpaper::read_header(&header, meta.len()).map_err(invalid)
 }
 
-fn is_picture(name: &OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX))
-        .is_some_and(files::valid_digest)
+fn picture_id(name: &OsStr) -> Option<&str> {
+    let id = name.to_str()?.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    files::valid_digest(id).then_some(id)
+}
+
+/// Refuse what was read from a saved wallpaper's file if it is not what was saved there. Any other
+/// file passes.
+pub fn verify_picture(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    file.file_name()
+        .and_then(picture_id)
+        .map_or(Ok(()), |id| files::verify(bytes, id))
 }
 
 pub(super) fn prune(dir: &Path, kept: &[String]) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if is_picture(&name) && !kept.iter().any(|kept| name == kept.as_str()) && saved_header(&entry.path()).is_ok() {
+        if picture_id(&name).is_some()
+            && !kept.iter().any(|kept| name == kept.as_str())
+            && saved_header(&entry.path()).is_ok()
+        {
             fs::remove_file(entry.path())?;
         }
     }

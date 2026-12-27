@@ -146,6 +146,26 @@ proptest! {
     }
 
     #[test]
+    fn saved_pixels_are_shown_only_as_they_were_saved(
+        size in sizes(),
+        at: proptest::sample::Index,
+        change in 1_u8..,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = thumbnails(dir.path());
+        let mut bytes = wallpaper::encode(40, 20, [7; 16], drawing(40, 20, 9).as_raw()).unwrap();
+        let name = format!("wallpaper-{:x}.rgba", Sha256::digest(&bytes));
+        let wanted = ThumbnailRequest { file: dir.path().join(name), size };
+        fs::write(&wanted.file, &bytes).unwrap();
+        settle();
+        prop_assert!(kept.get(&wanted).is_ok());
+        let at = at.index(bytes.len());
+        bytes[at] ^= change;
+        fs::write(&wanted.file, &bytes).unwrap();
+        prop_assert!(kept.get(&wanted).is_err(), "byte {at}");
+    }
+
+    #[test]
     fn any_bytes_in_an_entry_are_refused_or_give_a_bounded_picture(
         content in proptest::collection::vec(any::<u8>(), 0..400),
         (at, bit) in (any::<prop::sample::Index>(), 0_u8..8),

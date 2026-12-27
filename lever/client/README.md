@@ -408,7 +408,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   free and your queued messages are done, it gets a turn with the result.
   `--resume` shows `[Results for turn 2]` above its answer. The parent gets up
   to 4,096 bytes of a successful answer. A parent Stop or archive cancels a
-  pending return. A restart holds any result still waiting.
+  pending return. A restart holds any result still waiting. Look for
+  `(result on hold)` in `--list`, even on a delegate whose own task ended.
+  Run `crowbar-agent tasks THREAD` on that thread for the commands to resume
+  the work or return the results.
 
   To continue the same conversation, use `--child ID` with the same folder,
   harness, Model and effort. The child remembers its own earlier messages,

@@ -7,6 +7,7 @@ use crowbar_protocol::launcher::{MAX_WALLPAPER_HEADER_BYTES, OriginalArtwork, Re
 use crowbar_theme::wallpaper::{self, Info};
 use std::io::{BufReader, Read};
 
+pub(crate) mod faces;
 pub(crate) mod native;
 
 #[derive(Clone, Debug)]
@@ -72,16 +73,16 @@ fn fetch(info: &Info, source: impl Read) -> Result<CustomWallpaper> {
     })
 }
 
-pub(crate) fn load<R: Read>(
+pub(crate) fn load<'a, R: Read>(
     open: impl FnOnce(&str) -> Result<R>,
     info: Option<&Info>,
-    current: Option<&RenderedWallpaper>,
+    current: impl IntoIterator<Item = &'a RenderedWallpaper>,
 ) -> Result<Option<RenderedWallpaper>> {
     let Some(info) = info else {
         return Ok(None);
     };
-    if current.is_some_and(|picture| picture.info == *info) {
-        return Ok(current.cloned());
+    if let Some(picture) = current.into_iter().find(|picture| picture.info == *info) {
+        return Ok(Some(picture.clone()));
     }
     if !wallpaper::valid_revision(&info.revision) {
         bail!("Invalid wallpaper revision");
