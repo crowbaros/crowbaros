@@ -206,7 +206,7 @@ pub(crate) fn unavailable_picture(label: &str, path: &str) -> Block {
     line.push(
         label,
         &Look {
-            link: Some(path.replace('%', "%25").replace('#', "%23").replace('?', "%3F")),
+            link: Some(crowbar_fs::percent_encode_path(path.as_ref())),
             ..Look::default()
         },
     );
@@ -422,7 +422,11 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                         without_angle_brackets(destination.trim())
                     };
                     let web_image = image && crowbar_protocol::launcher::web_url_host(target).is_some();
-                    let label = if web_image && label.is_empty() { target } else { label };
+                    let label = if web_image && label.trim().is_empty() {
+                        target
+                    } else {
+                        label
+                    };
                     ((!image || web_image)
                         && !label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
@@ -1155,7 +1159,12 @@ mod tests {
     #[test]
     fn a_web_picture_is_a_link_even_with_no_description() {
         let url = "https://example.org/images/chart.png";
-        for (alt, expected) in [("Trend", "Trend"), ("", url), (r"**Q1** \& Q2", "Q1 & Q2")] {
+        for (alt, expected) in [
+            ("Trend", "Trend"),
+            ("", url),
+            ("   ", url),
+            (r"**Q1** \& Q2", "Q1 & Q2"),
+        ] {
             let read = line(&format!("![{alt}]({url})"));
             assert_eq!(read.text, expected);
             assert_eq!(read.spans[0].look.link.as_deref(), Some(url));
@@ -1164,7 +1173,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_picture_explains_the_link_and_keeps_its_literal_filename() {
-        let path = "captures/10%20#1.png";
+        let path = r" captures/a<b>\10%20#1?.png";
         let Block::UnavailablePicture(line) = unavailable_picture("Growth", path) else {
             panic!()
         };
