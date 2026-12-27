@@ -397,6 +397,13 @@ impl Destination {
                 plain(&work.goal),
                 work.expected_revision
             );
+            eprintln!("Ctrl-C stops the thread, drops its queued messages and holds its waits. The goal stays open.");
+            eprintln!(
+                "To stop just this goal, run crowbar-agent project {} --stop-goal {} --expect {}",
+                plain(&self.id),
+                plain(&work.goal),
+                work.expected_revision
+            );
             eprintln!("To retry this message, use the same command with --key {key} before the message.");
             return self.submit(lever, thread, line, key, activity, false);
         }

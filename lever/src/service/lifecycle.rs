@@ -99,10 +99,13 @@ impl Service {
             .conversation_idle(&query.thread)
             .and_then(|idle| self.recorded().project_goals(&query, idle))
         {
-            Ok(page) => RequestOutcome {
-                reply: Some(WireReply::ProjectGoals(page).into()),
-                ..Default::default()
-            },
+            Ok(mut page) => {
+                page.session_jobs = self.session_wait(&query.thread).is_some();
+                RequestOutcome {
+                    reply: Some(WireReply::ProjectGoals(page).into()),
+                    ..Default::default()
+                }
+            }
             Err(error) => goal_refused(error, log),
         }
     }

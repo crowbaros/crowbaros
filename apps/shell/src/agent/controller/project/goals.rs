@@ -137,6 +137,7 @@ pub(crate) struct GoalsPanel {
     pub(crate) edit: Option<GoalEdit>,
     pub(crate) history: Option<String>,
     pub(crate) idle: bool,
+    pub(crate) session_jobs: bool,
     pub(crate) error: Option<String>,
     pub(crate) retry: bool,
     pub(crate) ready: bool,
@@ -263,6 +264,7 @@ impl GoalsPanel {
 
     fn clear_rows(&mut self) {
         self.ready = false;
+        self.session_jobs = false;
         self.latest = None;
         self.rows = Arc::default();
         self.reading = None;
@@ -326,6 +328,7 @@ impl GoalsPanel {
             .or_else(|| self.rows.first())
             .map(GoalTarget::from);
         self.idle = page.idle;
+        self.session_jobs = page.session_jobs;
         self.latest = page.latest;
         let lost_source = self
             .edit

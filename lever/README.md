@@ -6953,6 +6953,10 @@ passed while held can no longer run and drops out of the count. Read
 the current listing again when work changes. History and receipts
 omit live counts.
 
+When `session_jobs` is true, the conversation has jobs scheduled in
+its Claude Code session. They continue after Stop goal. Stop thread
+ends them. The field is omitted when there are no scheduled jobs.
+
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000002","change":{"kind":"stop","goal":"g-01a2b3c4d5e6","expected_revision":1}}
 ```

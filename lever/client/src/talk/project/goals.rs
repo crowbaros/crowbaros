@@ -270,6 +270,9 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
                 );
                 println!("Actions may already have taken effect. Check the results before starting again.");
             }
+            if page.session_jobs {
+                println!("Scheduled jobs continue. Stop thread ends them.");
+            }
         }
         for goal in &page.goals {
             show(&page.thread, goal, query.goal.is_none());

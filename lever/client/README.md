@@ -240,7 +240,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   Status shows each goal's Stop scope. Stop drops that goal's queued
   messages, holds waits and reports and asks the attached work to stop.
-  Other goals and independent threads keep going. Check what already
+  Other goals, independent threads and jobs scheduled in the Claude
+  Code session keep going. Status says when the session has jobs.
+  Ctrl-C during a turn stops the thread. It drops queued messages
+  for every goal in that thread, holds its waits and ends its scheduled
+  jobs. The goals stay open. Use the printed `--stop-goal` command
+  in another terminal to stop just the chosen goal. Check what already
   took effect before you send another message. Resume opens a new
   revision and starts nothing. Earlier waits and reports stay held.
   To work on it again, send a fresh message for the new revision.

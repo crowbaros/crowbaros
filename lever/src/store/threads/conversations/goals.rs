@@ -273,6 +273,7 @@ impl Store {
             latest,
             source,
             idle,
+            session_jobs: false,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,
         })

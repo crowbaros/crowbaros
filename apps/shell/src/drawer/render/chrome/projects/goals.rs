@@ -5,6 +5,8 @@ use crate::drawer::render::forks::relation;
 use crate::drawer::render::notes::{field_box, line};
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState};
 
+const SESSION_JOBS: &str = "Scheduled jobs continue. Stop thread ends them.";
+
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
     if goals.ready
         && let Some(edit) = &goals.edit
@@ -142,9 +144,14 @@ fn revision_actions(
                 ))
                 .child(
                     control("goal-stop", "Stop goal", "S", GoalAction::Stop(target), true).aria_description(format!(
-                        "{} · {}. Other work continues. Actions may already have taken effect.",
+                        "{} · {}. {} Actions may already have taken effect.",
                         row.text,
-                        row.stop_scope()
+                        row.stop_scope(),
+                        if goals.session_jobs {
+                            SESSION_JOBS
+                        } else {
+                            "Other work continues."
+                        }
                     )),
                 ),
             GoalState::Stopped => actions.child(
@@ -543,6 +550,9 @@ pub(super) fn panel(
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {
+            if goals.session_jobs {
+                parts.push(status("goal-session-jobs", SESSION_JOBS, p).into_any_element());
+            }
             parts
                 .push(revision_actions(surface, goals, controller.project.has_goal_drafts(), p, cx).into_any_element());
         }

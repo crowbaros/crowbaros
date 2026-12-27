@@ -1,3 +1,4 @@
+use super::serde_helpers::is_false;
 use super::words::{GoalActor, GoalChangeKind, GoalState};
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +159,8 @@ pub struct GoalPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<GoalSource>,
     pub idle: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub session_jobs: bool,
     pub goals: Vec<GoalRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,

@@ -195,7 +195,7 @@ fn goals_identify_the_thread_stop_separately_from_the_selected_goal(cx: &mut Tes
 
 #[gpui::test]
 fn goal_review_drawer_names_the_session_jobs_that_keep_running(cx: &mut TestAppContext) {
-    let mut d = Drawer::open(cx);
+    let d = Drawer::open(cx);
     let warning = "Scheduled jobs continue. Stop thread ends them.";
     assert!(!has(d.win, Role::Status, warning));
     for active in [true, false] {
