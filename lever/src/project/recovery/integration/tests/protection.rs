@@ -128,7 +128,7 @@ fn a_protected_input_is_missing_coverage_without_becoming_part_of_turn_history()
 
 #[test]
 fn adding_an_excluded_input_after_a_check_also_invalidates_it() {
-    uncovered("nested/file.pem", false);
+    uncovered("file.pem", false);
 }
 
 #[test]
@@ -187,4 +187,31 @@ fn a_deleted_file_cannot_be_recovered_under_a_different_group_after_restart() {
     assert_eq!(kit.recover(&applied.point).state, IntegrationState::Recovered);
     assert_eq!(fs::read(&path).unwrap(), b"before");
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn a_late_unselected_ignore_rule_cannot_hide_a_selection_during_the_first_swap() {
+    let kit = Kit::new(
+        &[
+            (".gitignore", b"foo\n"),
+            ("docs/.gitignore", b"!page\n"),
+            ("docs/page", b"earlier"),
+        ],
+        2,
+    );
+    kit.edit(0, ".gitignore", "docs/page\n");
+    kit.edit(1, "docs/page", "proposal");
+    let action = kit.all();
+    let mut calls = 0;
+    let _ = kit.job(action).run(|| {
+        calls += 1;
+        if calls == 2 {
+            fs::write(kit.root.join("docs/.gitignore"), "new rule\n").unwrap();
+        }
+        true
+    });
+    assert!(calls >= 2);
+    assert_eq!(fs::read(kit.root.join(".gitignore")).unwrap(), b"foo\n");
+    assert_eq!(fs::read(kit.root.join("docs/.gitignore")).unwrap(), b"new rule\n");
+    assert_eq!(fs::read(kit.root.join("docs/page")).unwrap(), b"earlier");
 }

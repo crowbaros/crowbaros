@@ -251,3 +251,42 @@ fn a_remount_between_a_turn_deletion_and_its_journal_update_keeps_the_backup() {
     assert!(kit.holds_no_temporary_file());
     assert!(kit.read("page").is_none());
 }
+
+#[test]
+fn an_old_unidentified_temporary_file_is_reported_even_if_its_bytes_match() {
+    for (staged, value) in [(false, ""), (false, "bef"), (true, "before")] {
+        let kit = Kit::new();
+        kit.write("page", "after");
+        kit.begin("point");
+        assert!(kit.keeper.settled());
+        let mut book = kit.book();
+        let restore = Restore {
+            id: "legacy".into(),
+            project: "p",
+            parent: "point",
+            at: 2,
+            scope: &kit.scope,
+            folders: BTreeMap::new(),
+            wanted: vec![Wanted {
+                path: "page".into(),
+                now: Some(found("after")),
+                then: Some(found("before")),
+            }],
+        };
+        restore.record(&mut book).unwrap();
+        book.conn
+            .execute("DELETE FROM restore_steps WHERE point='legacy'", [])
+            .unwrap();
+        book.conn
+            .execute("UPDATE points SET staged=?1 WHERE id='legacy'", [staged])
+            .unwrap();
+        let temporary = ".crowbar-restore-legacy-0";
+        kit.write(temporary, value);
+        fs::set_permissions(kit.root.join(temporary), fs::Permissions::from_mode(0o600)).unwrap();
+        let preview = kit.preview();
+        assert_eq!(kit.text(temporary), value);
+        assert_eq!(kit.text("page"), "after");
+        assert!(preview.not_covered.iter().any(|path| path == temporary));
+        assert!(preview.restores.is_empty());
+    }
+}
