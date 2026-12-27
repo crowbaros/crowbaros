@@ -570,12 +570,18 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let before = copies.saved(&due.task);
     store.take_changed_waits().unwrap();
     let preparing = [waiting.clone()].into();
-    store.set_preparing_copies(&preparing).unwrap();
+    let none = Default::default();
+    let queued = || store.project_capacity("p", 1).unwrap().queued;
+    store.set_preparing_copies(&preparing, &none).unwrap();
     let changed = store.take_changed_waits().unwrap();
     assert_eq!(changed.len(), 1);
     assert!(changed[0].1.copy.as_ref().unwrap().preparing);
     assert_eq!(copies.saved(&changed[0].1), before);
-    store.set_preparing_copies(&preparing).unwrap();
+    assert_eq!(queued(), 1);
+    store.set_preparing_copies(&preparing, &preparing).unwrap();
+    assert_eq!(queued(), 0);
+    store.set_preparing_copies(&preparing, &none).unwrap();
+    assert_eq!(queued(), 1);
     assert!(store.take_changed_waits().unwrap().is_empty());
     assert!(
         store

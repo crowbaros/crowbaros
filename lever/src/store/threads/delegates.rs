@@ -79,6 +79,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                 },
                 None if task.waits_to_start() => DelegateOutcome::Waits {
                     project_limit: task.project_limit,
+                    needs: task.needs.clone(),
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
                     access: task.access,
                     mode: task.mode.clone(),

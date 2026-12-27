@@ -133,9 +133,10 @@ To check the project queue after preparing GPUI, run these from the repository
 root. The store tests check saved order and identity. The in-process tests use
 scripted harnesses to fill one project, start another, then free a place, retry,
 withdraw work, change access and restart. The copy tests register a new
-subfolder during the wait and check the files each delegate receives. The
-terminal check repeats a key and reads a scripted reply about a copy in
-progress. These checks need no account.
+subfolder, take away a place during preparation and check the files each
+delegate receives. The terminal check repeats a key and reads scripted
+replies as the task waits for a place, a copy or an unlock. These checks
+need no account.
 
 ```sh
 python3 base/capacity.py run -- cargo test --locked --all-features -p crowbar-lever --lib project_queue
@@ -4096,7 +4097,9 @@ names those tasks:
 One that [waits for a project place](#waiting-for-a-project-place) includes
 the limit, for example `"project_limit":2`. Without other tasks to wait for,
 the receipt has `"after":[]`. Both kinds of waiting keep the same task ID
-through launch or withdrawal.
+through launch or withdrawal. If only the person can let the task start,
+repeating the key returns the same [`needs` field](#tasks) as the task.
+The terminal shows that action first.
 
 `why` appears when a delegate has less access than its parent and nobody asked
 for that, when a continued child has less access than this thread, and when the
@@ -4272,9 +4275,10 @@ For a task that waits for [earlier results](#starting-after-other-tasks) or a
 with the task. It checks the same folder again when the task can start,
 even after a restart. Adding a subfolder to the project leaves the source
 and the paths you excluded unchanged. If a place fills while Lever is making
-the copy, Lever releases the unused copy and its branch name. It makes a
-fresh copy when a place opens. A copy of current work includes the files in
-the source folder at that time. You can still
+or checking the copy, Lever releases the unused copy and its branch name.
+It makes a fresh copy even if the place reopens before that work ends.
+A copy of current work includes the files in the source folder at that
+time. You can still
 [withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
 the unused copy. If the copy can't be made,
 the task and those that depend on it can't start. **Lever never starts a
@@ -4533,6 +4537,9 @@ It never asks the person at this point. The parent can give the work again.
   them by itself when a change of settings made it forget them.
 
 While Lever makes the task's copy, both clients say **Preparing its copy**.
+If files keep changing, Lever pauses between attempts. During a pause other
+work can take the place. Both clients keep showing **Preparing its copy**
+while a place is free and show the project limit when the project fills.
 Those waits pass by themselves. In the following cases only the person can
 let the task go on. The [`needs` field](#tasks) says how.
 

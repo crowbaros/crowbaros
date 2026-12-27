@@ -2291,8 +2291,12 @@ impl<'a> Recorder<'a> {
         self.store.set_start_needs(needs)
     }
 
-    pub(super) fn set_preparing_copies(&mut self, preparing: &BTreeSet<String>) -> Result<(), String> {
-        self.store.set_preparing_copies(preparing)
+    pub(super) fn set_preparing_copies(
+        &mut self,
+        preparing: &BTreeSet<String>,
+        resting: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.store.set_preparing_copies(preparing, resting)
     }
 
     pub(super) fn not_started(&mut self, task: &str, reason: &str) -> Result<Vec<Broadcast>, String> {

@@ -281,6 +281,14 @@ impl Service {
     pub(in crate::service) fn end_start_copies(&mut self, over: impl Fn(&str) -> bool) {
         let ended = self.instances.start_copies.extract_if(.., |copy| over(&copy.task));
         let ended: Vec<_> = ended.collect();
+        if ended.is_empty() {
+            return;
+        }
+        for pending in &mut self.instances.projects {
+            pending.request.take_if(|(_, check)| {
+                matches!(check, ProjectCheck::StartTask(start) if start.copy.is_some() && over(&start.task))
+            });
+        }
         self.drop_copies(ended.into_iter().map(|copy| copy.slot));
     }
 

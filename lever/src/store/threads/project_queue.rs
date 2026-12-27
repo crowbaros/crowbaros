@@ -67,7 +67,8 @@ impl Store {
                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                   AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
                 count(*) FILTER (WHERE {ready} AND {HELD_BACK}='free'
-                  AND NOT EXISTS (SELECT 1 FROM start_needs n WHERE n.task=t.id))
+                  AND NOT EXISTS (SELECT 1 FROM start_needs n WHERE n.task=t.id)
+                  AND NOT EXISTS (SELECT 1 FROM resting_task_copies r WHERE r.task=t.id))
              FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
              JOIN threads parent ON parent.id=g.parent_thread
              LEFT JOIN meta b ON b.key='task_project:'||g.id

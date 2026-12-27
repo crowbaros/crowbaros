@@ -546,6 +546,17 @@ pub fn project_wait(limit: u8) -> String {
     format!("Waiting for a place in this project. {}", project_limit_sentence(limit))
 }
 
+pub fn task_start_status(needs: Option<&StartNeed>, project_limit: Option<u8>, preparing: bool) -> Option<String> {
+    if needs.is_none() && preparing {
+        return Some(PREPARING_COPY.into());
+    }
+    let sentence = needs.and_then(StartNeed::sentence);
+    if let Some(limit) = project_limit {
+        return Some(sentence.map_or_else(|| project_wait(limit), str::to_owned));
+    }
+    sentence.map(|need| format!("Ready to start. {need}"))
+}
+
 impl TaskSummary {
     /// Whether Lever waits to start this assignment again.
     pub fn waits_to_retry(&self) -> bool {
@@ -594,24 +605,12 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
-            if self.needs.is_none()
-                && self
-                    .copy
-                    .as_ref()
-                    .is_some_and(|copy| copy.made.is_none() && (copy.preparing || self.project_limit.is_none()))
-            {
-                return Some(PREPARING_COPY.into());
-            }
-            if let Some(limit) = self.project_limit {
-                return Some(
-                    self.needs
-                        .as_ref()
-                        .and_then(StartNeed::sentence)
-                        .map_or_else(|| project_wait(limit), str::to_owned),
-                );
-            }
-            let needs = self.needs.as_ref().and_then(StartNeed::sentence);
-            return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
+            let preparing = self
+                .copy
+                .as_ref()
+                .is_some_and(|copy| copy.made.is_none() && (copy.preparing || self.project_limit.is_none()));
+            let status = task_start_status(self.needs.as_ref(), self.project_limit, preparing);
+            return Some(status.unwrap_or_else(|| "Ready to start".into()));
         }
         let held = match interrupted.len() {
             0 => "",

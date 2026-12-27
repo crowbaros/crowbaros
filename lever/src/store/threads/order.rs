@@ -454,17 +454,32 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn set_preparing_copies(&self, preparing: &BTreeSet<String>) -> Result<(), String> {
+    pub(crate) fn set_preparing_copies(
+        &self,
+        preparing: &BTreeSet<String>,
+        resting: &BTreeSet<String>,
+    ) -> Result<(), String> {
         let failed = |e| format!("could not note which copies are being made: {e}");
-        let current: BTreeSet<String> = self
-            .conn
-            .prepare_cached("SELECT task FROM preparing_task_copies")
-            .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
-            .map_err(failed)?;
-        if current == *preparing {
+        let saved = |sql: &str| -> Result<BTreeSet<String>, String> {
+            self.conn
+                .prepare_cached(sql)
+                .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+                .map_err(failed)
+        };
+        let current = saved("SELECT task FROM preparing_task_copies")?;
+        let paused = saved("SELECT task FROM resting_task_copies")?;
+        if current == *preparing && paused == *resting {
             return Ok(());
         }
         self.all_or_none("note which copies are being made", || {
+            for task in paused.symmetric_difference(resting) {
+                let sql = if resting.contains(task) {
+                    "INSERT INTO resting_task_copies VALUES (?1)"
+                } else {
+                    "DELETE FROM resting_task_copies WHERE task=?1"
+                };
+                self.conn.execute(sql, [task]).map_err(failed)?;
+            }
             for task in current.symmetric_difference(preparing) {
                 let sql = if preparing.contains(task) {
                     "INSERT INTO preparing_task_copies VALUES (?1)"

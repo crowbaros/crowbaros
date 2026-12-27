@@ -66,10 +66,11 @@ impl Service {
         Ok(self.turns.queue_policy_changed(&waiting.task.id, revision, mode))
     }
 
-    pub(super) fn take_project_place<'a>(
+    pub(super) fn project_place<'a>(
         &mut self,
         waiting: &'a WaitingTask,
         remaining: &mut BTreeMap<&'a str, usize>,
+        reserve: bool,
     ) -> Result<bool, String> {
         let Some(project) = waiting.project.as_deref() else {
             return Ok(true);
@@ -88,7 +89,9 @@ impl Service {
             }
             return Ok(false);
         }
-        *free -= 1;
+        if reserve {
+            *free -= 1;
+        }
         Ok(true)
     }
 }

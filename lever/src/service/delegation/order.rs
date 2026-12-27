@@ -81,28 +81,35 @@ impl Service {
         };
         let mut remaining = BTreeMap::new();
         let mut preparing = BTreeSet::new();
+        let mut resting = BTreeSet::new();
         for waiting in &due {
             let task = waiting.task.id.as_str();
             let checking = self.checking_task_start(task);
-            let delayed = !checking && self.turns.task_start_waits(task, now);
-            if delayed && self.start_copy_of(task).is_none() {
-                continue;
-            }
             let copy = match self.start_copy_of(task).map(|copy| copy.slot.clone()) {
                 Some(Slot::Made(copy, _)) => Some(copy),
                 Some(Slot::Failed(error)) => {
-                    broadcasts.extend(self.copy_not_made(task, error, now, log));
-                    continue;
+                    if let Some(ended) = self.copy_not_made(task, error, now, log) {
+                        broadcasts.extend(ended);
+                        continue;
+                    }
+                    None
                 }
                 Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
+            let delayed = !checking && self.turns.task_start_waits(task, now);
+            let retrying_copy = delayed && copy.is_none() && waiting.task.copy.is_some();
+            if retrying_copy {
+                resting.insert(task.to_owned());
+            } else if delayed && copy.is_none() {
+                continue;
+            }
             let mut place = false;
             let next: Result<Option<StartCheck>, String> = (|| {
-                if !checking && copy.is_none() && self.start_waits(waiting)? {
+                if !checking && !retrying_copy && copy.is_none() && self.start_waits(waiting)? {
                     return Ok(None);
                 }
-                place = self.take_project_place(waiting, &mut remaining)?;
-                if !place && copy.is_some() && !checking {
+                place = self.project_place(waiting, &mut remaining, !retrying_copy)?;
+                if !place && self.start_copy_of(task).is_some() {
                     self.end_start_copies(|copied| copied == task);
                     return Ok(None);
                 }
@@ -122,15 +129,16 @@ impl Service {
                 Ok(None) => {}
                 Ok(Some(check)) => broadcasts.extend(self.check_task_start(check, log)),
                 Err(err) => {
+                    self.end_start_copies(|copied| copied == task);
                     store_failed(log, &err);
                     self.turns.put_off_task_start(task, now + UNSAVED_RETRY);
                 }
             }
-            if place && self.start_copy_of(task).is_some() {
+            if place && (retrying_copy || self.start_copy_of(task).is_some()) {
                 preparing.insert(task.to_owned());
             }
         }
-        if let Err(err) = self.record().set_preparing_copies(&preparing) {
+        if let Err(err) = self.record().set_preparing_copies(&preparing, &resting) {
             store_failed(log, &err);
             self.turns.look_at_waiting_tasks_again(Some(now + UNSAVED_RETRY));
         }
@@ -284,18 +292,24 @@ impl Service {
         Vec::new()
     }
 
-    fn copy_not_made(&mut self, task: &str, error: ProjectError, now: Instant, log: &mut Log) -> Vec<Broadcast> {
+    fn copy_not_made(
+        &mut self,
+        task: &str,
+        error: ProjectError,
+        now: Instant,
+        log: &mut Log,
+    ) -> Option<Vec<Broadcast>> {
         if matches!(error, ProjectError::SourceChanged(_)) {
             let others_wrote = self
                 .start_copy_of(task)
                 .is_some_and(|copy| copy.others_wrote || self.others_write_in(&copy.folder, log));
             if self.turns.copies_again(task, !others_wrote, now) {
                 self.end_start_copies(|copied| copied == task);
-                return Vec::new();
+                return None;
             }
         }
         let reason = no_copy(error.message(), self.lever_chose_its_copy(task));
-        self.start_put_off(task, NoStart::Refused(reason), log)
+        Some(self.start_put_off(task, NoStart::Refused(reason), log))
     }
 
     pub(in crate::service) fn start_put_off(&mut self, task: &str, why: NoStart, log: &mut Log) -> Vec<Broadcast> {
@@ -466,6 +480,11 @@ impl Service {
                 ..
             }) = self.start_copy_of(&check.task)
             else {
+                if let (Some(project), Some(branch)) = (&waiting.project, &options.branch)
+                    && self.releasing_copy_branch(project, branch, waiting.copy_root.as_ref().map(|root| &root.project))
+                {
+                    return Err(NoStart::LookAgain);
+                }
                 let order = self.copy_order(&waiting.parent, &parent, folder, (choice, options), None, admitted);
                 return Err(match order {
                     Ok(order) => NoStart::NeedsCopy(order),

@@ -14,9 +14,9 @@ use crowbar_protocol::lever::{
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
     DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
-    LaunchWorkspace, ModelInfo, NewThreadStart, PREPARING_COPY, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks,
-    RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary,
-    ThreadState, ThreadSummary, WindowsClosing, project_wait,
+    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
+    RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
+    ThreadSummary, WindowsClosing, task_start_status,
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
@@ -1297,6 +1297,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         DelegateOutcome::Waits {
             after,
             project_limit,
+            needs,
             access,
             mode,
             why,
@@ -1306,10 +1307,9 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             if let Some(line) = why {
                 println!("{}", plain(line));
             }
-            if copy.as_ref().is_some_and(|copy| copy.preparing && copy.made.is_none()) {
-                println!("{} · {PREPARING_COPY}", plain(&member.task));
-            } else if let Some(limit) = project_limit {
-                println!("{} · {}", plain(&member.task), project_wait(*limit));
+            let preparing = copy.as_ref().is_some_and(|copy| copy.preparing && copy.made.is_none());
+            if let Some(status) = task_start_status(needs.as_ref(), *project_limit, preparing) {
+                println!("{} · {status}", plain(&member.task));
             } else {
                 println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
             }

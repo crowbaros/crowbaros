@@ -3662,13 +3662,23 @@ fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_on
 #[test]
 fn a_project_queue_has_an_identity_and_reason_without_changing_the_assignment() {
     for limit in DelegationSettings::ACTIVE {
-        let member = json!({"task":"entry","after":[],"project_limit":limit,"access":"parent","mode":"full-access"});
+        let mut member =
+            json!({"task":"entry","after":[],"project_limit":limit,"access":"parent","mode":"full-access"});
         let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
         assert!(
             matches!(&typed.outcome, DelegateOutcome::Waits { project_limit: Some(n), after, .. }
             if *n == limit && after.is_empty())
         );
         assert_eq!(serde_json::to_value(typed).unwrap(), member);
+        for need in StartNeed::KNOWN {
+            member["needs"] = json!(need);
+            let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), member);
+            assert_eq!(
+                task_start_status(Some(need), Some(limit), true).as_deref(),
+                need.sentence()
+            );
+        }
         let mut task = json!({"access":"parent","mode":"full-access","id":"entry","group":"g","turn":1,"position":0,
             "state":"starting","instance":"i","model":"m","started":1,"project_limit":limit});
         let queued: TaskSummary = serde_json::from_value(task.clone()).unwrap();

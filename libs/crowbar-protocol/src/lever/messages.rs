@@ -155,6 +155,8 @@ pub enum DelegateOutcome {
         after: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_limit: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<super::StartNeed>,
         access: DelegateAccess,
         mode: String,
         /// Why the delegate gets less access than its parent although nobody
