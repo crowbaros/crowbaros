@@ -25,7 +25,7 @@ import guest
 from scenarios import project_search, visual_work
 from scenarios import agent_recordings, agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import archive_windows, assignment_recovery, delegate_copies, task_messages, task_workspace
-from scenarios import drafts, file_links, forks, group_stop, launcher_agent, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, file_links, forks, group_stop, launcher_agent, linked_projects, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -148,6 +148,10 @@ def run_project_preferences(session, built):
                                     'crowbar-launcher'),
                    'Shell, Fulcrum, Lever, Lever Settings and the launcher service match the build')
     project_preferences.run(session)
+
+
+def run_linked_projects(session, built):
+    run_drawer(session, built, linked_projects)
 
 
 def run_project_launch(session, built):
@@ -336,7 +340,7 @@ ONLY = {'appearance': run_appearance, 'archive-windows': run_archive_windows,
         'drafts': run_drafts, 'editor': run_editor, 'file-links': run_file_links, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-archive': run_project_archive, 'project-desktop': run_project_desktop, 'project-history': run_project_history,
-        'project-launch': run_project_launch, 'project-moves': run_project_moves,
+        'linked-projects': run_linked_projects, 'project-launch': run_project_launch, 'project-moves': run_project_moves,
         'project-organization': run_project_organization,
         'project-search': run_project_search,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,

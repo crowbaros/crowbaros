@@ -26,6 +26,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 32 `projects-*.png` frames, project conversations in both clients, quote destinations, window actions and a refused share |
+| [Linked projects on paired machines](#review-linked-projects) | `lab/void/desktop_check.py --only linked-projects` | Eight `drawer-linked-*.png` frames, owner, search, incomplete results and the original draft |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
@@ -214,6 +215,20 @@ Run `lab/void/desktop_check.py --only windows`. Read the numbered
 | 10–12 | Snap Terminal left and choose it in the open-window picker. The summary reads 50% × 100%. Reset leaves the Editor override and the opt-out switch takes focus. |
 | 13–16 | At 300% check the default, guide, picker and app controls for readable labels, visible focus and separation from the footer. |
 | 17–18 | After restarting the shell, restarting Fulcrum and rebooting, Editor uses the same fractions on a second display at 100% and 125%. |
+
+### Review linked projects
+
+Run `lab/void/desktop_check.py --only linked-projects` in a fresh disposable
+guest. Both Lever processes use scripted harnesses and talk over loopback.
+The check refuses a guest that already has a fleet identity. No repository
+is fetched. Inspect `drawer-linked-*.png` in order.
+
+| Input | Frames | What to check |
+| --- | --- | --- |
+| Type in the local thread, press Ctrl+Shift+P and Alt+M, choose Writer and enter its address | 01–02 | Both folders and the Git suggestion appear for review. The machine list keeps the destinations distinct. |
+| Open Writer, type in New thread and press Ctrl+Enter | 03–04 | The folder, harness and access belong to Writer. The local draft stays in place. |
+| Reply with the pointer, return to search and press Enter | 05–06 | The second turn belongs to the same thread. The match names Writer. |
+| Close the route, search again, unlink and return | 07–08 | Results are incomplete. The local thread and its draft remain, with no new local work. |
 
 ### Review a project launch
 
