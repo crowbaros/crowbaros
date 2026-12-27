@@ -40,12 +40,20 @@ class Decide(unittest.TestCase):
         self.assertIsNone(decide('build', '/a', 4, limited, [active(jobs=4)]).jobs)
         self.assertEqual(decide('build', '/a', 64, Limits(8, 900 * GIB, 0.0), []).jobs, 64)
         self.assertIsNone(decide('build', '/a', 3, ROOMY, [active()]).jobs)
-        tight = decide('build', '/a', 8, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        tight = decide('build', '/a', 8, Limits(8, 4 * GIB, 0.0), [])
         self.assertEqual((tight.jobs, tight.outside), (None, True))
 
     def test_little_memory_lowers_the_jobs_of_a_lone_build(self):
-        answer = decide('proof', '/a', None, Limits(8, GUEST_MEMORY + 4 * GIB, 0.0), [])
+        answer = decide('proof', '/a', None, Limits(8, 4 * GIB, 0.0), [])
         self.assertEqual(answer.jobs, 2)
+        self.assertEqual(decide('build', '/a', None, Limits(12, 67 * GIB // 10, None), []).jobs, 6)
+
+    def test_one_job_can_start_beside_a_build_when_a_quarter_would_not_fit(self):
+        running = [active(jobs=1, memory=3 * GIB, used=GIB)]
+        tight = Limits(12, 5 * GIB, None)
+        self.assertEqual(decide('build', '/a', None, tight, running).jobs, 1)
+        self.assertIsNone(decide('build', '/a', 2, tight, running).jobs)
+        self.assertEqual(decide('build', '/a', 2, tight, running, memory=3 * GIB).jobs, 2)
 
     def test_a_running_guest_does_not_stop_a_build_from_using_fewer_jobs(self):
         guest = active('guest', 0, GUEST_MEMORY, GUEST_MEMORY)
@@ -53,7 +61,8 @@ class Decide(unittest.TestCase):
 
     def test_missing_readings_leave_only_processors_shared(self):
         self.assertEqual(decide('build', '/a', None, Limits(8, None, None), []).jobs, 8)
-        self.assertIsNone(decide('build', '/a', None, Limits(8, None, None), [active(jobs=9)]).jobs)
+        self.assertEqual(decide('build', '/a', None, Limits(8, None, None), [active(jobs=9)]).jobs, 1)
+        self.assertIsNone(decide('build', '/a', None, Limits(8, None, None), [active(jobs=10)]).jobs)
 
     def test_a_stalling_machine_starts_nothing_new(self):
         answer = decide('build', '/a', None, Limits(8, 200 * GIB, 40.0), [active(jobs=1)])
@@ -64,7 +73,7 @@ class Decide(unittest.TestCase):
         self.assertEqual(decide('guest', '/a', None, ROOMY, [active('guest', 0, place='/b')]).jobs, 0)
         self.assertIsNone(decide('guest', '/a', None, ROOMY, [active('guest', 0, place='/a')]).jobs)
 
-    def test_builds_stay_within_the_processors_and_leave_room_for_a_guest(self):
+    def test_builds_stay_within_the_processors_and_memory_and_guests_use_the_remainder(self):
         choose = random.Random(1908)
         for _ in range(3000):
             host = choose.randint(1, 64)
@@ -85,9 +94,28 @@ class Decide(unittest.TestCase):
                 if len(running) > 1:
                     self.assertLessEqual(sum(entry['jobs'] for entry in running),
                                          max(host, running[0]['jobs']) + capacity.share(host))
-                self.assertLessEqual(promised + GUEST_MEMORY, free)
-            if running:
-                self.assertEqual(decide('guest', '/a', None, Limits(host, free, None), running).jobs, 0)
+                self.assertLessEqual(promised, free)
+            guest = decide('guest', '/a', None, Limits(host, free, None), running)
+            self.assertEqual(guest.jobs == 0, free - promised >= GUEST_MEMORY)
+
+    def test_automatic_jobs_are_the_largest_count_that_fits_beside_running_work(self):
+        choose = random.Random(2035)
+        for _ in range(2000):
+            cpus = choose.randint(1, 64)
+            free = choose.choice((None, choose.randrange(64 * GIB)))
+            kind = choose.choice(('build', 'test', 'proof'))
+            need = capacity.NEEDS[kind]
+            running = [active(jobs=choose.randint(1, cpus), memory=choose.randrange(12 * GIB),
+                              used=choose.randrange(12 * GIB)) for _ in range(choose.randrange(4))]
+            if choose.choice((True, False)):
+                running.append(active('guest', 0, GUEST_MEMORY, choose.randrange(6 * GIB)))
+            jobs = sum(entry['jobs'] for entry in running)
+            promised = sum(max(0, entry['memory'] - entry['used']) for entry in running)
+            possible = [n for n in range(1, cpus + 1)
+                        if n + jobs <= cpus + max(1, cpus // 4)
+                        and (free is None or promised + need.fixed + n * need.each <= free)]
+            answer = decide(kind, '/a', None, Limits(cpus, free, None), running)
+            self.assertEqual(answer.jobs, max(possible, default=None))
 
 
 class Readings(unittest.TestCase):
@@ -113,12 +141,99 @@ class Readings(unittest.TestCase):
         (self.leaf / 'memory.stat').write_text(f'anon 1\ninactive_file {GIB}\n')
         self.assertEqual(self.read(), Limits(4, 5 * GIB, 2.5))
 
+    def test_an_idle_lever_group_can_reclaim_its_active_file_cache(self):
+        (self.proc / 'meminfo').write_text(f'MemAvailable: {11 << 20} kB\n')
+        outside = capacity.read_limits(self.proc, self.cgroup, affinity=12)
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.max').write_text('max\n')
+        (self.leaf.parent / 'memory.high').write_text(str(12 * GIB))
+        (self.leaf.parent / 'memory.max').write_text(str(16 * GIB - GIB // 2))
+        (self.leaf.parent / 'memory.current').write_text(str(6 * GIB))
+        (self.leaf.parent / 'memory.stat').write_text(
+            f'anon {GIB}\nfile {5 * GIB}\nactive_file {4 * GIB}\ninactive_file {GIB}\n')
+        inside = capacity.read_limits(self.proc, self.cgroup, affinity=12)
+        self.assertEqual(inside, outside)
+        self.assertEqual(inside.memory_free, 11 * GIB)
+        for limits in (outside, inside):
+            self.assertEqual(decide('build', '/a', None, limits, []).jobs, 12)
+
+    def test_only_clean_file_pages_on_the_file_lists_count_as_available(self):
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.high').write_text(str(12 * GIB))
+        (self.leaf / 'memory.current').write_text(str(13 * GIB))
+        (self.leaf / 'memory.stat').write_text(
+            f'file {10 * GIB}\nshmem {5 * GIB}\ninactive_file {2 * GIB}\nactive_file {2 * GIB}\n'
+            f'file_dirty {GIB}\nfile_writeback {GIB // 2}\nunevictable {GIB}\n')
+        self.assertEqual(self.read().memory_free, GIB + GIB // 2)
+        (self.leaf / 'memory.stat').write_text(f'file {10 * GIB}\nshmem {9 * GIB}\nactive_file {9 * GIB}\n')
+        self.assertEqual(self.read().memory_free, 0)
+        (self.leaf / 'memory.stat').write_text(
+            f'anon {9 * GIB}\nkernel {GIB}\nfile {10 * GIB}\nactive_file {9 * GIB}\n')
+        self.assertEqual(self.read().memory_free, 2 * GIB)
+
+    def test_cache_cannot_raise_free_memory_above_the_machine_or_either_group_limit(self):
+        choose = random.Random(2035)
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        for _ in range(100):
+            host, high, hard, used, active, inactive = (choose.randrange(1 << 24) for _ in range(6))
+            (self.proc / 'meminfo').write_text(f'MemAvailable: {host} kB\n')
+            (self.leaf / 'memory.high').write_text(str(high << 10))
+            (self.leaf / 'memory.max').write_text(str(hard << 10))
+            (self.leaf / 'memory.current').write_text(str(used << 10))
+            (self.leaf / 'memory.stat').write_text(f'active_file {active << 10}\ninactive_file {inactive << 10}\n')
+            charged = max(0, used - active - inactive)
+            self.assertEqual(self.read().memory_free, min(host, max(0, min(high, hard) - charged)) << 10)
+
+    def test_a_bad_cache_counter_leaves_the_other_readings_intact(self):
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.high').write_text(str(8 * GIB))
+        (self.leaf / 'memory.current').write_text(str(5 * GIB))
+        (self.leaf / 'memory.stat').write_text(f'inactive_file bad\nfile_dirty -1\nactive_file {GIB}\n')
+        self.assertEqual(self.read().memory_free, 4 * GIB)
+        (self.leaf / 'memory.stat').write_text('inactive_file \nactive_file -20\n')
+        self.assertEqual(self.read().memory_free, 3 * GIB)
+        (self.leaf / 'memory.current').write_text('-1')
+        self.assertIsNone(self.read().memory_free)
+        (self.leaf / 'memory.current').unlink()
+        self.assertIsNone(self.read().memory_free)
+
+    def test_mapped_files_do_not_also_count_as_memory_used_by_a_build(self):
+        pages = 4 * GIB // os.sysconf('SC_PAGE_SIZE')
+        for pid, parent in ((10, 1), (11, 10), (12, 1)):
+            folder = self.proc / str(pid)
+            folder.mkdir()
+            (folder / 'stat').write_text(f'{pid} (build) S {parent} ' + '0 ' * 17 + f'100 0 {pages}\n')
+            (folder / 'status').write_text(
+                f'VmRSS: {4 << 20} kB\nRssAnon: {1 << 19} kB\nRssFile: {7 << 19} kB\n')
+        used = capacity._tree_bytes(capacity.processes(self.proc), [10, 11])
+        self.assertEqual(used, GIB)
+        running = [active(jobs=3, memory=5 * GIB, used=used)]
+        self.assertIsNone(decide('build', '/a', None, Limits(12, 6 * GIB, None), running).jobs)
+
+    def test_forked_processes_share_credit_for_anonymous_pages(self):
+        for pid, parent in ((20, 1), (21, 20)):
+            folder = self.proc / str(pid)
+            folder.mkdir()
+            (folder / 'stat').write_text(f'{pid} (build) S {parent} ' + '0 ' * 17 + '100 0 0\n')
+            (folder / 'status').write_text('RssAnon: 65536 kB\n')
+            (folder / 'smaps_rollup').write_text('Pss_Anon: 32768 kB\n')
+        table = capacity.processes(self.proc)
+        used = capacity._tree_bytes(table, [20])
+        self.assertEqual(used, 64 << 20)
+        running = [active(jobs=1, memory=GIB, used=used)]
+        tight = Limits(12, 15 * GIB // 4 - (96 << 20), 0.0)
+        self.assertIsNone(decide('build', '/a', None, tight, running).jobs)
+        (self.proc / '21/smaps_rollup').write_text('Pss_Anon: 0 kB\n')
+        self.assertEqual(capacity._tree_bytes(table, [20]), 32 << 20)
+
     def test_missing_and_malformed_readings_are_unknown(self):
         self.assertEqual(self.read(), Limits(16, None, None))
         (self.proc / 'meminfo').write_text('MemAvailable:\n')
         (self.proc / 'pressure/memory').write_text('full nothing\n')
         (self.proc / 'self/cgroup').write_text('0::/user/work\n')
         (self.leaf / 'cpu.max').write_text('odd\n')
+        self.assertEqual(self.read(), Limits(16, None, None))
+        (self.proc / 'meminfo').write_text('MemAvailable: -1 kB\n')
         self.assertEqual(self.read(), Limits(16, None, None))
 
 
@@ -180,13 +295,16 @@ class Shared(unittest.TestCase):
             self.assertEqual(len(self.live()), 1)
         self.assertEqual(self.live(), [])
 
-    def test_a_machine_filled_by_other_work_delays_a_build_but_not_for_ever(self):
-        now = [0]
-        with self.reserve(limits=Limits(8, 0, 0.0), clock=lambda: now[0],
-                          sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
-            self.assertEqual(space.jobs, 1)
-            self.assertEqual(self.live()[0]['memory'], capacity.NEEDS['build'].fixed + capacity.NEEDS['build'].each)
-        self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+    def test_only_outside_work_delays_the_first_request_for_at_most_a_minute(self):
+        for kind, jobs, expected in (('build', None, 1), ('build', 4, 4), ('guest', None, None)):
+            now = [0]
+            with self.subTest(kind=kind, jobs=jobs), self.reserve(
+                    kind, jobs=jobs, limits=Limits(8, 0, 0.0), clock=lambda: now[0],
+                    sleep=lambda _: now.__setitem__(0, now[0] + 10)) as space:
+                self.assertEqual(now[0], capacity.OUTSIDE_GRACE)
+                self.assertEqual(space.jobs, expected)
+                need = capacity.NEEDS[kind]
+                self.assertEqual(self.live()[0]['memory'], need.fixed + need.each * (expected or 0))
         self.assertIn('starting anyway', self.said.getvalue())
 
     def test_work_inside_a_reservation_shares_it(self):
@@ -205,6 +323,101 @@ class Shared(unittest.TestCase):
                 self.assertEqual(space.jobs, 8)
         blocked.join(20)
         self.assertEqual(self.live(), [])
+
+    def test_even_a_build_already_in_line_leaves_the_next_opening_for_a_guest(self):
+        ledger = capacity.Ledger(self.folder)
+        holder = self.enterContext(self.reserve(jobs=8))
+        pending = None
+
+        def advance(delay):
+            nonlocal pending
+            self.assertEqual(delay, capacity.POLL)
+            if pending is None:
+                request = dict(self.live()[0], kind='guest', place='/b', name='b', active=False,
+                               jobs=0, memory=GUEST_MEMORY)
+                path, file = ledger.add(request)
+                pending = self.enterContext(capacity.Reservation(None, ledger, path, file))
+                holder.release()
+            else:
+                build, _ = self.live()
+                self.assertIn('guest in b', build['reason'])
+                pending.release()
+
+        with self.reserve(jobs=8, sleep=advance):
+            self.assertEqual(len(self.live()), 1)
+        self.assertEqual(self.live(), [])
+
+    def test_a_guest_arriving_between_builds_waits_for_only_the_next_build(self):
+        ledger = capacity.Ledger(self.folder)
+        running = self.enterContext(self.reserve(jobs=8))
+        template = dict(self.live()[0], active=False, jobs=0, memory=0)
+
+        def queue(kind, place):
+            path, file = ledger.add(dict(template, kind=kind, place=place, name=place))
+            return self.enterContext(capacity.Reservation(None, ledger, path, file))
+
+        first = queue('build', 'first')
+        queue('build', 'second')
+        running.release()
+        queue('guest', 'guest')
+        self.assertEqual(capacity._first_in_line(self.live())['name'], 'first')
+        first.release()
+        self.assertEqual(capacity._first_in_line(self.live())['name'], 'guest')
+
+    def test_a_guest_starts_on_the_first_poll_with_room_and_later_work_cannot_take_it(self):
+        tight = Limits(12, 11 * GIB, 0.0)
+        now = [0]
+        holder = self.enterContext(self.reserve(limits=tight, place='/running'))
+
+        def advance(delay):
+            now[0] += delay if now[0] else capacity.OUTSIDE_GRACE
+            if now[0] >= capacity.OUTSIDE_GRACE + 2 * capacity.POLL:
+                holder.release()
+            with self.assertRaisesRegex(capacity.GaveUp, 'guest'):
+                self.reserve(limits=tight, wait=0)
+            with self.assertRaisesRegex(capacity.GaveUp, 'guest in b'):
+                self.reserve('guest', place='/c', limits=tight, wait=0)
+
+        with self.reserve('guest', place='/b', limits=tight, clock=lambda: now[0], sleep=advance,
+                          wait=capacity.OUTSIDE_GRACE + 5):
+            self.assertEqual(now[0], capacity.OUTSIDE_GRACE + 2 * capacity.POLL)
+            self.assertEqual(self.live()[0]['memory'], GUEST_MEMORY)
+        self.assertIn('build in running', self.said.getvalue())
+
+    def test_a_guest_regains_its_place_as_soon_as_its_checkout_is_free(self):
+        running = self.enterContext(self.reserve('guest', place='/a'))
+
+        def advance(delay):
+            running.release()
+            with self.assertRaisesRegex(capacity.GaveUp, 'guest in a'):
+                self.reserve(wait=0)
+
+        with self.reserve('guest', place='/a', sleep=advance, wait=5):
+            self.assertEqual(len(self.live()), 1)
+
+    def test_new_guests_cannot_keep_passing_a_build_after_the_running_builds_end(self):
+        tight = Limits(12, 11 * GIB, 0.0)
+        guest = self.enterContext(self.reserve('guest', place='/a', memory=10 * GIB))
+
+        def advance(delay):
+            guest.release()
+            with self.assertRaisesRegex(capacity.GaveUp, 'build in b'):
+                self.reserve('guest', place='/c', limits=tight, wait=0)
+
+        with self.reserve(place='/b', limits=tight, sleep=advance, wait=5) as build:
+            self.assertEqual(build.jobs, 12)
+
+    def test_status_and_waits_report_only_real_reservations(self):
+        output = io.StringIO()
+        with mock.patch.object(capacity, 'state_folder', return_value=self.folder), \
+                mock.patch.object(capacity, 'read_limits', return_value=ROOMY), contextlib.redirect_stdout(output):
+            capacity.show_status()
+        self.assertNotIn('guest', output.getvalue())
+        self.assertIn('nothing is reserved', output.getvalue())
+        with self.assertRaises(capacity.GaveUp) as stopped:
+            self.reserve(limits=Limits(12, 2 * GIB, None), wait=0)
+        self.assertNotIn('guest', str(stopped.exception))
+        self.assertIn('2.0 GiB is free', str(stopped.exception))
 
     def start(self, *options, code='import time; time.sleep(60)'):
         env = dict(os.environ, CROWBAR_CAPACITY_DIR=str(self.folder), PYTHONUNBUFFERED='1')

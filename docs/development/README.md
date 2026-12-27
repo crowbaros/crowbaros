@@ -6,6 +6,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | Page | Purpose |
 | --- | --- |
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
+| [Room for builds and a guest](build-capacity-2026-12-27.md) | Elapsed time, peak memory, stalls and a guest's wait beside two or three builds |
 | [formal-verification.md](formal-verification.md) | Formal verification with Kani: standards, local runner, counterexamples, test rationalization, and CI integration |
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
 | [The Software app's design](software-app.md) | Approved mockups for finding, installing and updating apps in one place, in Dark, Light and a narrow window, with the rules behind each screen |
