@@ -4647,8 +4647,14 @@ then new work and messages to idle children are refused.
   when the answer waits and name the tasks to read. A child whose turn has ended then
   shows **Waiting for you** in the thread list too. If Lever restarts before work
   that was brought back later has reached the child, that work is on hold in the
-  child's thread until the person decides again. The thread list doesn't show this,
-  because the child's task is over.
+  child's thread until the person decides again. The thread list shows
+  **Result on hold** even after the child's task ends. The same mark appears on
+  a thread you started. In the drawer, use the **on hold** count to reach the
+  thread that gave the work. Reading an interrupted task lets the child
+  answer its parent, but the decision to resume that task or return what it
+  saved is still yours. If another task must finish before either choice
+  is available, the mark waits for it. The mark clears when nothing else
+  waits for your decision.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.
@@ -6021,6 +6027,12 @@ Reply:
   waits for the person, while a delegate that has ended its turn can't answer until
   the person decides about [interrupted work below it](#passing-work-on), or while a
   task this thread gave [`needs`](#tasks) the person to start.
+- `result_on_hold` is true when the person can resume work or return results
+  on the owning thread and its own assignment has ended or it had none.
+  It is omitted while a move to another harness is pending and for results
+  that still come automatically. An open assignment that waits for your
+  decision goes on showing `waiting`. The drawer counts each owner once
+  and can take you to it even when its row is folded into another thread.
 - `pending` on the surface socket lists the requests waiting for a person,
   including Share cards. Each entry has a short `title` and a `link` for
   [`open-request`](#open-request). The title is the first line, up to 80

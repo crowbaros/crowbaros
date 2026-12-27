@@ -1710,6 +1710,14 @@ exercise the choices and verify which prompts reach the harness.
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
+- **Result on hold** means the person can bring back a result that would
+  otherwise stay there, including one for a child whose own task ended.
+  The **on hold** count above the list opens the thread that gave the work
+  or offers a choice of threads. A folded project shows its own count
+  when no question, failure or live work takes its place.
+  Each count includes a thread once, even when it holds several results.
+  A parent row can show a child's hold without adding to that count.
+  A question still shows **Waiting for you**.
 - **Results for turn 2** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Retry**. **Stop all** in the
@@ -1900,7 +1908,8 @@ exercise the choices and verify which prompts reach the harness.
   task gives that space to its parent until all three columns fit.
   An expanded heading shows drafts and the five most recently active threads.
   Older threads stay visible when selected, waiting, working, queued or
-  holding a draft. **Show more** reveals up to five more threads at a time.
+  holding a draft or a result. **Show more** reveals up to five more
+  threads at a time.
   The list scrolls to fit the new rows and puts the keyboard on the first one.
   Click a failed or unread count to open the thread, or choose one when
   several match. The count stays available when a matching thread is
