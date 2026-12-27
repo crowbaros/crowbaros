@@ -181,6 +181,32 @@ fn the_main_session_is_told_when_its_report_access_changed() {
 }
 
 #[test]
+fn a_mismatched_call_in_a_verified_report_is_explained_to_the_main_session() {
+    for field in ["prompt_id", "tool_use_id", "tool_input"] {
+        let mut h = waiting();
+        for event in report("draft", "run", "bash", "next") {
+            heard(&mut h, event);
+        }
+        let [message, mut callback] = calling("read", "next");
+        heard(&mut h, message);
+        callback["request"]["input"][field] = if field == "tool_input" {
+            json!({"instance":"other"})
+        } else {
+            json!("unrelated")
+        };
+        let (decision, _) = h.caller.callback(&callback["request"]);
+        let output = &decision["hookSpecificOutput"];
+        let reason = output["permissionDecisionReason"].as_str().unwrap();
+        assert_eq!(output["permissionDecision"], "deny");
+        assert!(
+            reason.contains("verify") && reason.contains("new message"),
+            "{field}: {reason}"
+        );
+        assert!(!claim(&mut h, "read"));
+    }
+}
+
+#[test]
 fn only_a_successful_single_person_prompt_can_leave_work_for_a_report() {
     for change in [
         "no-request",
