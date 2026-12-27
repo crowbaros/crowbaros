@@ -85,9 +85,16 @@ pub(crate) mod tests {
         pub(super) cursor: AtomicBool,
         input: Mutex<InputSettings>,
         power: Mutex<PowerSettings>,
+        pub(super) on_lock: Mutex<Option<OnLock>>,
     }
 
+    type OnLock = Box<dyn Fn() -> Result<(), FulcrumError> + Send>;
+
     impl FulcrumBridge for FakeSettingsBridge {
+        fn lock(&self) -> Result<(), FulcrumError> {
+            self.on_lock.lock().unwrap().as_ref().unwrap()()
+        }
+
         fn supports_cursor(&self) -> Result<bool, FulcrumError> {
             Ok(self.cursor.load(Ordering::Acquire))
         }
@@ -407,6 +414,7 @@ pub(crate) mod tests {
                 gpu: "VirtIO GPU".into(),
                 disk: "4.0 GiB / 32.0 GiB (btrfs)".into(),
             }),
+            person: "Alex".into(),
             default_apps_paths: Ok(crowbar_actions::apps::FolderApps {
                 home: root.path().to_owned(),
                 uid: crowbar_ipc::peer::current_euid(),

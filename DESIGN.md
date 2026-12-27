@@ -231,7 +231,7 @@ Keep the header and actions outside the scrolling content. Give keyboard focus r
 
 Show the page name once in compact windows. Give each system page one **Refresh** action in the footer. Disable it while reading and show progress alongside it. Leave room for a scrollbar at the right edge of long pages.
 
-**The Stable Actions Rule.** Keep the status and recovery actions reachable while the settings content scrolls. In Appearance, that is the row with the tabs and Undo.
+**The Stable Actions Rule.** Keep the status and recovery actions reachable while the settings content scrolls. In Appearance and Wallpapers, that is the row with the tabs and Undo.
 
 **Tabs.** Where one page holds two or three views, name them in a row of plain text tabs over a hairline: 14px semibold in the muted ink, the open one bold in the text ink over a 2px line in the signal color. No fills, boxes or pills. Put a quiet action that holds for every view, such as Undo, at the end of the row. Left and Right move between tabs, and Tab stops once in the row. In a window under 300px tall the row scrolls with the page.
 
@@ -542,11 +542,13 @@ Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down m
 
 ### Wallpapers page
 
-The [Wallpapers page](apps/studio-settings/README.md#wallpapers) and Appearance are two views of one desktop, so they share their parts: the row that stays in view with **Undo** at its end, the desktop sample, the card grid, the chips that narrow a gallery, the search field, the check at the end of a card's name and the words of a refusal. A choice, an Undo or a refusal on one page shows on the other. The row begins with the page's name, where Appearance has its tabs. The wallpaper on the desktop, the prompt and the gallery follow each other and scroll together.
+The [Wallpapers page](apps/studio-settings/README.md#wallpapers) and Appearance are two views of one desktop, so they share their parts: the row that stays in view with the tabs and **Undo**, the desktop sample, the card grid, the chips that narrow a gallery, the search field, the check at the end of a card's name and the words of a refusal. A choice, an Undo or a refusal on one page shows on the other. The row holds two tabs, **Desktop** and **Lock Screen**. The wallpaper on show, the prompt and the gallery follow each other and scroll together. Both tabs share the prompt and the gallery. Only what a click applies to and the check on a card follow the tab, so the search, the filter and the place in the gallery stay when it changes.
 
 Show the desktop sample at a quarter of the width, from 224 to 344px, with the wallpaper's name in 23px bold type beside it. Set Fit and Dim in one column and Tint and Keep in a second one that starts on the same lines. Keep **Create theme from wallpaper** as a quiet button at the end of the name's row, disabled, not removed, when there is no picture. **Generate** is the only filled button on the page.
 
-In windows with 1600px or more for the content, put the prompt beside the controls, as tall as they are and 960px wide at most, so that the gallery starts higher. With less than 748px, keep a row of the gallery on the first screen: fold Fit, Dim, Tint and Keep behind a quiet **Adjust**, and show the prompt's options only once the prompt is in use.
+On **Lock Screen**, show the lock screen itself in place of the desktop sample: the real one, drawn small, in the shape of the display the window is on, with the time, the person's name and an empty field. Give it about a third of the width, from 240 to 420px, since its parts are small. Set **Layout** above the other controls. Fit and Dim keep their places, and **Follow desktop wallpaper** stands above Tint where Desktop has Keep. While it is on, Fit, Dim and Tint show the desktop's values at 50% opacity and cannot be changed, and the line below the name says that they are the desktop's. A click in the gallery then turns it off and sets the picture in one step. **Lock Now** is a quiet button at the end of the name's row.
+
+In windows with 1600px or more for the content, put the prompt beside the controls, as tall as they are and 960px wide at most, so that the gallery starts higher. With less than 748px, keep a row of the gallery on the first screen: fold Fit, Dim, Tint, Keep and Follow behind a quiet **Adjust**, leave Layout in view, and show the prompt's options only once the prompt is in use.
 
 The prompt grows to three rows before it scrolls. Time and **Cancel** take the place of **Generate** while a picture is made, so nothing below moves. Say what went wrong on its own line below the prompt, with an icon. A finished picture comes forward by itself only if the person is still at the prompt. Otherwise the footer offers **Show it**. The footer is there only while it has something to say.
 

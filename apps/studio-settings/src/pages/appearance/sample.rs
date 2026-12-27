@@ -7,7 +7,7 @@ use super::{
     tools::Tools,
 };
 use crate::theme::Palette;
-use crowbar_actions::appearance::thumbnails::ThumbnailSize;
+use crowbar_actions::appearance::{WallpaperTarget, thumbnails::ThumbnailSize};
 use crowbar_theme::wallpaper::Fit;
 use crowbar_ui::{SampleWallpaper, wallpaper_desktop_scene};
 use gpui::{App, Div, Role, Stateful, Window, prelude::*};
@@ -15,13 +15,20 @@ use gpui::{App, Div, Role, Stateful, Window, prelude::*};
 impl AppearancePage {
     pub(in crate::pages) fn sample_files(&self) -> impl Iterator<Item = &PictureFile> {
         let state = &self.state;
-        let shown = [state.picture_file(), state.listed_file(), state.picture_before()];
-        shown.into_iter().flatten()
+        let shown = [WallpaperTarget::Desktop, WallpaperTarget::Lock]
+            .into_iter()
+            .flat_map(|target| [state.picture_file_on(target), state.listed_file_on(target)]);
+        shown.flatten().chain(state.pictures_before())
     }
 
-    fn picture_on_show(&self, width: f32, scale: f32) -> Option<(&PictureFile, super::pictures::Shown)> {
+    fn picture_on_show(
+        &self,
+        target: WallpaperTarget,
+        width: f32,
+        scale: f32,
+    ) -> Option<(&PictureFile, super::pictures::Shown)> {
         let size = ThumbnailSize::for_width((width * scale) as u32);
-        let files = [self.state.picture_file(), self.state.listed_file()];
+        let files = [self.state.picture_file_on(target), self.state.listed_file_on(target)];
         let shown = files
             .into_iter()
             .flatten()
@@ -31,15 +38,21 @@ impl AppearancePage {
 
     #[cfg(test)]
     pub(crate) fn settled_picture(&self) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let (_, shown) = self.picture_on_show(300., 1.)?;
+        let (_, shown) = self.picture_on_show(WallpaperTarget::Desktop, 300., 1.)?;
         (shown.opacity >= 1.).then_some(shown.image)
     }
 
-    pub(in crate::pages) fn sample_wallpaper(&self, width: f32, window: &Window, cx: &App) -> SampleWallpaper {
-        let (setup, colors) = (self.state.setup(), self.state.colors().colors);
+    pub(in crate::pages) fn sample_wallpaper(
+        &self,
+        target: WallpaperTarget,
+        width: f32,
+        window: &Window,
+        cx: &App,
+    ) -> SampleWallpaper {
+        let (setup, colors) = (self.state.setup_on(target), self.state.colors().colors);
         let fit = setup.adjustments.fit;
         let picture = self
-            .picture_on_show(width, window.scale_factor())
+            .picture_on_show(target, width, window.scale_factor())
             .and_then(|(file, shown)| {
                 let own_size = match fit {
                     Fit::Fill => shown.pixels(),
@@ -60,9 +73,19 @@ impl AppearancePage {
         }
     }
 
+    pub(in crate::pages) fn shown_on_lock_screen(&self, width: f32, window: &Window) -> WallpaperTarget {
+        let size = ThumbnailSize::for_width((width * window.scale_factor()) as u32);
+        let own = self.state.picture_file_on(WallpaperTarget::Lock);
+        if own.is_some_and(|own| self.pictures.missing(own, size)) {
+            WallpaperTarget::Desktop
+        } else {
+            WallpaperTarget::Lock
+        }
+    }
+
     pub(in crate::pages) fn desktop_sample(&self, width: f32, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let state = &self.state;
-        let wallpaper = self.sample_wallpaper(width, tools.window, tools.cx);
+        let wallpaper = self.sample_wallpaper(WallpaperTarget::Desktop, width, tools.window, tools.cx);
         let style = tools.palette.surface_style(state.preferences().visuals);
         wallpaper_desktop_scene(wallpaper, tools.palette, width, style)
             .id("desktop-preview")
@@ -81,7 +104,7 @@ impl AppearancePage {
         let setup = state.setup();
         let on_show = state.theme().is_some_and(|shown| shown.id == theme.id);
         let shown = if setup.keep || on_show {
-            self.picture_on_show(width, tools.window.scale_factor())
+            self.picture_on_show(WallpaperTarget::Desktop, width, tools.window.scale_factor())
                 .map(|(_, shown)| shown)
         } else {
             let size = ThumbnailSize::for_width((width * tools.window.scale_factor()) as u32);

@@ -26,7 +26,7 @@ use crate::{
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{self, AppearancePaths, AppearancePreferences},
+    appearance::{self, AppearancePaths, AppearancePreferences, WallpaperTarget},
     fulcrum::FulcrumBridge,
 };
 use crowbar_theme::wallpaper::Status;
@@ -43,7 +43,7 @@ pub(crate) struct AppearancePage {
     reading: bool,
     stale: bool,
     undo: FocusHandle,
-    tabs: tabs::Tabs,
+    tabs: tabs::Tabs<Tab>,
     themes: themes::Themes,
     style: style::Controls,
     recovery: recovery::Controls,
@@ -365,7 +365,7 @@ impl SettingsPage for AppearancePage {
         let body = self.recovery(&tools).unwrap_or_else(|| match self.tabs.current {
             Tab::Themes => self.themes(&tools),
             Tab::Style => {
-                let wallpaper = self.sample_wallpaper(style::PICTURE_WIDTH, window, cx);
+                let wallpaper = self.sample_wallpaper(WallpaperTarget::Desktop, style::PICTURE_WIDTH, window, cx);
                 self.style.page(&self.state, wallpaper, &self.scroll, &tools)
             }
         });

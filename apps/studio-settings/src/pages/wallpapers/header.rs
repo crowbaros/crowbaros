@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The wallpaper on the desktop: a sample of it, and how every display shows it.
+//! The wallpaper on the desktop: a sample of it, and how every display shows it. The Lock Screen tab
+//! arranges the same controls for its own.
 
 use super::{WallpapersPage, create, full_text, is_cut, text_width};
 use crate::{
@@ -13,6 +14,7 @@ use crate::{
     },
     scroll,
 };
+use crowbar_actions::appearance::WallpaperTarget;
 use crowbar_theme::{
     accessibility::ContrastMode,
     typography::TextSize,
@@ -33,22 +35,24 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 const SAMPLE_GAP: f32 = 24.;
 const COLUMN_GAP: f32 = 32.;
 const FIELD_LABEL: f32 = 42.;
+pub(super) const LAYOUT_LABEL: f32 = 52.;
 const FIT_FRAME: f32 = 2.;
 const FIT_INSET: f32 = 12.;
 const DIM_RAIL: f32 = 152.;
 const DIM_GAP: f32 = 6.;
 const DIM_VALUE: f32 = 34.;
 const SWITCHES: f32 = 236.;
+const FOLLOWS: &str = "Follow desktop wallpaper";
 const DIM_STEP: u8 = 5;
 const DIM_SETTLES: Duration = Duration::from_millis(400);
 
 pub(super) struct Controls {
     pub(super) theme: FocusHandle,
     fit: [FocusHandle; Fit::ALL.len()],
-    dim: FocusHandle,
+    pub(super) dim: FocusHandle,
     tint: FocusHandle,
     keep: FocusHandle,
-    adjust: FocusHandle,
+    pub(super) adjust: FocusHandle,
     pub(super) open: bool,
     pub(super) stacked: bool,
     pub(super) dimming: Option<Dimming>,
@@ -68,6 +72,7 @@ fn dim_at(rail: Bounds<Pixels>, x: Pixels) -> Dim {
 enum Switch {
     Tint,
     Keep,
+    Follow,
 }
 
 impl Controls {
@@ -90,19 +95,16 @@ impl Controls {
         self.open |= self.fit.iter().chain(others).any(|focus| focus.is_focused(window));
     }
 
-    pub(super) fn beside_lost(&self, undo_lost: bool, window: &Window) -> Option<FocusHandle> {
+    pub(super) fn is_focused(&self, window: &Window) -> bool {
         let shown = [&self.theme, &self.dim, &self.tint, &self.keep, &self.adjust];
-        let mut controls = shown.into_iter().chain(&self.fit);
-        let near = if self.stacked { &self.adjust } else { &self.dim };
-        let lost = undo_lost || controls.any(|focus| focus.is_focused(window));
-        lost.then(|| near.clone())
+        shown.into_iter().chain(&self.fit).any(|focus| focus.is_focused(window))
     }
 }
 
 impl WallpapersPage {
     pub(super) fn hold_dim(&mut self, dim: Dim, rail: Option<Bounds<Pixels>>, cx: &mut Context<Settings>) {
         self.move_on();
-        self.appearance.state.hold_dim(dim);
+        self.appearance.state.hold_dim(self.target(), dim);
         let _settle = rail.is_none().then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DIM_SETTLES).await;
@@ -112,49 +114,89 @@ impl WallpapersPage {
         self.controls.dimming = Some(Dimming { rail, _settle });
         cx.notify();
     }
+
+    fn dims(&self) -> bool {
+        self.appearance.state.editable() && !self.follows_desktop()
+    }
 }
 
 fn detail(page: &WallpapersPage) -> String {
-    let state = &page.appearance.state;
-    match state.wallpaper() {
-        Some(Choice::Plain(_)) if state.setup().keep => "Keeps its colors".into(),
+    let (state, target) = (&page.appearance.state, page.target());
+    if page.follows_desktop() {
+        return "Follows the desktop, with its Fit, Dim and Tint".into();
+    }
+    match state.wallpaper_on(target) {
+        Some(Choice::Plain(_)) if state.setup_on(target).keep => "Keeps its colors".into(),
         Some(Choice::Plain(_)) => format!("Follows the colors of {}", state.title()),
         Some(Choice::Picture(source)) => match state.listed(&source) {
             Some(listed) => listed.file.origin(),
             None if state.wallpapers().is_none() => String::new(),
             None => "No longer in your library".into(),
         },
-        None => match state.record().wallpaper_info().map(|info| info.origin) {
+        None => match state.wallpaper_origin_on(target) {
             Some(Origin::Personal | Origin::Ambiguous) => "Set from another app".into(),
             _ => "Included with CrowbarOS".into(),
         },
     }
 }
 
-pub(super) fn stacks(tools: &Tools<'_, '_>) -> bool {
+pub(super) fn stacks(target: WallpaperTarget, tools: &Tools<'_, '_>) -> bool {
     let width = tools.width();
-    width - side_sample(width) - SAMPLE_GAP < adjustments_width(tools)
+    width - sample_width(target, width) - SAMPLE_GAP < adjustments_width(target, tools)
+}
+
+fn sample_width(target: WallpaperTarget, width: f32) -> f32 {
+    match target {
+        WallpaperTarget::Desktop => side_sample(width),
+        WallpaperTarget::Lock => preview_width(width, false),
+    }
 }
 
 fn side_sample(width: f32) -> f32 {
     (width * 0.25).clamp(224., 344.).floor()
 }
 
+pub(super) fn preview_width(width: f32, stacked: bool) -> f32 {
+    if stacked {
+        (width * 0.42).clamp(112., 260.).floor()
+    } else {
+        (width * 0.32).clamp(240., 420.).floor()
+    }
+}
+
 fn stacked_sample(width: f32) -> f32 {
     (width * 0.38).clamp(96., 200.).floor()
 }
 
-pub(super) fn sample_width(window: &Window, text: TextSize) -> f32 {
-    side_sample(content_width(window, text))
+pub(super) fn picture_width(page: &WallpapersPage, window: &Window, text: TextSize) -> f32 {
+    let width = content_width(window, text);
+    match page.target() {
+        WallpaperTarget::Desktop => side_sample(width),
+        WallpaperTarget::Lock => preview_width(width, page.controls.stacked),
+    }
 }
 
-fn adjustments_width(tools: &Tools<'_, '_>) -> f32 {
+fn label_width(target: WallpaperTarget) -> f32 {
+    match target {
+        WallpaperTarget::Desktop => FIELD_LABEL,
+        WallpaperTarget::Lock => LAYOUT_LABEL,
+    }
+}
+
+fn switches_width(target: WallpaperTarget, tools: &Tools<'_, '_>) -> f32 {
+    match target {
+        WallpaperTarget::Desktop => tools.palette.grow(SWITCHES).into(),
+        WallpaperTarget::Lock => text_width(FOLLOWS, 13., tools.palette.interface.emphasis(), tools).ceil() + 46.,
+    }
+}
+
+fn adjustments_width(target: WallpaperTarget, tools: &Tools<'_, '_>) -> f32 {
     let p = tools.palette;
     let grown = |width: f32| f32::from(p.grow(width));
     let label = |fit: Fit| text_width(fit.label(), 13., p.interface.emphasis(), tools) + 2. * FIT_INSET;
     let fit = Fit::ALL.map(label).into_iter().sum::<f32>() + 2. * FIT_FRAME;
     let dim = grown(DIM_RAIL) + DIM_GAP + grown(DIM_VALUE);
-    grown(FIELD_LABEL) + fit.max(dim) + COLUMN_GAP + grown(SWITCHES) + 1.
+    grown(label_width(target)) + fit.max(dim) + COLUMN_GAP + switches_width(target, tools) + 1.
 }
 
 pub(super) fn creates_beside(tools: &Tools<'_, '_>) -> bool {
@@ -163,8 +205,10 @@ pub(super) fn creates_beside(tools: &Tools<'_, '_>) -> bool {
 
 fn name_block(page: &WallpapersPage, size: (f32, f32), room: f32, tools: &Tools<'_, '_>) -> Stateful<Div> {
     let p = tools.palette;
-    let (name, detail) = (page.appearance.state.wallpaper_name(), detail(page));
-    let themes = page.studio_file().map_or_default(|file| file.themes.join(", "));
+    let target = page.target();
+    let (name, detail) = (page.appearance.state.wallpaper_name_on(target), detail(page));
+    let shown = page.studio_file().filter(|_| !page.follows_desktop());
+    let themes = shown.map_or_default(|file| file.themes.join(", "));
     let cut = themes.split(", ").count() > 2
         || is_cut(&name, size.0, FontWeight::BOLD, room, tools)
         || is_cut(&detail, 13., p.interface.font().weight, room, tools);
@@ -172,7 +216,10 @@ fn name_block(page: &WallpapersPage, size: (f32, f32), room: f32, tools: &Tools<
     div()
         .id("wallpaper-name")
         .role(Role::Heading)
-        .aria_label(format!("Wallpaper: {name}"))
+        .aria_label(match target {
+            WallpaperTarget::Desktop => format!("Wallpaper: {name}"),
+            WallpaperTarget::Lock => format!("Lock screen wallpaper: {name}"),
+        })
         .when_some(full, gpui::StatefulInteractiveElement::tooltip)
         .min_w_0()
         .child(
@@ -193,23 +240,48 @@ fn name_block(page: &WallpapersPage, size: (f32, f32), room: f32, tools: &Tools<
 }
 
 pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
-    let p = tools.palette;
     let width = tools.width();
     if page.controls.stacked {
-        return stacked_header(page, width, tools);
+        let sample = stacked_sample(width);
+        let preview = page.appearance.desktop_sample(sample, tools);
+        return stacked_header(page, Some(preview), sample, create_button(page, false, tools), tools)
+            .when(page.controls.open, |header| header.child(adjustments(page, tools)));
     }
     let sample = side_sample(width);
-    let beside = creates_beside(tools);
-    let controls = f32::from(p.grow(640.));
-    let column = if beside { controls } else { width - sample - SAMPLE_GAP };
-    let roomy = column >= p.text_size().grow(510.);
-    let buttons = p.text_size().grow(if roomy { 236. } else { 146. });
+    let text = tools.palette.text_size();
+    let roomy = column_width(sample, tools) >= text.grow(510.);
+    let button = (
+        create_button(page, roomy, tools),
+        text.grow(if roomy { 236. } else { 146. }),
+    );
+    let preview = page.appearance.desktop_sample(sample, tools);
+    side_by_side(page, Some(preview), sample, button, adjustments(page, tools), tools)
+}
+
+fn column_width(sample: f32, tools: &Tools<'_, '_>) -> f32 {
+    if creates_beside(tools) {
+        tools.palette.grow(640.).into()
+    } else {
+        tools.width() - sample - SAMPLE_GAP
+    }
+}
+
+pub(super) fn side_by_side(
+    page: &WallpapersPage,
+    preview: Option<Stateful<Div>>,
+    sample: f32,
+    (button, button_width): (Stateful<Div>, f32),
+    controls: Div,
+    tools: &Tools<'_, '_>,
+) -> Div {
+    let p = tools.palette;
+    let width = column_width(sample, tools);
     let title = div()
         .flex()
         .items_start()
         .gap(px(12.))
-        .child(name_block(page, (23., 30.), column - buttons, tools).flex_1())
-        .child(create_button(page, roomy, tools).flex_none());
+        .child(name_block(page, (23., 30.), width - button_width, tools).flex_1())
+        .child(button.flex_none());
     let column = div()
         .min_w_0()
         .flex()
@@ -217,12 +289,9 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .justify_between()
         .gap(px(12.))
         .child(title)
-        .child(adjustments(page, tools));
-    let row = div()
-        .flex()
-        .gap(px(SAMPLE_GAP))
-        .child(page.appearance.desktop_sample(sample, tools));
-    if !beside {
+        .child(controls);
+    let row = div().flex().gap(px(SAMPLE_GAP)).children(preview);
+    if !creates_beside(tools) {
         return row.child(column.flex_1());
     }
     let heading = div()
@@ -231,7 +300,7 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
         .line_height(p.interface.line(30.))
         .font_weight(p.interface.emphasis())
         .child("Generate with the Agent");
-    row.child(column.flex_none().w(px(controls))).child(
+    row.child(column.flex_none().w(px(width))).child(
         div()
             .flex_1()
             .min_w_0()
@@ -245,45 +314,39 @@ pub(super) fn header(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     )
 }
 
-fn stacked_header(page: &WallpapersPage, width: f32, tools: &Tools<'_, '_>) -> Div {
+pub(super) fn stacked_header(
+    page: &WallpapersPage,
+    preview: Option<Stateful<Div>>,
+    sample: f32,
+    button: Stateful<Div>,
+    tools: &Tools<'_, '_>,
+) -> Div {
     let p = tools.palette;
-    let sample = stacked_sample(width);
-    let column = width - sample - 12.;
-    let buttons = p.text_size().grow(224.);
+    let column = tools.width() - sample - 12.;
     let actions = div()
         .flex()
         .flex_wrap()
         .gap(px(6.))
         .child(adjust_button(page, tools))
-        .child(create_button(page, false, tools));
-    let below = column < buttons;
+        .child(button);
+    let below = column < p.text_size().grow(224.);
     let (inside, under) = if below {
         (None, Some(actions))
     } else {
         (Some(actions), None)
     };
-    let row = div()
-        .flex()
-        .gap(px(12.))
-        .child(page.appearance.desktop_sample(sample, tools))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .gap(px(4.))
-                .child(name_block(page, (18., 24.), column, tools))
-                .children(inside),
-        );
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .child(row)
-        .children(under)
-        .when(page.controls.open, |header| header.child(adjustments(page, tools)))
+    let row = div().flex().gap(px(12.)).children(preview).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(px(4.))
+            .child(name_block(page, (18., 24.), column, tools))
+            .children(inside),
+    );
+    div().flex().flex_col().gap(px(12.)).child(row).children(under)
 }
 
 fn create_button(page: &WallpapersPage, roomy: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
@@ -317,68 +380,108 @@ fn adjust_button(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Stateful<Div> 
         .child(crowbar_ui::compact::disclosure(tools.palette, open))
 }
 
-fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+pub(super) fn field(label: &'static str, control: impl IntoElement, width: f32, tools: &Tools<'_, '_>) -> Div {
     let p = tools.palette;
-    let setup = page.appearance.state.setup();
-    let plain = setup.plain.is_some();
-    let field = |label: &'static str, control: gpui::AnyElement| {
-        div()
-            .flex()
-            .items_center()
-            .h(p.grow(32.))
-            .child(
-                div()
-                    .w(p.grow(FIELD_LABEL))
-                    .flex_none()
-                    .text_size(p.interface.px(13.))
-                    .font_weight(p.interface.emphasis())
-                    .child(label),
-            )
-            .child(control)
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .min_h(p.grow(32.))
+        .child(
+            div()
+                .w(p.grow(width))
+                .flex_none()
+                .text_size(p.interface.px(13.))
+                .font_weight(p.interface.emphasis())
+                .child(label),
+        )
+        .child(control)
+}
+
+pub(super) fn adjustments(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
+    let target = page.target();
+    let setup = page.appearance.state.setup_on(target);
+    let label = label_width(target);
+    let pictured = setup.plain.is_none() && !page.follows_desktop();
+    let fits = Control {
+        id: "wallpaper-fit",
+        name: "Fit",
+        enabled: pictured && page.appearance.state.editable(),
+        focus: |page: &WallpapersPage| &page.controls.fit,
+        label: Fit::label,
+        choose: WallpapersPage::set_fit,
     };
+    let fit = segments(page, fits, Fit::ALL, setup.adjustments.fit, tools);
+    let tint = switch_row(page, Switch::Tint, setup.adjustments.tint, pictured, tools);
     let column = || div().flex().flex_col().gap(px(8.));
+    let switches = column().w(px(switches_width(target, tools)));
     div()
         .flex()
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(8.))
-        .child(
-            column()
-                .child(field(
-                    "Fit",
-                    fit_control(page, setup.adjustments.fit, !plain, tools).into_any_element(),
-                ))
-                .child(field("Dim", dim_slider(page, tools).into_any_element())),
-        )
-        .child(
-            column()
-                .w(p.grow(SWITCHES))
-                .child(switch_row(page, Switch::Tint, setup.adjustments.tint, !plain, tools))
-                .child(switch_row(page, Switch::Keep, setup.keep, true, tools)),
-        )
+        .child(column().child(field("Fit", fit, label, tools)).child(field(
+            "Dim",
+            dim_slider(page, tools),
+            label,
+            tools,
+        )))
+        .child(match target {
+            WallpaperTarget::Desktop => {
+                switches
+                    .child(tint)
+                    .child(switch_row(page, Switch::Keep, setup.keep, true, tools))
+            }
+            WallpaperTarget::Lock => switches
+                .child(switch_row(page, Switch::Follow, page.follows_desktop(), true, tools))
+                .child(tint),
+        })
 }
 
-fn fit_control(page: &WallpapersPage, current: Fit, enabled: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
+pub(super) struct Control<T, const N: usize> {
+    pub(super) id: &'static str,
+    pub(super) name: &'static str,
+    pub(super) enabled: bool,
+    pub(super) focus: fn(&WallpapersPage) -> &[FocusHandle; N],
+    pub(super) label: fn(T) -> &'static str,
+    pub(super) choose: fn(&mut WallpapersPage, T, &mut Context<Settings>),
+}
+
+pub(super) fn segments<T: Copy + PartialEq + 'static, const N: usize>(
+    page: &WallpapersPage,
+    control: Control<T, N>,
+    all: [T; N],
+    current: T,
+    tools: &Tools<'_, '_>,
+) -> Stateful<Div> {
     let Tools { palette: p, window, cx } = *tools;
-    let enabled = enabled && page.appearance.state.editable();
+    let Control {
+        id,
+        name,
+        enabled,
+        focus: focus_of,
+        label,
+        choose,
+    } = control;
     let marked = p.contrast == ContrastMode::High;
     let mut group = div()
-        .id("wallpaper-fit")
+        .id(id)
         .role(Role::RadioGroup)
-        .aria_label("Fit")
+        .aria_label(name)
         .flex()
+        .flex_wrap()
         .p(px(FIT_FRAME))
         .rounded(px(8.))
         .bg(rgb(p.surface))
         .when(!enabled, |group| group.opacity(0.5));
-    for (index, fit) in Fit::ALL.into_iter().enumerate() {
-        let selected = fit == current;
-        let focus = &page.controls.fit[index];
+    for (index, choice) in all.into_iter().enumerate() {
+        let selected = choice == current;
+        let focus = &focus_of(page)[index];
         let focused = focus.is_focused(window);
         let segment = div()
-            .id(("fit", index))
+            .id((id, index))
             .role(Role::RadioButton)
-            .aria_label(fit.label())
+            .aria_label(label(choice))
             .aria_toggled(toggled(selected))
             .aria_disabled(!enabled)
             .track_focus(&focus.clone().tab_stop(selected))
@@ -406,25 +509,24 @@ fn fit_control(page: &WallpapersPage, current: Fit, enabled: bool, tools: &Tools
                     })
                     .when(focused, |segment| focus_ring(segment, p))
             })
-            .child(fit.label());
+            .child(label(choice));
         let segment = segment.when(enabled, |segment| {
             segment.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let last = Fit::ALL.len() - 1;
                 let next = match event.keystroke.key.as_str() {
                     _ if event.keystroke.modifiers.modified() => return,
-                    "left" | "up" => index.checked_sub(1).unwrap_or(last),
-                    "right" | "down" => (index + 1) % Fit::ALL.len(),
+                    "left" | "up" => index.checked_sub(1).unwrap_or(N - 1),
+                    "right" | "down" => (index + 1) % N,
                     _ => return,
                 };
                 cx.stop_propagation();
                 let page = &mut this.pages.wallpapers;
-                window.focus(&page.controls.fit[next], cx);
-                page.set_fit(Fit::ALL[next], cx);
+                window.focus(&focus_of(page)[next], cx);
+                choose(page, all[next], cx);
             }))
         });
         let settings = cx.weak_entity();
         group = group.child(bind_activate(segment, enabled, move |_, cx| {
-            let _ = settings.update(cx, |this, cx| this.pages.wallpapers.set_fit(fit, cx));
+            let _ = settings.update(cx, |this, cx| choose(&mut this.pages.wallpapers, choice, cx));
         }));
     }
     group
@@ -445,6 +547,12 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
             "Keep across theme changes",
             "Leave this wallpaper in place when the theme changes",
             &page.controls.keep,
+        ),
+        Switch::Follow => (
+            "follow-desktop",
+            FOLLOWS,
+            "Show the desktop's wallpaper on the lock screen, now and after it changes",
+            &page.lock_screen.follows,
         ),
     };
     let focused = focus.is_focused(window);
@@ -471,24 +579,34 @@ fn switch_row(page: &WallpapersPage, switch: Switch, on: bool, enabled: bool, to
         .child(toggle_pill(on, p));
     let settings = cx.weak_entity();
     bind_activate(row, enabled, move |_, cx| {
-        let edits = match switch {
-            Switch::Tint => SetupEdits {
-                tint: Some(!on),
-                ..Default::default()
-            },
-            Switch::Keep => SetupEdits {
-                keep: Some(!on),
-                ..Default::default()
-            },
-        };
-        let _ = settings.update(cx, |this, cx| this.pages.wallpapers.adjust(edits, cx));
+        let _ = settings.update(cx, |this, cx| {
+            let page = &mut this.pages.wallpapers;
+            let edits = SetupEdits::default();
+            match switch {
+                Switch::Tint => page.adjust(
+                    SetupEdits {
+                        tint: Some(!on),
+                        ..edits
+                    },
+                    cx,
+                ),
+                Switch::Keep => page.adjust(
+                    SetupEdits {
+                        keep: Some(!on),
+                        ..edits
+                    },
+                    cx,
+                ),
+                Switch::Follow => page.follow_desktop(!on, cx),
+            }
+        });
     })
 }
 
 fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
     let Tools { palette: p, window, cx } = *tools;
-    let enabled = page.appearance.state.editable();
-    let level = page.appearance.state.setup().adjustments.dim.percent();
+    let enabled = page.dims();
+    let level = page.appearance.state.setup_on(page.target()).adjustments.dim.percent();
     let focus = &page.controls.dim;
     let focused = focus.is_focused(window);
     let place = Rc::new(Cell::new(None));
@@ -540,7 +658,7 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 let page = &mut this.pages.wallpapers;
-                if !page.appearance.state.editable() {
+                if !page.dims() {
                     return;
                 }
                 window.focus(&page.controls.dim, cx);
@@ -561,7 +679,7 @@ fn dim_slider(page: &WallpapersPage, tools: &Tools<'_, '_>) -> Div {
                 _ => return,
             };
             cx.stop_propagation();
-            if this.pages.wallpapers.appearance.state.editable() {
+            if this.pages.wallpapers.dims() {
                 let dim = Dim::new(next).unwrap_or(Dim::MOST);
                 this.pages.wallpapers.hold_dim(dim, None, cx);
             }

@@ -2,12 +2,14 @@
 
 use super::{
     AppLook, AppearanceState, Choice, Loaded, Step, Unreadable, WALLPAPER_REFUSED, Written,
-    look::Picture,
-    queue::{Queue, Reason, Sending, is_of_theme, sent},
+    look::{Look, Picture},
+    queue::{Queue, Reason, Sending, changes_lock_wallpaper, forget_lock_wallpaper, is_of_theme, sent},
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{AppearanceChange, AppearancePreferences, PreferenceEdits, WallpaperChange},
+    appearance::{
+        AppearanceChange, AppearancePreferences, LockWallpaperChange, PreferenceEdits, WallpaperChange, WallpaperTarget,
+    },
 };
 use crowbar_theme::wallpaper::{Dim, SetupEdits, Source};
 
@@ -16,9 +18,24 @@ const KEEP_MOVED: &str =
     "Keep across theme changes stays as it was. The desktop changed a moment ago, so set it again.";
 const NOT_UNDONE: &str = "The desktop changed a moment ago, so nothing was undone.";
 const LEFT_BEHIND: &str = "The wallpaper you chose next was not applied.";
+const LOCK_MOVED: &str =
+    "The lock screen wallpaper stays as it was. The desktop changed a moment ago, so choose it again.";
+const LOCK_LEFT_BEHIND: &str = "The lock screen wallpaper stays as it was.";
 
 impl AppearanceState {
     pub(super) fn trim(&mut self) {
+        let last = std::mem::take(&mut self.queue.choice);
+        for choice in std::mem::take(&mut self.queue.ahead).into_iter().chain([last]) {
+            self.queue.choice = choice;
+            self.trim_choice();
+            if !self.queue.choice.is_empty() {
+                self.queue.start_another();
+            }
+        }
+        self.queue.drop_last();
+    }
+
+    fn trim_choice(&mut self) {
         let looks = self.promised();
         let Some(before) = looks.last() else { return };
         let choice = &self.queue.choice;
@@ -46,9 +63,49 @@ impl AppearanceState {
                 keep: Some(wanted.keep).filter(|keep| *keep != kept_by_itself),
                 ..setup
             },
-            ..asked.clone()
+            ..self.trimmed_lock_wallpaper(before, &wanted, &asked)
         };
         self.queue.choice = trimmed;
+    }
+
+    fn trimmed_lock_wallpaper(
+        &self,
+        before: &Look<'_>,
+        wanted: &Look<'_>,
+        asked: &AppearanceChange,
+    ) -> AppearanceChange {
+        let (lock_wallpaper, lock_setup) = match (&before.lock, &wanted.lock) {
+            (None, None) => (None, SetupEdits::default()),
+            (Some(_), None) => (Some(LockWallpaperChange::FollowDesktop), SetupEdits::default()),
+            (own, Some(next)) => {
+                let shown = own.as_ref().map_or_else(|| wanted.setup(), |own| own.setup());
+                let lock_setup = SetupEdits {
+                    keep: None,
+                    ..SetupEdits::between(&shown, &next.setup())
+                };
+                let named = asked.lock_wallpaper.clone().or(Some(LockWallpaperChange::Own));
+                (
+                    named.filter(|_| before.lock_backdrop() != wanted.lock_backdrop()),
+                    lock_setup,
+                )
+            }
+        };
+        AppearanceChange {
+            lock_wallpaper,
+            lock_setup,
+            ..asked.clone()
+        }
+    }
+
+    fn choose_for_desktop(&mut self, act: impl FnOnce(&mut AppearanceChange)) {
+        self.part_from_lock_screen();
+        self.choose(act);
+    }
+
+    fn part_from_lock_screen(&mut self) {
+        if changes_lock_wallpaper(&self.queue.choice) {
+            self.queue.start_another();
+        }
     }
 
     fn choose(&mut self, act: impl FnOnce(&mut AppearanceChange)) {
@@ -73,7 +130,7 @@ impl AppearanceState {
             }),
             _ => None,
         };
-        self.choose(|choice| {
+        self.choose_for_desktop(|choice| {
             choice.theme = Some(id.to_owned());
             if another && !stays {
                 choice.wallpaper = Some(WallpaperChange::Follow);
@@ -106,7 +163,7 @@ impl AppearanceState {
             self.refuse(MOVED);
             return false;
         }
-        self.choose(|choice| {
+        self.choose_for_desktop(|choice| {
             choice.wallpaper = Some(wallpaper);
             choice.setup.keep = None;
         });
@@ -125,7 +182,7 @@ impl AppearanceState {
             self.queue.choice.wallpaper = Some(WallpaperChange::Picture(source.clone()));
             return true;
         }
-        self.choose(|choice| {
+        self.choose_for_desktop(|choice| {
             choice.wallpaper = Some(match wallpaper {
                 Choice::Picture(source) => WallpaperChange::Picture(source.clone()),
                 Choice::Plain(kind) => WallpaperChange::Plain(*kind),
@@ -135,7 +192,68 @@ impl AppearanceState {
         true
     }
 
+    pub(in crate::pages) fn choose_wallpaper_on(&mut self, target: WallpaperTarget, wallpaper: &Choice) -> bool {
+        match target {
+            WallpaperTarget::Desktop => self.choose_wallpaper(wallpaper),
+            WallpaperTarget::Lock => self.choose_lock_wallpaper(wallpaper),
+        }
+    }
+
+    fn choose_lock_wallpaper(&mut self, wallpaper: &Choice) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        let chosen = match wallpaper {
+            Choice::Picture(source) => LockWallpaperChange::Picture(source.clone()),
+            Choice::Plain(kind) => LockWallpaperChange::Plain(*kind),
+        };
+        let on_show = !self.lock_screen_follows() && self.in_use(WallpaperTarget::Lock).as_ref() == Some(wallpaper);
+        if !on_show {
+            self.change_lock_wallpaper(chosen);
+            return true;
+        }
+        if self.queue.unsaved() || matches!(wallpaper, Choice::Plain(_)) {
+            return false;
+        }
+        self.clear_error();
+        self.queue.choice.lock_wallpaper = Some(chosen);
+        true
+    }
+
+    pub(in crate::pages) fn follow_desktop(&mut self, follows: bool) -> bool {
+        if !self.editable() || self.lock_screen_follows() == follows {
+            return false;
+        }
+        self.change_lock_wallpaper(if follows {
+            LockWallpaperChange::FollowDesktop
+        } else {
+            LockWallpaperChange::Own
+        });
+        true
+    }
+
+    fn change_lock_wallpaper(&mut self, wallpaper: LockWallpaperChange) {
+        if self.queue.choice.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop) {
+            self.queue.start_another();
+        }
+        self.choose(|choice| {
+            if wallpaper == LockWallpaperChange::FollowDesktop {
+                choice.lock_setup = SetupEdits::default();
+            }
+            choice.lock_wallpaper = Some(wallpaper);
+        });
+    }
+
+    pub(in crate::pages) fn adjust_on(&mut self, target: WallpaperTarget, setup: SetupEdits) {
+        match target {
+            WallpaperTarget::Desktop => self.adjust(setup),
+            WallpaperTarget::Lock if self.lock_screen_follows() => {}
+            WallpaperTarget::Lock => self.choose(|choice| choice.lock_setup = choice.lock_setup.then(setup)),
+        }
+    }
+
     pub(in crate::pages) fn adjust(&mut self, setup: SetupEdits) {
+        self.part_from_lock_screen();
         let look = self.look();
         let kept_before = self.promised().last().is_some_and(|look| look.keep);
         let can_be_chosen = |source: &Source| !source.is_own() || self.listed(source).is_some();
@@ -155,11 +273,17 @@ impl AppearanceState {
         });
     }
 
-    pub(in crate::pages) fn hold_dim(&mut self, dim: Dim) {
-        self.adjust(SetupEdits {
-            dim: Some(dim),
-            ..SetupEdits::default()
-        });
+    pub(in crate::pages) fn hold_dim(&mut self, target: WallpaperTarget, dim: Dim) {
+        if target == WallpaperTarget::Lock && self.lock_screen_follows() {
+            return;
+        }
+        self.adjust_on(
+            target,
+            SetupEdits {
+                dim: Some(dim),
+                ..SetupEdits::default()
+            },
+        );
         self.queue.held = true;
     }
 
@@ -179,11 +303,12 @@ impl AppearanceState {
             Some(Sending::Choice(choice)) => Some(choice),
             _ => None,
         };
-        let needs = |choice: &AppearanceChange| match &choice.wallpaper {
-            Some(WallpaperChange::Picture(chosen)) => chosen == source,
-            _ => false,
+        let needs = |choice: &AppearanceChange| {
+            matches!(&choice.wallpaper, Some(WallpaperChange::Picture(chosen)) if chosen == source)
+                || matches!(&choice.lock_wallpaper, Some(LockWallpaperChange::Picture(chosen)) if chosen == source)
         };
-        needs(&self.queue.choice) || sending.is_some_and(|choice| needs(choice))
+        let waiting = self.queue.ahead.iter().chain([&self.queue.choice]);
+        waiting.chain(sending.map(Box::as_ref)).any(needs)
     }
 
     pub(in crate::pages) fn reload(&mut self) -> bool {
@@ -191,6 +316,10 @@ impl AppearanceState {
             self.loading = true;
             true
         }
+    }
+
+    pub(in crate::pages) fn unsaved(&self) -> bool {
+        self.queue.unsaved()
     }
 
     pub(in crate::pages) fn sending(&self) -> bool {
@@ -208,7 +337,7 @@ impl AppearanceState {
         self.clear_error();
         self.queue.held = false;
         if self.queue.waiting() {
-            self.queue.choice = AppearanceChange::default();
+            self.queue.drop_last();
         } else {
             self.queue.undo ^= true;
         }
@@ -222,10 +351,10 @@ impl AppearanceState {
         let shown = self.saved().wallpaper_status();
         let (sending, step) = if std::mem::take(&mut self.queue.undo) && self.saved().can_undo() {
             (Sending::Undo, Step::Undo(shown.revision))
-        } else if self.queue.choice.is_empty() || self.queue.held {
-            return None;
         } else {
-            let choice = std::mem::take(&mut self.queue.choice);
+            let held = self.queue.held || self.queue.choice.is_empty();
+            let last = || std::mem::take(&mut self.queue.choice);
+            let choice = self.queue.ahead.pop_front().or_else(|| (!held).then(last))?;
             let step = Step::Apply(Box::new(sent(&choice, shown)), shown);
             (Sending::Choice(Box::new(choice)), step)
         };
@@ -246,7 +375,8 @@ impl AppearanceState {
     }
 
     pub(in crate::pages) fn finish(&mut self, result: Result<Written, ActionError>) {
-        let promised = self.promised().last().map(|look| look.theme().to_owned());
+        let theme = |state: &Self| state.on_its_way().last().map(|look| look.theme().to_owned());
+        let (promised, seen) = (theme(self), self.look().lock_backdrop());
         let Some(sent) = self.queue.sending.take() else { return };
         match result {
             Ok(written) => {
@@ -272,14 +402,15 @@ impl AppearanceState {
                 self.queue.undo = false;
                 let refusal = self.refusal(&sent, &error);
                 self.refuse(&refusal);
-                let now = self.promised().last().map(|look| look.theme().to_owned());
-                let of_theme = is_of_theme(self.queue.choice.wallpaper.as_ref());
-                if now != promised && of_theme && self.queue.drop_lone_wallpaper() {
+                if theme(self) != promised && self.queue.drop_wallpapers_of_the_theme() {
                     self.refuse(LEFT_BEHIND);
                 }
                 if error.kind == ErrorKind::Conflict {
                     self.leave_behind_the_unseen();
                 } else {
+                    if self.look().lock_backdrop() != seen && self.forget_lock_wallpapers() {
+                        self.refuse(LOCK_LEFT_BEHIND);
+                    }
                     self.trim();
                 }
             }
@@ -319,12 +450,28 @@ impl AppearanceState {
     }
 
     fn leave_behind_the_unseen(&mut self) {
-        let keep = self.queue.choice.setup.keep.take();
-        if self.queue.choice.wallpaper.take().is_some() {
+        let (mut wallpaper, mut keep) = (false, false);
+        for choice in self.queue.all() {
+            keep |= choice.setup.keep.take().is_some();
+            wallpaper |= choice.wallpaper.take().is_some();
+        }
+        if wallpaper {
             self.refuse(MOVED);
-        } else if keep.is_some() {
+        } else if keep {
             self.refuse(KEEP_MOVED);
         }
+        if self.forget_lock_wallpapers() {
+            self.refuse(LOCK_MOVED);
+        }
+        self.queue.close_gaps();
+    }
+
+    fn forget_lock_wallpapers(&mut self) -> bool {
+        let mut forgot = false;
+        for choice in self.queue.all() {
+            forgot |= forget_lock_wallpaper(choice);
+        }
+        forgot
     }
 
     fn refusal(&self, sent: &Sending, error: &ActionError) -> String {

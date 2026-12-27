@@ -17,7 +17,7 @@ mod theme;
 #[cfg(test)]
 mod tree_tests;
 
-use crowbar_actions::appearance::{self, AppearancePaths};
+use crowbar_actions::appearance::{self, AppearancePaths, WallpaperTarget};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
@@ -25,9 +25,7 @@ use crowbar_actions::watch::{
     AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, TimeFormatWatcher, WatchHandle,
 };
 use crowbar_actions::windows::{SocketWindows, show_running_app};
-use crowbar_protocol::settings::{
-    ControlReply, ControlRequest, NavigateOutcome, SettingsApp, TIME_ZONE_PICKER, asks_for_time_zone_picker,
-};
+use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
     FontBook, WindowControlFocus, bind_text_input_keys, bootstrap_app, sidebar, status_footer, titlebar,
@@ -41,7 +39,7 @@ use gpui::{
 use layout::Layout;
 use pages::appearance::Section;
 use pages::common::{PageAction, page_action_button, tab_focus};
-use pages::{Backends, PageId, Pages, SettingsPage, WallpaperSection};
+use pages::{Backends, PageId, PagePart, Pages, SettingsPage, WallpaperSection};
 
 actions!(
     studio,
@@ -192,7 +190,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> ControlReply {
         let ControlRequest::Navigate { target, .. } = request;
-        let pick_time_zone = target.as_deref().is_some_and(asks_for_time_zone_picker);
+        let part = target.as_deref().and_then(PagePart::from_arg);
         let requested_page = match target.as_deref() {
             Some(raw) => match PageId::from_arg(raw) {
                 Some(page) => Some(page),
@@ -226,9 +224,7 @@ impl Settings {
                 };
             }
             self.select_page(next, window, cx);
-            if pick_time_zone {
-                self.pages.date_time.pick_time_zone(window, cx);
-            }
+            self.open_part(part, window, cx);
             return ControlReply::Ok {
                 outcome: NavigateOutcome::Navigated,
             };
@@ -238,12 +234,18 @@ impl Settings {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
         }
-        if pick_time_zone {
-            self.pages.date_time.pick_time_zone(window, cx);
-        }
+        self.open_part(part, window, cx);
         cx.notify();
         ControlReply::Ok {
             outcome: NavigateOutcome::Navigated,
+        }
+    }
+
+    fn open_part(&mut self, part: Option<PagePart>, window: &mut Window, cx: &mut Context<Self>) {
+        match part {
+            Some(PagePart::TimeZonePicker) => self.pages.date_time.pick_time_zone(window, cx),
+            Some(PagePart::LockScreen) => self.pages.wallpapers.open_tab(WallpaperTarget::Lock, window, cx),
+            None => {}
         }
     }
 
@@ -779,7 +781,10 @@ impl Render for Settings {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
-    Run { page: Option<PageId>, pick_time_zone: bool },
+    Run {
+        page: Option<PageId>,
+        part: Option<PagePart>,
+    },
     PrintVersion,
     PrintHelp,
     PrintSettings,
@@ -787,7 +792,7 @@ enum CliAction {
 
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     let mut page = None;
-    let mut pick_time_zone = false;
+    let mut part = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -803,12 +808,12 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
                         "unknown page '{val}' (expected appearance, wallpapers, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage)"
                     )
                 })?);
-                pick_time_zone = asks_for_time_zone_picker(val);
+                part = PagePart::from_arg(val);
             }
             other => {
                 if let Some(parsed) = PageId::from_arg(other) {
                     page = Some(parsed);
-                    pick_time_zone = asks_for_time_zone_picker(other);
+                    part = PagePart::from_arg(other);
                 } else {
                     return Err(format!(
                         "Usage: crowbaros-studio-settings [--version|--print-settings|--page PAGE|crowbar-studio-settings://PAGE] (unexpected '{other}')"
@@ -817,7 +822,7 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             }
         }
     }
-    Ok(CliAction::Run { page, pick_time_zone })
+    Ok(CliAction::Run { page, part })
 }
 
 fn bind_settings_keys(cx: &mut App) {
@@ -891,7 +896,7 @@ fn opening_bounds(
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (requested_page, pick_time_zone) = match parse_cli(&args) {
+    let (requested_page, part) = match parse_cli(&args) {
         Ok(CliAction::PrintVersion) => {
             println!(
                 "crowbaros-studio-settings {} (GPUI 0.3.15; Wayland)",
@@ -929,7 +934,7 @@ fn main() -> std::process::ExitCode {
             }
             return std::process::ExitCode::SUCCESS;
         }
-        Ok(CliAction::Run { page, pick_time_zone }) => (page, pick_time_zone),
+        Ok(CliAction::Run { page, part }) => (page, part),
         Err(e) => {
             eprintln!("Studio Settings: {e}");
             return std::process::ExitCode::FAILURE;
@@ -937,11 +942,10 @@ fn main() -> std::process::ExitCode {
     };
 
     let nav_request = ControlRequest::Navigate {
-        target: if pick_time_zone {
-            Some(TIME_ZONE_PICKER.uri.to_owned())
-        } else {
-            requested_page.map(|page| page.to_protocol().uri().to_owned())
-        },
+        target: part
+            .map(PagePart::uri)
+            .or_else(|| requested_page.map(|page| page.to_protocol().uri()))
+            .map(str::to_owned),
     };
     let (_instance_guard, navigation) = match acquire_or_forward(
         &SettingsApp::StudioSettings.control_socket_for_current_user(),
@@ -1007,9 +1011,7 @@ fn main() -> std::process::ExitCode {
             },
             move |w, cx| {
                 let entity = cx.new(|cx| Settings::new_at_page(paths, Backends::system(), initial_page, w, cx));
-                if pick_time_zone {
-                    entity.update(cx, |this, cx| this.pages.date_time.pick_time_zone(w, cx));
-                }
+                entity.update(cx, |this, cx| this.open_part(part, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))
@@ -1031,13 +1033,7 @@ mod cli_tests {
 
     #[test]
     fn cli_parses_page_flag_uri_and_existing_flags() {
-        assert_eq!(
-            parse_cli(&[]).unwrap(),
-            CliAction::Run {
-                page: None,
-                pick_time_zone: false
-            }
-        );
+        assert_eq!(parse_cli(&[]).unwrap(), CliAction::Run { page: None, part: None });
         assert_eq!(parse_cli(&["--version".into()]).unwrap(), CliAction::PrintVersion);
         assert_eq!(
             parse_cli(&["--print-settings".into()]).unwrap(),
@@ -1047,27 +1043,30 @@ mod cli_tests {
             parse_cli(&["--page".into(), "displays".into()]).unwrap(),
             CliAction::Run {
                 page: Some(PageId::Displays),
-                pick_time_zone: false
+                part: None
             }
         );
         assert_eq!(
             parse_cli(&["crowbar-studio-settings://default-apps".into()]).unwrap(),
             CliAction::Run {
                 page: Some(PageId::DefaultApps),
-                pick_time_zone: false
+                part: None
             }
         );
-        for args in [
-            vec!["crowbar-studio-settings://time-zone".to_owned()],
-            vec!["--page".to_owned(), "time-zone".to_owned()],
+        for (slug, page, part) in [
+            ("time-zone", PageId::DateTime, PagePart::TimeZonePicker),
+            ("lock-screen", PageId::Wallpapers, PagePart::LockScreen),
         ] {
-            assert_eq!(
-                parse_cli(&args).unwrap(),
-                CliAction::Run {
-                    page: Some(PageId::DateTime),
-                    pick_time_zone: true
-                }
-            );
+            assert_eq!(part.uri(), format!("crowbar-studio-settings://{slug}"));
+            for args in [vec![part.uri().to_owned()], vec!["--page".to_owned(), slug.to_owned()]] {
+                assert_eq!(
+                    parse_cli(&args).unwrap(),
+                    CliAction::Run {
+                        page: Some(page),
+                        part: Some(part)
+                    }
+                );
+            }
         }
         assert!(parse_cli(&["--page".into(), "bogus".into()]).is_err());
         assert!(parse_cli(&["crowbar-studio-settings://displays/../about".into()]).is_err());
