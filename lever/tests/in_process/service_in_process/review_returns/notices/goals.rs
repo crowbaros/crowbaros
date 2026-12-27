@@ -14,7 +14,26 @@ fn change(scene: &mut Scene, key: usize, change: Value) -> Value {
     reply["goal"].clone()
 }
 
-fn attached(scene: &mut Scene) -> Value {
+fn attached(dir: &TempDir, steers: bool) -> (Scene, Value) {
+    let mut scene = Scene::idle(dir, "each", 1, steers);
+    let cwd: String = scene
+        .db
+        .query_row("SELECT cwd FROM threads WHERE id=?1", [&scene.children[0]], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    scene
+        .db
+        .execute("UPDATE threads SET cwd=?1 WHERE id='parent'", [&cwd])
+        .unwrap();
+    scene.db.execute("UPDATE tasks SET cwd=?1", [&cwd]).unwrap();
+    scene
+        .db
+        .execute(
+            "UPDATE task_groups SET folder_id=?1",
+            [folder_identity(std::path::Path::new(&cwd))],
+        )
+        .unwrap();
     scene
         .db
         .execute_batch(
@@ -24,12 +43,10 @@ fn attached(scene: &mut Scene) -> Value {
          UPDATE threads SET project_id='book',project_state='chosen',project_choices=NULL WHERE id='parent';
          INSERT INTO project_conversations(project,thread) VALUES ('book','parent');
          UPDATE turns SET from_person=1 WHERE thread_id='parent' AND turn_number=1;
-         UPDATE threads SET cwd=(SELECT cwd FROM tasks WHERE child_thread=threads.id)
-           WHERE id IN (SELECT child_thread FROM tasks);
          UPDATE tasks SET access='ask-first',limited_to='parent';",
         )
         .unwrap();
-    let goal = change(scene, 1, json!({"kind":"add","turn":1,"text":"Check chapter two"}));
+    let goal = change(&mut scene, 1, json!({"kind":"add","turn":1,"text":"Check chapter two"}));
     scene
         .db
         .execute(
@@ -39,7 +56,7 @@ fn attached(scene: &mut Scene) -> Value {
             [goal["goal"].as_str().unwrap()],
         )
         .unwrap();
-    goal
+    (scene, goal)
 }
 
 fn stop(scene: &mut Scene, goal: &Value) {
@@ -54,8 +71,8 @@ fn stop(scene: &mut Scene, goal: &Value) {
 #[test]
 fn goal_review_an_ordinary_turn_cannot_take_a_goal_notice_or_consume_its_return() {
     let dir = TempDir::new();
-    let mut scene = Scene::working(&dir, "each", 1);
-    let goal = attached(&mut scene);
+    let (mut scene, goal) = attached(&dir, true);
+    scene.ask("My next question");
     scene.finish(0);
     assert!(scene.notices().is_empty(), "{:?}", scene.notices());
     assert_eq!(scene.read(0)["answer"], "ok-1");
@@ -77,8 +94,8 @@ fn goal_review_an_ordinary_turn_cannot_take_a_goal_notice_or_consume_its_return(
 #[test]
 fn goal_review_a_working_coordinator_hears_its_own_results_across_an_edit() {
     let dir = TempDir::new();
-    let mut scene = Scene::working(&dir, "each", 1);
-    let goal = attached(&mut scene);
+    let (mut scene, goal) = attached(&dir, true);
+    scene.ask("My next question");
     let edited = change(
         &mut scene,
         2,
@@ -100,30 +117,6 @@ fn goal_review_a_working_coordinator_hears_its_own_results_across_an_edit() {
     assert!(scene.reports().is_empty());
 }
 
-fn correction_scene(dir: &TempDir, steers: bool) -> (Scene, Value) {
-    let mut scene = Scene::idle(dir, "each", 1, steers);
-    let cwd: String = scene
-        .db
-        .query_row("SELECT cwd FROM threads WHERE id=?1", [&scene.children[0]], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    scene
-        .db
-        .execute("UPDATE threads SET cwd=?1 WHERE id='parent'", [&cwd])
-        .unwrap();
-    scene.db.execute("UPDATE tasks SET cwd=?1", [&cwd]).unwrap();
-    scene
-        .db
-        .execute(
-            "UPDATE task_groups SET folder_id=?1",
-            [folder_identity(std::path::Path::new(&cwd))],
-        )
-        .unwrap();
-    let goal = attached(&mut scene);
-    (scene, goal)
-}
-
 fn correct(scene: &mut Scene) -> Value {
     let send = json!({"op":"send","thread":scene.children[0],"text":"Only check chapter two"});
     let reply = person(scene, send);
@@ -140,6 +133,7 @@ fn end_child(scene: &mut Scene, queued: &Value) {
     });
     scene.svc.on_harness_readable(&mut scene.log);
     scene.wake();
+    assert_eq!(latest_author(&scene.db, &scene.children[0]).0, 1);
     let state: String = scene
         .db
         .query_row(
@@ -149,13 +143,12 @@ fn end_child(scene: &mut Scene, queued: &Value) {
         )
         .unwrap();
     assert_eq!(state, "dropped");
-    assert_eq!(latest_author(&scene.db, &scene.children[0]).0, 1);
 }
 
 #[test]
 fn goal_review_a_correction_steers_the_assignment_and_a_late_refusal_cannot_revive_it() {
     let dir = TempDir::new();
-    let (mut scene, goal) = correction_scene(&dir, true);
+    let (mut scene, goal) = attached(&dir, true);
     let correction = correct(&mut scene);
     assert_eq!(correction["state"], "steering", "{correction}");
     let steer = scene
@@ -179,7 +172,7 @@ fn goal_review_a_correction_steers_the_assignment_and_a_late_refusal_cannot_revi
 #[test]
 fn goal_review_a_queued_correction_cannot_restart_a_stopped_child() {
     let dir = TempDir::new();
-    let (mut scene, goal) = correction_scene(&dir, false);
+    let (mut scene, goal) = attached(&dir, false);
     let correction = correct(&mut scene);
     assert_eq!(correction["state"], "queued", "{correction}");
     stop(&mut scene, &goal);
@@ -189,10 +182,17 @@ fn goal_review_a_queued_correction_cannot_restart_a_stopped_child() {
 #[test]
 fn goal_review_a_queued_correction_stays_with_the_assignment_when_it_starts() {
     let dir = TempDir::new();
-    let (mut scene, goal) = correction_scene(&dir, false);
+    let (mut scene, goal) = attached(&dir, false);
     assert_eq!(correct(&mut scene)["state"], "queued");
     scene.finish(0);
     wait_for_project_prompt(&mut scene.svc, &scene.handle, &mut scene.log, &scene.children[0], 2);
+    assert!(
+        !scene
+            .handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
     stop(&mut scene, &goal);
     assert!(task_cancellations(&scene.handle).iter().any(|s| s == "s-review"));
 }
@@ -200,7 +200,7 @@ fn goal_review_a_queued_correction_stays_with_the_assignment_when_it_starts() {
 #[test]
 fn goal_review_a_promoted_child_keeps_its_queued_message() {
     let dir = TempDir::new();
-    let (mut scene, goal) = correction_scene(&dir, false);
+    let (mut scene, goal) = attached(&dir, false);
     let correction = correct(&mut scene);
     let promote = json!({"op":"promote","thread":scene.children[0],"task":TASKS[0]});
     let promoted = person(&mut scene, promote);

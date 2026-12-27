@@ -179,7 +179,20 @@ fn separate_turns(start: Start, for_goal: bool) {
     let page = book.call(book.goals(&thread));
     assert!(page["goals"][0].get("scope").is_none(), "{page}");
     assert_eq!(page["goals"][1]["scope"]["turn"].as_u64(), for_goal.then_some(4));
-    assert!(task_cancellations(&book.harness).is_empty());
+    let calls = book.harness.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
+    let prompts: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((*turn, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, [(4, "Compare endings")]);
 }
 
 #[test]
