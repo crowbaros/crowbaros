@@ -381,14 +381,14 @@ impl Service {
     }
 
     pub fn resume_copy_removals(&mut self, log: &mut Log) {
-        match self.recorded().interrupted_removals() {
-            Ok(saved) if !saved.is_empty() => {
-                self.run_removal(None, false, saved, log);
-            }
-            Ok(_) => {}
-            Err(_) => {
-                let _ = log.write(Event::Error, RETRY);
-            }
+        let saved = self.recorded().interrupted_removals();
+        if !saved.as_ref().is_ok_and(|recovery| !recovery.held) {
+            let _ = log.write(Event::Error, RETRY);
+        }
+        if let Ok(recovery) = saved
+            && !recovery.pending.is_empty()
+        {
+            self.run_removal(None, false, recovery.pending, log);
         }
     }
 

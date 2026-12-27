@@ -1,5 +1,5 @@
 use super::{CopySetup, CopyUser, PAGE_SIZE, ProjectCopy, ProjectError, Store, encode, invalid, read_copy};
-use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, Settled};
+use crate::project::copies::removal::{Approved, CHANGED, Outcome, Plan, REMOVING, Recovery, Settled};
 use crowbar_protocol::lever::{COPY_REMOVED, CopyReview, CopyWork, ReviewCopies, ReviewedCopy};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -59,7 +59,7 @@ impl Store {
             i64::MAX
         };
         let mut statement = self.conn.prepare(
-            "SELECT c.id,c.project,c.details FROM project_copies c
+            "SELECT c.id,c.project,c.details,c.request_key,c.source_identity FROM project_copies c
              WHERE c.sequence<?1 AND json_extract(c.setup,'$') IS NOT 'removed'
                AND (c.project=?2 AND (?3 IS NULL OR c.id=?3) OR EXISTS (
                  SELECT 1 FROM tasks t WHERE (t.group_id=?4 OR t.id=?5) AND t.copy->>'$.copy_id'=c.id))
@@ -68,12 +68,7 @@ impl Store {
         let mut rows = statement.query(params![upper, project, id, group, task, PAGE_SIZE as i64 + 1])?;
         let mut copies = Vec::new();
         while let Some(row) = rows.next()? {
-            let copy = read_copy(&row.get::<_, String>(2)?)?;
-            if copy.id != row.get::<_, String>(0)? || copy.project != row.get::<_, String>(1)? {
-                return Err(invalid(UNAVAILABLE));
-            }
-            self.check_removal_path(&copy)?;
-            copies.push(copy);
+            copies.push(self.removal_copy(row)?);
         }
         if copies.is_empty() && !matches!(target, ReviewCopies::Project { .. }) {
             return Err(invalid(UNAVAILABLE));
@@ -90,17 +85,27 @@ impl Store {
         Ok((copies, next))
     }
 
-    fn check_removal_path(&self, copy: &ProjectCopy) -> Result<()> {
-        let expected = self.copies_directory()?.join(&copy.id);
-        if !copy.id.starts_with("c-")
+    fn removal_copy(&self, row: &rusqlite::Row<'_>) -> Result<ProjectCopy> {
+        let copy = read_copy(&row.get::<_, String>(2)?)?;
+        let copies = self.copies_directory()?;
+        let state = copies.parent().ok_or_else(|| invalid(UNAVAILABLE))?;
+        let source = Path::new(&copy.source.path);
+        if copy.id != row.get::<_, String>(0)?
+            || copy.project != row.get::<_, String>(1)?
+            || copy.key != row.get::<_, String>(3)?
+            || copy.source.identity != row.get::<_, String>(4)?
+            || !copy.id.starts_with("c-")
             || !copy.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || expected.to_str() != Some(&copy.working.path)
+            || copies.join(&copy.id).to_str() != Some(&copy.working.path)
             || copy.source.identity == copy.working.identity
-            || Path::new(&copy.source.path).starts_with(self.copies_directory()?)
+            || !source.is_absolute()
+            || source.components().any(|part| part == std::path::Component::ParentDir)
+            || source.starts_with(state)
+            || state.starts_with(source)
         {
             return Err(invalid(UNAVAILABLE));
         }
-        Ok(())
+        Ok(copy)
     }
 
     fn check_giver(&self, caller: &str, target: &ReviewCopies, copy: &ProjectCopy) -> Result<()> {
@@ -292,23 +297,30 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn interrupted_removals(&self) -> Result<Vec<Approved>> {
+    pub(crate) fn interrupted_removals(&self) -> Result<Recovery> {
         let mut statement = self.conn.prepare(
-            "SELECT id,project,details FROM project_copies WHERE json_extract(setup,'$.removing') IS NOT NULL ORDER BY setup->>'$.removing.batch',sequence"
+            "SELECT id,project,details,request_key,source_identity,setup->>'$.removing.batch' FROM project_copies
+             WHERE json_extract(setup,'$.removing') IS NOT NULL ORDER BY setup->>'$.removing.batch',sequence",
         )?;
         let mut rows = statement.query([])?;
         let mut pending = Vec::new();
+        let mut held = BTreeSet::new();
         while let Some(row) = rows.next()? {
-            let copy = read_copy(&row.get::<_, String>(2)?)?;
-            self.check_removal_path(&copy)?;
-            if copy.id != row.get::<_, String>(0)? || copy.project != row.get::<_, String>(1)? {
-                return Err(invalid(CHANGED));
-            }
-            if let Some(CopySetup::Removing(removal)) = self.copy_setup(&copy)? {
+            let batch: String = row.get(5)?;
+            if let Ok(copy) = self.removal_copy(row)
+                && let Ok(Some(CopySetup::Removing(removal))) = self.copy_setup(&copy)
+                && removal.batch == batch
+            {
                 pending.push(Approved { copy, removal });
+            } else {
+                held.insert(batch);
             }
         }
-        Ok(pending)
+        pending.retain(|item| !held.contains(&item.removal.batch));
+        Ok(Recovery {
+            pending,
+            held: !held.is_empty(),
+        })
     }
 
     pub(crate) fn settle_removals(&self, entries: &[Approved], outcomes: &[Outcome]) -> Result<Settled> {

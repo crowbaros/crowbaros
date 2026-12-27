@@ -403,8 +403,11 @@ impl Service {
             return refusal;
         }
         if let ClientRequest::Resume { thread } = &request
-            && self.recorded().check_kept_copy(thread).is_err()
+            && let Err(error) = self.recorded().check_kept_copy(thread)
         {
+            if error.code() == ErrorCode::StorageError {
+                return error_outcome(error.code(), error.message());
+            }
             return self.resume_from_store(thread);
         }
         if let ClientRequest::Send {

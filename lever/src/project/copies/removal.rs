@@ -45,6 +45,11 @@ pub(crate) struct Approved {
     pub(crate) removal: Removal,
 }
 
+pub(crate) struct Recovery {
+    pub(crate) pending: Vec<Approved>,
+    pub(crate) held: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Settled {
     pub(crate) threads: BTreeSet<String>,

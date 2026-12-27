@@ -819,15 +819,15 @@ mod removal {
         }
         let plan = store.removal_plan(group.clone(), Some("top")).unwrap();
         let intent = store.begin_removal(&plan, Some("top"), &["seal".into()]).unwrap();
-        assert_eq!(store.interrupted_removals().unwrap(), intent);
+        assert_eq!(store.interrupted_removals().unwrap().pending, intent);
         assert!(store.begin_removal(&plan, Some("top"), &["seal".into()]).is_err());
         assert!(store.managed_copy("p", "c-note").is_err());
         assert!(store.check_kept_copy("a").is_err());
         store.settle_removals(&intent, &[Outcome::Interrupted]).unwrap();
-        assert_eq!(store.interrupted_removals().unwrap(), intent);
+        assert_eq!(store.interrupted_removals().unwrap().pending, intent);
         let changed = store.settle_removals(&intent, &[Outcome::Removed]).unwrap();
         assert_eq!(changed.threads.into_iter().collect::<Vec<_>>(), ["a", "top"]);
-        assert!(store.interrupted_removals().unwrap().is_empty());
+        assert!(store.interrupted_removals().unwrap().pending.is_empty());
         assert!(store.removal_plan(project, None).unwrap().review.copies.is_empty());
         assert!(store.removal_plan(group, None).is_err());
         assert_eq!(store.check_kept_copy("a").unwrap_err().message(), COPY_REMOVED);
@@ -840,6 +840,73 @@ mod removal {
         let saved = store.group_tasks("top", &task.group).unwrap().remove(0);
         assert!(saved.copy.unwrap().made.unwrap().copy_removed);
         assert!(store.copy_plan(&copies.unheld("c-note").0).is_err());
+        copies.tree.close();
+    }
+
+    #[test]
+    fn mismatched_copy_records_block_their_whole_batch_but_leave_an_unrelated_recovery_intact() {
+        let copies = Copies::new("copies-recovery-batches");
+        let store = &copies.tree.store;
+        let plans = [("c-first", "a"), ("c-second", "b")].map(|(id, child)| {
+            let copy = copies.made(id, "top");
+            plan(child, None, Some(taken(&copy, "", 1)))
+        });
+        let request = copies.tree.request("top", 2, &TaskReport::Each);
+        let tasks = copies.begin(&request, &folder(), &plans).unwrap();
+        copies.tree.end("a", &TurnState::Done);
+        copies.tree.end("b", &TurnState::Done);
+        let team = ReviewCopies::Group {
+            group: tasks[0].group.clone(),
+        };
+        let review = store.removal_plan(team.clone(), None).unwrap();
+        assert_eq!(review.review.copies.len(), 2);
+        let (request, copy) = copies.unheld("c-separate");
+        store.save_copy(&request, &copy).unwrap();
+        let separate = ReviewCopies::Copy {
+            project: copy.project,
+            id: copy.id,
+        };
+        let other = store.removal_plan(separate, None).unwrap();
+        let pending = store.begin_removal(&other, None, &["seal".into()]).unwrap();
+        let details = serde_json::to_value(copies.unheld("c-first").1).unwrap();
+        let set = |value: &serde_json::Value| {
+            store
+                .conn
+                .execute(
+                    "UPDATE project_copies SET details=?1 WHERE id='c-first'",
+                    [value.to_string()],
+                )
+                .unwrap();
+        };
+        for (field, value) in [
+            ("/id", "c-second"),
+            ("/key", "c-other"),
+            ("/project", "other"),
+            ("/working/path", "/unrelated/c-first"),
+            ("/working/identity", "folder"),
+            ("/source/path", "relative"),
+            ("/source/path", "/work/../other"),
+            ("/source/path", "/"),
+            ("/source/identity", "changed"),
+        ] {
+            let mut mismatched = details.clone();
+            *mismatched.pointer_mut(field).unwrap() = value.into();
+            set(&mismatched);
+            assert!(store.removal_plan(team.clone(), None).is_err(), "{field}");
+        }
+        set(&details);
+        store
+            .begin_removal(&review, None, &["one".into(), "two".into()])
+            .unwrap();
+        let recovered = store.interrupted_removals().unwrap();
+        assert!(!recovered.held);
+        assert_eq!(recovered.pending.len(), 3);
+        let mut mismatched = details.clone();
+        mismatched["working"]["path"] = "/unrelated/c-first".into();
+        set(&mismatched);
+        let recovered = store.interrupted_removals().unwrap();
+        assert!(recovered.held);
+        assert_eq!(recovered.pending, pending);
         copies.tree.close();
     }
 

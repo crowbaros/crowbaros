@@ -18,7 +18,7 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
-use crate::project::copies::removal::{Approved, Outcome, Plan};
+use crate::project::copies::removal::{Approved, Outcome, Plan, Recovery};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
@@ -283,13 +283,14 @@ impl<'a> Recorded<'a> {
         self.store.removal_plan(target, caller)
     }
 
-    pub(super) fn interrupted_removals(&self) -> Result<Vec<Approved>, ProjectError> {
+    pub(super) fn interrupted_removals(&self) -> Result<Recovery, ProjectError> {
         self.store.interrupted_removals()
     }
 
     pub(super) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
         self.store.check_kept_copy(thread)
     }
+
     pub(super) fn copies_directory(&self) -> Result<std::path::PathBuf, ProjectError> {
         self.store.copies_directory()
     }
@@ -1951,6 +1952,7 @@ impl<'a> Recorder<'a> {
         }
         Ok(events)
     }
+
     pub(super) fn save_copy(
         &self,
         request: &CreateProjectCopy,
