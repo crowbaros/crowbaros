@@ -4903,6 +4903,66 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
 }
 
 #[test]
+fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_local() {
+    use super::tasks::{paired_task_note, task_preview, task_status, task_title};
+    use crowbar_protocol::lever::TaskSummary;
+    use serde_json::json;
+    for (state, unconfirmed, label, action) in [
+        ("question", false, "Waiting for you", "Answer with fleet decide"),
+        ("question", true, "Awaiting confirmation", "Check with fleet sync"),
+        ("stopping", true, "Stop requested", "Send or check Stop with fleet sync"),
+        (
+            "outcome-unknown",
+            false,
+            "Outcome unknown",
+            "Work may still be running there",
+        ),
+        ("stopped", false, "Stopped", ""),
+        ("local-decision", false, "Answer on that machine", ""),
+        ("done", false, "Done", ""),
+    ] {
+        let task: TaskSummary = serde_json::from_value(json!({
+            "id":"review","group":"checks","turn":7,"position":0,"purpose":"Check the draft",
+            "access":"files-only","mode":"read-only+never","instance":"work","model":"example","started":1,
+            "state":if matches!(state,"done"|"stopped"){state} else if state=="outcome-unknown" {"failed"} else {"working"},
+            "excerpt":(state=="done").then_some("All references checked."),
+            "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                "thread":"anchor","state":state,"unconfirmed":unconfirmed,"child":{"thread":"parent","turn":1}}
+        }))
+        .unwrap();
+        assert!(task.child.is_none());
+        assert_eq!(task_status(&task, true, true), label);
+        assert_eq!(task_title(&task), "On Desk · abcdefgh · Check the draft");
+        let note = paired_task_note(&task).unwrap();
+        assert_eq!(
+            note.strip_prefix("On Desk · abcdefgh")
+                .unwrap()
+                .trim_start_matches(" · "),
+            action
+        );
+        assert_eq!(task_preview(&task, None, true).as_deref(), task.excerpt.as_deref());
+    }
+}
+
+#[test]
+fn paired_result_notices_stay_visible_even_for_stopped_or_failed_work() {
+    use super::tasks::task_preview;
+    use crowbar_protocol::lever::{FleetResultNotice, TaskSummary};
+    for notice in [FleetResultNotice::Deleted, FleetResultNotice::Withheld] {
+        for state in ["done", "stopped", "failed", "interrupted"] {
+            let task: TaskSummary = serde_json::from_value(serde_json::json!({
+                "id":"review","group":"checks","turn":7,"position":0,"access":"files-only","instance":"work",
+                "model":"example","started":1,"state":state,"excerpt":notice.text(),
+                "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                    "thread":"anchor","state":state,"notice":notice,"child":{"thread":"parent","turn":1}}
+            }))
+            .unwrap();
+            assert_eq!(task_preview(&task, None, true).as_deref(), Some(notice.text()));
+        }
+    }
+}
+
+#[test]
 fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     use super::tasks::task_status;
     use crowbar_protocol::lever::{TaskState, TaskSummary};

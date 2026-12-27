@@ -290,6 +290,19 @@ def videos(*args):
         capture(5, 'failed')
 
 
+def paired_tasks(*args):
+    with gallery_scene('delegates-paired', *args) as (run, capture, _, _):
+        capture(0, 'partial')
+        run('wtype', '-s', '160', 'Check the second attempt')
+        capture(1, 'parent-draft', channels=300)
+        run('wtype', '-s', '160', '-M', 'shift', '-k', 'Tab', '-m', 'shift')
+        capture(2, 'focus', channels=300)
+    with gallery_scene('delegates-paired-stop', *args) as (_, capture, _, _):
+        capture(3, 'stop-requested')
+    with gallery_scene('delegate-paired-child', *args) as (_, capture, _, _):
+        capture(4, 'destination')
+
+
 def delegates(*args):
     with gallery_scene('delegates-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
@@ -336,6 +349,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--delegates', action='store_true',
                        help='Check what delegates did, their access, keyboard focus and evidence')
+    group.add_argument('--paired-tasks', action='store_true',
+                       help='Check paired assignments, partial results, Stop and the destination thread')
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
     group.add_argument('--viewed-images', action='store_true',
                        help='Check the pictures the Agent looked at, their full-size view and keyboard focus')
@@ -347,6 +362,9 @@ def main():
     layouts = LAYOUTS
     if options.delegates:
         prefix, check, steps = 'delegates', delegates, 19
+        layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
+    elif options.paired_tasks:
+        prefix, check, steps = 'paired-tasks', paired_tasks, 5
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

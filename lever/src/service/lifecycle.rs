@@ -15,6 +15,7 @@ use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
 use crate::project::ProjectError;
 use crate::service::harness_gone::ProcessEnd;
+use crate::store::FleetContact;
 use crowbar_protocol::lever::{
     ChangeGoal, ErrorCode, Event as WireEvent, GOAL_VERSION, GeneratedImageLaunchStatus, GoalActor, ProjectGoals,
     Reply as WireReply, ViewedImageCopy, ViewedImageLaunch, ViewedImageRequest,
@@ -270,6 +271,22 @@ impl Service {
                 ErrorCode::Working,
                 "Make the attached children independent or delete them first.",
             );
+        }
+        match self.recorded().attached_fleet_work(thread) {
+            Ok(Some(FleetContact::Unsent)) => {
+                return error_outcome(
+                    ErrorCode::Working,
+                    "Stop the unsent assignment before deleting this thread.",
+                );
+            }
+            Ok(Some(FleetContact::Contacted)) => {
+                return error_outcome(
+                    ErrorCode::Working,
+                    "This thread has work on another machine. Check the result or end the wait before deleting it.",
+                );
+            }
+            Ok(None) => {}
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         let assignment = match self.recorded().task_for_child(thread) {
             Ok(task) => task,

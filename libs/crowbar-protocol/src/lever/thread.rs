@@ -51,6 +51,8 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -264,6 +266,8 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<Box<super::FleetTaskView>>,
     pub access: DelegateAccess,
     /// The mode the child has now, or the one it was given when it is gone. A
     /// task that waits for others, or ended before it started, has the mode it
@@ -407,7 +411,7 @@ impl TaskPrerequisite {
 }
 
 /// What a child gave to other threads under its assignment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDelegates {
     /// Attached tasks under this one that work, at every level.
     pub working: u32,
@@ -420,6 +424,21 @@ pub struct TaskDelegates {
     /// The limit holding up a child whose delegates have results ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_limit: Option<u8>,
+    /// Local parent threads with attached assignments still needing a paired Stop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_stops: Vec<String>,
+    /// A wait for a paired Stop ended without confirming the outcome.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_unconfirmed: bool,
+    /// Additional paired assignments reached by Stop through attached threads, including settled ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stop_revision: u32,
+}
+
+impl TaskDelegates {
+    pub fn has_paired_stop(&self) -> bool {
+        !self.pending_stops.is_empty() || self.stop_unconfirmed
+    }
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -694,9 +713,18 @@ impl TaskSummary {
         )
     }
 
-    /// What the child of an unfinished task waits for or has others do.
+    /// What the child waits for, including paired Stops that can outlive its turn.
     pub fn delegates_status(&self) -> Option<String> {
-        let delegates = self.delegates.filter(|_| self.state.is_active())?;
+        let delegates = self.delegates.as_ref()?;
+        if !delegates.pending_stops.is_empty() {
+            return Some("Stop pending on another machine. Send or check Stop with fleet sync".into());
+        }
+        if delegates.stop_unconfirmed {
+            return Some("Stop unconfirmed. Work may still be running on another machine".into());
+        }
+        if !self.state.is_active() {
+            return None;
+        }
         if let Some(limit) = delegates.project_limit.filter(|_| delegates.awaited) {
             return Some(format!(
                 "Waiting for a project place to answer. {}",
@@ -732,10 +760,35 @@ impl TaskSummary {
             && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))
     }
 
+    /// The local threads where a person can send or confirm this branch's Stops.
+    pub fn pending_stop_threads<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a str> {
+        let direct =
+            self.fleet.as_deref().and_then(super::FleetTaskView::status) == Some(super::FleetTaskState::Stopping);
+        direct
+            .then_some(parent)
+            .into_iter()
+            .chain(
+                self.delegates
+                    .iter()
+                    .flat_map(|d| d.pending_stops.iter().map(String::as_str)),
+            )
+            .filter(|_| !self.independent)
+    }
+
     pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
         let attached = tasks.iter().any(Self::active_and_attached);
         if tasks.iter().any(|task| task.group_stopped) {
-            if attached {
+            if tasks.iter().any(|task| {
+                task.fleet.as_deref().and_then(super::FleetTaskView::status)
+                    == Some(super::FleetTaskState::OutcomeUnknown)
+                    || !task.independent && task.delegates.as_ref().is_some_and(|d| d.stop_unconfirmed)
+            }) {
+                Some("Stop unconfirmed")
+            } else if attached
+                || tasks.iter().any(|task| {
+                    !task.independent && task.delegates.as_ref().is_some_and(|d| !d.pending_stops.is_empty())
+                })
+            {
                 Some("Stopping group")
             } else {
                 Some("Group stopped")
@@ -791,14 +844,47 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let notice = self.fleet.as_deref().and_then(super::FleetTaskView::notice);
+        let prior_notice = previous.fleet.as_deref().and_then(super::FleetTaskView::notice);
+        let detached = self.independent != previous.independent
+            && matches!(previous.fleet.as_deref(), Some(super::FleetTaskView::Outgoing { .. }));
+        let changed_result = !previous.state.is_active() && (notice != prior_notice || detached);
+        let revision = self.recovery.map_or(0, |r| r.revision);
+        let before = previous.recovery.map_or(0, |r| r.revision);
+        let pending = |task: &Self| task.delegates.as_ref().map_or(0, |d| d.pending_stops.len());
+        let unknown = |task: &Self| task.delegates.as_ref().is_some_and(|d| d.stop_unconfirmed);
+        let stop_revision = |task: &Self| task.delegates.as_ref().map_or(0, |d| d.stop_revision);
+        let new_stop = stop_revision(self) > stop_revision(previous);
+        let stop_changed = new_stop || pending(self) < pending(previous) || unknown(self) && !unknown(previous);
+        if !previous.state.is_active()
+            && (pending(self) > pending(previous)
+                && !new_stop
+                && self.group_stopped == previous.group_stopped
+                && revision == before
+                || !unknown(self) && unknown(previous))
+            && !self.independent
+            && self.child.is_some()
+            && self.state == previous.state
+        {
+            return false;
+        }
+        if notice.is_some_and(|notice| self.excerpt.as_deref() != Some(notice.text()))
+            || changed_result
+                && (notice == prior_notice && self.excerpt != previous.excerpt
+                    || !self
+                        .fleet
+                        .as_deref()
+                        .zip(previous.fleet.as_deref())
+                        .is_some_and(|(new, old)| new.advances_result(old)))
+        {
+            return false;
+        }
         let decision = self.alternative().map(|version| version.decision);
         let prior_decision = previous.alternative().map(|version| version.decision);
         let removed = self.made_copy().is_some_and(|copy| copy.copy_removed);
         let was_removed = previous.made_copy().is_some_and(|copy| copy.copy_removed);
         let messages = self.discussion.as_ref().map(|d| d.revision);
         let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
-        let revision = self.recovery.map_or(0, |r| r.revision);
-        let before = previous.recovery.map_or(0, |r| r.revision);
         let arrival = self.recovery.and_then(|r| r.state.arrival());
         let prior_arrival = previous.recovery.and_then(|r| r.state.arrival());
         let next_turn = previous
@@ -817,6 +903,7 @@ impl TaskSummary {
             && !previous.independent
             && next_turn;
         self.id == previous.id
+            && stop_revision(self) >= stop_revision(previous)
             && decision >= prior_decision
             && revision >= before
             && (revision > before || arrival >= prior_arrival)
@@ -844,6 +931,8 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || changed_result
+                            || stop_changed
                             || removed != was_removed
                             || decision > prior_decision
                             || messages > prior_messages
@@ -2309,6 +2398,7 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
+            fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,
@@ -2373,6 +2463,7 @@ mod proofs {
             turn: 1,
         });
         let link = TaskParent {
+            fleet: None,
             access: access(current),
             mode: String::new(),
             independent: kani::any(),
@@ -2396,6 +2487,28 @@ mod proofs {
             task.matches_workspace_owner("p", if owner { "c" } else { "w" }, &link),
             expected
         );
+    }
+
+    /// Across all task states, Stop flags and delegate revisions, accepting
+    /// an update never lowers the recorded Stop revision. The task IDs are
+    /// fixed. Unwind 3 covers comparisons of empty lists and strings.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn accepted_updates_never_lose_a_paired_stop_revision() {
+        let update = || {
+            let mut task = member(kani::any(), 0, kani::any());
+            let revision = kani::any();
+            let present = kani::any::<bool>();
+            task.delegates = present.then(|| TaskDelegates {
+                stop_revision: revision,
+                stop_unconfirmed: kani::any(),
+                ..TaskDelegates::default()
+            });
+            (task, if present { revision } else { 0 })
+        };
+        let (before, old) = update();
+        let (after, new) = update();
+        assert!(!after.supersedes(&before) || new >= old);
     }
 
     /// For every task state and one unknown state, a copy-only removal

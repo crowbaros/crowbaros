@@ -22,6 +22,7 @@ pub(crate) enum Failure {
     Address,
     Unavailable,
     ProjectFolder,
+    AssignmentRoute,
     UnknownAnswer,
     Verification,
     Expired,
@@ -75,6 +76,10 @@ impl Failure {
                 Refused,
                 "The project folder is missing or changed. Check it on this machine.",
             ),
+            Self::AssignmentRoute => (
+                Refused,
+                "This assignment route is unavailable. Check the receiving thread and the address from fleet accept.",
+            ),
             Self::UnknownAnswer => (
                 Refused,
                 "Lever could not confirm delivery of the answer. Check the request on its own machine before trying again.",
@@ -114,4 +119,20 @@ impl From<snow::Error> for Failure {
     fn from(_: snow::Error) -> Self {
         Self::Verification
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct IncomingTask {
+    pub(crate) route: Route,
+    pub(crate) call: Box<crowbar_protocol::lever::FleetTaskCall>,
+    pub(crate) reply: std::sync::mpsc::Sender<crowbar_protocol::lever::FleetReport>,
+}
+
+pub(crate) enum TaskCheck {
+    Inspect(IncomingTask),
+    Send {
+        contact: i64,
+        call: Box<crowbar_protocol::lever::FleetTaskCall>,
+        address: std::net::SocketAddr,
+    },
 }

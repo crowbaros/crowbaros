@@ -115,6 +115,9 @@ pub(super) struct Below {
     awaited: u8,
     project_limit: Option<u8>,
     waiting: u8,
+    pending_stops: Vec<String>,
+    stop_unconfirmed: u8,
+    stop_revision: u32,
 }
 
 impl Below {
@@ -122,14 +125,21 @@ impl Below {
         self.waiting != 0
     }
 
-    pub(super) fn delegates(&self) -> Option<TaskDelegates> {
+    pub(super) fn delegates(self) -> Option<TaskDelegates> {
         let delegates = TaskDelegates {
             working: self.working,
             starting: self.starting,
             awaited: self.awaited != 0,
             project_limit: self.project_limit.filter(|_| self.awaited != 0),
+            pending_stops: self.pending_stops,
+            stop_unconfirmed: self.stop_unconfirmed != 0,
+            stop_revision: self.stop_revision,
         };
-        (delegates.working + delegates.starting > 0 || delegates.awaited).then_some(delegates)
+        (delegates.working + delegates.starting > 0
+            || delegates.awaited
+            || delegates.has_paired_stop()
+            || self.stop_revision > 0)
+            .then_some(delegates)
     }
 }
 
@@ -356,10 +366,11 @@ impl Store {
                 self.conn.execute(
                     "UPDATE task_groups SET delivery='suppressed'
                      WHERE delivery IN ('collecting','ready','held') AND parent_thread IN (SELECT value FROM json_each(?1))",
-                    [owners],
+                    [&owners],
                 )
             })
             .map_err(|e| format!("could not stop the work of the attached threads: {e}"))?;
+        self.record_paired_stops(Some(&owners))?;
         self.stop_waiting()
     }
 

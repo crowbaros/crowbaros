@@ -994,6 +994,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     }];
     first.tasks = vec![
         TaskSummary {
+            fleet: None,
             access: DelegateAccess::FilesOnly,
             mode: "read-only+never".into(),
             why: None,
@@ -1037,6 +1038,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             needs: None,
         },
         TaskSummary {
+            fleet: None,
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             why: None,

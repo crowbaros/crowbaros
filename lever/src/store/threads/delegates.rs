@@ -1,8 +1,10 @@
+mod fleet;
+
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
-    IN_OWN_COPY, NewThread, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress, TaskResult,
-    TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, limited_to, task_summary,
+    IN_OWN_COPY, NewThread, StandingChoice, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress,
+    TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, from_json, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
@@ -20,12 +22,14 @@ const LEFT_OUT_BYTES: usize = 480;
 
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
-      AND live.stop_scope IS NULL AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=live.child_thread))";
+      AND live.stop_scope IS NULL AND live.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
+      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=live.child_thread))";
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
-const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
-    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+const RESULT_COLUMNS: &str = "coalesce(c.done_when,(SELECT work->>'$.done_when' FROM fleet_outbox WHERE task=t.id)) AS done_when,
+    coalesce(c.stop_when,(SELECT work->>'$.stop_when' FROM fleet_outbox WHERE task=t.id)) AS stop_when,t.person_chose,
+    t.ended_at IS NOT NULL AND coalesce(c.state,CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN t.state END) IS NOT 'done' AS unfinished,
     CASE WHEN t.ended_at IS NOT NULL AND t.id IN (SELECT task FROM waiting_tasks) THEN 0
          WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
         SELECT 1 FROM undispatched_attempts u WHERE u.thread_id=t.child_thread AND u.turn_number=t.child_turn
@@ -276,9 +280,10 @@ impl Store {
                 .execute(
                     "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
                     stop_queue_through=CASE WHEN ?2 THEN (SELECT MAX(seq) FROM queued) END,
-                    state=CASE WHEN child_thread IS NULL THEN 'stopped' ELSE state END,
-                    ended_at=CASE WHEN child_thread IS NULL THEN ?3 ELSE NULL END
+                    state=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN 'stopped' ELSE state END,
+                    ended_at=CASE WHEN child_thread IS NULL AND id NOT IN (SELECT task FROM fleet_outbox) THEN ?3 ELSE NULL END
                  WHERE group_id=?1 AND ended_at IS NULL
+                   AND id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=tasks.child_thread)",
                     params![stop.group, stop.by_person, now],
                 )
@@ -438,27 +443,40 @@ impl Store {
     /// with that target. A choice stands until a report or
     /// the parent's own reading has told the parent, or no report will come,
     /// and the person has written since or approved work that replaces it.
-    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(String, TurnDelegate)>, String> {
+    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         let mut chosen = self
             .conn
             .prepare(&standing_choices_of(
-                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
+                "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to,
+                 (SELECT summary FROM fleet_outbox WHERE task=t.id) AS remote",
             ))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| Ok((row.get(0)?, task_target(row)?)))
+            .query_map(params![thread, turn as i64], |row| {
+                Ok(StandingChoice {
+                    task: row.get(0)?,
+                    target: task_target(row)?,
+                    remote: row
+                        .get::<_, Option<String>>("remote")?
+                        .map(|value| from_json(row, "remote", &value))
+                        .transpose()?,
+                })
+            })
             .map_err(failed)?
-            .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(failed)?;
-        let all: Vec<_> = chosen.iter().map(|(_, target)| target.clone()).collect();
-        for (_, target) in &mut chosen {
-            for other in &all {
-                if target.access.exceeds(other.access)
-                    && other.matches_assignment(&target.instance, &target.model, &target.effort)
-                {
-                    target.access = other.access;
+        let mut limits = Vec::with_capacity(chosen.len());
+        for choice in &chosen {
+            let mut access = choice.target.access;
+            for other in &chosen {
+                if access.exceeds(other.target.access) && choice.same_target(other) {
+                    access = other.target.access;
                 }
             }
+            limits.push(access);
+        }
+        for (choice, access) in chosen.iter_mut().zip(limits) {
+            choice.target.access = access;
         }
         Ok(chosen)
     }
@@ -477,7 +495,8 @@ impl Store {
                  request(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
                     ORDER BY turn_number DESC LIMIT 1)
-                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to,
+                        t.id IN (SELECT task FROM fleet_outbox) AS paired
                  FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
                  JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
                  JOIN tasks t ON t.group_id=g.id
@@ -490,7 +509,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             source = Some(row.get::<_, i64>(0).map_err(failed)? as u64);
             let target = task_target(row).map_err(failed)?;
-            if target.access.limited() {
+            if target.access.limited() && !row.get::<_, bool>("paired").map_err(failed)? {
                 limits.push(target);
             }
         }
@@ -1016,10 +1035,13 @@ impl Store {
                             person_chose,
                             plan.access().id(),
                             plan.why(),
-                            below_last_level && plan.carries_tools(),
+                            request.fleet.is_none() && below_last_level && plan.carries_tools(),
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
+                if let Some(fleet) = &request.fleet {
+                    self.bind_fleet_task(fleet, &request.thread, request.turn, &group, &id, index)?;
+                }
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
@@ -1147,7 +1169,7 @@ impl Store {
                 session_id,
                 ..
             } => (child, name, session_id),
-            DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
+            DelegatePlan::Paired { .. } | DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
         };
         if session_id.is_none() {
             if choice.continue_child.is_some() {
@@ -1313,7 +1335,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},
-                    CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
+                    CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
+                        (SELECT substr(CAST(answer AS BLOB),?5+1,?3) FROM fleet_outbox WHERE task=t.id)
+                         WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
                          WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?3)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
@@ -1339,7 +1363,9 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
-                CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                CASE WHEN t.id IN (SELECT task FROM fleet_outbox) THEN
+                    (SELECT substr(CAST(answer AS BLOB),1,?2) FROM fleet_outbox WHERE task=t.id)
+                     WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

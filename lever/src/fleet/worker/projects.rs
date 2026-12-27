@@ -134,6 +134,7 @@ pub(super) fn serve_project(
             FleetCall::Verify {} => FleetReport::Verified {},
             FleetCall::Pending {} => FleetReport::VerificationOnly {},
             FleetCall::Answer { .. } => FleetReport::Stale {},
+            FleetCall::Task(_) => FleetReport::Invalid {},
             FleetCall::Project(call) => project_call(worker, &pair, &place, folder, database, *call)?,
         };
         worker.trust.key_for(&pair)?;

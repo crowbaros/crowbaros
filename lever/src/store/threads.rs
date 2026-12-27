@@ -4,6 +4,7 @@ mod branches;
 mod conversations;
 mod delegates;
 mod discussion;
+mod fleet;
 mod forks;
 mod instructions;
 mod launches;
@@ -22,6 +23,7 @@ pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, Place
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
+pub(crate) use fleet::{IncomingAssignment, IncomingResult, OutgoingTask};
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
@@ -157,11 +159,12 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 
 pub(in crate::store::threads) const DELEGATE_THREADS: &str = "WITH delegates AS (
     SELECT child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
-           discussion_profile,can_delegate
+           discussion_profile,can_delegate,fleet
       FROM promotions
     UNION ALL
     SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
-           EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id),t.can_delegate
+           EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id),t.can_delegate,
+           (SELECT summary FROM fleet_inbox WHERE task=t.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
@@ -185,6 +188,7 @@ pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
 )";
 
 const AT_WORK: &str = "NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+    AND t.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
     AND (t.ended_at IS NULL
       OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
       OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
@@ -243,6 +247,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state IN ('done','interrupted') AND t.child_thread IS NOT NULL THEN
                         (SELECT substr(ct.answer,1,512) FROM turns ct
                          WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
+                      ELSE (SELECT substr(answer,1,512) FROM fleet_outbox WHERE task=t.id)
                     END,
                     t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,
                     (SELECT a.arrival FROM task_arrivals a WHERE a.task=t.id) AS arrival,
@@ -263,18 +268,40 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         FROM task_discussions d WHERE d.group_id=g.id
                     ) END AS discussion,
                     EXISTS (SELECT 1 FROM tasks_asking a WHERE a.task=t.id) AS waiting_for_person,
-                    CASE WHEN t.ended_at IS NULL AND EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id) THEN (
+                    CASE WHEN EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id)
+                           OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id) THEN (
                         WITH RECURSIVE below(id) AS (
                             SELECT t.id
                             UNION
                             SELECT b.id FROM below w CROSS JOIN task_groups o ON o.within_task=w.id CROSS JOIN tasks b ON b.group_id=o.id
                             WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=b.child_thread)
+                              AND NOT EXISTS (SELECT 1 FROM fleet_outbox f WHERE f.task=b.id AND f.summary->>'$.independent')
+                        ), members(id) AS (
+                            SELECT id FROM below WHERE id<>t.id
+                            UNION
+                            SELECT p.member FROM fleet_stop_branches p WHERE p.assignment=t.id
+                        ), paired_stops AS (
+                            SELECT o.parent_thread,b.ended_at,f.summary->>'$.state' AS state
+                              FROM members w CROSS JOIN fleet_outbox f ON f.task=w.id
+                              CROSS JOIN tasks b ON b.id=w.id CROSS JOIN task_groups o ON o.id=b.group_id
+                             WHERE NOT (f.summary->>'$.independent')
+                               AND (b.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping'
+                                 OR (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'
+                                     OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id AND p.member=b.id))
+                                    AND f.summary->>'$.state'='outcome-unknown')
                         )
                         SELECT json_object(
+                            'pending_stops',(SELECT json_group_array(DISTINCT parent_thread ORDER BY parent_thread)
+                                               FROM paired_stops WHERE ended_at IS NULL),
+                            'stop_revision',(SELECT count(*) FROM fleet_stop_branches p WHERE p.assignment=t.id),
+                            'stop_unconfirmed',EXISTS (SELECT 1 FROM paired_stops WHERE state='outcome-unknown')
+                               OR EXISTS (SELECT 1 FROM fleet_stop_branches p WHERE p.assignment=t.id
+                                   AND (p.lost='stop-unconfirmed' OR p.lost='closed' AND
+                                       (g.stopped OR t.stop_scope IS NOT NULL OR g.delivery='suppressed'))),
                             'working',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
-                                       WHERE b.id<>t.id AND b.state='working'),
+                                       WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='working'),
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
-                                        WHERE b.id<>t.id AND b.state='starting'),
+                                        WHERE t.ended_at IS NULL AND b.id<>t.id AND b.state='starting'),
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
                             'project_limit',(SELECT a.project_limit FROM answer_waits a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
@@ -321,7 +348,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
                     END AS needs,t.copy,
                     EXISTS (SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing_copy,
-                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit";
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit,
+                    coalesce((SELECT summary FROM fleet_outbox WHERE task=t.id),
+                             (SELECT summary FROM fleet_inbox WHERE task=t.id)) AS fleet,
+                    t.stop_scope IS NOT NULL AS stopping";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -376,7 +406,15 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 }
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
-    let independent = r.get(17)?;
+    let mut fleet: Option<Box<crowbar_protocol::lever::FleetTaskView>> = r
+        .get::<_, Option<String>>("fleet")?
+        .map(|data| from_json(r, "fleet", &data))
+        .transpose()?;
+    let independent = r.get::<_, bool>(17)?
+        || matches!(
+            fleet.as_deref(),
+            Some(crowbar_protocol::lever::FleetTaskView::Outgoing { independent: true, .. })
+        );
     let ended: Option<i64> = r.get(12)?;
     let arrival: Arrival = r.get("arrival")?;
     let child = match r.get::<_, Option<String>>(9)? {
@@ -398,7 +436,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let project_limit: Option<u8> = r.get("project_limit")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
-        TaskState::Failed if !after.is_empty() || project_limit.is_some() => r.get(13)?,
+        TaskState::Failed if !after.is_empty() || project_limit.is_some() || fleet.is_some() && child.is_none() => {
+            r.get(13)?
+        }
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             let failure = r
@@ -436,7 +476,17 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,
     };
+    let waiting = r.get::<_, bool>("waiting_for_person")? || ended.is_none() && below.waiting();
+    let mut group_stopped = r.get::<_, bool>("stopped")?;
+    if let Some(crowbar_protocol::lever::FleetTaskView::Outgoing { state, independent, .. }) = fleet.as_deref_mut() {
+        use crowbar_protocol::lever::FleetTaskState;
+        group_stopped |= r.get::<_, String>("delivery")? == "suppressed";
+        if ended.is_none() && r.get::<_, bool>("stopping")? && !*independent {
+            *state = FleetTaskState::Stopping;
+        }
+    }
     Ok(TaskSummary {
+        fleet,
         access: limited_to(r)?,
         mode: r.get("mode")?,
         why: r.get("why")?,
@@ -448,7 +498,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             .transpose()?,
         recovery,
         retry,
-        waiting: r.get::<_, bool>("waiting_for_person")? || below.waiting(),
+        waiting,
         delegates: below.delegates(),
         independent,
         group: r.get(1)?,
@@ -471,7 +521,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         excerpt: single_line_preview(r.get(19)?),
         at: Some(r.get::<_, i64>(20)? as u64),
         seq: Some(r.get::<_, i64>(21)? as u64),
-        group_stopped: r.get("stopped")?,
+        group_stopped,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
         overlaps: overlaps(r.get("overlaps")?, &folder).map_err(|error| {
@@ -503,6 +553,10 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
+        fleet: row
+            .get::<_, Option<String>>("fleet")?
+            .map(|data| from_json(row, "fleet", &data))
+            .transpose()?,
         access: limited_to(row)?,
         mode: row.get("child_mode")?,
         thread: row.get("parent_thread")?,
@@ -598,9 +652,9 @@ impl Store {
             let changed = self.conn.execute(
                 &format!("{DELEGATE_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
-                                         child_turn,folder_id,discussion_profile,can_delegate)
+                                         child_turn,folder_id,discussion_profile,can_delegate,fleet)
                  SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,c.cwd,
-                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate
+                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate,r.fleet
                  FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
@@ -677,7 +731,21 @@ impl Store {
         turn: Option<u64>,
         returns_from: Option<u64>,
     ) -> Result<Vec<(String, String)>, String> {
+        let mut reached = thread.map(|parent| self.attached_children(parent, turn)).transpose()?;
         let turn = turn.map(|n| n as i64);
+        if let (Some(parent), Some(branch)) = (thread, &mut reached)
+            && self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1 AND ended_at IS NULL
+                                AND (?2 IS NULL OR child_turn<=?2))",
+                    params![parent, turn],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|e| format!("could not read the open assignment: {e}"))?
+        {
+            branch.push(parent.to_owned());
+        }
         self.conn
             .execute(
                 &format!(
@@ -703,6 +771,8 @@ impl Store {
                     OR parent_thread IN (SELECT child FROM branch))
                  RETURNING parent_thread,id,EXISTS (
                      SELECT 1 FROM tasks t JOIN promotions p ON p.child_thread=t.child_thread
+                     WHERE t.group_id=task_groups.id AND t.ended_at IS NULL) OR EXISTS (
+                     SELECT 1 FROM tasks t JOIN fleet_outbox f ON f.task=t.id
                      WHERE t.group_id=task_groups.id AND t.ended_at IS NULL),within_task"
             ))
             .map_err(failed)?;
@@ -716,6 +786,10 @@ impl Store {
                 promoted.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
             }
             givers.extend(row.get::<_, Option<String>>(3).map_err(failed)?);
+        }
+        if reached.as_ref().is_none_or(|threads| !threads.is_empty()) {
+            let branches = reached.map(|threads| serde_json::json!(threads).to_string());
+            self.record_paired_stops(branches.as_deref())?;
         }
         self.stop_waiting()?;
         self.stop_unanswered(&givers)?;
@@ -3185,6 +3259,7 @@ impl Store {
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
                         t.mode AS child_mode,
+                        COALESCE(p.fleet,(SELECT summary FROM fleet_inbox WHERE task=a.id)) AS fleet,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
@@ -3393,6 +3468,13 @@ impl Store {
                 ) WHERE child_thread=?1",
                 [thread],
             ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;
+            self.conn.execute(
+                "UPDATE fleet_inbox SET deleted_child=json_object('thread',t.child_thread,'turn',t.child_turn),
+                    independent=EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
+                 FROM tasks t WHERE fleet_inbox.task=t.id AND t.child_thread=?1 AND t.ended_at IS NOT NULL",
+                [thread],
+            ).map_err(failed)?;
+            self.keep_unknown_stops(thread)?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;

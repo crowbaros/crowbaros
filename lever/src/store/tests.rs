@@ -3,6 +3,7 @@ mod branches;
 mod catalogs;
 mod copies;
 mod discussion;
+mod fleet;
 mod forks;
 mod generated_images;
 mod goals;
@@ -3416,6 +3417,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = DelegateGroup {
+        fleet: None,
         messages: false,
         earlier_turns: false,
         alternatives: false,

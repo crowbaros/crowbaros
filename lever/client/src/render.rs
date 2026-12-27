@@ -6,11 +6,11 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActState, ActWire, DelegateAccess, ErrorCode, Event, MessageSender, NoteWire, PendingMoveWire, QueuedState,
-    QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire,
-    SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy, TaskDiscussion,
-    TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState,
-    TurnWire, canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
+    ActState, ActWire, DelegateAccess, ErrorCode, Event, FleetTaskView, MessageSender, NoteWire, PendingMoveWire,
+    QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply, RequestState, RequestWire, RetryOffer,
+    SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskCopy,
+    TaskDiscussion, TaskOverlap, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure,
+    TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, mode_can_write, steer_offset,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -159,11 +159,15 @@ pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
 }
 
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
+    let source = parent
+        .fleet
+        .as_deref()
+        .map_or_else(String::new, |fleet| format!(" · {}", plain(&fleet.details())));
     let status = if parent.independent { "Independent · " } else { "" };
     let known = parent.access.limited() || !parent.independent && !parent.mode.is_empty();
     let access = known.then(|| access_name(parent.access, &parent.mode));
     format!(
-        "{status}{} from {} · turn {} · {}{}",
+        "{status}{} from {} · turn {} · {}{}{source}",
         plain(&parent.task),
         plain(&parent.thread),
         parent.turn,
@@ -212,9 +216,12 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
     };
+    let fleet = task.fleet.as_deref();
+    let remote = fleet.and_then(FleetTaskView::status);
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
-        None if matches!(task.state, TaskState::Refused | TaskState::Starting)
+        None if remote.is_some()
+            || matches!(task.state, TaskState::Refused | TaskState::Starting)
             || unstarted
             || (task.group_stopped && task.state == TaskState::Stopped && warning.is_none()) =>
         {
@@ -226,7 +233,9 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         .purpose
         .as_deref()
         .map_or_else(String::new, |label| format!("{} · ", plain(label)));
-    let state = if task.waits_to_start() {
+    let state = if let Some(state) = remote {
+        state.label().into()
+    } else if task.waits_to_start() {
         "waiting to start".into()
     } else if task.never_started() {
         "not started".into()
@@ -239,11 +248,15 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         plain(&task.instance),
         target,
     );
+    if let Some(fleet) = fleet {
+        line.push_str(" · ");
+        line.push_str(&plain(&fleet.details()));
+    }
     if let Some(waits) = task.wait_status() {
         line.push_str(" · ");
         line.push_str(&plain(&waits));
     }
-    if task.independent {
+    if task.independent && remote.is_none() {
         line.push_str(" · independent");
     }
     if has_a_place(task) {
@@ -262,7 +275,7 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
             line.push_str(place);
         }
     }
-    if task.waiting {
+    if task.waiting && remote.is_none() {
         line.push_str(" · Waiting for you");
     } else if let Some(delegates) = task.delegates_status() {
         line.push_str(" · ");
@@ -314,6 +327,12 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str(&task.last_progress_label());
         line.push_str(" · ");
         line.push_str(&plain(progress));
+    }
+    if remote.is_some()
+        && let Some(excerpt) = &task.excerpt
+    {
+        line.push_str("\n    ");
+        line.push_str(&plain(excerpt));
     }
     if let Some(error) = &task.error {
         for detail in plain(error).lines() {
@@ -1953,11 +1972,49 @@ mod tests {
     }
 
     #[test]
+    fn paired_tasks_announce_their_owner_and_preserve_stop_uncertainty_and_partial_results() {
+        use super::{TaskSummary, task_line};
+        use serde_json::json;
+        for (state, unconfirmed, shown) in [
+            ("question", false, "Waiting for you"),
+            ("question", true, "Awaiting confirmation"),
+            ("stopping", true, "Stop requested"),
+            ("outcome-unknown", false, "Outcome unknown"),
+            ("stopped", false, "Stopped"),
+            ("done", false, "Done"),
+        ] {
+            let member: TaskSummary = serde_json::from_value(json!({
+                "id":"member","group":"first","turn":1,"position":0,"access":"commands","started":2,
+                "state":if matches!(state,"stopped"|"done") {state} else if state=="outcome-unknown" {"failed"} else {"working"},
+                "instance":"work","model":"example","mode":"read-only+never",
+                "excerpt":(state=="done").then_some("Checked the draft."),
+                "fleet":{"direction":"outgoing","machine":{"id":"abcdefgh1234","name":"Desk"},
+                    "thread":"anchor","child":{"thread":"parent","turn":3},"state":state,"unconfirmed":unconfirmed,
+                    "limits":{"status":"available","capacity":{"active":1,"available":2,"limit":3}}}
+            }))
+            .unwrap();
+            let line = task_line(&member, None);
+            for part in [
+                shown,
+                "Desk · abcdefgh1234",
+                "child parent turn 3",
+                "1 of 3 places in use",
+                "Read-only commands",
+            ] {
+                assert!(line.contains(part), "{line}");
+            }
+            assert!(!line.contains("child unavailable"));
+            assert_eq!(line.matches("Checked the draft.").count(), usize::from(state == "done"));
+        }
+    }
+
+    #[test]
     fn show_task_skips_reprinting_when_only_activity_changes() {
         use super::{Answer, TaskState, TaskSummary, ThreadActivity};
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            fleet: None,
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),
             why: None,

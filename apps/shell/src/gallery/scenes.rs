@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod copies;
 mod nested;
+mod paired;
 
 use super::fixtures::*;
 use super::{Scene, Then, videos, viewed};
@@ -227,6 +228,7 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                fleet: None,
                 access: crowbar_protocol::lever::DelegateAccess::Parent,
                 mode: String::new(),
                 thread: "t-timeline".into(),
@@ -2010,6 +2012,9 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "delegates"
         | "delegates-done"
+        | "delegates-paired"
+        | "delegates-paired-stop"
+        | "delegate-paired-child"
         | "delegates-failed"
         | "delegates-retrying"
         | "delegates-retry-spent"
@@ -2357,6 +2362,9 @@ fn delegates(name: &str) -> Scene {
     .into_iter()
     .enumerate()
     {
+        if name == "delegate-paired-child" && id != "restart" {
+            continue;
+        }
         let (instance, harness, model) = if id == "limit" {
             ("claude-code", "Claude Code", "Claude Opus 5.5")
         } else {
@@ -2403,6 +2411,7 @@ fn delegates(name: &str) -> Scene {
             DelegateAccess::FilesOnly
         };
         let parent = TaskParent {
+            fleet: (name == "delegate-paired-child").then(paired::source),
             access,
             mode: String::new(),
             independent: false,
@@ -2455,7 +2464,8 @@ fn delegates(name: &str) -> Scene {
             state,
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
-        ask.tasks.push(TaskSummary {
+        let mut task = TaskSummary {
+            fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
@@ -2552,7 +2562,13 @@ fn delegates(name: &str) -> Scene {
             after: Vec::new(),
             project_limit: None,
             needs: None,
-        });
+        };
+        if matches!(name, "delegates-paired" | "delegates-paired-stop") {
+            paired::assignment(&mut task, name == "delegates-paired-stop");
+            ask.tasks.push(task);
+            continue;
+        }
+        ask.tasks.push(task);
         if failed && status == "failed" {
             let mut work = turn(
                 1,
@@ -2570,6 +2586,7 @@ fn delegates(name: &str) -> Scene {
         } else if ((matches!(
             name,
             "delegate-child"
+                | "delegate-paired-child"
                 | "delegate-brief"
                 | "delegate-brief-whole"
                 | "delegate-child-retrying"
@@ -2875,6 +2892,7 @@ fn waiting_delegates(name: &str) -> Scene {
         );
         let group = if turn == 1 { "recovery" } else { "retry" };
         row.parent = Some(Box::new(TaskParent {
+            fleet: None,
             access,
             mode: String::new(),
             independent: false,
@@ -2890,6 +2908,7 @@ fn waiting_delegates(name: &str) -> Scene {
             threads.push(row.clone());
         }
         TaskSummary {
+            fleet: None,
             access,
             mode: row.mode.unwrap_or_default(),
             why: None,

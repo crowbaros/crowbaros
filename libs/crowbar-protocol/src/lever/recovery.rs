@@ -147,6 +147,7 @@ mod proofs {
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            fleet: None,
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,

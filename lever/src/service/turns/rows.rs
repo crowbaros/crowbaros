@@ -7,6 +7,7 @@ struct ToldRow {
     turn: Option<u64>,
     waiting: bool,
     delegates: Option<TaskDelegates>,
+    paired_stop: bool,
     independent: bool,
     return_pending: bool,
     recovery: Option<TaskRecovery>,
@@ -18,7 +19,12 @@ impl ToldRow {
         Self {
             turn: task.child.as_ref().map(|child| child.turn),
             waiting: task.waiting,
-            delegates: task.delegates,
+            delegates: task.delegates.clone(),
+            paired_stop: task
+                .fleet
+                .as_deref()
+                .and_then(crowbar_protocol::lever::FleetTaskView::status)
+                == Some(crowbar_protocol::lever::FleetTaskState::Stopping),
             independent: task.independent,
             return_pending: task.return_pending,
             recovery: task.recovery,
