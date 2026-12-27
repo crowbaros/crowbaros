@@ -703,7 +703,7 @@ pub(crate) fn remove_app(
             removed_creates.push(path.clone());
         }
     }
-    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop).map_err(ActionError::io)?;
+    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop, out).map_err(ActionError::io)?;
     if removed_desktop_files > 0 {
         out.out_line(&format!(
             "Removed its launcher entry and icons, {removed_desktop_files} files."

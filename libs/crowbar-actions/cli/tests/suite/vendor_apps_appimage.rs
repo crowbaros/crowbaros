@@ -241,12 +241,12 @@ impl Person {
         self.home.join(relative)
     }
 
-    /// Every file under `~/.local`, but the apps' lock, relative to the home.
     fn files_in_local(&self) -> Vec<String> {
         let mut found = Vec::new();
         walk(&self.at(".local"), &mut found);
         let mut files: Vec<String> = found
             .iter()
+            .filter(|p| !super::vendor_apps_actions::is_launcher_cache(&self.home, p))
             .map(|p| p.strip_prefix(&self.home).unwrap().display().to_string())
             .filter(|p| p != ".local/share/crowbaros/apps/.lock")
             .collect();
@@ -275,6 +275,7 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
 
 const KEPT: &str = ".local/share/crowbaros/apps/t3-code/t3-code.AppImage";
 const ENTRY: &str = ".local/share/applications/t3-code.desktop";
+const CACHE: &str = ".local/share/applications/mimeinfo.cache";
 const ICON_64: &str = ".local/share/icons/hicolor/64x64/apps/t3-code.png";
 const ICON_512: &str = ".local/share/icons/hicolor/512x512/apps/t3-code.png";
 
@@ -307,6 +308,13 @@ fn the_appimage_is_kept_at_a_fixed_name_and_its_entry_and_icons_put_it_in_the_la
     assert!(entry.contains("\nIcon=t3-code\n"), "{entry}");
     assert!(entry.contains("\nStartupWMClass=com.t3tools.T3Code\n"), "{entry}");
     assert!(!entry.contains("AppRun"), "{entry}");
+    let cache = std::fs::read_to_string(person.at(CACHE)).unwrap();
+    for scheme in ["t3code", "t3code-dev"] {
+        assert!(
+            cache.contains(&format!("x-scheme-handler/{scheme}=t3-code.desktop;")),
+            "{cache}"
+        );
+    }
     assert_eq!(std::fs::read(person.at(ICON_64)).unwrap(), png(64));
     assert_eq!(std::fs::read(person.at(ICON_512)).unwrap(), png(512));
     assert_eq!(
@@ -349,6 +357,11 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     }
     let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
+    assert!(
+        !std::fs::read_to_string(person.at(CACHE))
+            .unwrap()
+            .contains("t3-code.desktop")
+    );
     assert!(
         out.contains(
             "They can hold settings, sign-in, themes, workflows, website data, and threads with their pictures and other files.\n\
@@ -526,6 +539,11 @@ fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_nex
     assert_eq!(out.status.code(), Some(137));
     assert!(person.at(ENTRY).exists(), "stopped after the entry was written");
     assert!(person.ok(&["vendor-apps", "list"]).contains("t3-code  available"));
+    assert!(
+        !std::fs::read_to_string(person.at(CACHE))
+            .unwrap()
+            .contains("t3-code.desktop")
+    );
     assert_eq!(person.files_in_local(), Vec::<String>::new());
     person.ok(&["vendor-apps", "install", "t3-code"]);
     assert!(person.at(ENTRY).exists());

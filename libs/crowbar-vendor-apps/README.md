@@ -113,7 +113,10 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 ```
 
-The tests here are unit tests. The tests that install from a stand-in for
+The launcher tests need `update-desktop-database` from `desktop-file-utils`
+and `gio` from GLib. They open a link with a stand-in app in a temporary
+home with its own settings and launcher entries.
+The tests that install from a stand-in for
 each origin run the `crowbar` command, and are kept with it in
 [`crowbar-actions/cli/tests/suite`](../crowbar-actions/cli/README.md).
 

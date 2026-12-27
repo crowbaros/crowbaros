@@ -5204,6 +5204,10 @@ class VendorAppsChecks(unittest.TestCase):
     def setUp(self):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
+    def test_the_image_can_register_and_open_vendor_app_links(self):
+        self.assertIn('desktop-file-utils', rootfs.CFG['packages'])
+        self.assertIn('glib', rootfs.CFG['packages'])
+
     def test_void_ghostty_reads_shared_defaults_without_the_appimage_only_options(self):
         folder = rootfs.HERE / 'desktop/ghostty'
         shared = (folder / 'config').read_text().splitlines()

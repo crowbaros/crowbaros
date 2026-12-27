@@ -4103,6 +4103,7 @@ the programs a crate starts is
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
+  `update-desktop-database` (`crowbar-vendor-apps`),
   `curl`, `mimetype`, `xdg-mime`, `fc-scan`, `tar`, and `unzip`
   (`crowbar-actions`), `fc-list` (`crowbar-actions`, `crowbar-ui`),
   `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`

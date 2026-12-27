@@ -319,7 +319,7 @@ impl Drop for Journal<'_, '_> {
                 report_kept(&self.state.app, &e, self.output);
                 return;
             }
-            let problems = undo(self.state.home, &self.state.app, &self.state.entries);
+            let problems = undo(self.state.home, &self.state.app, &self.state.entries, self.output);
             if problems.is_empty() && self.state.entries.iter().any(|entry| entry.by_step) {
                 self.output.out_line(&format!(
                     "What was there before this install of {} began is put back.",
@@ -473,7 +473,7 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
 /// Removes what the install added and puts back what it set aside, the
 /// app's folder too, then the journal. Each part that cannot be is
 /// returned, and the journal is then kept for the next run.
-fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
+fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
     for entry in entries.iter().rev() {
         let shown = format!("~/{}", entry.path);
@@ -513,6 +513,8 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
         };
         if let Err(e) = result {
             problems.push(e);
+        } else {
+            crate::launcher::refresh_links(Path::new(&entry.path), &dir, out);
         }
     }
     // Keep the backup and journal until every taken path has been restored cleanly.
@@ -565,7 +567,7 @@ pub(crate) fn recover(home: &Home, app: &str, out: &Output<'_>) -> Result<(), St
             ));
         }
     } else {
-        report_undone(app, undo(home, app, &written.entries), true, out);
+        report_undone(app, undo(home, app, &written.entries, out), true, out);
     }
     Ok(())
 }
