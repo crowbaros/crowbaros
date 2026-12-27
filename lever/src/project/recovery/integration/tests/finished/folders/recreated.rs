@@ -255,27 +255,144 @@ fn an_older_deletion_below_a_surviving_empty_ancestor_recreates_the_missing_fold
     assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o700);
 }
 
+fn separate_folders() -> (Kit, String) {
+    let kit = Kit::new(&[("docs/a", b"one"), ("other/b", b"two")], 1);
+    for path in ["docs", "other"] {
+        fs::remove_dir_all(kit.copy(0).join(path)).unwrap();
+    }
+    let point = applied(&kit, kit.all()).point;
+    for path in ["docs", "other"] {
+        fs::remove_dir(kit.root.join(path)).unwrap();
+    }
+    (kit, point)
+}
+
+#[test]
+fn replacing_a_recreated_folder_after_its_write_holds_the_next_folder() {
+    let (kit, point) = separate_folders();
+    let docs = kit.root.join("docs");
+    let other = kit.root.join("other");
+    fs::create_dir(&docs).unwrap();
+    fs::create_dir(&other).unwrap();
+    let away = kit.state.join("away");
+    let mut calls = 0;
+    let View::Receipt(saved) = kit
+        .job(recovery(&kit, &point))
+        .run(|| {
+            calls += 1;
+            if calls == 3 {
+                fs::rename(&docs, &away).unwrap();
+                fs::create_dir(&docs).unwrap();
+                fs::copy(away.join("a"), docs.join("a")).unwrap();
+                fs::write(docs.join("notes"), "mine").unwrap();
+            }
+            true
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(saved.state, IntegrationState::Interrupted);
+    assert_eq!(saved.restored, ["docs/a"]);
+    assert!(!other.join("b").exists());
+    assert_eq!(fs::read(away.join("a")).unwrap(), b"one");
+    assert_eq!(fs::read(docs.join("a")).unwrap(), b"one");
+    assert_eq!(fs::read(docs.join("notes")).unwrap(), b"mine");
+}
+
+#[test]
+fn a_stop_during_creation_leaves_no_temporary_name_for_an_unstarted_folder() {
+    let (mut kit, point) = separate_folders();
+    interrupt(&kit, &point, Stop::Created);
+    assert!(!kit.root.join("other").exists());
+    for entry in fs::read_dir(kit.root.join("docs")).unwrap() {
+        fs::rename(entry.unwrap().path(), kit.state.join("unconfirmed")).unwrap();
+    }
+    kit.restart();
+    let (saved, preview, _) = kit.review(&point);
+    assert!(saved.left.is_empty(), "{:?}", saved.left);
+    assert!(preview.digest.is_some(), "{preview:?}");
+    assert!(kit.recover(&point).left.is_empty());
+    assert_eq!(fs::read(kit.root.join("docs/a")).unwrap(), b"one");
+    assert_eq!(fs::read(kit.root.join("other/b")).unwrap(), b"two");
+}
+
+fn delete_one(kit: &Kit, path: &str) -> String {
+    let selected = kit
+        .compare()
+        .changes
+        .into_iter()
+        .find(|change| change.path == path)
+        .unwrap();
+    applied(kit, kit.apply(vec![selected.id])).point
+}
+
+fn interrupted_sharing() -> (Kit, String, String) {
+    let kit = Kit::new(&[("docs/part/a", b"one"), ("docs/part/b", b"two")], 1);
+    let docs = kit.root.join("docs");
+    let part = docs.join("part");
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o710)).unwrap();
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o750)).unwrap();
+    fs::remove_dir_all(kit.copy(0).join("docs")).unwrap();
+    let a = delete_one(&kit, "docs/part/a");
+    let b = delete_one(&kit, "docs/part/b");
+    fs::remove_dir(&part).unwrap();
+    fs::remove_dir(&docs).unwrap();
+    let book = kit.keeper.open().unwrap();
+    book.conn
+        .execute_batch(
+            "CREATE TRIGGER stop_sharing BEFORE INSERT ON restore_recreated
+             BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+        )
+        .unwrap();
+    assert!(kit.job(recovery(&kit, &a)).run(|| true).is_err());
+    assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o750);
+    assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o700);
+    book.conn.execute_batch("DROP TRIGGER stop_sharing").unwrap();
+    (kit, a, b)
+}
+
+#[test]
+fn restarting_between_opening_a_folder_and_sharing_it_finishes_both_steps() {
+    let (mut kit, a, b) = interrupted_sharing();
+    kit.restart();
+    assert_eq!(kit.review(&a).0.state, IntegrationState::Recovered);
+    let docs = kit.root.join("docs");
+    let part = docs.join("part");
+    assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o710);
+    assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o750);
+    assert_eq!(kit.recover(&b).state, IntegrationState::Recovered);
+    assert_eq!(fs::read(part.join("a")).unwrap(), b"one");
+    assert_eq!(fs::read(part.join("b")).unwrap(), b"two");
+}
+
+#[test]
+fn resuming_does_not_open_or_share_a_folder_whose_access_someone_changed() {
+    let (mut kit, a, b) = interrupted_sharing();
+    let docs = kit.root.join("docs");
+    let part = docs.join("part");
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o711)).unwrap();
+    kit.restart();
+    kit.review(&a);
+    assert_eq!(fs::metadata(&part).unwrap().mode() & 0o7777, 0o711);
+    assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o7777, 0o700);
+    assert!(kit.review(&b).1.digest.is_none());
+    assert_eq!(fs::read(part.join("a")).unwrap(), b"one");
+    assert!(!part.join("b").exists());
+}
+
 fn separate_receipts(same_origin: bool) {
     let mut kit = Kit::new(&[("docs/a", b"one"), ("docs/b", b"two")], 1);
     let docs = kit.root.join("docs");
     fs::remove_dir_all(kit.copy(0).join("docs")).unwrap();
-    let apply = |path| {
-        let selected = kit
-            .compare()
-            .changes
-            .into_iter()
-            .find(|change| change.path == path)
-            .unwrap();
-        applied(&kit, kit.apply(vec![selected.id])).point
-    };
-    let a = apply("docs/a");
+    let a = delete_one(&kit, "docs/a");
     if !same_origin {
         let old = kit.state.join("original");
         fs::rename(&docs, &old).unwrap();
         fs::create_dir(&docs).unwrap();
         fs::rename(old.join("b"), docs.join("b")).unwrap();
     }
-    let b = apply("docs/b");
+    let b = delete_one(&kit, "docs/b");
     fs::remove_dir(&docs).unwrap();
     assert_eq!(kit.recover(&a).state, IntegrationState::Recovered);
     kit.restart();
