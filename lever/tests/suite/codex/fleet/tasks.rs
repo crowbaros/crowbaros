@@ -1,4 +1,5 @@
 mod lifecycle;
+mod nested;
 
 use super::super::{delegate_parent, groups};
 use super::*;
@@ -542,6 +543,67 @@ fn a_member_stop_does_not_stop_its_sibling_and_a_stopped_parent_cannot_follow_a_
             .len(),
         1
     );
+}
+
+#[test]
+fn assignment_and_project_routes_on_one_pairing_refuse_each_others_calls() {
+    use crowbar_protocol::lever::{LinkedProjectReply, LinkedProjectRequest::Inspect};
+
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (_accept, address) = owner.route(&pair);
+    let destination = FleetDestination {
+        pair: pair.clone(),
+        address,
+    };
+    let project = projects::project(&owner.lever, &owner.directory.0.join("Manuscript"), None);
+    let (_share, shared) = projects::share(&owner.lever, &pair.reversed(), &project);
+    let wrong = projects::ask(
+        &origin.lever,
+        Inspect {
+            destination: destination.clone(),
+        },
+    )
+    .unwrap_err();
+    assert!(wrong.contains("does not share a project"), "{wrong}");
+    let inspected = projects::ask(
+        &origin.lever,
+        Inspect {
+            destination: shared.clone(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(inspected, LinkedProjectReply::Inspected { offer, .. } if offer.place.project == project));
+    write(
+        &mut origin.person,
+        FleetRequest::TaskTargets {
+            destination: shared.clone(),
+        },
+    );
+    let targets = read(&mut origin.person).unwrap_err();
+    let (_, tasks) = origin.start_group("review", vec![member(&pair, &owner, "wait")]);
+    let task = &tasks[0];
+    write(&mut origin.person, sync(&origin.thread, task, shared.address, false));
+    let send = read(&mut origin.person).unwrap_err();
+    assert!(owner.tasks().is_empty());
+    assert_eq!(
+        resume(&mut owner.person, &owner.thread)["turns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
+    request(&mut origin.person, FleetRequest::TaskTargets { destination });
+    assert_eq!(origin.status(task, address, false).state, State::Working);
+    assert_eq!(owner.tasks().len(), 1);
+    for error in [targets, send] {
+        assert!(
+            error.contains("assignment route") && error.contains("fleet accept"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

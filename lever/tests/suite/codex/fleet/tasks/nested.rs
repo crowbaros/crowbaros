@@ -1,0 +1,172 @@
+use super::*;
+use crate::codex::{limited_task, promotion};
+use crowbar_protocol::lever::TaskSummary;
+
+struct Nested {
+    origin: Machine,
+    owner: Machine,
+    parent: String,
+    group: String,
+    task: String,
+    route: UnixStream,
+    address: SocketAddr,
+}
+
+fn local(machine: &mut Machine, key: &str, brief: &str) -> (String, String) {
+    let reply = call(&mut machine.person, limited_task(&machine.thread, key, brief));
+    assert_eq!(reply["reply"], "delegated", "{reply}");
+    (
+        reply["tasks"][0]["child"].as_str().unwrap().into(),
+        reply["group"].as_str().unwrap().into(),
+    )
+}
+
+impl Nested {
+    fn start(brief: &str) -> Self {
+        let mut origin = Machine::new();
+        std::fs::remove_file(origin.directory.0.join("limited-tools")).unwrap();
+        let owner = Machine::new();
+        let pair = pair_machines(&origin.lever, &owner.lever);
+        let (route, address) = owner.route(&pair);
+        let (reader, group) = local(&mut origin, "read", "wait");
+        wait_until("the local delegate to start", || {
+            resume(&mut origin.person, &reader)["turns"][0]["answer"] == "waiting"
+        });
+        let parent = std::mem::replace(&mut origin.thread, reader);
+        let (_, tasks) = origin.start_group("review", vec![member(&pair, &owner, brief)]);
+        let task = tasks.into_iter().next().unwrap();
+        let receipt = origin.status(&task, address, false);
+        assert!(receipt.child.is_some());
+        Self {
+            origin,
+            owner,
+            parent,
+            group,
+            task,
+            route,
+            address,
+        }
+    }
+
+    fn outer(&mut self) -> TaskSummary {
+        let page = call(&mut self.origin.person, json!({"op":"tasks","thread":self.parent}));
+        let mut rows: Vec<TaskSummary> = serde_json::from_value(page["tasks"].clone()).unwrap();
+        rows.retain(|row| row.group == self.group);
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    }
+
+    fn synced(&mut self) -> State {
+        self.origin.status(&self.task, self.address, false).state
+    }
+
+    fn stop(&mut self) {
+        let stop = json!({"op":"stop-group","thread":self.parent,"group":self.group});
+        assert_eq!(call(&mut self.origin.person, stop)["reply"], "ok");
+        self.origin.wait_for("stopped", 1);
+    }
+}
+
+fn heading(task: &TaskSummary) -> Option<&'static str> {
+    TaskSummary::group_status(std::slice::from_ref(task))
+}
+
+#[test]
+fn paired_questions_and_local_decisions_reach_the_outer_task_only_while_confirmed() {
+    for (brief, state) in [("Review questions", State::Question), ("private", State::LocalDecision)] {
+        let mut work = Nested::start(brief);
+        let db = work.owner.db();
+        wait_until("the assigned machine to have a decision", || {
+            db.query_row("SELECT count(*) FROM requests WHERE state='waiting'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+                == 1
+        });
+        assert_eq!(work.synced(), state);
+        assert_eq!(work.origin.tasks()[0]["waiting"], true);
+        let asked = work.outer();
+        lifecycle::miss_contact(&mut work.origin, &work.task);
+        assert!(!work.outer().waiting);
+        assert_eq!(work.synced(), state);
+        let again = work.outer();
+        work.stop();
+        assert!(!work.outer().waiting);
+        assert!(asked.waiting && again.waiting, "{asked:?}");
+    }
+}
+
+#[test]
+fn an_outer_group_stop_names_the_paired_tasks_parent_and_waits_for_confirmation() {
+    let mut work = Nested::start("wait");
+    std::mem::swap(&mut work.parent, &mut work.origin.thread);
+    let (other, _) = local(&mut work.origin, "beside", "part 2");
+    std::mem::swap(&mut work.parent, &mut work.origin.thread);
+    wait_until("the sibling to start", || {
+        work.origin.directory.0.join("ready-2").exists()
+    });
+    let terminal = promotion::terminal(&work.origin.directory.0, &work.origin.lever);
+    let (ok, message) = terminal(&["stop-group", &work.parent, &work.group], "");
+    assert!(ok, "{message}");
+    work.origin.wait_for("stopped", 1);
+    assert_eq!(resume(&mut work.origin.person, &other)["turns"][0]["state"], "working");
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+    assert_eq!(work.origin.tasks()[0]["fleet"]["state"], "stopping");
+    let pending = work.outer();
+    let (ok, history) = terminal(&["tasks", &work.parent], "");
+    assert!(ok, "{history}");
+    drop(terminal);
+    work.origin.restart();
+    let saved = work.outer();
+    let mut watcher = handshake(&work.origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &work.parent);
+    work.synced();
+    work.owner.wait_for("stopped", 1);
+    assert_eq!(work.synced(), State::Stopped);
+    let confirmed = work.outer();
+    assert_eq!(heading(&confirmed), Some("Group stopped"));
+    assert_eq!(heading(&pending), Some("Stopping group"));
+    assert_eq!(heading(&saved), Some("Stopping group"));
+    assert!(confirmed.supersedes(&saved) && !saved.supersedes(&confirmed));
+    assert!(
+        history.contains("Stopping group") && history.contains(&work.origin.thread),
+        "{history}"
+    );
+    assert!(
+        message.contains("fleet sync") && message.contains(&work.origin.thread),
+        "{message}"
+    );
+    read_until(&mut watcher, |e| {
+        e["event"] == "task" && e["task"]["id"] == confirmed.id && e["task"]["delegates"].is_null()
+    });
+}
+
+#[test]
+fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
+    let mut work = Nested::start("wait");
+    work.stop();
+    let pending = work.outer();
+    drop(work.route);
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    assert_eq!(lifecycle::close(&mut work.origin, &work.task)["result"], "closed-task");
+    work.origin.restart();
+    let rows = call(&mut work.origin.person, json!({"op":"tasks","thread":work.parent}));
+    let closed: TaskSummary = serde_json::from_value(rows["tasks"][0].clone()).unwrap();
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+    assert_eq!(heading(&closed), Some("Stop unconfirmed"));
+    assert!(closed.supersedes(&pending) && !pending.supersedes(&closed));
+}
+
+#[test]
+fn cancelling_the_outer_group_tells_the_agent_where_the_person_must_confirm_stop() {
+    let mut work = Nested::start("wait");
+    std::mem::swap(&mut work.parent, &mut work.origin.thread);
+    let reply = lifecycle::cancel(&mut work.origin, json!({"group":work.group}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let message = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("fleet sync") && message.contains(&work.parent),
+        "{reply}"
+    );
+}

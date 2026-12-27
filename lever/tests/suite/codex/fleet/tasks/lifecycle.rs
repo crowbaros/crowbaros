@@ -1,13 +1,13 @@
 use super::*;
 use crate::codex::{send_calls, tool_results};
 
-fn miss_contact(origin: &mut Machine, task: &str) {
+pub(super) fn miss_contact(origin: &mut Machine, task: &str) {
     let unavailable = TcpListener::bind(loopback()).unwrap().local_addr().unwrap();
     rejected(&mut origin.person, sync(&origin.thread, task, unavailable, false));
     assert_eq!(origin.tasks()[0]["fleet"]["unconfirmed"], true);
 }
 
-fn cancel(origin: &mut Machine, arguments: Value) -> Value {
+pub(super) fn cancel(origin: &mut Machine, arguments: Value) -> Value {
     let request = json!({"name":"cancel_task","arguments":arguments});
     let turn = send_calls(
         &origin.directory.0,
@@ -273,7 +273,7 @@ fn active(machine: &mut Machine) -> Value {
     call(&mut machine.person, query)["capacity"]["active"].clone()
 }
 
-fn close(machine: &mut Machine, task: &str) -> Value {
+pub(super) fn close(machine: &mut Machine, task: &str) -> Value {
     let action = json!({"op":"fleet","action":"close-task","thread":machine.thread,"task":task});
     call(&mut machine.person, action)
 }
