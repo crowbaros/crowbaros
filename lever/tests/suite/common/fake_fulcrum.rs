@@ -52,6 +52,7 @@ pub(crate) struct FakeFulcrumState {
     /// as when Fulcrum hangs, and no change is pushed on it.
     pub stall_manager: bool,
     pub disconnect_manager: bool,
+    pub disconnect_opening_socket: Option<String>,
     pub visiting: Option<String>,
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
@@ -337,7 +338,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
     let mut next_sock_num: u64 = 1;
     let mut filled_queues = Vec::new();
 
-    while !state.lock().unwrap().stop {
+    'manager: while !state.lock().unwrap().stop {
         if std::mem::take(&mut state.lock().unwrap().disconnect_manager) {
             break;
         }
@@ -431,6 +432,15 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             id: NewId(sock_obj),
                             thread_id,
                         } => {
+                            if state
+                                .lock()
+                                .unwrap()
+                                .disconnect_opening_socket
+                                .take_if(|id| id == &thread_id)
+                                .is_some()
+                            {
+                                break 'manager;
+                            }
                             if let Some(reason) = state.lock().unwrap().thread_socket_refusal {
                                 wl_send(
                                     &mut conn,

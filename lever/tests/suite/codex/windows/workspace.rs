@@ -138,6 +138,44 @@ fn task_workspace_regression_the_worker_cannot_focus_a_window_moved_after_select
 }
 
 #[test]
+fn task_workspace_caller_cannot_end_an_empty_visit_if_replaced_during_socket_acquisition() {
+    let dir = TempDir::new();
+    let (mut desk, child, task) = assigned(&dir.0, false);
+    visit(&desk, &child);
+    desk.fulcrum.close_window("0x2");
+    desk.fulcrum.wait_manager_told();
+    let back = json!({"name":"task_workspace","arguments":{"task":task,"action":"return","workspace":1}});
+    let turn = begin(&mut desk, &dir.0, json!([back]));
+    let connections = {
+        let mut state = desk.fulcrum.state.lock().unwrap();
+        fs::remove_file(state.thread_socket_paths.remove(&desk.parent).unwrap()).unwrap();
+        state.disconnect_opening_socket = Some(desk.parent.clone());
+        state.manager_connections
+    };
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let result = tool_results(&mut desk.peer, &desk.parent, turn);
+    let state = desk.fulcrum.state.lock().unwrap();
+    assert!(state.disconnect_opening_socket.is_none());
+    assert!(state.manager_connections > connections);
+    assert!(state.thread_socket_paths.contains_key(&desk.parent));
+    assert!(state.windows.is_empty());
+    assert_eq!(state.visiting.as_deref(), Some(child.as_str()));
+    assert!(state.input.is_empty());
+    drop(state);
+    assert!(
+        !dir.0.join("arranged").exists(),
+        "stale return reached the worker: {}",
+        result["replies"]
+    );
+    assert!(
+        result["replies"][0]["error"]
+            .as_str()
+            .is_some_and(|message| message.contains("live main session")),
+        "{result}"
+    );
+}
+
+#[test]
 fn task_workspace_regression_a_fresh_call_can_recover_its_thread_socket_after_reconnecting() {
     let dir = TempDir::new();
     let (mut desk, child, task) = assigned(&dir.0, false);
@@ -205,6 +243,19 @@ fn review(change: &str) {
         }
         "empty visit" => visit(&desk, "empty"),
         "socket" => disconnect(&desk),
+        "caller" => {
+            let group = thread_groups(&dir.0).join("threads").join(&parent).join("cgroup.procs");
+            assert!(!fs::read_to_string(&group).unwrap().is_empty());
+            fs::write(group, "").unwrap();
+        }
+        "session" => {
+            let db = rusqlite::Connection::open(desk.lever.database()).unwrap();
+            assert_eq!(
+                db.execute("UPDATE threads SET harness_session_id='other' WHERE id=?1", [&parent])
+                    .unwrap(),
+                1
+            );
+        }
         "mode" => {
             let db = rusqlite::Connection::open(desk.lever.database()).unwrap();
             assert_eq!(
@@ -230,6 +281,13 @@ fn review(change: &str) {
         assert!(result["replies"][0]["error"].is_string(), "{change} {result}");
     }
     assert_eq!(dir.0.join("arranged").exists(), change == "none", "{change}");
+}
+
+#[test]
+fn task_workspace_caller_and_session_must_still_match_when_the_person_approves() {
+    for change in ["caller", "session"] {
+        review(change);
+    }
 }
 
 #[test]
