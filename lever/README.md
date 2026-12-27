@@ -7255,6 +7255,29 @@ those in subfolders. A separate
 with the action’s `expected_revision`. A passing check gives no permission
 to publish, commit, delete a copy or take another action.
 
+**Recovering a completed change.** Review the recovery preview before
+confirming it. For an edited file, Lever compares the version it wrote,
+the version it saved just before applying and the file you have now.
+It can put back one paragraph and keep a separate later edit, even when
+Editor saved by replacing the file or you applied another selection to
+it. Overlapping edits need review. A replacement after the preview,
+even one with identical contents, needs a fresh preview. Lever also
+rechecks the contents, permissions, group and folders before writing.
+
+Recovery can remove a file the selection **added** only if Lever can
+verify the same file and its access. A replacement with identical bytes
+stays in place. Older results without the added file’s identity leave it
+for you to review. If you already removed the addition and its folder,
+there is nothing to remove.
+
+For a file the selection **deleted**, Lever can recreate missing folders
+with their saved permissions when it can keep the original access.
+Folders start private. Lever restores their permissions only after
+verifying the files it put back. An older result without folder modes
+can recreate missing folders privately. If you recreated the empty
+parent yourself, Lever checks it and keeps its permissions. Recovery
+never replaces a file that appeared at the deleted path.
+
 **After interruption.** Before the first swap Lever records the state
 about to change in `recovery.db`. It stages every file, then rechecks the
 selection and authority as it writes. Stop, disconnection or a late edit
@@ -7264,16 +7287,15 @@ there is nothing to put back. A conflict in the preview blocks that
 recovery. Stopping before the first file goes back keeps the earlier
 result and check. Resuming skips files Lever already put back.
 
-If a folder moved or was replaced, **Left for review** names the affected
-paths. Lever keeps the recovery point and offers the other confirmed
-files in the preview. A file can appear under both **Written** and
-**Left for review** when the write finished but Lever can’t verify the
-file or its folder now. An unconfirmed write stays out of **Written**,
-and an unconfirmed recovery stays out of **Restored**.
-Return the original file or folder to its place and reopen
-the saved result for a fresh preview. A replacement with identical
-contents is still a different file. An older result without the identity
-of a file it added leaves that file for the person to review.
+If Lever can’t verify a file or folder, **Left for review** names the
+affected paths when you open the result. Lever keeps the recovery point
+and offers the other confirmed files in the preview. A file can appear
+under both **Written** and **Left for review** when the write finished
+but Lever can’t verify the file or its folder now. An unconfirmed write
+stays out of **Written**, and an unconfirmed recovery stays out of
+**Restored**.
+If the folder moved during a swap, return the original folder to its
+place and reopen the saved result for a fresh preview.
 
 If a file beside the result may contain another edit, **Left for review**
 gives its exact path, including the hidden `.crowbar-restore-` name.
@@ -7283,10 +7305,15 @@ before deleting it. The receipt keeps the names of files left beside the
 result after recovery too.
 The saved result survives a restart and removal of the source copies.
 Running a check is separate from applying. The receipt keeps the latest
-check and up to 16 `earlier_checks`, without command output. A current
-check needs a finished run, the same saved action and a matching snapshot
-of the destination’s files and Git state. A changed dependency, an
-unfinished check or missing coverage leaves `check_current` false.
+check and up to 16 `earlier_checks`, without command output. Opening a
+completed result while a folder is away leaves the application outcome
+intact. Lever records the running check’s final status and exit code.
+If the selected files are still unavailable when the check finishes,
+Lever marks the result changed and a passing command cannot confirm it.
+A current check needs a finished run, the same saved action and a
+matching snapshot of the destination’s files and Git state. A changed
+dependency, an unfinished check or missing coverage leaves
+`check_current` false.
 Skipped hard links, ignored files and excluded names such as `BUILD`,
 `node_modules` and `.env` count as missing coverage. Lever does not
 read those inputs to verify a check. A scan that runs out of time or

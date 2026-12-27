@@ -186,14 +186,26 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   fresh comparison. Use `integrations` after a lost connection and open
   the saved point before trying again. A check is a separate command in
   the original folder. Review its command first. Reopen the point for its
-  outcome and a fresh recovery preview. Recovery keeps later independent
-  edits. If a folder moved or was replaced, **Left for review** lists
-  the affected paths. Use the recovery preview for the other files.
-  Return the original folder and reopen the same point to review the
-  remaining paths. **No files changed** needs no recovery. A check with
-  incomplete file coverage cannot confirm the current project, even when
-  the command passed. The [same operation](../README.md#integrate-copies) is available
-  in the drawer. The terminal needs no display.
+  outcome and a fresh recovery preview. Review it before using
+  `--recover`. Recovery can keep a separate later edit to a document,
+  even after Editor replaces the file on save. If the file changes again
+  after the preview, reopen the point. Overlapping edits block recovery.
+
+  If the selection added a file, recovery leaves a replacement alone
+  even when its contents match. An addition you already removed needs
+  no deletion. For a selected deletion, Lever can recreate missing
+  folders with their saved permissions or use a compatible empty parent
+  you recreated, keeping its permissions.
+
+  **Left for review** lists paths Lever can’t verify. Use the preview
+  for the other files. If a folder moved during a swap, return it and
+  reopen the same point. Reviewing a completed application while a
+  folder is away keeps its outcome and any running check’s final result.
+  A check cannot confirm the project if the selected files are still
+  unavailable when it finishes or file coverage is incomplete.
+  **No files changed** needs no recovery. The
+  [same operation](../README.md#integrate-copies) is available in the
+  drawer. The terminal needs no display.
 - **Removing finished copies.** `crowbar-agent copies Book` shows each
   copy’s ID, thread, group, disk use and any unique files or commits. Use
   `--folder DIR` to see copies of just that project folder. To remove one,
