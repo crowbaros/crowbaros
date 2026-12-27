@@ -1,4 +1,9 @@
-# GPUI patches
+# GPUI and zbus patches
+
+Before running Cargo in the root workspace, run
+`python3 third_party/gpui/packaging/prepare-gpui.py` from the repository root.
+Base and CI run the same command. It prepares GPUI and the [zbus 5
+backport](#zbus-5) together, including for programs that use only one of them.
 
 ## Our copy of GPUI
 
@@ -10,7 +15,7 @@ built on. It has AccessKit, so GPUI can give a window's tree.
 It needs Rust 1.100, which is why Base builds the desktop with a pinned Rust
 ([Base's README](../../../base/README.md)).
 
-The workspace's `[patch.crates-io]` takes five crates from the prepared copy.
+The workspace's `[patch.crates-io]` takes five GPUI crates from the prepared copy.
 
 | Crate | Directory | What it is |
 | --- | --- | --- |
@@ -349,3 +354,29 @@ The Find panel belongs to `gpui-component`. It supplies the names of its
 fields, buttons and match count at the point where it builds them.
 [Editor](../../../apps/editor/src/tree_tests.rs) exercises the panel with
 keyboard and pointer input, including replacement and no matches.
+
+## zbus 5
+
+AccessKit's Unix adapter and AT-SPI still require zbus 5. The workspace
+uses the MIT-licensed [zbus 5.19.0](https://crates.io/crates/zbus/5.19.0)
+archive, checked against the SHA-256 in the preparation script, with
+[`zbus-5.19.0-header-extensions.patch`](zbus-5.19.0-header-extensions.patch)
+applied under `gpui-source/zbus`. The archive keeps its upstream license.
+The separate zbus 6 dependency uses the crates.io release 6.9.0.
+
+The patch backports the header handling in
+[zbus#2251](https://github.com/z-galaxy/zbus/pull/2251) for
+[RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html).
+In 5.19.0 both incoming messages and standalone headers go through Serde.
+The field visitor consumes unknown values with `IgnoredAny`, rejects field
+code zero and keeps the existing conversions for known fields. As in
+[zbus 6](https://github.com/z-galaxy/zbus/blob/zbus-6.0.0/zbus/src/message/header.rs),
+the primary header keeps the raw flag byte. The zbus 5 getter exposes
+only the bits its `BitFlags` type can represent.
+
+The [notification service tests](../../../base/notify/tests/zbus_headers.rs)
+adapt upstream's header and flag tests to the workspace dependency. Run
+`cargo test --locked -p crowbar-notify --test zbus_headers`. When a fixed
+5.x release is available or the last user moves to 6, remove the path
+override, archive pin and patch together, update the lockfile and run
+the tests and `cargo deny check` against the published release.
