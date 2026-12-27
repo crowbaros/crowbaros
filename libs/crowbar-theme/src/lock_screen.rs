@@ -4,7 +4,7 @@
 use crate::{
     ThemeColors,
     preferences::{InvalidName, Wallpaper},
-    wallpaper::{Ground, Setup, Veil},
+    wallpaper::{Ground, Info, Origin, Setup, Source, Veil},
 };
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -81,6 +81,14 @@ impl LockWallpaper {
     /// The colors to draw instead of a picture, if this is a plain wallpaper.
     pub fn ground(&self, colors: &ThemeColors) -> Option<Ground> {
         Some(self.setup.plain?.ground(colors))
+    }
+
+    /// The theme and file whose pixels these are, or none for a picture of the person's.
+    pub fn artwork(&self, info: &Info) -> Option<(&str, &str)> {
+        match &self.setup.source {
+            Some(Source::Theme { id, file }) if info.origin == Origin::Bundled => Some((id, file)),
+            _ => None,
+        }
     }
 
     /// The one layer that tints and dims this wallpaper.

@@ -299,6 +299,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
             ..Default::default()
         },
         text_size: crowbar_theme::typography::TextSize::new(16),
+        lock_layout: Some(crowbar_theme::lock_screen::LockScreenLayout::Split),
     });
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     let shown = d.snapshot();
@@ -315,6 +316,8 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         ),
         ("cursor", serde_json::json!({"family":"solid","size":40})),
     ];
+    assert_eq!(shown["preferences"]["lock_layout"], "split");
+    assert_eq!(shown["active"]["lock_screen"]["layout"], "split");
     for (name, value) in &choices {
         assert_eq!(shown["active"][name], *value, "{name}");
         assert_eq!(shown["preferences"][name], *value, "{name}");

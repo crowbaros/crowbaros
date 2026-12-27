@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{backdrop::SavedWallpaper, invalid};
+use super::{backdrop::SavedWallpaper, invalid, usable};
 use crate::{
-    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, accessibility, builtin, lock_screen::LockScreen,
-    preferences::AppearancePreferences, validate_slug,
+    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, accessibility, builtin,
+    lock_screen::{LockScreen, LockWallpaper},
+    preferences::AppearancePreferences,
+    validate_slug,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +35,16 @@ pub(super) struct Desktop {
     pub(super) wallpaper: SavedWallpaper,
     #[serde(default)]
     pub(super) preferences: AppearancePreferences,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "usable_wallpaper"
+    )]
+    pub(super) lock_wallpaper: Option<SavedWallpaper>,
+}
+
+fn usable_wallpaper<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<SavedWallpaper>, D::Error> {
+    usable(deserializer, SavedWallpaper::validate)
 }
 
 impl Default for Desktop {
@@ -42,6 +54,7 @@ impl Default for Desktop {
             wallpaper: SavedWallpaper::builtin(&theme),
             theme: (&theme).into(),
             preferences: AppearancePreferences::default(),
+            lock_wallpaper: None,
         }
     }
 }
@@ -58,11 +71,25 @@ impl Desktop {
         accessibility::display_colors(self.theme.appearance, &self.theme.colors).colors
     }
 
+    pub(super) fn wallpapers(&self) -> impl Iterator<Item = &SavedWallpaper> {
+        [Some(&self.wallpaper), self.lock_wallpaper.as_ref()]
+            .into_iter()
+            .flatten()
+    }
+
+    pub(super) fn lock_wallpaper(&self) -> Option<LockWallpaper> {
+        self.lock_wallpaper.as_ref().map(|own| LockWallpaper {
+            builtin: own.builtin,
+            setup: own.setup.clone(),
+        })
+    }
+
     pub(super) fn active(&self, revision: u64) -> ActiveTheme {
         let Self {
             theme,
             wallpaper,
             preferences,
+            ..
         } = self;
         let display = accessibility::display_colors(theme.appearance, &theme.colors);
         ActiveTheme {
@@ -84,7 +111,7 @@ impl Desktop {
             wallpaper: wallpaper.setup.clone(),
             lock_screen: LockScreen {
                 layout: preferences.lock_layout,
-                wallpaper: None,
+                wallpaper: self.lock_wallpaper(),
             },
             generation: revision,
         }

@@ -39,7 +39,7 @@ pub(super) struct Picture {
     pub(super) info: Info,
 }
 
-pub(super) type NewPixels<'a> = (Info, &'a [u8]);
+pub(super) type NewPixels<'a> = (Picture, &'a [u8]);
 
 fn is_shipped(name: &str) -> bool {
     Wallpaper::of_background(name).is_some()
@@ -139,7 +139,16 @@ impl SavedWallpaper {
         if let Some(chosen) = &mut self.background {
             chosen.revision = Some(info.revision.clone());
         }
-        Ok(Some((info, pixels)))
+        Ok(Some(self.replace_picture(info, pixels)))
+    }
+
+    fn replace_picture<'a>(&mut self, info: Info, pixels: &'a [u8]) -> NewPixels<'a> {
+        let picture = Picture {
+            id: files::digest(pixels),
+            info,
+        };
+        self.picture = Some(picture.clone());
+        (picture, pixels)
     }
 
     pub(super) fn show_picture<'a>(
@@ -159,7 +168,16 @@ impl SavedWallpaper {
             .picture
             .as_ref()
             .is_some_and(|picture| picture.shows(dir, &info, rgba));
-        Ok((!shown).then_some((info, pixels)))
+        Ok((!shown).then(|| self.replace_picture(info, pixels)))
+    }
+
+    pub(super) fn own_copy(&self, id: &str, shown: Option<&str>) -> Self {
+        let mut own = Self {
+            background: None,
+            ..self.clone()
+        };
+        own.leave_theme(id, shown);
+        own
     }
 
     pub(super) fn choose(&mut self, filename: Option<&str>) {
@@ -194,6 +212,18 @@ impl SavedWallpaper {
             .as_ref()
             .map_or(Ok(()), |picture| picture.verify_header(dir))
     }
+
+    pub(super) fn info(&self) -> Option<&Info> {
+        self.picture.as_ref().map(|picture| &picture.info)
+    }
+
+    pub(super) fn bytes(&self, dir: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.picture.as_ref().map(|picture| picture.bytes(dir)).transpose()
+    }
+
+    pub(super) fn file(&self, dir: &Path) -> Option<PathBuf> {
+        Some(self.picture.as_ref()?.path(dir))
+    }
 }
 
 fn saved_header(path: &Path) -> io::Result<Info> {
@@ -226,17 +256,12 @@ impl Picture {
         format!("{PREFIX}{}{SUFFIX}", self.id)
     }
 
-    pub(super) fn path(&self, dir: &Path) -> PathBuf {
+    fn path(&self, dir: &Path) -> PathBuf {
         dir.join(self.filename())
     }
 
-    pub(super) fn stage(dir: &Path, info: Info, bytes: &[u8]) -> io::Result<Self> {
-        let picture = Self {
-            id: files::digest(bytes),
-            info,
-        };
-        files::content(&picture.path(dir), bytes)?;
-        Ok(picture)
+    pub(super) fn write(&self, dir: &Path, bytes: &[u8]) -> io::Result<()> {
+        files::content(&self.path(dir), bytes)
     }
 
     fn verify_header(&self, dir: &Path) -> io::Result<()> {
@@ -253,7 +278,7 @@ impl Picture {
                 .is_ok_and(|saved| saved.is_some_and(|bytes| bytes.get(wallpaper::HEADER_LEN..) == Some(rgba)))
     }
 
-    pub(super) fn bytes(&self, dir: &Path) -> io::Result<Vec<u8>> {
+    fn bytes(&self, dir: &Path) -> io::Result<Vec<u8>> {
         let bytes = files::checked(&self.path(dir), &self.id, wallpaper::MAX_FILE_BYTES as u64)?;
         if wallpaper::decode(&bytes).map_err(invalid)?.0 != self.info {
             return Err(invalid("The saved wallpaper does not match this revision."));
