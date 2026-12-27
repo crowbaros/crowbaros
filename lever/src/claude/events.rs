@@ -710,7 +710,7 @@ impl ClaudeHarness {
                     self.prompt_not_taken(&uuid, None, events);
                 }
             }
-            PendingControl::Interrupt { cancel_queued } => {
+            PendingControl::Interrupt { cancel_queued, prompt } => {
                 if let Some(cancelled) = body.get("cancelled").and_then(Value::as_array) {
                     for uuid_val in cancelled {
                         let Some(uuid) = uuid_val.as_str() else {
@@ -722,12 +722,20 @@ impl ClaudeHarness {
                                 steer: steer.steer_id,
                                 taken: Err("Stopped before the message was taken.".to_string()),
                             });
-                        } else {
+                        } else if prompt.as_deref() == Some(uuid) {
                             self.prompt_not_taken(uuid, None, events);
                         }
                     }
                 }
                 if cancel_queued && let Some(still_queued) = body.get("still_queued").and_then(Value::as_array) {
+                    if let Some(uuid) = prompt.as_deref()
+                        && self.prompt_uuid.as_deref() == Some(uuid)
+                        && !self.prompt_taken
+                        && self.pending_prompt.stopping
+                        && still_queued.iter().any(|message| message == uuid)
+                    {
+                        self.withdraw_prompt();
+                    }
                     let mut to_cancel = Vec::new();
                     for uuid_val in still_queued {
                         if let Some(uuid) = uuid_val.as_str()
@@ -1928,7 +1936,10 @@ impl ClaudeHarness {
             return;
         }
         self.stop_requested = true;
-        if whole_thread && self.pending_prompt.behind_report.is_some() {
+        if whole_thread
+            && !self.prompt_taken
+            && (self.active_turn.is_some() || self.pending_prompt.behind_report.is_some())
+        {
             self.pending_prompt.stopping = true;
         }
         self.interrupt(whole_thread || self.pending_prompt.behind_report.is_none());
@@ -1944,7 +1955,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn withdraw_prompt(&mut self) {
-        if self.pending_prompt.stopping {
+        if self.pending_prompt.cancel_sent {
             return;
         }
         self.pending_prompt.stopping = true;
@@ -1953,6 +1964,7 @@ impl ClaudeHarness {
             self.stop_requested = true;
         }
         if let (Some(transport), Some(uuid)) = (&mut self.transport, &self.prompt_uuid) {
+            self.pending_prompt.cancel_sent = true;
             let req_id = transport.next_request_id();
             transport.send_json(&cancel_async_message_request(&req_id, uuid));
             self.pending_controls
@@ -1972,14 +1984,15 @@ impl ClaudeHarness {
     }
 
     fn interrupt(&mut self, cancel_queued: bool) {
-        self.caller.end();
+        self.caller.interrupt();
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
         let req_id = transport.next_request_id();
         transport.send_json(&interrupt_request(&req_id, cancel_queued));
+        let prompt = self.prompt_uuid.clone().filter(|_| !self.prompt_taken);
         self.pending_controls
-            .insert(req_id, PendingControl::Interrupt { cancel_queued });
+            .insert(req_id, PendingControl::Interrupt { cancel_queued, prompt });
     }
 
     pub(super) fn stop_task(&mut self, task_id: &str) {
@@ -2174,7 +2187,11 @@ impl ClaudeHarness {
         let Some((turn, thread_id)) = self.active_turn.take() else {
             return;
         };
-        self.caller.end();
+        self.pending_prompt = PendingPrompt::default();
+        self.prompt_uuid = None;
+        if !self.caller.submitted_report() {
+            self.caller.end();
+        }
         if self.stop_requested || self.api_failure.gave_up() {
             self.drop_own_turn();
         } else if self.own_turn == OwnTurn::Working {

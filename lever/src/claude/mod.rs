@@ -261,6 +261,7 @@ enum PendingControl {
     },
     Interrupt {
         cancel_queued: bool,
+        prompt: Option<String>,
     },
     CancelPrompt {
         uuid: String,
@@ -340,6 +341,7 @@ struct PendingPrompt {
     behind_report: Option<(u64, String)>,
     request: Option<crate::harness::BackgroundRequest>,
     stopping: bool,
+    cancel_sent: bool,
 }
 
 #[derive(Debug, Clone)]

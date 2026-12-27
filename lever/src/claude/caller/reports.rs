@@ -27,6 +27,12 @@ impl Work {
     }
 }
 
+struct Launch {
+    origin: Origin,
+    work: Work,
+    interrupted: bool,
+}
+
 struct Task {
     origin: Origin,
     work: Work,
@@ -69,7 +75,7 @@ pub(super) struct Reports {
 #[derive(Default)]
 pub(super) struct Origins {
     current: Option<Origin>,
-    launches: HashMap<String, Work>,
+    launches: HashMap<String, Launch>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
     announced: Option<Instant>,
@@ -84,12 +90,13 @@ fn identifier(field: &Value) -> Option<&str> {
 impl Origins {
     pub(super) fn end_prompt(&mut self) {
         self.current = None;
-        self.launches.clear();
+        self.launches.retain(|_, launch| launch.interrupted);
         self.tasks.retain(|_, task| task.background);
     }
 
     pub(super) fn launch(&mut self, id: &str, block: &Value) {
-        if self.current.is_none() || self.launches.len() >= MAX_PENDING_TASKS {
+        let Some(origin) = self.current else { return };
+        if self.launches.len() >= MAX_PENDING_TASKS {
             return;
         }
         let work = match block["name"].as_str() {
@@ -97,31 +104,37 @@ impl Origins {
             Some("Agent") => Work::Agent,
             _ => return,
         };
-        self.launches.insert(id.into(), work);
+        self.launches.insert(
+            id.into(),
+            Launch {
+                origin,
+                work,
+                interrupted: false,
+            },
+        );
     }
 
     pub(super) fn finish_call(&mut self, id: &str) {
         self.launches.remove(id);
     }
 
-    fn started(&mut self, task: &str, value: &Value) -> bool {
+    fn started(&mut self, task: &str, value: &Value) -> Option<Origin> {
         if self.tasks.remove(task).is_some()
             || self.notifications.remove(task).is_some()
             || self.tasks.len() + self.notifications.len() >= MAX_PENDING_TASKS
         {
-            return false;
+            return None;
         }
-        let Some(origin) = self.current else { return false };
-        let Some(call) = identifier(&value["tool_use_id"]) else {
-            return false;
-        };
-        let Some(work) = self.launches.remove(call) else {
-            return false;
-        };
-        let (Some(run), Some(background)) = (identifier(&value["run_id"]), value["is_backgrounded"].as_bool()) else {
-            return false;
-        };
-        if !super::unowned(value)
+        let call = identifier(&value["tool_use_id"])?;
+        let Launch {
+            origin,
+            work,
+            interrupted,
+        } = self.launches.remove(call)?;
+        let run = identifier(&value["run_id"])?;
+        let background = value["is_backgrounded"].as_bool()?;
+        if (interrupted && !background)
+            || !super::unowned(value)
             || !value["parent_tool_use_id"].is_null()
             || value.get("origin").is_some()
             || value.get("wakeup_source").is_some()
@@ -131,7 +144,7 @@ impl Origins {
                 Work::Agent => value["spawn_depth"] != 1,
             }
         {
-            return false;
+            return None;
         }
         self.tasks.insert(
             task.into(),
@@ -143,7 +156,7 @@ impl Origins {
                 background,
             },
         );
-        true
+        Some(origin)
     }
 
     fn notified(&mut self, id: &str, value: &Value) -> bool {
@@ -175,7 +188,7 @@ impl Origins {
                 run: task.run,
             },
         );
-        self.announced.get_or_insert_with(Instant::now);
+        self.announced = Some(Instant::now());
         true
     }
 
@@ -398,13 +411,21 @@ impl ParentCalls {
         }
     }
 
+    pub(in crate::claude) fn interrupt(&mut self) {
+        for launch in self.origins.launches.values_mut() {
+            launch.interrupted = true;
+        }
+        self.end();
+    }
+
     pub(in crate::claude) fn task_started(&mut self, value: &Value) {
         if self.session.as_deref() == value["session_id"].as_str()
             && let Some(id) = identifier(&value["task_id"])
         {
             self.stop_task(id);
-            if self.origins.started(id, value)
+            if let Some(Origin::Turn(turn)) = self.origins.started(id, value)
                 && let Some(reports) = &mut self.reports
+                && turn == reports.request.turn
                 && reports.phase == Phase::Working
             {
                 reports.pending.insert(id.into());
