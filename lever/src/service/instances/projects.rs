@@ -1523,18 +1523,14 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (mut cwd, mut folders) = check.folders();
-        let image_start = matches!(
+        let image_folders = matches!(
             &check,
             ProjectCheck::Launch {
                 require_images: true,
                 ..
             }
         )
-        .then(|| {
-            let start = folders.len();
-            folders.extend(self.project_capability_paths());
-            start
-        });
+        .then(|| self.project_capability_paths().collect::<Vec<_>>());
         let limits = check
             .first_copy_cwd()
             .map(|folder| self.folder_rules(folder.to_owned()));
@@ -1754,9 +1750,13 @@ impl Service {
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)
                 };
-                let image_matches = image_start.and_then(|start| {
-                    folders.truncate(start);
-                    resolved.as_mut().map(|check| check.matches.split_off(start))
+                let image_matches = image_folders.and_then(|paths| {
+                    let verified = resolved.as_ref()?.folder.as_ref()?;
+                    if paths.is_empty() {
+                        return Some(Vec::new());
+                    }
+                    let check = resolve(Some(PathBuf::from(&verified.cwd)), &paths, true, None)?;
+                    (check.folder.as_ref()? == verified).then_some(check.matches)
                 });
                 let other_working_folders = other_working_folders.filter(|paths| {
                     copy.as_ref()
