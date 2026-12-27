@@ -3643,6 +3643,32 @@ fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_on
 }
 
 #[test]
+fn a_project_queue_has_an_identity_and_reason_without_changing_the_assignment() {
+    for limit in DelegationSettings::ACTIVE {
+        let member = json!({"task":"entry","after":[],"project_limit":limit,"access":"parent","mode":"full-access"});
+        let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+        assert!(
+            matches!(&typed.outcome, DelegateOutcome::Waits { project_limit: Some(n), after, .. }
+            if *n == limit && after.is_empty())
+        );
+        assert_eq!(serde_json::to_value(typed).unwrap(), member);
+        let mut task = json!({"access":"parent","mode":"full-access","id":"entry","group":"g","turn":1,"position":0,
+            "state":"starting","instance":"i","model":"m","started":1,"project_limit":limit});
+        let queued: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+        assert!(queued.waits_to_start() && queued.can_stop_group());
+        assert_eq!(queued.wait_status(), Some(project_wait(limit)));
+        assert_eq!(serde_json::to_value(queued).unwrap(), task);
+        task["needs"] = json!("unlock");
+        let blocked: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+        assert!(blocked.wait_status().unwrap().contains("Unlock"));
+        task["state"] = json!("stopped");
+        let stopped: TaskSummary = serde_json::from_value(task).unwrap();
+        assert!(stopped.unstarted() && !stopped.waits_to_start());
+        assert!(stopped.wait_status().is_none());
+    }
+}
+
+#[test]
 fn a_held_group_can_be_closed_while_a_task_waits_but_not_while_one_works() {
     let held = held_assignment();
     let mut other = held.clone();

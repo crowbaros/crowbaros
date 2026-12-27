@@ -4925,6 +4925,15 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     assert_eq!(task_status(&task, false, true), "Stopped");
     task.group_stopped = false;
     assert_eq!(task_status(&task, false, true), "Child unavailable");
+    task.project_limit = Some(2);
+    assert_eq!(task_status(&task, false, true), "Stopped");
+    task.state = TaskState::Starting;
+    assert_eq!(task_status(&task, false, true), "Waiting to start");
+    assert_eq!(
+        super::tasks::task_preview(&task, None, true),
+        Some(crowbar_protocol::lever::project_wait(2))
+    );
+    task.project_limit = None;
     task.after = serde_json::from_value(serde_json::json!([{"task":"first","position":0,"state":"failed"}])).unwrap();
     for (state, online, says) in [
         (TaskState::Stopped, true, "Stopped"),
@@ -12045,6 +12054,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
                     active: 1,
                     available: 2,
                     branch: None,
+                    project: None,
                     depth: None,
                 }),
                 key: m.agent.state().delegate_targets_key(),

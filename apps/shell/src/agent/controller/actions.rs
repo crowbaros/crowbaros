@@ -2072,6 +2072,22 @@ impl AgentController {
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
     }
 
+    pub(super) fn withdraw_task(&mut self, thread: String, task: String, effects: &mut Vec<AgentEffect>) {
+        let beside = self.in_hand.child.parent(&self.state);
+        if [Some(&self.state), beside.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|record| {
+                record.thread() == Some(thread.as_str())
+                    && record
+                        .tasks()
+                        .any(|member| member.id == task && member.waits_to_start() && !member.group_stopped)
+            })
+        {
+            self.send_stop(AgentCommand::WithdrawTask { thread, task }, effects);
+        }
+    }
+
     pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
         let beside = self.in_hand.child.parent(&self.state);
         let Some(record) = [Some(&self.state), beside.as_deref()]

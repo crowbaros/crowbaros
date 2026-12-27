@@ -31,7 +31,7 @@ const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges mes
 pub(in crate::service) enum DelegatePlans {
     CheckBindings,
     Copies(CopyOrders, usize),
-    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
+    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -338,6 +338,8 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
+        let budget = self.project_budget(&request.thread)?;
+        let mut places = budget.map_or(usize::MAX, |capacity| capacity.available());
         let until = self.time_for_copies(check);
         let mut orders = Vec::new();
         let mut plans = Vec::new();
@@ -349,7 +351,12 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
-                    if !choice.after.is_empty() {
+                    if places == 0 && (request.messages || choice.continue_child.is_some()) {
+                        return Err(Refusal::Request(refused(
+                            "This project has too few places to start this group. Wait for a place or give fresh tasks without messages.",
+                        )));
+                    }
+                    if places == 0 || !choice.after.is_empty() {
                         return Ok(DelegatePlan::Waits {
                             access: plan.access(),
                             mode: plan.mode(),
@@ -381,6 +388,7 @@ impl Service {
                         continue;
                     }
                     Ok(mut plan) => {
+                        places -= 1;
                         plan.explain(why);
                         if self.binding_needed(choice, &plan) {
                             targets.insert(choice.instance.clone());
@@ -414,7 +422,8 @@ impl Service {
         if !orders.is_empty() {
             return Ok(DelegatePlans::Copies(orders, count));
         }
-        Ok(DelegatePlans::Ready(plans, catalog))
+        let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
+        Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 
     fn later_copy(

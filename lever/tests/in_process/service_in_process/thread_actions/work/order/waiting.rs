@@ -280,7 +280,7 @@ fn work_that_never_began_names_the_access_it_was_approved_for_and_refused_work_n
     }
 }
 
-fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
+pub(super) fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
     plan.until("a task ends", |plan| plan.row(index).get("ended").is_some());
     plan.rest();
     let row = plan.row(index);
@@ -289,7 +289,7 @@ fn ends_from(plan: &mut Plan, index: usize, state: &str) -> Value {
     row
 }
 
-fn until_checked(plan: &mut Plan) {
+pub(super) fn until_checked(plan: &mut Plan) {
     let idle = plan.working.pair.service.wait_poll_fds().len();
     plan.working.pair.harness.set_session_mode("main", FULL);
     plan.until("a folder check", |plan| {
@@ -575,7 +575,7 @@ fn a_target_the_person_chose_stays_theirs_when_the_work_never_starts() {
     );
 }
 
-fn again(plan: Plan) -> Plan {
+pub(super) fn again(plan: Plan) -> Plan {
     plan.restart(|store, harness, fulcrum, dir, log| {
         serve_fleet(HarnessKind::OpenCode, store, harness, fulcrum, dir, log)
     })

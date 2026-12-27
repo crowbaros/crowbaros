@@ -1126,6 +1126,18 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.delegation_project(thread)
+    }
+
+    pub(super) fn project_capacity(
+        &self,
+        project: &str,
+        limit: u8,
+    ) -> Result<crowbar_protocol::lever::ProjectCapacity, String> {
+        self.store.project_capacity(project, limit)
+    }
+
     pub(super) fn any_waiting(&self) -> Result<bool, String> {
         self.store.any_waiting()
     }
@@ -2227,14 +2239,19 @@ impl<'a> Recorder<'a> {
         begun
     }
 
+    pub(super) fn note_project_wait(&self, task: &str, limit: u8) -> Result<(), String> {
+        self.store.note_project_wait(task, limit)
+    }
+
     pub(super) fn begin_waiting(
         &mut self,
         task: &str,
         plan: &DelegatePlan,
         now: i64,
+        project_limit: u8,
         log: &mut Log,
     ) -> Result<Option<(u64, Vec<Broadcast>)>, String> {
-        let Some((parent, started)) = self.store.begin_waiting(task, plan, now)? else {
+        let Some((parent, started)) = self.store.begin_waiting(task, plan, now, project_limit)? else {
             return Ok(None);
         };
         let turn = started.child.as_ref().ok_or("The started task has no child.")?.turn;

@@ -72,6 +72,7 @@ pub(crate) struct BranchLimits {
 pub(crate) struct Admission {
     pub by_person: bool,
     pub limits: BranchLimits,
+    pub project_limit: u8,
     pub now: i64,
 }
 

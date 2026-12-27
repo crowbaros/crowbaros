@@ -327,6 +327,8 @@ def delegates(*args):
         capture(16, 'nested')
     with gallery_scene('delegate-grandchild', *args) as (_, capture, _, _):
         capture(17, 'grandchild')
+    with gallery_scene('delegates-project-queue', *args) as (_, capture, _, _):
+        capture(18, 'project-queue')
 
 
 def main():
@@ -344,7 +346,7 @@ def main():
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.delegates:
-        prefix, check, steps = 'delegates', delegates, 18
+        prefix, check, steps = 'delegates', delegates, 19
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

@@ -266,7 +266,7 @@ impl Service {
         };
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
-            None => result.task.state == TaskState::Refused || !result.task.after.is_empty(),
+            None => result.task.state == TaskState::Refused || result.task.unstarted(),
         };
         if !available {
             return task_reply(bad_request("This task’s child is unavailable."));

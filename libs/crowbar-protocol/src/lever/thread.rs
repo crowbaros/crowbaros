@@ -351,6 +351,9 @@ pub struct TaskSummary {
     /// it has started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<TaskPrerequisite>,
+    /// Project limit that held this assignment back. Kept if it never starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_limit: Option<u8>,
     /// What the start still needs from the person, once all of `after` have
     /// succeeded. None while it waits for something that passes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -525,6 +528,11 @@ pub fn task_result_heading(message: &str) -> String {
         .map_or_else(|| "Results".into(), |turn| format!("Results for turn {turn}"))
 }
 
+pub fn project_wait(limit: u8) -> String {
+    let delegates = if limit == 1 { "delegate" } else { "delegates" };
+    format!("Waiting for a place in this project. Limit of {limit} {delegates} at once.")
+}
+
 impl TaskSummary {
     /// Whether Lever waits to start this assignment again.
     pub fn waits_to_retry(&self) -> bool {
@@ -545,14 +553,19 @@ impl TaskSummary {
         self.retry.as_ref().map(|retry| retry.status(&self.state))
     }
 
-    /// Whether this task has yet to start because others must succeed first.
-    pub fn waits_to_start(&self) -> bool {
-        !self.after.is_empty() && self.state == TaskState::Starting
+    /// Whether this task is waiting or ended before it could start.
+    pub fn unstarted(&self) -> bool {
+        !self.after.is_empty() || self.project_limit.is_some()
     }
 
-    /// Whether this task ended because it could not start after the others.
+    /// Whether this task still waits for other tasks or a place in the project.
+    pub fn waits_to_start(&self) -> bool {
+        self.unstarted() && self.state == TaskState::Starting
+    }
+
+    /// Whether this task failed before it could start.
     pub fn never_started(&self) -> bool {
-        !self.after.is_empty() && self.state == TaskState::Failed
+        self.unstarted() && self.state == TaskState::Failed
     }
 
     /// Which tasks a waiting task still waits for, or what its start needs from
@@ -568,6 +581,14 @@ impl TaskSummary {
             .partition(|task| task.state == TaskState::Interrupted);
         let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
         if names.is_empty() {
+            if let Some(limit) = self.project_limit {
+                return Some(
+                    self.needs
+                        .as_ref()
+                        .and_then(StartNeed::sentence)
+                        .map_or_else(|| project_wait(limit), str::to_owned),
+                );
+            }
             if self.needs.is_none() && self.copy.as_ref().is_some_and(|copy| copy.made.is_none()) {
                 return Some("Preparing its copy".into());
             }
@@ -2270,6 +2291,7 @@ mod proofs {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         }
     }

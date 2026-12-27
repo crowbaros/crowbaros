@@ -299,6 +299,12 @@ impl Service {
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
         self.require_places(&request.thread, plan.turns.len())?;
+        if self
+            .project_budget(&request.thread)?
+            .is_some_and(|budget| budget.available() < plan.turns.len())
+        {
+            return Err(refused("Wait for a place in this project before resuming the group.").into());
+        }
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
         }

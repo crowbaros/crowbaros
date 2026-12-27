@@ -411,9 +411,14 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let due = store.due_task(&moved.id).unwrap().unwrap();
     assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Root { folder: None }));
     let unasked = plan("f", None, Some(taken(&copies.made("copy-0", "top"), "", 7)));
-    assert!(store.begin_waiting(&moved.id, &unasked, 19).is_err());
+    assert!(store.begin_waiting(&moved.id, &unasked, 19, PROJECT_LIMIT).is_err());
     let shares = plan("f", None, None);
-    assert!(store.begin_waiting(&moved.id, &shares, 19).unwrap().is_some());
+    assert!(
+        store
+            .begin_waiting(&moved.id, &shares, 19, PROJECT_LIMIT)
+            .unwrap()
+            .is_some()
+    );
     copies.tree.end("f", &TurnState::Done);
     request.assignments[1].workspace = None;
     "waits".clone_into(&mut request.key);
@@ -437,11 +442,15 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     copies.tree.end("a", &TurnState::Done);
     let due = store.due_task(&waiting).unwrap().unwrap();
     assert_eq!(due.assignment.workspace, Some(LaunchWorkspace::Copy(Box::new(options))));
-    assert!(store.begin_waiting(&waiting, &plan("b", None, None), 20).is_err());
+    assert!(
+        store
+            .begin_waiting(&waiting, &plan("b", None, None), 20, PROJECT_LIMIT)
+            .is_err()
+    );
     let another = copies.made("copy-1", "a");
     let begin = |copy: &ProjectCopy| {
         let plan = plan("b", None, Some(taken(copy, "Because.", 7)));
-        store.begin_waiting(&waiting, &plan, 21)
+        store.begin_waiting(&waiting, &plan, 21, PROJECT_LIMIT)
     };
     assert!(begin(&another).is_err());
     assert!(copies.tree.summary(&waiting).waits_to_start());
@@ -456,10 +465,10 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let shares = shares.unwrap().remove(1).id;
     copies.tree.end("c", &TurnState::Done);
     let unasked = plan("d", None, Some(taken(&copies.made("copy-3", "top"), "Because.", 7)));
-    assert!(store.begin_waiting(&shares, &unasked, 22).is_err());
+    assert!(store.begin_waiting(&shares, &unasked, 22, PROJECT_LIMIT).is_err());
     assert!(
         store
-            .begin_waiting(&shares, &plan("d", None, None), 22)
+            .begin_waiting(&shares, &plan("d", None, None), 22, PROJECT_LIMIT)
             .unwrap()
             .is_some()
     );
@@ -1042,7 +1051,7 @@ mod removal {
         assert!(held.review.copies[0].blocked.as_ref().unwrap().contains("waiting"));
         assert!(store.begin_removal(&held, None, &["seal".into()]).is_err());
         store
-            .begin_waiting(&tasks[1].id, &plan("b", None, None), 21)
+            .begin_waiting(&tasks[1].id, &plan("b", None, None), 21, PROJECT_LIMIT)
             .unwrap()
             .unwrap();
         copies.tree.end("b", &TurnState::Done);

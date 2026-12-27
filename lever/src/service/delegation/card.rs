@@ -183,7 +183,7 @@ impl Service {
             .filter(|member| matches!(member, Proposed::Start { .. }))
             .count();
         let title = crowbar_protocol::lever::give_work_title(starting);
-        let (detail, replaces) = match replaced {
+        let (mut detail, replaces) = match replaced {
             Some(choice) => (
                 format!(
                     "Requested: {}\nProposed: {}\n\n{}",
@@ -193,6 +193,13 @@ impl Service {
             ),
             None => (proposal.work.clone(), Vec::new()),
         };
+        if !request.messages
+            && request.assignments.iter().any(|item| item.continue_child.is_none())
+            && let Ok(Some(budget)) = self.project_budget(&request.thread)
+            && budget.available() < starting
+        {
+            detail.push_str("\n\nTasks without a project place will wait. Lever checks access again and starts them when a place opens.");
+        }
         Some(Card {
             title,
             detail,

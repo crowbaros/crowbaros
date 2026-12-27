@@ -1,0 +1,243 @@
+use super::*;
+
+fn settings(working: &mut Working, delegation: Value) {
+    let pair = &mut working.pair;
+    let snapshot = by_person(pair, &json!({"op":"instances"}));
+    let expected = snapshot["delegation"].as_object().cloned().unwrap_or_default();
+    let set = json!({"op":"set-delegation","expected":expected,"delegation":delegation});
+    let reply = by_person(pair, &set);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+fn limited(assignments: &[Value]) -> Plan {
+    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let id = working.text("SELECT project_id FROM threads WHERE id=?1", &working.parent);
+    settings(&mut working, json!({"per_project":3,"project_limits":{(id):1}}));
+    Plan::on(working, "group", assignments)
+}
+
+fn capacity(working: &mut Working, parent: &str) -> Value {
+    let query = json!({"op":"delegate-targets","thread":parent});
+    let reply = by_person(&mut working.pair, &query);
+    assert_eq!(reply["reply"], "delegate-targets", "{reply}");
+    reply["capacity"].clone()
+}
+
+fn give_to(working: &mut Working, parent: &str, key: &str) -> Value {
+    let give = json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[assign("fake")]});
+    let receipt = by_person(&mut working.pair, &give);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    receipt["tasks"][0].clone()
+}
+
+fn child_of(working: &Working, task: &str) -> String {
+    working.text("SELECT child_thread FROM tasks WHERE id=?1", task)
+}
+
+#[test]
+fn the_next_parent_in_the_project_starts_once_even_when_both_retry_their_keys() {
+    let mut plan = limited(&[assign("fake")]);
+    let second = plan.working.pair.target.clone();
+    let first = plan.working.parent.clone();
+    let waiting = give_to(&mut plan.working, &second, "next");
+    assert_eq!(waiting["project_limit"], 1, "{waiting}");
+    assert_eq!(waiting["after"], json!([]));
+    assert_eq!(give_to(&mut plan.working, &second, "next"), waiting);
+    let next = waiting["task"].as_str().unwrap();
+    let last = give_to(&mut plan.working, &first, "last");
+    let last_id = last["task"].as_str().unwrap();
+    let mut changed = assign("fake");
+    changed["brief"] = json!("Different work");
+    let duplicate = json!({"op":"delegate","thread":second,"turn":1,"key":"next","assignments":[changed]});
+    assert_eq!(by_person(&mut plan.working.pair, &duplicate)["code"], "invalid-request");
+    let free = capacity(&mut plan.working, &second);
+    assert_eq!(
+        (free["active"].as_u64(), free["available"].as_u64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(free["project"], json!({"limit":1,"active":1,"queued":2}));
+    assert_eq!(plan.working.pair.count("queued"), 0);
+    assert_eq!(plan.working.pair.count("tasks"), 3);
+    plan.finish(0, "The index is ready.");
+    plan.until("the next parent starts", |plan| {
+        !child_of(&plan.working, next).is_empty()
+    });
+    let child = child_of(&plan.working, next);
+    assert!(child_of(&plan.working, last_id).is_empty());
+    assert_eq!(give_to(&mut plan.working, &second, "next")["child"], child);
+    plan.working.opens(&child, 1, MODEL);
+    plan.working.finishes(&child, 1);
+    plan.until("the first parent gets another place", |plan| {
+        !child_of(&plan.working, last_id).is_empty()
+    });
+    let final_child = child_of(&plan.working, last_id);
+    assert_eq!(give_to(&mut plan.working, &first, "last")["child"], final_child);
+    plan.working.opens(&final_child, 1, MODEL);
+    plan.rest();
+    let calls = plan.working.pair.harness.calls();
+    for id in [&child, &final_child] {
+        let sent = calls
+            .iter()
+            .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == id));
+        assert_eq!(sent.count(), 1, "{id}");
+    }
+    assert_eq!(plan.working.pair.count("tasks"), 3);
+}
+
+#[test]
+fn a_waiting_task_keeps_its_parent_place_and_only_its_owner_can_withdraw_it_before_launch() {
+    let assignments = three([&[], &[], &[]]);
+    let mut plan = limited(&assignments);
+    let original = plan.give(&request("group", &assignments));
+    let id = plan.ids[1].clone();
+    assert_eq!(original["tasks"][1]["task"], id);
+    assert_eq!(original["tasks"][1]["project_limit"], 1);
+    let fourth = plan.call("delegate", json!({"key":"extra","assignments":[assign("fake")]}));
+    refused(&fourth, "This parent has 0 of 3 places free.");
+    let read = plan.call("task_result", json!({"task":id}));
+    let read: Value = serde_json::from_str(read["text"].as_str().unwrap()).unwrap();
+    assert_eq!(read["project_limit"], 1, "{read}");
+    let other = json!({"op":"withdraw-task","thread":plan.working.pair.target,"task":id});
+    assert_eq!(by_person(&mut plan.working.pair, &other)["code"], "refused");
+    plan.open(0);
+    plan.working.pair.harness.set_session_mode("main", "ask-first");
+    plan.ends(0, "Checked.", TurnOutcome::Done);
+    plan.waits(1);
+    waiting::until_checked(&mut plan);
+    let mut withdraw = json!({"op":"withdraw-task","thread":plan.working.parent,"task":id});
+    assert_eq!(by_person(&mut plan.working.pair, &withdraw)["reply"], "ok");
+    assert_eq!(by_person(&mut plan.working.pair, &withdraw)["reply"], "ok");
+    let prompt = plan.open(2);
+    assert!(prompt.contains("Write the summary now."), "{prompt}");
+    assert_eq!(plan.row(1)["state"], "stopped");
+    assert!(plan.child(1).is_none());
+    withdraw["task"] = json!(plan.ids[2]);
+    assert_eq!(by_person(&mut plan.working.pair, &withdraw)["code"], "refused");
+    plan.ends(2, "Written.", TurnOutcome::Done);
+    let replay = plan.give(&request("group", &assignments));
+    assert_eq!(replay["tasks"][1]["task"], id);
+    assert_eq!(
+        replay["tasks"][1]["refusal"],
+        "This task was stopped before it started."
+    );
+    assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 2);
+}
+
+#[test]
+fn a_changed_project_rule_ends_the_ineligible_start_and_the_next_task_runs() {
+    let mut plan = limited(&[assign("fake"), asks("codex", "parent"), assign("fake")]);
+    plan.open(0);
+    plan.waits(1);
+    let pair = &mut plan.working.pair;
+    let rules = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":pair.project,"allowed":["fake"]}]});
+    assert_eq!(by_person(pair, &rules)["reply"], "ok");
+    plan.ends(0, "Checked.", TurnOutcome::Done);
+    let row = waiting::ends_from(&mut plan, 1, "failed");
+    assert!(
+        row["error"].as_str().unwrap().contains("does not allow delegation"),
+        "{row}"
+    );
+    assert_eq!(row["project_limit"], 1);
+    plan.finish(2, "Next.");
+    assert!(plan.child(1).is_none());
+    assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 2);
+}
+
+#[test]
+fn access_is_checked_again_and_a_larger_limit_does_not_restore_it() {
+    let mut plan = limited(&[assign("fake"), assign("fake")]);
+    plan.open(0);
+    parent_reports(&mut plan.working, HarnessKind::OpenCode, "ask-first");
+    settings(&mut plan.working, json!({"per_project":2}));
+    let row = waiting::ends_from(&mut plan, 1, "failed");
+    assert!(row["error"].as_str().unwrap().contains("access changed"), "{row}");
+    assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 1);
+}
+
+#[test]
+fn a_restart_preserves_admitted_work_and_the_parent_can_cancel_before_a_place_opens() {
+    let mut plan = limited(&three([&[], &[], &[]]));
+    let second = plan.ids[1].clone();
+    assert_eq!(plan.call("cancel_task", json!({"task":second}))["ok"], true);
+    plan.waits(2);
+    let mut plan = waiting::again(plan);
+    assert_eq!(plan.row(1)["state"], "stopped");
+    let child = plan.started(2);
+    plan.open(2);
+    plan.rest();
+    assert_eq!(plan.row(2)["id"], plan.ids[2]);
+    assert!(plan.row(2).get("project_limit").is_none());
+    assert!(plan.child(1).is_none());
+    assert_eq!(plan.working.pair.count("tasks"), 3);
+    let calls = plan.working.pair.harness.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| matches!(c, RecordedCall::SendPrompt { thread_id, .. } if thread_id == &child))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_group_stop_withdraws_all_its_project_waits() {
+    let mut plan = limited(&three([&[], &[], &[]]));
+    plan.open(0);
+    let group = plan.row(1)["group"].clone();
+    let stop = json!({"op":"stop-group","thread":plan.working.parent,"group":group});
+    assert_eq!(by_person(&mut plan.working.pair, &stop)["reply"], "ok");
+    for index in [1, 2] {
+        let stopped = waiting::ends_from(&mut plan, index, "stopped");
+        assert_eq!(stopped["project_limit"], 1);
+    }
+    assert_eq!(plan.working.pair.count("tasks WHERE child_thread IS NOT NULL"), 1);
+}
+
+#[test]
+fn a_full_project_leaves_another_projects_places_free_and_a_new_limit_releases_the_queue() {
+    let mut plan = limited(&[assign("fake"), assign("fake")]);
+    plan.open(0);
+    plan.waits(1);
+    let pair = &mut plan.working.pair;
+    let art = pair._dir.0.join("Art");
+    let opened = by_person(pair, &json!({"op":"open-project","path":art,"create":true}));
+    assert_eq!(opened["reply"], "project-saved", "{opened}");
+    let book = std::mem::replace(&mut pair.project, art);
+    let send = json!({"op":"send","text":"Check the cover.","cwd":pair.project,"mode":FULL,"instance":"fake"});
+    let sent = by_person(pair, &send);
+    let parent = sent["thread"].as_str().unwrap_or_else(|| panic!("{sent}"));
+    drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, parent, "cover", FULL);
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, parent, 1);
+    offer_model(pair, "fake", MODEL);
+    pair.project = book;
+    plan.until("the other folder has a project", |plan| {
+        !plan
+            .working
+            .text(
+                "SELECT CASE WHEN project_state='matched' THEN project_id END FROM threads WHERE id=?1",
+                parent,
+            )
+            .is_empty()
+    });
+    assert_eq!(
+        capacity(&mut plan.working, parent)["project"],
+        json!({"limit":3,"active":0,"queued":0})
+    );
+    let member = give_to(&mut plan.working, parent, "cover");
+    let child = member["child"].as_str().unwrap_or_else(|| panic!("{member}"));
+    plan.working.opens(child, 1, MODEL);
+    assert!(plan.child(1).is_none());
+    settings(&mut plan.working, json!({"per_project":2}));
+    plan.open(1);
+    assert_eq!(plan.working.pair.count("tasks WHERE state='working'"), 3);
+    let first = plan.working.parent.clone();
+    assert_eq!(
+        capacity(&mut plan.working, &first)["project"],
+        json!({"limit":2,"active":2,"queued":0})
+    );
+    assert_eq!(
+        capacity(&mut plan.working, parent)["project"],
+        json!({"limit":2,"active":1,"queued":0})
+    );
+}

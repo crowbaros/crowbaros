@@ -138,7 +138,10 @@ impl Tree {
                 let access = waiting.task.access;
                 let access = (access != DelegateAccess::Parent).then_some(access);
                 let plan = self.plan(&self.waiting.borrow()[&id], access);
-                self.store.begin_waiting(&id, &plan, 21).unwrap().unwrap();
+                self.store
+                    .begin_waiting(&id, &plan, 21, PROJECT_LIMIT)
+                    .unwrap()
+                    .unwrap();
                 id
             })
             .collect()

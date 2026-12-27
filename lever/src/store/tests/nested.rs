@@ -1184,7 +1184,12 @@ fn work_that_waits_under_an_interrupted_delegate_starts_once_the_person_resumes_
     );
     assert!(tree.store.due_tasks().unwrap().is_empty());
     let plan = super::limits::limited("two", crowbar_protocol::lever::DelegateAccess::Commands);
-    assert!(tree.store.begin_waiting(&given[1], &plan, 31).unwrap().is_none());
+    assert!(
+        tree.store
+            .begin_waiting(&given[1], &plan, 31, PROJECT_LIMIT)
+            .unwrap()
+            .is_none()
+    );
     let action = RecoveryAction::for_task(&tree.summary(&task)).unwrap();
     recover(&tree, "top", &task, &action).unwrap();
     assert!(held().is_empty());

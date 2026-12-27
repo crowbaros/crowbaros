@@ -4265,10 +4265,12 @@ impl Service {
             );
         };
         let by_person = matches!(requester, DelegateRequester::Person);
-        let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
+        let (plans, catalog_folder, project_limit) = match self
+            .plan_delegates(&mut check, &requester, &parent, result, folder)
+        {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
-            Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
+            Ok(DelegatePlans::Ready(plans, catalog, limit)) => (plans, catalog, limit),
             Err(outcome) => return outcome,
         };
         let request = &check.request;
@@ -4290,6 +4292,7 @@ impl Service {
         let admission = Admission {
             by_person,
             limits: self.branch_limits(),
+            project_limit,
             now: started_at,
         };
         let super::record::RecordedGroup {
@@ -4417,7 +4420,8 @@ impl Service {
             Err(outcome) => return self.start_put_off(&task, outcome.into(), log),
         };
         let now = unix_now();
-        match self.record().begin_waiting(&task, &plan, now, log) {
+        let limit = self.assignment_limit(waiting.project.as_deref());
+        match self.record().begin_waiting(&task, &plan, now, limit, log) {
             Ok(Some((turn, mut broadcasts))) => {
                 broadcasts.extend(self.launch_assignment(launch, turn, now, log));
                 broadcasts

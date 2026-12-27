@@ -76,9 +76,11 @@ impl Service {
         let tasks: HashSet<_> = due.iter().map(|waiting| waiting.task.id.as_str()).collect();
         self.turns.keep_task_starts(&tasks);
         self.end_start_copies(|task| !tasks.contains(task));
+        let mut remaining = BTreeMap::new();
         for waiting in &due {
             let task = waiting.task.id.as_str();
-            if self.checking_task_start(task) || self.turns.task_start_waits(task, now) {
+            let checking = self.checking_task_start(task);
+            if !checking && self.turns.task_start_waits(task, now) {
                 continue;
             }
             let copy = match self.start_copy_of(task).map(|copy| copy.slot.clone()) {
@@ -89,14 +91,16 @@ impl Service {
                 }
                 Some(Slot::Ordered(_) | Slot::Updated(_)) | None => None,
             };
-            let waits = if copy.is_some() {
-                Ok(false)
-            } else {
-                self.start_waits(waiting)
-            };
-            match waits {
-                Ok(true) => {}
-                Ok(false) => {
+            let ready = (|| {
+                if !checking && copy.is_none() && self.start_waits(waiting)? {
+                    return Ok(false);
+                }
+                self.take_project_place(waiting, &mut remaining)
+                    .map(|place| place && !checking)
+            })();
+            match ready {
+                Ok(false) => {}
+                Ok(true) => {
                     let check = StartCheck {
                         task: task.to_owned(),
                         parent: waiting.parent.clone(),
@@ -159,6 +163,8 @@ impl Service {
             return Ok(true);
         };
         if record.group_stop_pending(group)
+            || record.stop_pending(Some(parent))
+            || record.being_deleted(parent)
             || self.updating_review(parent)
             || meta.has_pending_move()
             || self.giver_changes(parent)
@@ -322,6 +328,30 @@ impl Service {
         if self.start_waits(&waiting).map_err(NoStart::Unsaved)? || self.project_revision() != check.folders.revision {
             return Err(NoStart::Waits);
         }
+        if let Some(project) = waiting.project.as_deref() {
+            let record = self.recorded();
+            if record
+                .delegation_project(&waiting.parent)
+                .map_err(NoStart::Unsaved)?
+                .as_deref()
+                != Some(project)
+            {
+                return Err(refused("The parent’s project changed. Give the work again.").into());
+            }
+            let limit = self.assignment_limit(Some(project));
+            let budget = record.project_capacity(project, limit).map_err(NoStart::Unsaved)?;
+            if budget.active >= usize::from(limit) {
+                return Err(NoStart::Waits);
+            }
+            let taken = self.taken_places(&waiting.parent, None)?;
+            let limits = self.branch_limits();
+            if taken.level >= limits.levels
+                || taken.branch > limits.active
+                || taken.parent > super::MAX_ACTIVE_DELEGATES
+            {
+                return Err(refused("The delegation limits changed. Give the work again when there’s room.").into());
+            }
+        }
         if result.unanswered {
             return Err(NoStart::Unchecked(FOLDER_UNCHECKED));
         }
@@ -423,6 +453,24 @@ impl Service {
         }
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         Ok(PlannedStart { waiting, plan, catalog })
+    }
+
+    pub(in crate::service) fn withdraw_task(&mut self, parent: &str, task: String) -> RequestOutcome {
+        let page = crate::store::TaskResultPage { task, offset: 0 };
+        match self.recorded().task_result(parent, &page) {
+            Ok(Some(result)) if result.task.waits_to_start() => self.stop_waiting_task(&page.task),
+            Ok(Some(result))
+                if result.task.unstarted() && result.task.state == crowbar_protocol::lever::TaskState::Stopped =>
+            {
+                RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                }
+            }
+            Ok(_) => refused("This task is no longer waiting to start in this thread. Check the group again."),
+            Err(err) => storage(err),
+        }
     }
 
     pub(in crate::service) fn stop_waiting_task(&mut self, task: &str) -> RequestOutcome {

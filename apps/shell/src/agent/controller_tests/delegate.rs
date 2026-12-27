@@ -616,6 +616,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
             active,
             available: 3 - active,
             branch: None,
+            project: None,
             depth: None,
         }),
         targets: sample_delegate_targets(),

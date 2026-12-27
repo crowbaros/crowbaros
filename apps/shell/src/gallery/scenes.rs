@@ -132,6 +132,7 @@ pub(super) fn scene(name: &str) -> Scene {
                             active: 1,
                             available: 2,
                             branch: None,
+                            project: None,
                             depth: None,
                         }),
                     })),
@@ -2033,7 +2034,9 @@ pub(super) fn scene(name: &str) -> Scene {
         | "delegate-unknown"
         | "delegates-editing"
         | "delegate-editing" => delegates(name),
-        "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" => waiting_delegates(name),
+        "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" | "delegates-project-queue" => {
+            waiting_delegates(name)
+        }
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -2547,6 +2550,7 @@ fn delegates(name: &str) -> Scene {
                 _ => Vec::new(),
             },
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         });
         if failed && status == "failed" {
@@ -2830,6 +2834,7 @@ fn waiting_delegates(name: &str) -> Scene {
     };
     let held = name == "delegates-waiting-held";
     let writes = name == "delegates-waiting-message";
+    let queued = name == "delegates-project-queue";
     let cwd = "/home/crowbar/checkouts/tide";
     let now = unix_now();
     let mut threads = vec![on(
@@ -2948,6 +2953,7 @@ fn waiting_delegates(name: &str) -> Scene {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            project_limit: None,
             needs: (writes && state == TaskState::Starting).then_some(StartNeed::Message),
             after,
             state,
@@ -3005,6 +3011,12 @@ fn waiting_delegates(name: &str) -> Scene {
             ],
         ),
     ];
+    if queued {
+        second.answer =
+            "One thread is checking restart recovery. The summary will start when a project place opens.".into();
+        second.tasks[2].after.clear();
+        second.tasks[2].project_limit = Some(2);
+    }
     let mut parent = resumed("parent", "Fix the retry limit", cwd, vec![first, second]);
     parent.mode = Some("full-access".into());
     Scene {

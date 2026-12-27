@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 176] = [
+pub(crate) const SCENES: [&str; 177] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -185,6 +185,7 @@ pub(crate) const SCENES: [&str; 176] = [
     "delegates-waiting",
     "delegates-waiting-held",
     "delegates-waiting-message",
+    "delegates-project-queue",
     "delegate-child",
     "delegate-brief",
     "delegate-brief-whole",
@@ -1041,7 +1042,10 @@ mod tests {
                     assert!(changes.clone().any(|changes| !changes.reported.is_empty()));
                     assert!(changes.clone().any(|changes| !changes.unattributed.is_empty()));
                 }
-                "delegates-waiting" | "delegates-waiting-held" | "delegates-waiting-message" => {
+                "delegates-waiting"
+                | "delegates-waiting-held"
+                | "delegates-waiting-message"
+                | "delegates-project-queue" => {
                     use crowbar_protocol::lever::RecoveryAction;
                     let [first, second] = state.turns() else {
                         panic!("{name}")

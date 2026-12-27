@@ -314,7 +314,8 @@ fn a_whole_branch_shares_its_places_and_says_which_limit_is_reached() {
     let targets: Value = serde_json::from_str(targets["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         targets["capacity"],
-        json!({"limit":3,"active":2,"available":0,"branch":{"limit":5,"active":5},"level":1,"levels":3})
+        json!({"limit":3,"active":2,"available":0,"branch":{"limit":5,"active":5},
+            "project":{"limit":8,"active":5,"queued":0},"level":1,"levels":3})
     );
 
     working.finishes(&children[2], 1);

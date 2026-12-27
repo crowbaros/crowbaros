@@ -193,7 +193,7 @@ pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
 }
 
 fn has_a_place(task: &TaskSummary) -> bool {
-    task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start())
+    task.state != TaskState::Refused && (!task.unstarted() || task.waits_to_start())
 }
 
 pub(crate) fn writes_in_a_shared_folder(task: &TaskSummary) -> bool {
@@ -206,7 +206,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
 
 pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryState>, shared: Option<&str>) -> String {
     let warning = task.dispatch_warning();
-    let unstarted = !task.after.is_empty() && !task.waits_to_start();
+    let unstarted = task.unstarted() && !task.waits_to_start();
     let copy = task.copy.as_deref().filter(|_| has_a_place(task));
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
@@ -1888,6 +1888,15 @@ mod tests {
                 {"task":"tests","position":1,"state":tests}])
         };
         let head = "write  work · example ·";
+        let project = task(json!({"after":[],"project_limit":1}));
+        assert_eq!(
+            task_line(&project, None),
+            format!(
+                "{head} waiting to start · Waiting for a place in this project. Limit of 1 delegate at once. · Ask first"
+            )
+        );
+        let withdrawn = task(json!({"after":[],"project_limit":1,"state":"stopped","ended":3}));
+        assert_eq!(task_line(&withdrawn, None), format!("{head} stopped"));
         let waiting = task(json!({}));
         assert_eq!(
             task_line(&waiting, None),
@@ -1970,6 +1979,7 @@ mod tests {
             progress_turn: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
             prompt_may_have_been_sent: None,
             excerpt: None,

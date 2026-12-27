@@ -2432,6 +2432,13 @@ fn the_limits_on_delegates_are_chosen_from_a_list_and_say_what_they_do(cx: &mut 
     }
     click(window, Role::ListBoxOption, "16");
     assert_eq!(limits(window), (1, 16));
+    reach(window, "Delegates per project");
+    window.simulate_keystrokes("enter");
+    click(window, Role::ListBoxOption, "2");
+    assert_eq!(
+        view.read_with(window, |v, _| v.state.snapshot().delegation.per_project),
+        2
+    );
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             let mut snapshot = v.state.snapshot().clone();
@@ -2442,7 +2449,7 @@ fn the_limits_on_delegates_are_chosen_from_a_list_and_say_what_they_do(cx: &mut 
     });
     window.run_until_parked();
     let tree = assert_window_tree(window);
-    for name in ["Levels of delegates", "Delegates at once"] {
+    for name in ["Levels of delegates", "Delegates at once", "Delegates per project"] {
         assert!(tree.find(Role::ComboBox, name).unwrap().disabled, "{name}");
     }
 }
@@ -3167,6 +3174,21 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
     );
     window.simulate_keystrokes("escape");
     assert_eq!(focus_name(window), "Project Mode");
+    let limit = "Delegates at once in this project";
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), limit);
+    assert!(description(window, limit).starts_with("Lever Settings"));
+    window.simulate_keystrokes("enter tab tab enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), limit);
+    assert!(description(window, limit).starts_with("This project"));
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().delegation.project_limit("second"), 1);
+        assert_eq!(v.state.snapshot().delegation.project_limit("first"), 8);
+    });
+    window.simulate_keystrokes("enter tab enter");
+    window.run_until_parked();
+    assert!(description(window, limit).starts_with("Lever Settings"));
     click(window, Role::ComboBox, "Project");
     click(window, Role::ListBoxOption, "/projects/first/Book");
     assert_eq!(description(window, "Project"), "/projects/first/Book");

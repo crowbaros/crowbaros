@@ -8,6 +8,7 @@ mod ordinary;
 mod own_copy;
 mod place;
 mod plan;
+mod project_queue;
 mod recovery;
 mod refusal;
 mod targets;
@@ -603,6 +604,7 @@ impl Service {
             limit: MAX_ACTIVE_DELEGATES,
             active: taken.parent,
             available: limits.room(taken).unwrap_or_default(),
+            project: self.project_budget(thread)?,
             branch: Some(BranchCapacity {
                 limit: limits.active,
                 active: taken.branch,
@@ -1366,6 +1368,7 @@ mod tests {
                 Admission {
                     by_person: true,
                     limits: BranchLimits::default(),
+                    project_limit: crowbar_protocol::lever::DelegationSettings::DEFAULT_PER_PROJECT,
                     now: 4,
                 },
             )

@@ -28,6 +28,7 @@ const PREREQUISITE_ANSWER_BYTES: usize = 16 * 1024;
 
 pub(crate) struct WaitingTask {
     pub parent: String,
+    pub project: Option<String>,
     pub task: TaskSummary,
     pub assignment: Assignment,
     pub allowed: bool,
@@ -101,9 +102,6 @@ impl Store {
                 params![task, assignment, allowed],
             )
             .map_err(failed)?;
-        if choice.after.is_empty() {
-            return Err("A task without an order cannot wait.".into());
-        }
         for position in &choice.after {
             let prerequisite = (*position as usize)
                 .checked_sub(1)
@@ -147,7 +145,8 @@ impl Store {
         let failed = |e| format!("could not read the tasks that can start: {e}");
         self.conn
             .prepare_cached(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed
+                "SELECT g.parent_thread,{TASK_COLUMNS},g.folder_id,w.assignment,w.allowed,
+                       (SELECT value FROM meta WHERE key='task_project:'||g.id) AS admitted_project
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
                  WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
@@ -160,6 +159,7 @@ impl Store {
             .query_map(params![task, held_back], |row| {
                 Ok(WaitingTask {
                     parent: row.get(0)?,
+                    project: row.get("admitted_project")?,
                     task: task_summary(row)?,
                     assignment: from_json(row, "assignment", &row.get::<_, String>("assignment")?)?,
                     allowed: row.get("allowed")?,
@@ -338,11 +338,21 @@ impl Store {
         task: &str,
         plan: &DelegatePlan,
         now: i64,
+        project_limit: u8,
     ) -> Result<Option<(String, TaskSummary)>, String> {
         self.all_or_none("start the waiting task", || {
             let Some(waiting) = self.due_task(task)? else {
                 return Ok(None);
             };
+            if let Some(project) = &waiting.project {
+                if self.delegation_project(&waiting.parent)?.as_ref() != Some(project)
+                    || self.project_capacity(project, project_limit)?.active >= usize::from(project_limit)
+                {
+                    return Ok(None);
+                }
+            } else if waiting.assignment.after.is_empty() {
+                return Err("This task has no project admission.".into());
+            }
             let choice = &waiting.assignment;
             if plan.access() != waiting.task.access || plan.mode() != waiting.task.mode {
                 return Err("A waiting task starts only with the access it was given.".into());
