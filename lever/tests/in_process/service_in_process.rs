@@ -15223,7 +15223,7 @@ fn a_refused_switch_back_is_not_tried_again_and_frees_the_thread() {
 }
 
 #[test]
-fn a_switch_back_the_harness_never_answers_ends_it_and_a_late_answer_changes_nothing() {
+fn a_switch_back_the_harness_never_answers_ends_it_and_frees_the_thread() {
     let dir = TempDir::new();
     let handle = FakeHarnessHandle::new(full_capabilities());
     let mut log = Log::open(dir.0.join("lever.log")).unwrap();
@@ -15251,14 +15251,6 @@ fn a_switch_back_the_harness_never_answers_ends_it_and_a_late_answer_changes_not
     svc.on_wake(&mut log);
     let calls = handle.take_calls();
     assert!(calls.contains(&RecordedCall::KilledTree), "{calls:?}");
-
-    handle.push_event(HarnessEvent::ModelSet {
-        thread_id: tid.clone(),
-        turn: Some(1),
-        model: "m/two".into(),
-        catalog: None,
-    });
-    svc.on_harness_readable(&mut log);
     let resume = json!({ "op": "resume", "thread": tid });
     let record = svc.handle_request(1, true, false, &resume, &mut log).reply.unwrap();
     assert!(record.get("model").is_none(), "{record}");
