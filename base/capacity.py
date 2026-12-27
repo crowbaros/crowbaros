@@ -469,6 +469,9 @@ def explicit_jobs(command, environ):
 
 def _start(words, env, space, mask):
     """Start `words` once the reservation follows it, so it never runs unrecorded."""
+    for number in signal.sigpending() - mask:
+        if number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            raise SystemExit(128 + number)
     ready, go = os.pipe()
     pid = os.fork()
     if pid == 0:

@@ -304,6 +304,19 @@ class Shared(unittest.TestCase):
         child.communicate(timeout=60)
         self.assertEqual(child.returncode, 128 + signal.SIGINT)
 
+    def test_an_interrupt_between_commands_prevents_the_next_start(self):
+        code = ('import capacity, os, signal, sys\n'
+                'os.register_at_fork(before=lambda: print("starting", flush=True))\n'
+                'def commands():\n'
+                '    yield ["true"]\n'
+                '    os.kill(os.getpid(), signal.SIGINT)\n'
+                '    yield ["true"]\n'
+                'sys.exit(capacity.run_all(commands(), "test"))\n')
+        env = dict(os.environ, CROWBAR_CAPACITY="off", PYTHONPATH=str(SCRIPT.parent))
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.splitlines(), ["starting"], done.stderr)
+        self.assertEqual(done.returncode, 128 + signal.SIGINT)
+
     def test_a_command_that_does_not_exist_says_so(self):
         child = self.start()
         child.kill()

@@ -59,12 +59,16 @@ class LeverSuite(unittest.TestCase):
         self.assertEqual("test uses_this_stub ... ok" in result.stdout, success, result.stdout)
 
     def test_fresh_and_changed_stubs_are_built_in_the_checkout_that_uses_them(self):
+        self.env["CROWBAR_CAPACITY_DIR"] = "room"
         first = self.checkout("first checkout")
         second = self.checkout("second checkout")
         for root, value in ((first, "first"), (second, "second"), (first, "edited")):
             (root / "examples/stub.rs").write_text(f'fn main() {{ print!("{value}"); }}')
             self.check_suite(root, value)
         self.check_suite(second, "second")
+        self.assertTrue((self.root / "room" / "gate").is_file())
+        self.assertFalse((first / "room").exists())
+        self.assertFalse((second / "room").exists())
         self.assertFalse((self.root / "shared target").exists())
         self.assertFalse((self.root / "shared build").exists())
 

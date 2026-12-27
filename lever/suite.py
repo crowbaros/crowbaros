@@ -25,6 +25,8 @@ def main(args):
         ["cargo", "test", *package, "--test", "suite", "--", *args],
     ]
     jobs = capacity.explicit_jobs([], os.environ)
+    if folder := os.environ.get("CROWBAR_CAPACITY_DIR"):
+        os.environ["CROWBAR_CAPACITY_DIR"] = str(Path(folder).absolute())
     os.chdir(capacity.ROOT)
     os.environ["CARGO_TARGET_DIR"] = os.environ["CARGO_BUILD_BUILD_DIR"] = str(capacity.ROOT / "target")
     return capacity.run_all(commands, "test", jobs=jobs, scratch_bytes=2 * capacity.GIB)
