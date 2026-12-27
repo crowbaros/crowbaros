@@ -6848,7 +6848,11 @@ same key. A replay returns the original revision and actor (`terminal`
 or `drawer`) with `replayed` true, even after a restart or a later
 edit. Read again for the current revision. A different change with that
 key or a stale revision has no effect. Archive or hiding the project
-makes goals and receipts unavailable until restored. Deleting the
+makes goals and receipts unavailable until restored. A `project-changed`
+or `storage-error` reply can mean Lever could not check the receipt.
+Keep the request and its key. Check the conversation and source before
+retrying. A `refused` or `invalid-request` reply rejects the change.
+Check the current wording before submitting a correction. Deleting the
 conversation or changing its project removes the goals and retires
 their keys. Project watchers receive one notice per accepted change.
 

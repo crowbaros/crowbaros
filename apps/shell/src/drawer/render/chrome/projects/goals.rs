@@ -399,6 +399,32 @@ pub(super) fn panel(
             )
             .into_any_element(),
         );
+        if let Some(edit) = &goals.edit {
+            let mut body = div()
+                .id("goal-pending")
+                .w_full()
+                .min_w_0()
+                .px(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(8.));
+            for (id, label, value) in [
+                ("goal-pending-text", "Goal", &edit.words.text),
+                ("goal-pending-done", "Done when", &edit.words.done_when),
+                ("goal-pending-stop", "Stop when", &edit.words.stop_when),
+            ] {
+                if !value.is_empty() {
+                    let wording = format!("{label}  {value}");
+                    body = body.child(
+                        line(wording.clone(), p.text, p)
+                            .id(id)
+                            .role(Role::Label)
+                            .aria_label(wording),
+                    );
+                }
+            }
+            parts.push(surface.scrolling_form(body, p).into_any_element());
+        }
         parts.push(
             controls()
                 .child(surface.primary_button(

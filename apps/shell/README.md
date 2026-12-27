@@ -1971,8 +1971,9 @@ exercise the choices and verify which prompts reach the harness.
   current wording and keeps your text available to copy. Go back with
   Escape and open the latest revision to edit it. If the reply is lost
   or Lever cannot read the receipt, choose **Retry save** after the
-  drawer checks the conversation again. Each retry uses the original
-  change and key, even if you closed the drawer before the reply arrived.
+  drawer checks the conversation again. The drawer shows your wording
+  for review. Each retry uses the original change and key, even if
+  you closed the drawer or archived and restored the conversation.
   If Lever refuses the wording, edit it and save again.
 - When the conversation and its attached work are idle, `F` finishes the
   selected open goal and `R` reopens a finished one. A reply ending

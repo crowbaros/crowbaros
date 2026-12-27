@@ -349,7 +349,6 @@ impl GoalsPanel {
             self.error = Some("Could not prepare this save. Reopen the drawer and try again.".into());
             return;
         };
-        self.error = None;
         self.pending = Some(Box::new(ChangeGoal {
             version: GOAL_VERSION,
             project: self.project.clone(),
@@ -362,6 +361,7 @@ impl GoalsPanel {
 
     fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         if let Some(request) = &self.pending {
+            self.error = None;
             self.reading = None;
             self.incoming.clear();
             self.retry = false;

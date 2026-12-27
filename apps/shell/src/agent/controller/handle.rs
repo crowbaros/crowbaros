@@ -858,7 +858,7 @@ impl AgentController {
                 let failed = GoalsEvent::Failed {
                     request,
                     message,
-                    unconfirmed: code == ErrorCode::StorageError,
+                    unconfirmed: matches!(code, ErrorCode::StorageError | ErrorCode::ProjectChanged),
                 };
                 self.project.hear_goals(failed, &self.state, &mut effects);
                 return effects;

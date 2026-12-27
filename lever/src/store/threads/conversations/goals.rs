@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 const PAGE: usize = 32;
 const UNAVAILABLE: ProjectError =
     ProjectError::Changed("The project conversation is unavailable. Reopen the project to check its goals.");
-const STALE: ProjectError = ProjectError::Changed("This goal changed. Check its latest revision before editing it.");
-const KEY_USED: ProjectError = ProjectError::Changed("That key was already used. Check the project’s goals.");
+const STALE: ProjectError = ProjectError::Refused("This goal changed. Check its latest revision before editing it.");
+const KEY_USED: ProjectError = ProjectError::Refused("That key was already used. Check the project’s goals.");
 const SELECT: &str = "SELECT g.id,g.turn,substr(t.message,1,257),r.revision,r.text,r.done_when,r.stop_when,
                r.state,r.actor,r.action,r.changed,g.sequence
         FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
@@ -167,7 +167,7 @@ fn change(
             current.change = GoalChangeKind::Edit;
         }
         GoalChange::Finish { .. } | GoalChange::Reopen { .. } if !idle => {
-            return Err(ProjectError::Changed(
+            return Err(ProjectError::Refused(
                 "Wait for the conversation to be idle before finishing or reopening a goal.",
             ));
         }
@@ -180,7 +180,7 @@ fn change(
             current.change = GoalChangeKind::Reopen;
         }
         _ => {
-            return Err(ProjectError::Changed(
+            return Err(ProjectError::Refused(
                 "Check whether this goal is open or finished first.",
             ));
         }
