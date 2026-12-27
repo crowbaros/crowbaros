@@ -102,6 +102,11 @@ heading, since nobody at CrowbarOS tested them. An app is found by what Void say
 of its package too. Until the installed packages are read, no package is offered
 for install.
 
+When a package repository does not answer, Software keeps the packages from
+the others. The search, **All of Void** and a package's page say that some
+packages or versions may be missing. The lists offer **Try again**, even
+when nothing matched.
+
 A Void package with a launcher entry is found by the names of the apps in it,
 and shown by the name and icon of the one it is known by, from [the file Base
 ships](../../docs/development/void-apps.md#in-base). That holds for an installed

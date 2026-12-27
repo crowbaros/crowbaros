@@ -235,6 +235,7 @@ impl FolderRules {
 }
 
 pub(in super::super) struct AssignmentCheck {
+    pub(in super::super) incoming: Option<Box<crate::fleet::IncomingTask>>,
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
@@ -273,6 +274,11 @@ pub(in super::super) struct RecoveryCheck {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Fleet {
+        thread: String,
+        folders: FolderRules,
+        check: Box<crate::fleet::TaskCheck>,
+    },
     Destination {
         client: SendClient,
         request: Box<DirectoryRequest>,
@@ -448,6 +454,7 @@ impl ProjectCheck {
             | Self::Image(check)
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Targets { thread, .. } => thread.as_deref(),
+            Self::Fleet { thread, .. } => Some(thread),
             Self::Recover(check) => Some(&check.request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::StartTask(check) => Some(&check.parent),
@@ -472,7 +479,8 @@ impl ProjectCheck {
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
-            Self::Launch { folders, .. }
+            Self::Fleet { folders, .. }
+            | Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
             | Self::Recover(RecoveryCheck { folders, .. })
@@ -1304,13 +1312,17 @@ impl Service {
             }
             if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
                 && thread.is_none_or(|id| id == check.request.thread)
-                && turn.is_none_or(|n| n == check.request.turn)
+                && turn.is_none_or(|n| n == check.request.turn && !check.request.from_peer())
             {
-                replies.push(PeerReply {
-                    peer_id: *peer,
-                    message: error_reply(ErrorCode::Refused, "The task was stopped before it began."),
-                    subscribe: None,
-                });
+                if let Some(incoming) = &check.incoming {
+                    let _ = incoming.reply.send(crowbar_protocol::lever::FleetReport::Stale {});
+                } else {
+                    replies.push(PeerReply {
+                        peer_id: *peer,
+                        message: error_reply(ErrorCode::Refused, "The task was stopped before it began."),
+                        subscribe: None,
+                    });
+                }
                 pending.request = None;
             }
         }
@@ -1572,6 +1584,10 @@ impl Service {
                 }
             }
             ProjectCheck::Targets { cwd, .. }
+            | ProjectCheck::Fleet {
+                folders: FolderRules { cwd, .. },
+                ..
+            }
             | ProjectCheck::SendDelegate {
                 folders: FolderRules { cwd, .. },
                 ..
@@ -1694,6 +1710,7 @@ impl Service {
                 | ProjectCheck::Side { .. }
                 | ProjectCheck::Recover(_)
                 | ProjectCheck::Assign(_)
+                | ProjectCheck::Fleet { .. }
                 | ProjectCheck::StartTask(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Discussion { .. }

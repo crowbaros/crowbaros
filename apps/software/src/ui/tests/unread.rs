@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crowbar_actions::software::INCOMPLETE_RESULTS;
 use crowbar_ui::crowbar_theme::typography::TextSize;
 use crowbaros_software::model::item::{Mine, State};
 use crowbaros_software::model::job::{Doing, Ended, How};
@@ -127,6 +128,76 @@ fn nothing_is_offered_for_install_until_it_is_known_what_is_there(cx: &mut TestA
     no_install(&mut page, "git");
     go(&mut page, Route::Item(ItemId::Package("notion".into())));
     page.tree().assert_visible(Role::Button, "Install notion");
+}
+
+#[gpui::test]
+fn a_partial_list_keeps_the_packages_that_answered_and_never_proves_one_is_absent(cx: &mut TestAppContext) {
+    use crowbaros_software::model::search::NOT_FOUND;
+
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    page.app.update_in(page.win, |app, w, cx| {
+        app.take(Reading::PartialVoid(sample::void()), w, cx);
+    });
+    page.keys("ctrl-l");
+    page.win.simulate_input("calibre");
+    page.win.run_until_parked();
+    page.tree().assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    page.tab_to("Calibre (calibre)");
+    page.keys("enter");
+    let tree = page.tree();
+    tree.assert_visible(Role::Heading, "Calibre");
+    tree.assert_visible(Role::Status, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Button, "Install calibre");
+
+    let absent = ItemId::Package("absent".into());
+    go(&mut page, Route::Item(absent));
+    page.tree().assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    page.keys("ctrl-l");
+    page.win.simulate_input("nothing-has-this-name");
+    page.win.run_until_parked();
+    let tree = page.tree();
+    tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    assert!(tree.find(Role::Status, NOT_FOUND).is_none());
+    tree.assert_visible(Role::Button, "Ask the Agent to find it");
+    page.click(Role::Button, "Try again");
+    let tree = page.tree();
+    tree.assert_visible(Role::Status, NOT_FOUND);
+    assert!(tree.find(Role::Alert, INCOMPLETE_RESULTS).is_none());
+}
+
+#[gpui::test]
+fn all_of_void_explains_both_missing_repositories_and_unread_installations(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::AllOfVoid)), cx);
+    page.reads(Part::Void, Reading::PartialVoid(sample::void()));
+    page.reads(Part::Packages, Reading::Packages(Loaded::Failed(CANNOT.into())));
+    let tree = page.tree();
+    tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Alert, CANNOT);
+    go(&mut page, Route::Item(ItemId::Package("local-only".into())));
+    let tree = page.tree();
+    tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Alert, CANNOT);
+    page.app.update_in(page.win, |app, w, cx| {
+        app.act(Act::Retry(Part::Void), w, cx);
+        assert_eq!(app.shelf.full_index(), Loaded::Loading);
+        assert!(app.shelf.void.ready().is_some());
+    });
+}
+
+#[gpui::test]
+fn a_repository_can_stop_answering_after_the_search(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::Discover(None)), cx);
+    let id = ItemId::Package("notion".into());
+    let Some(Details::Package(mut details)) = sample::details(&id) else {
+        panic!("expected a package");
+    };
+    details.package.incomplete = true;
+    page.machine.say(id.clone(), Ok(Details::Package(details)));
+    go(&mut page, Route::Item(id));
+    let tree = page.tree();
+    tree.assert_visible(Role::Status, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Button, "Install notion");
+    tree.assert_visible(Role::Group, "Download: 4.0 MB");
 }
 
 #[gpui::test]

@@ -1912,6 +1912,16 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     }));
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
+    let mut pending = reply_tasks.clone();
+    let member = &mut pending["tasks"][0];
+    member["state"] = json!("working");
+    member["group_stopped"] = json!(true);
+    member.as_object_mut().unwrap().remove("ended");
+    member.as_object_mut().unwrap().remove("child");
+    member["fleet"] = json!({
+        "direction":"outgoing", "machine":{"name":"Studio","id":"a".repeat(43)},
+        "thread":"destination", "state":"stopping", "unconfirmed":true
+    });
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
@@ -1970,7 +1980,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     rest["slice"] = json!(" pass.");
                     write_framed(&mut stream, &rest);
                 }
-                (3, "stop") => write_framed(&mut stream, &reply_ok),
+                (3, "stop") => {
+                    write_framed(&mut stream, &reply_ok);
+                    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":req["thread"]}));
+                    write_framed(&mut stream, &pending);
+                }
                 (4, "send") => {
                     let mut started = reply_sent.clone();
                     started["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
@@ -2059,6 +2073,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (33, "stop-group") => {
                     assert_eq!(req, stop_group);
                     write_framed(&mut stream, &reply_ok);
+                    assert_eq!(read_framed(&mut stream), json!({"op":"tasks","thread":req["thread"]}));
+                    write_framed(&mut stream, &pending);
                 }
                 (39, "stop-command") => {
                     assert_eq!(req, stop_command);
@@ -2204,7 +2220,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(resumed.err.contains("[request] answered: once"), "{resumed:?}");
     assert!(resumed.err.contains("[update] Cache warm"), "{resumed:?}");
 
-    assert_eq!(lab.run(&["--stop", "t-01a2b3c4d5e6"], "").status, 0);
+    let stopped = lab.run(&["--stop", "t-01a2b3c4d5e6"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert!(stopped.err.contains("fleet sync"), "{stopped:?}");
 
     let done = lab.run(&["List the files"], "");
     assert_eq!(done.status, 0, "{done:?}");
@@ -2496,6 +2514,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let stopped = lab.run(&["stop-group", "t-01a2b3c4d5e6", "group-a"], "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
     assert!(stopped.err.contains("stop group group-a"), "{stopped:?}");
+    assert!(stopped.err.contains("fleet sync"), "{stopped:?}");
     let home = lab.run(&["home", "resolve", "--harness", "one", "--project", "p-a"], "");
     assert_eq!(home.status, 0, "{home:?}");
     assert!(home.out.contains("No personal definitions match"));

@@ -1,4 +1,5 @@
 mod projects;
+mod tasks;
 
 use super::transport::{self, Channel, Key, Role, accept, connect, decode, encode, listen, now, remaining};
 use super::trust::{Trust, valid_name};
@@ -52,7 +53,10 @@ enum Pairing {
 fn confirmed_report(pair: &FleetPair, call: &FleetCall, received: Result<FleetReport>) -> Result<FleetReport> {
     match received {
         Ok(report) if call.accepts(pair, &report) => Ok(report),
-        _ if matches!(call, FleetCall::Answer { .. }) => Err(Failure::UnknownAnswer),
+        _ if call.is_answer() => Err(Failure::UnknownAnswer),
+        Ok(FleetReport::Invalid {} | FleetReport::Stale {}) if matches!(call, FleetCall::Task(_)) => {
+            Err(Failure::AssignmentRoute)
+        }
         Err(error) => Err(error),
         Ok(_) => Err(Failure::Verification),
     }
@@ -119,6 +123,13 @@ impl Worker {
                 self.trust.revoke(&pair)?;
                 Ok(FleetReply::Revoked { pair })
             }
+            FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
+            FleetRequest::TaskTargets { .. }
+            | FleetRequest::Assign { .. }
+            | FleetRequest::TaskQuestion { .. }
+            | FleetRequest::SyncTask { .. }
+            | FleetRequest::CloseTask { .. }
+            | FleetRequest::AnswerTask { .. } => Err(Failure::Step),
             FleetRequest::Listen { pair, listen } => self.serve(pair, None, listen),
             FleetRequest::Route { pair, thread, listen } => self.serve(pair, Some(thread), listen),
             FleetRequest::ShareProject { pair, project, listen } => {
@@ -254,6 +265,7 @@ impl Worker {
             self.trust.key_for(&pair)?;
             let report = match (&route, call) {
                 (_, FleetCall::Project(_)) => FleetReport::VerificationOnly {},
+                (_, FleetCall::Task(_)) => FleetReport::Invalid {},
                 (_, FleetCall::Verify {}) => FleetReport::Verified {},
                 (None, FleetCall::Pending {}) => FleetReport::VerificationOnly {},
                 (None, FleetCall::Answer { .. }) => FleetReport::Stale {},
@@ -263,7 +275,8 @@ impl Worker {
             match &report {
                 FleetReport::Question(decision) => offered = Some(decision.ticket.clone()),
                 FleetReport::Answered { .. } | FleetReport::LocalOnly {} | FleetReport::Idle {} => offered = None,
-                FleetReport::Project(_)
+                FleetReport::Task(_)
+                | FleetReport::Project(_)
                 | FleetReport::Stale {}
                 | FleetReport::Invalid {}
                 | FleetReport::Verified {}

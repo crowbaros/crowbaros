@@ -326,10 +326,10 @@ jobs:
             echo "packages=$AFFECTED" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Let tests isolate a system copy
+      - name: Prepare tests of system copies and app links
         if: matrix.suite == 'Crates'
         run: |
-          .github/workflows/apt_install.sh bubblewrap
+          .github/workflows/apt_install.sh bubblewrap desktop-file-utils libglib2.0-bin
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test that a downloaded harness runs alone

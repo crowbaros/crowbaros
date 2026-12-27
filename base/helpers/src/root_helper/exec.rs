@@ -180,7 +180,13 @@ pub(super) fn run_install(
     tools: &dyn Tools,
     on_output: &mut dyn FnMut(OutputStream, &str),
 ) -> Result<Value, Failure> {
-    let ResolvedAct::Software(SoftwareAct::Install { packages, sync, .. }) = act else {
+    let ResolvedAct::Software(SoftwareAct::Install {
+        packages,
+        sync,
+        half_installed,
+        ..
+    }) = act
+    else {
         return Err((RootErrorCode::Internal, "This act installs nothing.".into()));
     };
     let (lists, install) = commands.split_at(usize::from(*sync));
@@ -190,7 +196,12 @@ pub(super) fn run_install(
     let Ok(installed) = Installed::read(tools) else {
         return ran;
     };
-    let left = installed.not_set_up(packages);
+    let mut left = installed.not_set_up(packages);
+    for dependency in installed.not_set_up(half_installed) {
+        if !left.contains(&dependency) {
+            left.push(dependency);
+        }
+    }
     if left.is_empty() {
         return ran_result(act);
     }
@@ -206,8 +217,14 @@ pub(super) fn run_install(
 fn refuse_a_change_of_what_is_there(packages: &[String], tools: &dyn Tools) -> Result<(), Failure> {
     let packages: Vec<&str> = packages.iter().map(String::as_str).collect();
     let would_change = tools.would_install(&packages);
-    let is_installed = |name: &str| Installed::read(tools).is_ok_and(|installed| installed.has(name));
-    match refusal_of_an_install(would_change.as_deref().map_err(String::as_str), is_installed) {
+    let installed = std::cell::OnceCell::new();
+    let version = |name: &str| {
+        installed
+            .get_or_init(|| Installed::read(tools).ok())
+            .as_ref()?
+            .version(name)
+    };
+    match refusal_of_an_install(would_change.as_deref().map_err(String::as_str), version) {
         Some(refusal) => Err((RootErrorCode::Conflict, refusal)),
         None => would_change.map(drop).map_err(|e| (RootErrorCode::IoError, e)),
     }

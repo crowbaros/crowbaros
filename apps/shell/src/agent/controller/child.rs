@@ -459,8 +459,9 @@ fn gave_work_that_changed_files(state: &AgentState, copied: Option<&Path>) -> bo
 }
 
 pub(super) fn waits_for_delegates(parent: Option<&AgentState>, state: &AgentState) -> bool {
-    task_in_front(parent, state)
-        .is_some_and(|task| task.state.is_active() && task.delegates.is_some_and(|delegates| delegates.awaited))
+    task_in_front(parent, state).is_some_and(|task| {
+        task.state.is_active() && task.delegates.as_ref().is_some_and(|delegates| delegates.awaited)
+    })
 }
 
 fn answering_turn(

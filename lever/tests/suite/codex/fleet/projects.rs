@@ -7,7 +7,7 @@ use crowbar_protocol::lever::{
 };
 use std::path::Path;
 
-fn project(machine: &RunningLever, folder: &Path, origin: Option<&str>) -> String {
+pub(super) fn project(machine: &RunningLever, folder: &Path, origin: Option<&str>) -> String {
     std::fs::create_dir_all(folder).unwrap();
     if let Some(url) = origin {
         git2::Repository::init(folder).unwrap().remote("origin", url).unwrap();
@@ -18,7 +18,7 @@ fn project(machine: &RunningLever, folder: &Path, origin: Option<&str>) -> Strin
     reply["project"].as_str().unwrap().to_owned()
 }
 
-fn share(machine: &RunningLever, pair: &FleetPair, project: &str) -> (UnixStream, FleetDestination) {
+pub(super) fn share(machine: &RunningLever, pair: &FleetPair, project: &str) -> (UnixStream, FleetDestination) {
     let mut control = handshake(&machine.person);
     let action = FleetRequest::ShareProject {
         pair: pair.clone(),
@@ -50,7 +50,7 @@ fn frame(action: Request) -> ClientRequest {
     ClientRequest::LinkedProject(Box::new(action))
 }
 
-fn ask(machine: &RunningLever, action: Request) -> Result<Answer, String> {
+pub(super) fn ask(machine: &RunningLever, action: Request) -> Result<Answer, String> {
     let mut person = handshake(&machine.person);
     frame(action).write_to(&mut person).unwrap();
     loop {

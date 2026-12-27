@@ -17,8 +17,9 @@ mod turns;
 mod waits;
 
 pub(crate) use threads::{
-    Admission, AssignmentAnswer, BranchLimits, ConversationSend, ConversationTarget, Full, NextStart, NoteFilter,
-    PlacesTaken, PrerequisiteResult, ResultRead, WaitingTask, left_out,
+    Admission, AssignmentAnswer, BranchLimits, ConversationSend, ConversationTarget, Full, IncomingAssignment,
+    IncomingResult, NextStart, NoteFilter, OutgoingTask, PlacesTaken, PrerequisiteResult, ResultRead, WaitingTask,
+    left_out,
 };
 
 #[cfg(test)]

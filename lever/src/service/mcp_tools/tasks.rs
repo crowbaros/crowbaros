@@ -5,8 +5,11 @@ use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, TaskState};
+use crowbar_protocol::lever::{
+    DelegateOutcome, DelegateStatus, ErrorCode, FleetTaskState, FleetTaskView, TaskState, TaskSummary,
+};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +22,40 @@ struct Discovery {
 enum Cancel {
     Task(String),
     Group(String),
+}
+
+#[derive(Serialize)]
+struct StopAdvice<'a> {
+    #[serde(flatten)]
+    outcome: &'a WireReply,
+    message: &'a str,
+}
+
+fn stop_reply(mut outcome: RequestOutcome, thread: &str, tasks: Result<Vec<TaskSummary>, String>) -> RequestOutcome {
+    let Some(reply @ WireReply::Ok) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply) else {
+        return task_reply(outcome);
+    };
+    let message = match tasks {
+        Err(_) => "Stop saved. Check the assignments before reporting what stopped.".into(),
+        Ok(tasks) => {
+            let threads: BTreeSet<_> = tasks
+                .iter()
+                .flat_map(|task| task.pending_stop_threads(thread))
+                .collect();
+            if threads.is_empty() {
+                return task_reply(outcome);
+            }
+            let parents = threads.into_iter().collect::<Vec<_>>().join(", ");
+            format!(
+                "Stop on a paired machine is pending. Ask the person to use fleet sync for each pending task in {parents}."
+            )
+        }
+    };
+    outcome.reply = Some(tool_json(&StopAdvice {
+        outcome: reply,
+        message: &message,
+    }));
+    outcome
 }
 
 pub(super) enum TaskTool {
@@ -232,6 +269,26 @@ impl Service {
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
+                    if let Some(state) = result.task.fleet.as_deref().and_then(FleetTaskView::status) {
+                        match state {
+                            FleetTaskState::Stopping => {
+                                return Err(bad_request(
+                                    "Stop is pending. Ask the person to use fleet sync to check with the assigned machine.",
+                                ));
+                            }
+                            FleetTaskState::OutcomeUnknown => {
+                                return Err(bad_request(
+                                    "The local wait ended. Work may still be running on the assigned machine.",
+                                ));
+                            }
+                            _ if result.task.ended.is_none() => {
+                                return Err(bad_request(
+                                    "This paired assignment is still open. Ask the person to use fleet stop for this task.",
+                                ));
+                            }
+                            _ => (),
+                        }
+                    }
                     if result.task.waits_to_start() {
                         return Ok((caller, TaskTool::StopWaiting(result.task.id)));
                     }
@@ -286,7 +343,11 @@ impl Service {
         };
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
-            None => result.task.state == TaskState::Refused || result.task.unstarted(),
+            None => {
+                result.task.state == TaskState::Refused
+                    || result.task.unstarted()
+                    || matches!(result.task.fleet.as_deref(), Some(FleetTaskView::Outgoing { .. }))
+            }
         };
         if !available {
             return task_reply(bad_request("This task’s child is unavailable."));
@@ -413,9 +474,23 @@ impl Service {
             TaskTool::Workspace(selection, reviewed) => {
                 self.task_workspace(peer, thread, &caller, &selection, reviewed.as_deref(), log)
             }
-            TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
+            TaskTool::Stop(stop) => {
+                let child = stop.child.clone();
+                let outcome = self.cancel_delegate(stop, log);
+                let tasks = self.recorded().task_for_child(&child.thread).map(|row| {
+                    row.filter(|(parent, task)| parent == thread && task.child.as_ref() == Some(&child))
+                        .map(|(_, task)| task)
+                        .into_iter()
+                        .collect()
+                });
+                return stop_reply(outcome, thread, tasks);
+            }
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),
-            TaskTool::StopGroup(stop) => self.stop_group(stop, log),
+            TaskTool::StopGroup(stop) => {
+                let group = stop.group.clone();
+                let outcome = self.stop_group(stop, log);
+                return stop_reply(outcome, thread, self.recorded().group_tasks(thread, &group));
+            }
             TaskTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

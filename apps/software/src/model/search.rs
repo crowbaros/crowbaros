@@ -93,11 +93,7 @@ pub fn search<'a>(shelf: &'a Shelf, query: &str, shown: usize) -> Results<'a> {
         apps: apps.into_iter().map(|(.., app)| app).collect(),
         packages: packages.into_iter().map(|(.., row)| PackageHit { row }).collect(),
         more,
-        void: match &shelf.void {
-            Loaded::Loading => Loaded::Loading,
-            Loaded::Ready(_) => Loaded::Ready(()),
-            Loaded::Failed(why) => Loaded::Failed(why.clone()),
-        },
+        void: shelf.full_index(),
     }
 }
 

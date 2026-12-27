@@ -148,7 +148,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TABLE waiting_shares (thread_id TEXT, turn_number INTEGER, PRIMARY KEY(thread_id,turn_number)) WITHOUT ROWID;
          CREATE TEMP VIEW tasks_asking AS
-         SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND EXISTS (
+         SELECT t.id AS task FROM main.tasks t WHERE t.ended_at IS NULL AND (EXISTS (
              SELECT 1 FROM (
                  SELECT turn_number FROM main.requests WHERE thread_id=t.child_thread AND state='waiting'
                  UNION ALL
@@ -156,7 +156,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              ) q WHERE q.turn_number>=t.child_turn AND NOT EXISTS (
                  SELECT 1 FROM main.turns later WHERE later.thread_id=t.child_thread
                    AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
-                   AND later.origin IS NOT 'harness'));
+                   AND later.origin IS NOT 'harness'))
+             OR t.stop_scope IS NULL AND EXISTS (
+                 SELECT 1 FROM main.fleet_outbox f WHERE f.task=t.id
+                   AND NOT (f.summary->>'$.unconfirmed') AND NOT (f.summary->>'$.independent')
+                   AND f.summary->>'$.state' IN ('question','local-decision')));
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
          WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
@@ -287,6 +291,28 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND id=OLD.group_id;
          END;
+         CREATE TEMP TRIGGER paired_stop_link AFTER INSERT ON main.fleet_stop_branches
+         BEGIN
+             INSERT INTO changed_children SELECT child_thread FROM tasks
+              WHERE id=NEW.assignment AND child_thread IS NOT NULL ON CONFLICT DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER recovery_paired_stop AFTER UPDATE OF stop_scope ON main.tasks
+         WHEN OLD.stop_scope IS NULL AND NEW.stop_scope IS NOT NULL
+              AND EXISTS (SELECT 1 FROM main.fleet_outbox WHERE task=NEW.id)
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+              WHERE delivery='held' AND id IN (
+                 WITH RECURSIVE above(id) AS (
+                     SELECT within_task FROM task_groups WHERE id=NEW.group_id
+                     UNION
+                     SELECT g.within_task FROM above a JOIN tasks t ON t.id=a.id
+                       JOIN task_groups g ON g.id=t.group_id
+                      WHERE NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+                 )
+                 SELECT t.group_id FROM above a JOIN tasks t ON t.id=a.id
+                  WHERE t.ended_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
+              );
+         END;
          CREATE TEMP TRIGGER recovery_change AFTER UPDATE OF recovery_version ON main.task_groups
          BEGIN
              INSERT INTO changed_recoveries VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
@@ -343,7 +369,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_scope IS NOT NULL",
+        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_scope IS NOT NULL
+         AND id NOT IN (SELECT task FROM fleet_outbox)",
         [now],
     )
     .map_err(failed)?;
@@ -362,9 +389,15 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     tx.execute(
         &format!(
             "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL
-               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN ({waiting})"
+               AND id NOT IN (SELECT task FROM waiting_tasks) AND id NOT IN (SELECT task FROM fleet_outbox) AND id NOT IN ({waiting})"
         ),
         [now],
+    )
+    .map_err(failed)?;
+    tx.execute(
+        "UPDATE fleet_outbox SET summary=json_set(summary,'$.unconfirmed',json('true'))
+         WHERE contact>0 AND task IN (SELECT id FROM tasks WHERE ended_at IS NULL)",
+        [],
     )
     .map_err(failed)?;
     tx.execute(
@@ -814,6 +847,53 @@ CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
 CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
 CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
+CREATE TABLE fleet_outbox (
+    task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    pair TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    work TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    contact INTEGER NOT NULL DEFAULT 0,
+    answer TEXT
+);
+CREATE TABLE fleet_stop_branches (
+    assignment TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    member TEXT REFERENCES fleet_outbox(task) ON DELETE SET NULL,
+    lost TEXT CHECK (lost IN ('closed','stop-unconfirmed')),
+    UNIQUE(assignment,member)
+);
+CREATE INDEX fleet_stop_member ON fleet_stop_branches(member);
+CREATE TRIGGER stop_fleet_group AFTER UPDATE OF delivery ON task_groups
+WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
+    UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
+    WHERE group_id=NEW.id AND ended_at IS NULL
+      AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));
+    UPDATE tasks SET state='stopped',ended_at=unixepoch()
+    WHERE group_id=NEW.id AND ended_at IS NULL AND stop_scope IS NOT NULL
+      AND id IN (SELECT task FROM fleet_outbox WHERE contact=0);
+    UPDATE fleet_outbox SET summary=json_set(summary,'$.state','stopped','$.unconfirmed',json('false'))
+    WHERE contact=0 AND task IN (SELECT id FROM tasks WHERE group_id=NEW.id AND state='stopped');
+END;
+CREATE TABLE fleet_inbox (
+    pairing TEXT NOT NULL,
+    member_hash TEXT NOT NULL,
+    slot_hash TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    work_hash TEXT,
+    outcome TEXT NOT NULL CHECK(outcome IN ('accepted','refused','stopped')),
+    task TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,
+    summary TEXT,
+    deleted_child TEXT,
+    independent INTEGER NOT NULL DEFAULT 0,
+    withheld INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (pairing,member_hash),
+    UNIQUE (pairing,slot_hash)
+) WITHOUT ROWID;
+CREATE TRIGGER forget_fleet_source AFTER UPDATE OF task ON fleet_inbox
+WHEN NEW.task IS NULL BEGIN
+    UPDATE fleet_inbox SET summary=NULL,deleted_child=NULL,independent=0,withheld=0
+    WHERE pairing=NEW.pairing AND member_hash=NEW.member_hash;
+END;
 CREATE TABLE waiting_tasks (
     task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     assignment TEXT NOT NULL,
@@ -827,6 +907,7 @@ CREATE TABLE task_prerequisites (
 CREATE INDEX task_dependents ON task_prerequisites(prerequisite);
 CREATE TABLE promotions (
     child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    fleet TEXT,
     parent_thread TEXT NOT NULL,
     parent_turn INTEGER NOT NULL,
     group_id TEXT NOT NULL,

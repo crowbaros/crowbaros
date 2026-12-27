@@ -25,7 +25,7 @@ use crate::packs::{FontsReport, IconPacksReport, PackChange};
 use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceAct, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
-use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
+use crate::software::{INCOMPLETE_RESULTS, SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::sound::SoundSnapshot;
 use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
@@ -1549,13 +1549,6 @@ pub(super) fn format_window_list(list: &WindowList) -> String {
 }
 
 fn format_software_search(res: &SoftwareSearchResult) -> String {
-    if res.packages.is_empty() {
-        return if res.query.is_empty() {
-            "No packages found.".to_string()
-        } else {
-            format!("No packages matching '{}'.", printable(&res.query))
-        };
-    }
     let rows: Vec<[String; 3]> = res
         .packages
         .iter()
@@ -1582,8 +1575,20 @@ fn format_software_search(res: &SoftwareSearchResult) -> String {
         .iter()
         .map(|[id, state, desc]| format!("{id:<id_w$}\t{state:<st_w$}\t{desc}").trim_end().to_string())
         .collect();
+    if res.total == 0 {
+        lines.push(if res.incomplete {
+            "No matches in the repositories that answered.".into()
+        } else if res.query.is_empty() {
+            "No packages found.".into()
+        } else {
+            format!("No packages matching '{}'.", printable(&res.query))
+        });
+    }
     if res.truncated {
         lines.push(format!("Showing {} of {} matches.", res.packages.len(), res.total));
+    }
+    if res.incomplete {
+        lines.push(INCOMPLETE_RESULTS.into());
     }
     lines.join("\n")
 }
@@ -1629,6 +1634,9 @@ fn format_software_show(pkg: &SoftwarePackage) -> String {
             .map(|part| printable(part))
             .collect();
         lines.push(format!("app: {}", said.join(" · ")));
+    }
+    if pkg.incomplete {
+        lines.push(INCOMPLETE_RESULTS.into());
     }
     lines.join("\n")
 }

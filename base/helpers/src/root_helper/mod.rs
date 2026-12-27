@@ -248,7 +248,7 @@ trait Backend: Send + Sync {
     fn needs_xbps_index(&self) -> bool;
     /// Whether the person has put the `xbps` package on hold.
     fn xbps_on_hold(&self) -> bool;
-    fn installed(&self) -> Installed;
+    fn installed(&self) -> Result<Installed, String>;
     /// Why `verb` cannot be carried out on the service named `name` as the
     /// services are now.
     fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String>;
@@ -450,8 +450,8 @@ impl Backend for SystemBackend {
         xbps_query(&["-p", "hold", "xbps"]).is_some_and(|hold| hold.trim() == "yes")
     }
 
-    fn installed(&self) -> Installed {
-        Installed::read(&SystemTools { root: "/".into() }).unwrap_or_default()
+    fn installed(&self) -> Result<Installed, String> {
+        Installed::read(&SystemTools { root: "/".into() })
     }
 
     fn check_service(&self, verb: ServiceAct, name: &str) -> Result<(), String> {

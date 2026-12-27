@@ -1,6 +1,8 @@
 mod projects;
+mod tasks;
 
 pub(super) use projects::Projects;
+pub(super) use tasks::TaskContact;
 #[cfg(test)]
 mod tests;
 
@@ -101,6 +103,32 @@ impl Service {
                 "Only the person can pair machines or route requests.",
             );
         }
+        if let FleetRequest::Route { thread, .. } | FleetRequest::AcceptTasks { thread, .. } = &request
+            && !self.can_route(thread)
+        {
+            return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
+        }
+        match request {
+            FleetRequest::Contact {
+                operation: FleetCall::Task(_),
+                ..
+            } => {
+                return wire::error_outcome(ErrorCode::Refused, "Choose a saved assignment in its parent thread.");
+            }
+            FleetRequest::Assign { .. }
+            | FleetRequest::TaskTargets { .. }
+            | FleetRequest::TaskQuestion { .. }
+            | FleetRequest::SyncTask { .. }
+            | FleetRequest::CloseTask { .. }
+            | FleetRequest::AnswerTask { .. } => {
+                return self.handle_fleet_task(peer, request);
+            }
+            _ => (),
+        }
+        self.submit_fleet(peer, request)
+    }
+
+    fn submit_fleet(&mut self, peer: u64, request: FleetRequest) -> wire::RequestOutcome {
         let job = match &request {
             FleetRequest::ShareProject { project, .. } => match self.project_route(project) {
                 Ok(job) => job,
@@ -117,11 +145,6 @@ impl Service {
             }
             _ => crate::fleet::ProjectJob::None,
         };
-        if let FleetRequest::Route { thread, .. } = &request
-            && !self.can_route(thread)
-        {
-            return wire::error_outcome(ErrorCode::Refused, "Choose an available thread on this machine.");
-        }
         if let FleetRequest::Contact { operation, .. } = &request
             && !self.can_send_to_peer(operation)
         {
@@ -134,6 +157,7 @@ impl Service {
             Ok(stopped) => {
                 for (peer, reason) in stopped {
                     self.withdraw_project_route(peer);
+                    self.peers.task_contacts.remove(&peer);
                     self.peers.keep_reply(reply(peer, Err(reason)));
                 }
                 wire::RequestOutcome::default()
@@ -161,12 +185,20 @@ impl Service {
                     peer,
                     result,
                     suggestions,
-                } => effects
-                    .replies
-                    .push(self.finish_project_request(peer, result, suggestions)),
+                } => self.complete_fleet_contact(peer, result, suggestions, &mut effects),
                 Update::Project { peer, contact } => self.project_contact(peer, *contact, log, &mut effects),
-                Update::Incoming { route, call, reply } => {
+                Update::Incoming {
+                    peer,
+                    route,
+                    call,
+                    reply,
+                } => {
                     let response = match call {
+                        FleetCall::Task(call) => {
+                            let task = crate::fleet::IncomingTask { route, call, reply };
+                            self.receive_fleet_task(peer, task, log, &mut effects);
+                            continue;
+                        }
                         FleetCall::Project(_) => FleetReport::VerificationOnly {},
                         FleetCall::Pending {} => self.pending_for_peer(&route),
                         FleetCall::Answer { ticket, answer } => {

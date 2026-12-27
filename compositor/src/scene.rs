@@ -19,7 +19,7 @@ use crate::{
         ids::SurfaceId,
         layer::{LayerSurface, Viewer, kept_from},
         modes::Mode,
-        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene, agent_pointer},
+        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene, agent_pointer, fit},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -697,24 +697,7 @@ impl State {
                     *rect = agent_pointer::placed((tip.x, tip.y), output.scale_120);
                     continue;
                 }
-                if let Element::Surface { clip: Some(clip), .. } = element {
-                    *clip = scale_rect(*clip, output.scale_120);
-                }
-                if let Element::Frame { rect, tile } = element {
-                    tile.rescale(*rect, |r| scale_rect(r, output.scale_120));
-                }
-                match element {
-                    Element::Surface { rect, .. }
-                    | Element::Solid { rect, .. }
-                    | Element::Frame { rect, .. }
-                    | Element::Cursor { rect, .. }
-                    | Element::Icon { rect, .. }
-                    | Element::Glyph { rect, .. }
-                    | Element::Scrim { rect, .. }
-                    | Element::Ask { rect, .. } => {
-                        *rect = scale_rect(*rect, output.scale_120);
-                    }
-                }
+                element.rescale(|rect| scale_rect(rect, output.scale_120));
             }
         }
         scene
@@ -880,6 +863,16 @@ impl State {
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
         let scene = self.logical_scene(number, View::Live)?;
         Some(self.with_output_cursor_in_pixels(number, scene))
+    }
+
+    pub(crate) fn mirror_scene(&self, number: u64) -> Option<Scene> {
+        let mut scene = if self.locked() || self.showing_idle_art() {
+            self.scene_with_cursor(number)?
+        } else {
+            self.recording_scene(number, None, true)?
+        };
+        scene.output = Some(OutputView::Mirror(number));
+        Some(scene)
     }
 
     /// What a client's own picture of an output shows, with or without the
@@ -1244,6 +1237,37 @@ fn push_capture_outline(bounds: Rect, accent: u32, elements: &mut Vec<Element>) 
     }
 }
 
+impl Scene {
+    pub(crate) fn fitted(mut self, max_size: (i32, i32)) -> Self {
+        let (w, h) = self.size;
+        let area = fit(self.size, (w.min(max_size.0), h.min(max_size.1)));
+        let size = (area.width, area.height);
+        if area.is_empty() {
+            self.elements.clear();
+            self.size = size;
+            return self;
+        }
+        if self.size == size {
+            return self;
+        }
+        let bounds = Rect::new(0, 0, area.width, area.height);
+        self.elements.retain_mut(|element| {
+            element.rescale(|rect| {
+                rescale_rect_i64(
+                    rect,
+                    i64::from(w),
+                    i64::from(h),
+                    i64::from(area.width),
+                    i64::from(area.height),
+                )
+            });
+            element.visible_rect().overlaps(&bounds)
+        });
+        self.size = size;
+        self
+    }
+}
+
 /// Defensive upper bound on a single capture buffer's longest edge in pixels.
 const MAX_CAPTURE_EDGE: u64 = 8192;
 
@@ -1497,6 +1521,62 @@ fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut
 mod tests {
     use super::*;
     use crate::{lock::LOCKED_BACKGROUND, model::windows::BACKGROUND};
+
+    #[test]
+    fn a_mirror_shows_the_pointer_and_lock_screen_but_never_a_trusted_ask() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("HEADLESS-1", (1280, 800), 60_000);
+        state
+            .raise_yolo_mode_ask(crate::model::yolo::YoloDuration::OneHour)
+            .unwrap();
+        let live = state.scene_with_cursor(output).unwrap();
+        assert!(live.elements.iter().any(|e| matches!(e, Element::Ask { .. })));
+        let mirror = state.mirror_scene(output).unwrap();
+        assert_eq!(
+            mirror.elements,
+            state.recording_scene(output, None, true).unwrap().elements
+        );
+        assert_ne!(
+            mirror.elements,
+            state.recording_scene(output, None, false).unwrap().elements
+        );
+        assert!(
+            !mirror
+                .elements
+                .iter()
+                .any(|e| matches!(e, Element::Ask { .. } | Element::Scrim { .. }))
+        );
+        state.lock("test");
+        let locked = state.mirror_scene(output).unwrap();
+        assert_eq!(locked.elements, state.scene_with_cursor(output).unwrap().elements);
+        assert_eq!(locked.background, LOCKED_BACKGROUND);
+        assert!(state.recording_scene(output, None, true).is_none());
+    }
+
+    #[test]
+    fn a_fitted_scene_rescales_surface_clips_and_shared_edges_together() {
+        let scene = Scene {
+            output: None,
+            size: (6144, 2560),
+            background: BACKGROUND,
+            elements: vec![
+                Element::Surface {
+                    surface: 1,
+                    rect: Rect::new(-128, -32, 3200, 2592),
+                    clip: Some(Rect::new(0, 0, 3072, 2560)),
+                },
+                Element::Solid {
+                    rect: Rect::new(3072, 0, 3072, 2560),
+                    colour: FRAME_FOCUSED,
+                },
+            ],
+        };
+        let small = scene.fitted((1920, 1080));
+        assert_eq!(small.size, (1920, 800));
+        assert_eq!(small.elements[0].visible_rect(), Rect::new(0, 0, 960, 800));
+        assert_eq!(small.elements[1].visible_rect(), Rect::new(960, 0, 960, 800));
+        assert_eq!(small.clone().fitted((3840, 2160)), small);
+    }
 
     #[test]
     fn nullkeel_palette_colours() {

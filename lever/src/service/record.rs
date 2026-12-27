@@ -25,14 +25,18 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
     CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
-    NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
-    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage,
-    TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask,
-    VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    DiscussionSeat, FinishedTask, FleetContact, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice,
+    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate,
+    PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead,
+    RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
-use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{
+    ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
+    RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE,
+};
 use crowbar_protocol::lever::{
     ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
     EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, LaunchThread, LaunchWorkspace,
@@ -1258,6 +1262,26 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn attached_fleet_work(&self, parent: &str) -> Result<Option<FleetContact>, String> {
+        self.store.attached_fleet_work(parent)
+    }
+
+    pub(super) fn outgoing_task(&self, parent: &str, task: &str) -> Result<Option<OutgoingTask>, String> {
+        self.store.fleet_outgoing(parent, task)
+    }
+
+    pub(super) fn incoming_task(
+        &self,
+        id: &FleetTaskId,
+        work: Option<&FleetWork>,
+    ) -> Result<IncomingAssignment, String> {
+        self.store.incoming_assignment(id, work)
+    }
+
+    pub(super) fn fleet_result(&self, task: &str) -> Result<IncomingResult, String> {
+        self.store.fleet_result(task)
+    }
+
     pub(super) fn group_to_stop(
         &self,
         parent: &str,
@@ -1844,11 +1868,7 @@ impl<'a> Recorded<'a> {
         self.store.turn_delegate(thread_id, source)
     }
 
-    pub(super) fn standing_choices(
-        &self,
-        thread: &str,
-        turn: u64,
-    ) -> Result<Vec<(String, crowbar_protocol::lever::TurnDelegate)>, String> {
+    pub(super) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<StandingChoice>, String> {
         if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
             return Err("how some work ended is not saved yet".into());
         }
@@ -2319,11 +2339,30 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn rows_above(&mut self, broadcasts: &[Broadcast], log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        let mut checked = BTreeSet::new();
         for broadcast in broadcasts {
             if let EventFrame::Event(event) = &broadcast.message
                 && let WireEvent::Task { thread, task } = event.as_ref()
             {
                 self.turns.row_told(thread, task);
+                if (task.ended.is_some() || task.independent)
+                    && matches!(
+                        task.fleet.as_deref(),
+                        Some(crowbar_protocol::lever::FleetTaskView::Outgoing { .. })
+                    )
+                    && checked.insert(&task.group)
+                {
+                    match self.store.ended_tasks_above(&task.group) {
+                        Ok(rows) => {
+                            for (parent, task) in rows {
+                                self.turns.row_told(&parent, &task);
+                                events.push(task_event(parent, task));
+                            }
+                        }
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
             }
         }
         if let Some(shares) = self.turns.changed_shares() {
@@ -2332,7 +2371,6 @@ impl<'a> Recorder<'a> {
                 Err(err) => store_failed(log, &err),
             }
         }
-        let mut events = Vec::new();
         while let Some(child) = self.turns.next_row_to_check() {
             let row = self.store.active_task_for_child(&child).and_then(|row| {
                 let changed = row.filter(|(_, task)| !self.turns.told_row(task));
@@ -2428,6 +2466,59 @@ impl<'a> Recorder<'a> {
 
     fn tasks_ended(&mut self, ended: Vec<FinishedTask>) -> Vec<Broadcast> {
         ended.into_iter().map(|finished| self.task_ended(finished)).collect()
+    }
+
+    pub(super) fn close_incoming(&self, id: &FleetTaskId, refused: Option<&FleetWork>) -> Result<(), String> {
+        self.store.close_incoming(id, refused)
+    }
+
+    pub(super) fn withhold_fleet_result(&self, task: &str) -> Result<(), String> {
+        self.store.withhold_fleet_result(task)
+    }
+
+    pub(super) fn end_fleet_wait(
+        &mut self,
+        outgoing: &OutgoingTask,
+        state: FleetTaskState,
+    ) -> Result<Broadcast, String> {
+        let finished = self.store.end_fleet_wait(outgoing, state, unix_now())?;
+        Ok(self.task_ended(finished))
+    }
+
+    pub(super) fn fleet_revoked(&mut self, pair: &FleetPair) -> Result<Vec<Broadcast>, String> {
+        Ok(self
+            .store
+            .fleet_revoked(pair)?
+            .into_iter()
+            .map(|(thread, task)| task_event(thread, task))
+            .collect())
+    }
+
+    pub(super) fn fleet_contact(
+        &mut self,
+        outgoing: &OutgoingTask,
+        stop: bool,
+    ) -> Result<(i64, Option<Broadcast>), String> {
+        let (contact, task) = self.store.fleet_contact(outgoing, stop)?;
+        Ok((
+            contact,
+            (!outgoing.ended).then(|| task_event(outgoing.id.parent.clone(), task)),
+        ))
+    }
+
+    pub(super) fn reconcile_fleet(
+        &mut self,
+        contact: i64,
+        receipt: &FleetTaskReceipt,
+    ) -> Result<Option<Broadcast>, String> {
+        let Some(finished) = self.store.reconcile_fleet(contact, receipt, unix_now())? else {
+            return Ok(None);
+        };
+        if finished.assignment.1.ended.is_some() {
+            Ok(Some(self.task_ended(finished)))
+        } else {
+            Ok(Some(task_event(finished.assignment.0, finished.assignment.1)))
+        }
     }
 
     fn task_ended(&mut self, finished: FinishedTask) -> Broadcast {

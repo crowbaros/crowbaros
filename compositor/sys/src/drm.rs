@@ -834,6 +834,24 @@ impl Device {
     /// only asks whether the kernel would take it. Without `test`, the
     /// commit does not block, and the kernel reports its flip as an event.
     pub fn commit(&self, changes: &[Change], modeset: bool, test: bool) -> io::Result<()> {
+        let mut flags = if test {
+            ATOMIC_TEST_ONLY
+        } else {
+            ATOMIC_NONBLOCK | PAGE_FLIP_EVENT
+        };
+        if modeset {
+            flags |= ATOMIC_ALLOW_MODESET;
+        }
+        self.atomic(changes, flags)
+    }
+
+    /// Waits for a modeset to disable a display without queuing a flip event
+    /// that could be mistaken for a frame on the next user of the CRTC.
+    pub fn disable(&self, changes: &[Change]) -> io::Result<()> {
+        self.atomic(changes, ATOMIC_ALLOW_MODESET)
+    }
+
+    fn atomic(&self, changes: &[Change], flags: u32) -> io::Result<()> {
         // The kernel wants the changes grouped by object.
         let mut objects: Vec<u32> = Vec::new();
         let mut counts: Vec<u32> = Vec::new();
@@ -851,14 +869,6 @@ impl Device {
             }
             properties.push(property);
             values.push(value);
-        }
-        let mut flags = if test {
-            ATOMIC_TEST_ONLY
-        } else {
-            ATOMIC_NONBLOCK | PAGE_FLIP_EVENT
-        };
-        if modeset {
-            flags |= ATOMIC_ALLOW_MODESET;
         }
         let mut atomic = Atomic {
             flags,

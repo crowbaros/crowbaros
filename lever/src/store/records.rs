@@ -10,10 +10,10 @@ use crate::project::copies::version::StartingPaths;
 use crate::project::{Folder, FolderFingerprint};
 use crowbar_protocol::lever::{
     AccessMode, ActState, Assignment, CompactionState, CopyFolder, DelegateAccess, DelegateRequest,
-    DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, LaunchCopy, NotePlace, PendingMoveWire, ProjectCopy,
-    QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild,
-    TaskCopy, TaskOverlap, TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin,
-    TurnState,
+    DocumentAttachmentWire, FleetAssignment, FleetPair, FleetTaskId, FleetTaskView, FleetWork, HarnessKind,
+    ImageAttachmentWire, LaunchCopy, MachineId, NotePlace, PendingMoveWire, ProjectCopy, QueuedState, RequestQuestion,
+    RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy, TaskOverlap, TaskParent,
+    TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -162,8 +162,54 @@ pub(crate) enum TaskEvidence<'a> {
     Discussion(&'a str),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StandingChoice {
+    pub task: String,
+    pub target: TurnDelegate,
+    pub remote: Option<Box<FleetTaskView>>,
+}
+
+impl StandingChoice {
+    fn machine(&self) -> Option<&MachineId> {
+        self.remote.as_ref().map(|view| &view.machine().id)
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        self.machine() == other.machine()
+            && self
+                .target
+                .matches_assignment(&other.target.instance, &other.target.model, &other.target.effort)
+    }
+}
+
+pub(crate) enum FleetContact {
+    Unsent,
+    Contacted,
+}
+
+pub(crate) fn fleet_digest(value: &impl serde::Serialize) -> Result<String, String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+pub(super) fn fleet_slot(id: &FleetTaskId) -> Result<String, String> {
+    fleet_digest(&(&id.group, id.position))
+}
+
+#[derive(serde::Serialize)]
+pub(crate) enum FleetGroup {
+    Outgoing(Vec<FleetAssignment>),
+    Incoming {
+        pair: Box<FleetPair>,
+        id: Box<FleetTaskId>,
+        work: Box<FleetWork>,
+    },
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct DelegateGroup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<FleetGroup>,
     #[serde(skip)]
     pub thread: String,
     #[serde(skip)]
@@ -186,6 +232,7 @@ pub(crate) struct DelegateGroup {
 impl From<DelegateRequest> for DelegateGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
+            fleet: None,
             thread: request.thread,
             turn: request.turn,
             key: request.key,
@@ -202,6 +249,67 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
+    pub(crate) fn from_peer(&self) -> bool {
+        matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
+    }
+
+    pub(crate) fn for_fleet(
+        thread: String,
+        turn: u64,
+        key: String,
+        purpose: Option<String>,
+        fleet: FleetGroup,
+    ) -> Self {
+        let choice = |work: &FleetWork| Assignment {
+            instance: work.instance.clone(),
+            model: work.model.clone(),
+            effort: work.effort.clone(),
+            brief: work.brief.clone(),
+            access: Some(work.access),
+            purpose: work.purpose.clone(),
+            done_when: work.done_when.clone(),
+            stop_when: work.stop_when.clone(),
+            context: None,
+            continue_child: None,
+            files: Vec::new(),
+            after: Vec::new(),
+            workspace: None,
+        };
+        let assignments = match &fleet {
+            FleetGroup::Outgoing(tasks) => tasks.iter().map(|task| choice(&task.work)).collect(),
+            FleetGroup::Incoming { work, .. } => vec![choice(work)],
+        };
+        Self {
+            thread,
+            turn,
+            key,
+            purpose,
+            assignments,
+            fleet: Some(fleet),
+            report: TaskReport::Group,
+            messages: false,
+            earlier_turns: false,
+            alternatives: false,
+            history: None,
+            replaces: Vec::new(),
+        }
+    }
+
+    pub(crate) fn receipt(&self, receipt: crowbar_protocol::lever::DelegateReceipt) -> crowbar_protocol::lever::Reply {
+        use crowbar_protocol::lever::{FleetReply, Reply};
+        if matches!(self.fleet, Some(FleetGroup::Outgoing(_))) {
+            Reply::Fleet(Box::new(FleetReply::Assigned {
+                thread: receipt.thread,
+                turn: receipt.turn,
+                key: receipt.key,
+                group: receipt.group,
+                tasks: receipt.tasks.into_iter().map(|task| task.task).collect(),
+            }))
+        } else {
+            Reply::Delegated(receipt)
+        }
+    }
+
     pub(crate) fn matching_alternatives(&self, plans: &[DelegatePlan]) -> bool {
         if !self.alternatives {
             return true;
@@ -359,6 +467,9 @@ impl TakenCopy {
 }
 
 pub(crate) enum DelegatePlan {
+    Paired {
+        access: DelegateAccess,
+    },
     Limited {
         child: String,
         name: String,
@@ -394,7 +505,10 @@ pub(crate) enum DelegatePlan {
 impl DelegatePlan {
     pub(crate) fn access(&self) -> DelegateAccess {
         match self {
-            Self::Limited { access, .. } | Self::Waits { access, .. } | Self::Refused { access, .. } => *access,
+            Self::Paired { access }
+            | Self::Limited { access, .. }
+            | Self::Waits { access, .. }
+            | Self::Refused { access, .. } => *access,
             Self::Parent { .. } => DelegateAccess::Parent,
         }
     }
@@ -402,7 +516,7 @@ impl DelegatePlan {
     pub(crate) fn mode(&self) -> String {
         match self {
             Self::Parent { mode, .. } | Self::Waits { mode, .. } => mode.clone(),
-            Self::Limited { .. } => LIMITED_ACCESS.id(),
+            Self::Paired { .. } | Self::Limited { .. } => LIMITED_ACCESS.id(),
             Self::Refused { .. } => String::new(),
         }
     }
@@ -410,14 +524,14 @@ impl DelegatePlan {
     pub(crate) fn carries_tools(&self) -> bool {
         match self {
             Self::Limited { carries_tools, .. } | Self::Waits { carries_tools, .. } => *carries_tools,
-            Self::Parent { .. } | Self::Refused { .. } => false,
+            Self::Paired { .. } | Self::Parent { .. } | Self::Refused { .. } => false,
         }
     }
 
     pub(crate) fn why(&self) -> Option<&'static str> {
         match self {
             Self::Limited { why, .. } | Self::Parent { why, .. } | Self::Waits { why, .. } => *why,
-            Self::Refused { .. } => None,
+            Self::Paired { .. } | Self::Refused { .. } => None,
         }
     }
 
@@ -439,6 +553,7 @@ impl DelegatePlan {
 pub(crate) struct RunningTasks {
     pub working: usize,
     pub waiting: usize,
+    pub paired: usize,
 }
 
 pub(crate) struct UntoldTask {

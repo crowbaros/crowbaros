@@ -337,14 +337,17 @@ const IF_NO_UPDATE_WAITS: &str = "If no update waits, ";
 /// error that XBPS alone can tell. An unknown row counts as a change of a
 /// package that is installed. A package asked for by name that is there and
 /// not set up has no row: XBPS calls it installed.
-pub fn refusal_of_an_install(dry_run: Result<&str, &str>, is_installed: impl Fn(&str) -> bool) -> Option<String> {
+pub fn refusal_of_an_install(
+    dry_run: Result<&str, &str>,
+    installed_version: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     match dry_run {
         Ok(rows) => change_of_what_is_there(rows),
-        Err(error) => stopped_by_xbps(error, is_installed).map(|why| format!("{why}\n{error}")),
+        Err(error) => stopped_by_xbps(error, installed_version).map(|why| format!("{why}\n{error}")),
     }
 }
 
-fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<String> {
+fn stopped_by_xbps(error: &str, installed_version: impl Fn(&str) -> Option<String>) -> Option<String> {
     let is_behind = [
         "due to unresolved shlibs",
         "due to unresolved dependencies",
@@ -357,11 +360,24 @@ fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<S
     }
     let conflicts: Vec<Conflict<'_>> = error.lines().filter_map(Conflict::of).collect();
     let (mut in_the_way, mut too_old) = (BTreeSet::new(), BTreeSet::new());
+    let mut proposed = None;
     for conflict in &conflicts {
         if conflict.is_with_an_older_one {
-            too_old.insert(conflict.with);
-        } else if conflict.is_with_an_installed_one || is_installed(conflict.with) {
-            in_the_way.insert(conflict.with);
+            too_old.insert(name_of(conflict.with));
+        } else if conflict.is_with_an_installed_one {
+            in_the_way.insert(name_of(conflict.with));
+        } else {
+            for (id, other) in [(conflict.with, conflict.package), (conflict.package, conflict.with)] {
+                let name = name_of(id);
+                if let Some(version) = installed_version(name) {
+                    if id == format!("{name}-{version}") {
+                        in_the_way.insert(name);
+                    } else {
+                        proposed.get_or_insert((name, name_of(other)));
+                    }
+                    break;
+                }
+            }
         }
     }
     too_old.retain(|name| !in_the_way.contains(name));
@@ -378,7 +394,13 @@ fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<S
         ));
     }
     if names.is_empty() {
-        let Conflict { package, with, .. } = conflicts.first()?;
+        if let Some((package, with)) = proposed {
+            return Some(format!(
+                "{package} is already installed. The version this would bring conflicts with {with}. Try again later."
+            ));
+        }
+        let conflict = conflicts.first()?;
+        let (package, with) = (name_of(conflict.package), name_of(conflict.with));
         return Some(format!(
             "{package} and {with} can't be installed together, so it was stopped."
         ));
@@ -406,8 +428,8 @@ impl<'a> Conflict<'a> {
             (second, first)
         };
         Some(Self {
-            package: name_of(package),
-            with: name_of(with),
+            package,
+            with,
             is_with_an_installed_one: installed.is_some(),
             is_with_an_older_one: installed.is_some() && matched_by.contains('<'),
         })
@@ -603,7 +625,7 @@ mod tests {
             let row = |(name, action): (&String, &&str)| format!("{name}-1.0_1 {action} x86_64 https://repo.example.org 40 10\n");
             let printed: String = rows.iter().map(row).collect();
             let printed = format!("[*] Updating repository `https://repo.example.org' ...\n\n{printed}");
-            let refusal = refusal_of_an_install(Ok(&printed), |_| true);
+            let refusal = refusal_of_an_install(Ok(&printed), |_| None);
             let leaves_it = |action: &str| ["install", "configure", "hold"].contains(&action);
             prop_assert_eq!(refusal.is_none(), rows.values().all(|action| leaves_it(action)));
             let refusal = refusal.unwrap_or_default();
@@ -627,7 +649,7 @@ mod tests {
                 format!("CONFLICT: {name}-1.0_1 with new-1.0_1 in transaction (matched by new{bound})\n")
             };
             let printed: String = conflicts.iter().map(line).collect();
-            let refusal = refusal_of_an_install(Err(&printed), |name| name != "new").unwrap();
+            let refusal = refusal_of_an_install(Err(&printed), |name| (name != "new").then(|| "1.0_1".into())).unwrap();
             let words = refusal.lines().next().unwrap();
             let stays_in_the_way = |name: &str| conflicts.iter().any(|(with, by_the_new, bound)| with == name && !(*by_the_new && bound.contains('<')));
             let waits = conflicts.iter().any(|(name, ..)| !stays_in_the_way(name));
@@ -682,19 +704,31 @@ mod tests {
                 remove,
             ),
             (
+                "CONFLICT: old-lib-2.0_1 with new-1.0_1 in transaction (matched by new>=0)",
+                "old-lib is already installed. The version this would bring conflicts with new. Try again later.",
+            ),
+            (
+                "CONFLICT: new-1.0_1 with old-lib-2.0_1 in transaction (matched by old-lib>=2.0_1)",
+                "old-lib is already installed. The version this would bring conflicts with new. Try again later.",
+            ),
+            (
                 "CONFLICT: newer-1.0_1 with new-1.0_1 in transaction (matched by new>=0)",
                 "new and newer can't be installed together, so it was stopped.",
             ),
         ] {
             let error = format!("/usr/bin/xbps-install (exit status: 8): {printed}");
-            let refusal = refusal_of_an_install(Err(&error), |name| name.starts_with("old"));
+            let refusal = refusal_of_an_install(Err(&error), |name| match name {
+                "old-lib" => Some("1.0_1".into()),
+                "older" => Some("2_1".into()),
+                _ => None,
+            });
             assert_eq!(refusal, Some(format!("{words}\n{error}")));
         }
         for other in [
             "ERROR: Package 'none' not found in repository pool.",
             "ERROR: Transaction aborted due to insufficient disk space.",
         ] {
-            assert_eq!(refusal_of_an_install(Err(other), |_| true), None);
+            assert_eq!(refusal_of_an_install(Err(other), |_| None), None);
         }
     }
 

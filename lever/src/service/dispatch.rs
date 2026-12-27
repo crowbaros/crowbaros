@@ -27,6 +27,7 @@ pub(super) struct PeerState {
     searches: search::Searches,
     fleet: crate::fleet::Fleet,
     linked: fleet::Projects,
+    task_contacts: HashMap<u64, fleet::TaskContact>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
@@ -900,6 +901,7 @@ impl Service {
     pub fn on_peer_gone(&mut self, peer_id: u64) {
         self.peers.fleet.disconnect(peer_id);
         self.peers.linked.remove(peer_id);
+        self.peers.task_contacts.remove(&peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");

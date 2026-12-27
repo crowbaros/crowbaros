@@ -13,7 +13,7 @@ use super::{
     PACKAGE_DATABASE, PACKAGE_LISTS, UpdateRoot, XBPS_SETTINGS_FOLDERS, changed_packages, holds_updates_back,
     join_update_dry_runs, parse_package_lists, split_row_identifier, update_everything,
 };
-use crate::error::ActionError;
+use crate::error::{ActionError, ErrorKind};
 use crate::pending_package::PendingPackage;
 use crate::snapshots::{self, RESTORE_WAITS};
 use crate::software::xbps::{installed_versions, needs_index};
@@ -50,25 +50,71 @@ pub fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, Actio
 /// leaves those that are there as they are: one that would change any, or that
 /// XBPS stops for what is installed, is refused as a conflict, before anybody is
 /// asked. Void's list of packages is read anew. A repository that does not
-/// answer is left out, and where XBPS then finds no install, the list on the
-/// disk is asked instead. While the system waits to go back to a snapshot, that
-/// is the reason given instead of any other: no update helps before the restart.
+/// answer is left out. The list on disk may supply a missing package or
+/// dependency, but cannot overrule a fresh conflict. A pending restore takes
+/// precedence because no update helps before the restart.
 pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
     validate_packages(packages, "software install")?;
-    let rows = install_rows(packages, true).or_else(|error| {
-        if !error.message.contains(NO_ANSWER) {
-            return Err(error);
+    let installed = std::cell::OnceCell::new();
+    let version = |name: &str| {
+        installed
+            .get_or_init(|| installed_versions().unwrap_or_default())
+            .get(name)
+            .cloned()
+    };
+    let plan = |anew| {
+        let rows = install_rows(packages, anew);
+        let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
+        match refusal_of_an_install(dry_run, version) {
+            Some(refusal) => Err(ActionError::conflict(refusal)),
+            None => pending_from(&rows?, &HashMap::new()),
         }
-        install_rows(packages, false).map_err(|_| error)
-    });
-    let is_installed = |name: &str| installed_versions().is_ok_and(|there| there.contains_key(name));
-    let dry_run = rows.as_deref().map_err(|error| error.message.as_str());
-    refusal_of_an_install(dry_run, is_installed)
-        .map_or_else(
-            || pending_from(&rows?, &HashMap::new()),
-            |refusal| Err(ActionError::conflict(refusal)),
-        )
+    };
+    plan(true)
+        .or_else(|error| {
+            if !error.message.contains(NO_ANSWER) {
+                return Err(error);
+            }
+            if error.kind == ErrorKind::Conflict
+                && error.message.contains("due to unresolved dependencies")
+                && !error.message.contains("CONFLICT:")
+                && !error.message.contains("breaks installed pkg")
+                && !error.message.contains(" broken, needs '")
+                && let Ok(rows) = plan(false)
+                && supplies_missing(&error.message, &rows)
+            {
+                return Ok(rows);
+            }
+            if error.kind != ErrorKind::Unavailable {
+                return Err(error);
+            }
+            match plan(false) {
+                Err(cached) if cached.kind == ErrorKind::Conflict => Err(cached),
+                Ok(rows) if only_missing_repository(&error.message) => Ok(rows),
+                _ => Err(error),
+            }
+        })
         .map_err(|error| restart_comes_first(root_helper_socket, error))
+}
+
+fn supplies_missing(message: &str, rows: &[PendingPackage]) -> bool {
+    let missing: Vec<_> = message
+        .lines()
+        .filter_map(|line| line.strip_prefix("MISSING: ").map(str::to_owned))
+        .collect();
+    !missing.is_empty()
+        && install_rows(&missing, false)
+            .and_then(|needed| pending_from(&needed, &HashMap::new()))
+            .is_ok_and(|needed| !needed.is_empty() && needed.iter().all(|row| rows.contains(row)))
+}
+
+fn only_missing_repository(message: &str) -> bool {
+    let errors = message.split_once("): ").map_or(message, |(_, errors)| errors);
+    errors.lines().all(|line| {
+        line.starts_with(NO_ANSWER)
+            || (line.starts_with("ERROR: Package ") && line.ends_with(" not found in repository pool."))
+            || !has_xbps_stderr_error(line)
+    })
 }
 
 fn restart_comes_first(root_helper_socket: &Path, error: ActionError) -> ActionError {

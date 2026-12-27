@@ -934,6 +934,12 @@ fn software_search_and_show_reject_bad_json_inputs_and_format_human_output() {
     );
     assert_eq!(empty_human, "No packages matching 'no\\nsuch'.");
 
+    let truncated = format_human(
+        ActionId::SoftwareSearch,
+        &json!({"query": "tree", "packages": [], "total": 1, "truncated": true, "incomplete": true}),
+    );
+    assert!(truncated.starts_with("Showing 0 of 1 matches."), "{truncated}");
+
     let list_human = format_human(
         ActionId::SoftwareSearch,
         &json!({

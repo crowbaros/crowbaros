@@ -540,6 +540,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["libs/crowbar-actions"],
     },
     OutsideInterface {
+        name: "update-desktop-database",
+        spelled_by: &["libs/crowbar-vendor-apps"],
+        started_by: &["libs/crowbar-vendor-apps"],
+    },
+    OutsideInterface {
         name: "chromium",
         spelled_by: &[],
         started_by: &["libs/crowbar-actions"],

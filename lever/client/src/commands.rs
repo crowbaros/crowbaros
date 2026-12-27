@@ -14,13 +14,13 @@ use crate::render::{
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
-    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
-    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
-    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
-    RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
-    ThreadSummary, WindowsClosing, task_start_status,
+    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskState, FleetTaskView,
+    GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
+    RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
+    TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Result};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1079,6 +1079,34 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
+                if task.state.is_active()
+                    && let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status)
+                {
+                    let command = if status == FleetTaskState::Question {
+                        "decide"
+                    } else {
+                        "sync"
+                    };
+                    println!(
+                        "    crowbar-agent fleet {command} {} {} IP:PORT",
+                        plain(thread),
+                        plain(&task.id)
+                    );
+                    if !task.independent && !task.group_stopped && status != FleetTaskState::Stopping {
+                        println!(
+                            "    crowbar-agent fleet stop {} {} IP:PORT",
+                            plain(thread),
+                            plain(&task.id)
+                        );
+                    }
+                    if matches!(
+                        task.fleet.as_deref(),
+                        Some(FleetTaskView::Outgoing { unconfirmed: true, .. })
+                    ) {
+                        println!("    To end only the local wait, use this command. Work may still be running there.");
+                        println!("    crowbar-agent fleet close {} {}", plain(thread), plain(&task.id));
+                    }
+                }
                 if let Some(choice) = task.alternative().and_then(|version| version.chosen.as_ref()) {
                     println!(
                         "    Chosen at turn {} · compare again to check for later edits",
@@ -1091,10 +1119,18 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }
-                if let Some(child) = task.child.as_ref().filter(|_| task.delegates.is_some()) {
+                if let Some(child) = task.child.as_ref().filter(|_| task.delegates_status().is_some()) {
                     println!("    crowbar-agent tasks {}", plain(&child.thread));
+                    for source in task
+                        .pending_stop_threads(thread)
+                        .filter(|source| *source != child.thread)
+                    {
+                        println!("    crowbar-agent tasks {}", plain(source));
+                    }
                 }
-                if let Some(answer) = task.excerpt.as_deref().filter(|_| task.recovery.is_some()) {
+                if let Some(answer) = task.excerpt.as_deref().filter(|_| {
+                    task.recovery.is_some() && task.fleet.as_deref().and_then(FleetTaskView::status).is_none()
+                }) {
                     println!("    {}", plain(answer));
                 }
                 if let Some(action) = RecoveryAction::for_task(task)
@@ -1724,6 +1760,25 @@ pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> R
     Ok(Ended::Done)
 }
 
+fn paired_stop_threads(lever: &mut Connection, thread: &str, group: Option<&str>) -> Option<BTreeSet<String>> {
+    let mut before = None;
+    let mut threads = BTreeSet::new();
+    loop {
+        let page = task_page(lever, thread, before).ok()??;
+        threads.extend(
+            page.tasks
+                .iter()
+                .filter(|task| group.is_none_or(|id| id == task.group))
+                .flat_map(|task| task.pending_stop_threads(thread))
+                .map(str::to_owned),
+        );
+        let Some(cursor) = page.before else {
+            return Some(threads);
+        };
+        before = Some(cursor);
+    }
+}
+
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
 pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
     let request = match group {
@@ -1750,6 +1805,20 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) ->
             plain(group)
         ),
         None => eprintln!("Asked the Agent to stop."),
+    }
+    match paired_stop_threads(lever, thread, group) {
+        Some(threads) => {
+            for source in threads {
+                eprintln!(
+                    "Stop is still pending on another machine. Run crowbar-agent tasks {} and use fleet sync for each task marked “Stop requested” to send or confirm Stop.",
+                    plain(&source)
+                );
+            }
+        }
+        None => eprintln!(
+            "Couldn’t check paired tasks. Run crowbar-agent tasks {} to see which still need fleet sync.",
+            plain(thread)
+        ),
     }
     Ok(Ended::Done)
 }

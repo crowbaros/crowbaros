@@ -1,4 +1,6 @@
 mod projects;
+mod tasks;
+pub use tasks::*;
 
 use super::harness::SecretValue;
 pub use projects::*;
@@ -125,6 +127,7 @@ pub enum FleetAnswer {
 #[serde(tag = "call", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetCall {
     Project(Box<FleetProjectCall>),
+    Task(Box<FleetTaskCall>),
     Verify {},
     Pending {},
     Answer { ticket: FleetTicket, answer: FleetAnswer },
@@ -134,6 +137,7 @@ pub enum FleetCall {
 #[serde(tag = "report", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FleetReport {
     Project(Box<FleetProjectReport>),
+    Task(Box<FleetTaskReport>),
     Verified {},
     Question(Box<FleetDecision>),
     VerificationOnly {},
@@ -145,11 +149,17 @@ pub enum FleetReport {
 }
 
 impl FleetCall {
+    pub fn is_answer(&self) -> bool {
+        matches!(self, Self::Answer { .. })
+            || matches!(self, Self::Task(call) if matches!(call.as_ref(), FleetTaskCall::Answer { .. }))
+    }
+
     /// Matches a report to this operation on an authenticated connection.
     pub fn accepts(&self, pair: &FleetPair, report: &FleetReport) -> bool {
         match (self, report) {
             (Self::Project(call), FleetReport::Project(answer)) => call.accepts(pair, answer),
             (Self::Project(_), FleetReport::VerificationOnly {} | FleetReport::Stale {}) => true,
+            (Self::Task(call), FleetReport::Task(report)) => call.accepts(pair, report),
             (Self::Verify {}, FleetReport::Verified {})
             | (Self::Pending {}, FleetReport::Idle {} | FleetReport::LocalOnly {} | FleetReport::VerificationOnly {}) => {
                 true
@@ -201,6 +211,46 @@ pub enum FleetRequest {
         project: String,
         listen: SocketAddr,
     },
+    AcceptTasks {
+        pair: FleetPair,
+        thread: String,
+        listen: SocketAddr,
+    },
+    TaskTargets {
+        destination: FleetDestination,
+    },
+    Assign {
+        thread: String,
+        turn: u64,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
+        assignments: Vec<FleetAssignment>,
+    },
+    TaskQuestion {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+    },
+    SyncTask {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+        #[serde(default)]
+        stop: bool,
+    },
+    CloseTask {
+        thread: String,
+        task: String,
+    },
+    AnswerTask {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+        ticket: Box<FleetTicket>,
+        answer: FleetAnswer,
+        limits: FleetLimits,
+    },
     Contact {
         destination: FleetDestination,
         operation: FleetCall,
@@ -243,6 +293,26 @@ pub enum FleetReply {
         pair: FleetPair,
         project: String,
         address: SocketAddr,
+    },
+    AcceptingTasks {
+        pair: FleetPair,
+        thread: String,
+        address: SocketAddr,
+    },
+    Assigned {
+        thread: String,
+        turn: u64,
+        key: String,
+        group: String,
+        tasks: Vec<String>,
+    },
+    ClosedTask {
+        thread: String,
+        task: String,
+    },
+    StoppedBeforeSending {
+        pair: FleetPair,
+        receipt: Box<FleetTaskReceipt>,
     },
     Received {
         destination: FleetDestination,

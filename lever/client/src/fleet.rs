@@ -1,5 +1,6 @@
 mod preferences;
 mod projects;
+mod tasks;
 
 use crate::commands::confirm;
 use crate::connection::{Connection, Happening, PrivateInput, Typing, plain};
@@ -20,6 +21,13 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet route ID THREAD IP:PORT      let one peer answer questions in this thread
        crowbar-agent fleet check ID IP:PORT             verify the selected machine
        crowbar-agent fleet answer ID IP:PORT            read and answer one question on that machine
+       crowbar-agent fleet accept ID THREAD IP:PORT     accept read-only assignments in this thread
+       crowbar-agent fleet targets ID IP:PORT           show verified targets and limits
+       crowbar-agent fleet assign PARENT TURN KEY MEMBER [MEMBER ...]
+       crowbar-agent fleet sync PARENT TASK IP:PORT     send or check a saved assignment
+       crowbar-agent fleet decide PARENT TASK IP:PORT   answer a question after checking current limits
+       crowbar-agent fleet stop PARENT TASK IP:PORT     ask to stop only that assignment
+       crowbar-agent fleet close PARENT TASK            end the local wait for an unconfirmed assignment
        crowbar-agent fleet remove ID                    revoke a pairing here
 
        crowbar-agent fleet share-project ID PROJECT IP:PORT
@@ -40,8 +48,12 @@ LOCAL is a project ID here. PROJECT and THREAD belong to the machine sharing the
 Run link in a terminal. Check the folder and its ID against inspect, then type yes at the prompt.
 Use a new KEY for each message. If a receipt is missing, use resolve with the same KEY.
 
+Give one to three members. Each MEMBER is
+ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF
+Use one argument for the brief. Choose read-only access from fleet targets.
+Close sends nothing. The remote task may still be running. Check its outcome on that machine.
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
-Use a specific local IP for offer, listen, route and share-project. Port 0 chooses a free port.
+Use a specific local IP for offer, listen, route, accept and share-project. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
 Ctrl+C cancels a wait or closes a route. The thread stays on its own machine.";
 
@@ -49,6 +61,7 @@ Ctrl+C cancels a wait or closes a route. The thread stays on its own machine.";
 pub(crate) enum Action {
     List,
     Project(projects::Action),
+    Task(tasks::Command),
     Offer(String, SocketAddr),
     Pair(String, SocketAddr),
     Peer(MachineId, Operation),
@@ -57,26 +70,36 @@ pub(crate) enum Action {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Operation {
     Listen(SocketAddr),
+    Accept(String, SocketAddr),
+    Targets(SocketAddr),
     Route(String, SocketAddr),
     Check(SocketAddr),
     Answer(SocketAddr),
     Remove,
 }
 
+fn machine_id(id: &str) -> Result<MachineId, String> {
+    if id.len() != 43
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("Use the full public ID from crowbar-agent fleet list.".into());
+    }
+    Ok(MachineId(id.into()))
+}
+
 pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
     let address = |text: &str| text.parse::<SocketAddr>().map_err(|_| "Use an IP address and port.");
-    let peer = |id: &str, operation| {
-        if id.len() != 43
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
-            return Err("Use the full public ID from crowbar-agent fleet list.".into());
-        }
-        Ok(Action::Peer(MachineId(id.into()), operation))
-    };
+    let peer = |id: &str, operation| Ok(Action::Peer(machine_id(id)?, operation));
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["accept", id, thread, bind] if !thread.trim().is_empty() => {
+            peer(id, Operation::Accept((*thread).into(), address(bind)?))
+        }
+        ["targets", id, at] => peer(id, Operation::Targets(address(at)?)),
+        ["stop", _, _, _] | ["assign" | "sync" | "decide" | "close", ..] => tasks::parse(&words).map(Action::Task),
+
         ["list"] => Ok(Action::List),
         ["offer", name, bind] if !name.trim().is_empty() => Ok(Action::Offer((*name).into(), address(bind)?)),
         ["pair", name, at] if !name.trim().is_empty() => Ok(Action::Pair((*name).into(), address(at)?)),
@@ -122,7 +145,10 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     }
     if matches!(
         action,
-        Action::Offer(..) | Action::Pair(..) | Action::Peer(_, Operation::Answer(_) | Operation::Remove)
+        Action::Task(tasks::Command::Decide(..))
+            | Action::Offer(..)
+            | Action::Pair(..)
+            | Action::Peer(_, Operation::Answer(_) | Operation::Remove)
     ) && !(io::stdin().is_terminal() && io::stderr().is_terminal())
     {
         eprintln!("Open a terminal to see both machine IDs and enter your choice privately.");
@@ -130,6 +156,7 @@ pub(crate) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
     }
     match action {
         Action::Project(action) => projects::execute(lever, action),
+        Action::Task(command) => tasks::execute(lever, command),
         Action::Offer(name, listen) => {
             let Some(FleetReply::Offered {
                 local,
@@ -247,6 +274,14 @@ fn review(lever: &mut Connection, action: FleetRequest, name: &str, local: Optio
 
 fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> io::Result<Ended> {
     match operation {
+        Operation::Accept(thread, listen) => tasks::accept(lever, pair, thread, *listen),
+        Operation::Targets(address) => tasks::targets(
+            lever,
+            FleetDestination {
+                pair,
+                address: *address,
+            },
+        ),
         Operation::Remove => {
             lever.start_terminal_choice()?;
             if let Some(ended) = confirm(lever, "Remove this pairing and close its routes here?", None)? {
@@ -322,7 +357,7 @@ fn use_peer(lever: &mut Connection, pair: FleetPair, operation: &Operation) -> i
             }
             match contact(lever, &destination, FleetCall::Pending {})? {
                 Some(FleetReport::Question(decision)) if decision.is_for(&destination.pair) => {
-                    answer(lever, &destination, *decision)
+                    answer(lever, &destination, *decision, None)
                 }
                 Some(FleetReport::Question(_)) => {
                     eprintln!("The question was incomplete or came from another machine. No answer sent.");
@@ -401,7 +436,12 @@ fn prompt_text(text: &str) -> String {
     plain(text).replace('\n', "\n    ")
 }
 
-fn answer(lever: &mut Connection, destination: &FleetDestination, decision: FleetDecision) -> io::Result<Ended> {
+fn answer(
+    lever: &mut Connection,
+    destination: &FleetDestination,
+    decision: FleetDecision,
+    assignment: Option<&crowbar_protocol::lever::FleetTaskReceipt>,
+) -> io::Result<Ended> {
     let ticket = decision.ticket;
     eprintln!("Verified question from {}", identity(&destination.pair.peer));
     eprintln!(
@@ -486,6 +526,9 @@ fn answer(lever: &mut Connection, destination: &FleetDestination, decision: Flee
     } else {
         FleetAnswer::Reply { answers }
     };
+    if let Some(receipt) = assignment {
+        return tasks::send_answer(lever, destination, receipt, ticket, answer);
+    }
     let operation = FleetCall::Answer {
         ticket: ticket.clone(),
         answer,
@@ -546,6 +589,61 @@ mod tests {
             let why = read(args).unwrap_err();
             assert!(!why.contains("private-code"));
         }
+    }
+
+    #[test]
+    fn paired_tasks_require_an_exact_target_and_one_to_three_complete_members() {
+        let desk = "A".repeat(43);
+        let at = "127.0.0.1:4200";
+        let machine = MachineId(desk.clone());
+        assert!(matches!(read(&["fleet","accept",&desk,"owner",at]),
+            Ok(Command::Fleet(Action::Peer(id,Operation::Accept(thread,_)))) if id==machine && thread=="owner"));
+        assert!(matches!(read(&["fleet","targets",&desk,at]),
+            Ok(Command::Fleet(Action::Peer(id,Operation::Targets(_)))) if id==machine));
+        let mut words = vec!["fleet", "assign", "parent", "1", "draft"];
+        assert!(read(&words).is_err());
+        for count in 1..=4 {
+            words.extend([
+                &desk,
+                at,
+                "owner",
+                "work",
+                "example",
+                "high",
+                "commands",
+                "Check this draft",
+            ]);
+            if count <= 3 {
+                assert!(
+                    matches!(read(&words), Ok(Command::Fleet(Action::Task(tasks::Command::Assign(thread,1,key,members))))
+                    if thread=="parent" && key=="draft" && members.len()==count)
+                );
+                assert!(read(&words[..words.len() - 1]).is_err());
+                let mut changed = words.clone();
+                changed[words.len() - 2] = "parent";
+                assert!(read(&changed).is_err());
+                changed[words.len() - 2] = "commands";
+                changed[words.len() - 8] = "Desk";
+                assert!(read(&changed).is_err());
+            } else {
+                assert!(read(&words).is_err());
+            }
+        }
+        assert!(matches!(
+            read(&["fleet", "stop", "local", &desk, "thread", "1"]),
+            Ok(Command::Fleet(Action::Project(_)))
+        ));
+        for action in ["sync", "stop", "decide"] {
+            assert!(matches!(
+                read(&["fleet", action, "parent", "task", at]),
+                Ok(Command::Fleet(Action::Task(_)))
+            ));
+            assert!(read(&["fleet", action, "task", at]).is_err());
+        }
+        assert!(matches!(read(&["fleet", "close", "parent", "task"]),
+            Ok(Command::Fleet(Action::Task(tasks::Command::Close(thread, task)))) if thread == "parent" && task == "task"));
+        assert!(read(&["fleet", "close", "parent", "task", at]).is_err());
+        assert!(read(&["fleet", "close", "parent"]).is_err());
     }
 
     #[test]

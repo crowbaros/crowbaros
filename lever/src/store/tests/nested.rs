@@ -1569,7 +1569,7 @@ fn a_row_above_counts_tasks_that_wait_apart_and_shows_when_one_needs_the_person(
             working,
             starting,
             awaited,
-            project_limit: None,
+            ..Default::default()
         })
     };
     assert_eq!([below(&top), below(&middle)], [count(2, 1, false), count(1, 1, false)]);

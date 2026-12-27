@@ -14,8 +14,11 @@ const WORK: &str = "WITH work AS (
     groups AS (
         SELECT g.id,g.parent_thread FROM work w JOIN task_groups g
           ON g.parent_thread=w.thread AND g.parent_turn=w.turn
-        WHERE NOT g.stopped AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
+        WHERE NOT g.stopped
+          AND NOT EXISTS (SELECT 1 FROM tasks t JOIN fleet_inbox i ON i.task=t.id WHERE t.group_id=g.id)
+          AND (g.delivery IN ('collecting','ready','held') OR EXISTS (
             SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
+              AND t.id NOT IN (SELECT task FROM fleet_outbox WHERE summary->>'$.independent')
               AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))))";
 
 impl Store {
@@ -24,8 +27,9 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "{WORK}, attached AS (
-                SELECT t.id,t.child_thread FROM groups g JOIN tasks t ON t.group_id=g.id
-                WHERE t.ended_at IS NULL AND t.stop_scope IS NULL
+                SELECT t.id,coalesce(t.child_thread,f.summary->>'$.child.thread') AS child_thread
+                FROM groups g JOIN tasks t ON t.group_id=g.id LEFT JOIN fleet_outbox f ON f.task=t.id
+                WHERE t.ended_at IS NULL AND t.stop_scope IS NULL AND NOT coalesce(f.summary->>'$.independent',0)
                   AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)),
              working AS (
                 SELECT id FROM attached WHERE child_thread IS NOT NULL

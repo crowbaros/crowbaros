@@ -1014,6 +1014,10 @@ for line in sys.stdin:
                 "questions": [{"id": "draft", "question": "Which draft?",
                                "options": [{"label": "First"}, {"label": "Latest"}]},
                               {"id": "part", "question": "Which section?"}]})
+        elif text == "Repeated prompts":
+            send(id="many", method="item/tool/requestUserInput", params={
+                "threadId": sid, "turnId": str(turn), "itemId": "ask",
+                "questions": [{"id": name, "question": "Which edition?"} for name in ("first", "next")]})
         elif text == "Many questions":
             send(id="many", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",

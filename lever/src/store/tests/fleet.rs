@@ -1,0 +1,397 @@
+use super::*;
+use crowbar_protocol::lever::{
+    DelegateAccess, DelegateStatus, FleetAssignment, FleetChild, FleetLimits, FleetMachine, FleetPair,
+    FleetResultNotice, FleetTaskId, FleetTaskReceipt, FleetTaskState as State, FleetTaskView, FleetWork, MachineId,
+};
+
+fn pair(peer: &str) -> FleetPair {
+    let machine = |id: &str| FleetMachine {
+        id: MachineId(id.repeat(43)),
+        name: "Desk".into(),
+    };
+    FleetPair {
+        local: machine("A"),
+        peer: machine(peer),
+        pairing: format!("with-{peer}"),
+    }
+}
+
+fn work() -> FleetWork {
+    FleetWork {
+        instance: "work".into(),
+        model: "example".into(),
+        effort: "high".into(),
+        access: DelegateAccess::Commands,
+        brief: "Check the references.".into(),
+        purpose: Some("References".into()),
+        done_when: Some("Every claim has a source.".into()),
+        stop_when: Some("A source is missing.".into()),
+    }
+}
+
+fn folder() -> CheckedFolder {
+    CheckedFolder {
+        cwd: "/tmp".into(),
+        identity: "folder".into(),
+    }
+}
+
+fn assign(store: &Store, peers: &[&str]) -> Vec<FleetTaskReceipt> {
+    begin_thread(store, "parent", "Draft");
+    let choices: Vec<_> = peers.iter().map(|&peer| (peer, DelegateAccess::Commands)).collect();
+    assign_on_turn(store, 1, &choices)
+}
+
+fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) -> Vec<FleetTaskReceipt> {
+    let members = peers
+        .iter()
+        .map(|&(id, access)| FleetAssignment {
+            pair: pair(id),
+            thread: "owner".into(),
+            work: FleetWork { access, ..work() },
+        })
+        .collect();
+    let request = DelegateGroup::for_fleet(
+        "parent".into(),
+        turn,
+        "references".into(),
+        None,
+        FleetGroup::Outgoing(members),
+    );
+    let plans: Vec<_> = peers
+        .iter()
+        .map(|&(_, access)| DelegatePlan::Paired { access })
+        .collect();
+    let (_, tasks) = store
+        .begin_group(&request, &folder(), &plans, admission(true, 12))
+        .unwrap();
+    assert_eq!(tasks.len(), peers.len());
+    tasks
+        .into_iter()
+        .zip(peers)
+        .map(|(task, &(_, access))| {
+            let saved = stored(store, &task.id);
+            assert_eq!(saved.work, FleetWork { access, ..work() });
+            assert!(task.child.is_none());
+            assert_eq!(saved.summary.status(), Some(State::Unsent));
+            FleetTaskReceipt {
+                id: saved.id,
+                state: State::Working,
+                child: Some(FleetChild {
+                    thread: "parent".into(),
+                    turn: 1,
+                }),
+                limits: FleetLimits {
+                    status: DelegateStatus::Available,
+                    capacity: None,
+                },
+                independent: false,
+                result: None,
+                notice: None,
+                decision: None,
+                answered: None,
+            }
+        })
+        .collect()
+}
+
+fn stored(store: &Store, task: &str) -> OutgoingTask {
+    store.fleet_outgoing("parent", task).unwrap().unwrap()
+}
+
+fn contact(store: &Store, receipt: &FleetTaskReceipt) -> i64 {
+    store.fleet_contact(&stored(store, &receipt.id.task), false).unwrap().0
+}
+
+#[test]
+fn equal_targets_keep_their_own_machines_limits_across_a_group_report() {
+    use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly};
+    for named in [false, true] {
+        let store = store_in_temp("paired-targets");
+        begin_thread(&store, "parent", "Draft");
+        if named {
+            let target = serde_json::json!({"instance":"work","model":"example","effort":"high","access":"files-only"});
+            store.set_turn_delegate("parent", 1, &target.to_string()).unwrap();
+        }
+        store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+        let turn = store
+            .create_turn("parent", "Next", Some(TurnOrigin::Harness), 12)
+            .unwrap();
+        store.bind_turn_reference("parent", turn, "background-report").unwrap();
+        store.finish_turn("parent", turn, &TurnState::Done, None, 13).unwrap();
+        let peers = [("B", Commands), ("B", FilesOnly), ("C", CommandsWithScratch)];
+        let mut receipts = assign_on_turn(&store, turn, &peers);
+        let mut ready = None;
+        for receipt in &mut receipts {
+            receipt.child = None;
+            receipt.state = State::Refused;
+            let contact = contact(&store, receipt);
+            ready = store.reconcile_fleet(contact, receipt, 14).unwrap().unwrap().ready;
+        }
+        let mut target = ready.unwrap();
+        target.tasks = receipts.iter().map(|receipt| receipt.id.task.clone()).collect();
+        let returned = store.begin_result_turn(&target, "Results", 15).unwrap();
+        let limits = store.report_limits("parent", returned).unwrap();
+        let access: Vec<_> = limits.iter().map(|limit| limit.access).collect();
+        assert_eq!(access, named.then_some(FilesOnly).as_slice());
+
+        let local = limits::launch(&store, &limits::task(), "local");
+        store.finish_turn("local", 1, &TurnState::Failed, None, 16).unwrap();
+        store.finish_task("local", 1, 16).unwrap();
+        let choices = store.standing_choices("parent", returned).unwrap();
+        assert_eq!(choices.len(), 4);
+        let access = |task: &str| choices.iter().find(|choice| choice.task == task).unwrap().target.access;
+        assert_eq!(access(&local), Commands);
+        for (receipt, expected) in receipts.iter().zip([FilesOnly, FilesOnly, CommandsWithScratch]) {
+            assert_eq!(access(&receipt.id.task), expected);
+        }
+    }
+}
+
+#[test]
+fn only_the_current_contact_can_confirm_a_child_and_an_ended_result_cannot_be_replaced() {
+    let store = store_in_temp("paired-contact");
+    let mut receipt = assign(&store, &["B"]).pop().unwrap();
+    assert!(store.reconcile_fleet(0, &receipt, 13).is_err());
+    let stale = contact(&store, &receipt);
+    let fresh = contact(&store, &receipt);
+    assert!(store.reconcile_fleet(stale, &receipt, 14).is_err());
+    assert!(store.reconcile_fleet(fresh, &receipt, 15).unwrap().is_some());
+    assert!(store.reconcile_fleet(fresh, &receipt, 16).is_err());
+    let current = contact(&store, &receipt);
+    let mut wrong = receipt.clone();
+    wrong.child.as_mut().unwrap().turn += 1;
+    assert!(store.reconcile_fleet(current, &wrong, 17).is_err());
+    receipt.state = State::Done;
+    receipt.result = Some("Checked.".into());
+    let update = store.reconcile_fleet(current, &receipt, 18).unwrap().unwrap();
+    assert_eq!(update.assignment.1.excerpt.as_deref(), Some("Checked."));
+    let report = update.ready.unwrap();
+    let next = contact(&store, &receipt);
+    assert!(store.reconcile_fleet(next, &receipt, 19).unwrap().is_none());
+    receipt.result = Some("Changed.".into());
+    assert!(store.reconcile_fleet(next, &receipt, 20).is_err());
+    let mut results = store.group_results(&report).unwrap();
+    assert_eq!(results.len(), 1);
+    let result = results.pop().unwrap();
+    assert!(result.untrusted_evidence);
+    assert_eq!(result.answer.as_deref(), Some("Checked."));
+    let conditions = result.conditions.unwrap();
+    assert_eq!(conditions.done_when, work().done_when);
+    assert_eq!(conditions.stop_when, work().stop_when);
+    receipt.result = result.answer;
+    let mut previous = update.assignment.1;
+    for notice in [FleetResultNotice::Withheld, FleetResultNotice::Deleted] {
+        let old = receipt.clone();
+        receipt.notice = Some(notice);
+        receipt.result = Some(notice.text().into());
+        let generation = contact(&store, &receipt);
+        let update = store.reconcile_fleet(generation, &receipt, 21).unwrap().unwrap();
+        assert!(update.ready.is_none());
+        let current = update.assignment.1;
+        assert_eq!(current.excerpt, receipt.result);
+        assert!(current.supersedes(&previous));
+        previous.group_stopped = true;
+        assert!(!previous.supersedes(&current));
+        previous = current;
+        let next = contact(&store, &receipt);
+        assert!(store.reconcile_fleet(next, &receipt, 22).unwrap().is_none());
+        assert!(store.reconcile_fleet(next, &old, 23).is_err());
+        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+    }
+}
+
+#[test]
+fn a_late_detachment_can_hide_an_answer_but_never_replace_it_or_restore_control() {
+    for notice in [FleetResultNotice::Withheld, FleetResultNotice::Deleted] {
+        let store = store_in_temp("paired-notice");
+        let mut receipt = assign(&store, &["B"]).pop().unwrap();
+        receipt.state = State::Done;
+        receipt.result = Some("Checked.".into());
+        let first = store
+            .reconcile_fleet(contact(&store, &receipt), &receipt, 14)
+            .unwrap()
+            .unwrap();
+        let report = first.ready.unwrap();
+        let previous = first.assignment.1;
+        receipt.independent = true;
+        receipt.result = Some("Other text".into());
+        let next = contact(&store, &receipt);
+        assert!(store.reconcile_fleet(next, &receipt, 15).is_err());
+        receipt.notice = Some(notice);
+        receipt.result = Some(notice.text().into());
+        let changed = store.reconcile_fleet(next, &receipt, 16).unwrap().unwrap();
+        assert!(changed.ready.is_none());
+        let current = changed.assignment.1;
+        assert!(current.independent && current.supersedes(&previous));
+        assert!(!previous.supersedes(&current));
+        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+        receipt.independent = false;
+        assert!(store.reconcile_fleet(contact(&store, &receipt), &receipt, 17).is_err());
+    }
+}
+
+#[test]
+fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_project_places() {
+    let store = store_in_temp("paired-closed");
+    begin_thread(&store, "parent", "Draft");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('book','Book');
+         UPDATE threads SET project_state='chosen',project_id='book' WHERE id='parent';",
+        )
+        .unwrap();
+    let mut receipts = assign_on_turn(
+        &store,
+        1,
+        &[("B", DelegateAccess::Commands), ("C", DelegateAccess::Commands)],
+    );
+    let mut missing = receipts.pop().unwrap();
+    let mut done = receipts.pop().unwrap();
+    let places = || {
+        let taken = store.places_taken("parent").unwrap();
+        (
+            taken.parent,
+            taken.branch,
+            store.project_capacity("book", 3).unwrap().active,
+        )
+    };
+    assert_eq!(places(), (2, 2, 2));
+    let close = || store.end_fleet_wait(&stored(&store, &missing.id.task), State::OutcomeUnknown, 17);
+    assert!(close().is_err());
+    let first = contact(&store, &missing);
+    store.reconcile_fleet(first, &missing, 13).unwrap().unwrap();
+    assert!(close().is_err());
+    done.state = State::Done;
+    done.result = Some("Checked.".into());
+    let success = store
+        .reconcile_fleet(contact(&store, &done), &done, 14)
+        .unwrap()
+        .unwrap();
+    assert!(success.ready.is_none());
+    assert_eq!(places(), (1, 1, 1));
+    let stale = contact(&store, &missing);
+    let closed = close().unwrap();
+    assert!(close().is_err());
+    assert_eq!(places(), (0, 0, 0));
+    let report = closed.ready.unwrap();
+    let results = store.group_results(&report).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].answer.as_deref(), Some("Checked."));
+    assert_eq!(
+        results[1].task.fleet.as_deref().unwrap().status(),
+        Some(State::OutcomeUnknown)
+    );
+    assert!(results[1].answer.is_none());
+    missing.state = State::Done;
+    missing.result = Some("Late.".into());
+    assert!(store.reconcile_fleet(stale, &missing, 18).is_err());
+    assert_eq!(
+        stored(&store, &missing.id.task).summary.status(),
+        Some(State::OutcomeUnknown)
+    );
+}
+
+#[test]
+fn losing_one_pair_invalidates_its_pending_contact_without_stopping_an_independent_sibling() {
+    let store = store_in_temp("paired-revoke");
+    let mut receipts = assign(&store, &["B", "C"]);
+    assert_eq!(store.places_taken("parent").unwrap().parent, 2);
+    receipts[1].independent = true;
+    for receipt in &receipts {
+        let generation = contact(&store, receipt);
+        assert!(store.reconcile_fleet(generation, receipt, 13).unwrap().is_some());
+    }
+    let taken = store.places_taken("parent").unwrap();
+    assert_eq!((taken.parent, taken.branch), (1, 1));
+    let first = &receipts[0];
+    let changed = store.fleet_revoked(&pair("B")).unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].1.id, first.id.task);
+    let view = changed[0].1.fleet.as_deref().unwrap();
+    assert_eq!(view.status(), Some(State::Unconfirmed));
+    assert!(matches!(view,FleetTaskView::Outgoing {child,..} if child==&first.child));
+    assert!(store.reconcile_fleet(1, first, 14).is_err());
+    let stop = store.group_to_stop("parent", &first.id.group, true).unwrap().unwrap();
+    let rows = store.stop_group(&stop, 15).unwrap();
+    assert_eq!(rows[0].fleet.as_deref().unwrap().status(), Some(State::Stopping));
+    assert_eq!(rows[1].fleet.as_deref().unwrap().status(), Some(State::Working));
+    assert!(stored(&store, &rows[0].id).stopped);
+    assert!(!stored(&store, &rows[1].id).stopped);
+}
+
+#[test]
+fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
+    let store = store_in_temp("paired-owner");
+    begin_thread(&store, "owner", "Read here");
+    let pair = pair("B");
+    let id = FleetTaskId {
+        origin: pair.local.id.clone(),
+        destination: pair.peer.id.clone(),
+        pairing: pair.pairing.clone(),
+        parent: "parent".into(),
+        turn: 4,
+        group: "draft".into(),
+        task: "references".into(),
+        position: 1,
+        thread: "owner".into(),
+    };
+    let request = DelegateGroup::for_fleet(
+        "owner".into(),
+        1,
+        "review".into(),
+        None,
+        FleetGroup::Incoming {
+            pair: Box::new(pair.reversed()),
+            id: Box::new(id.clone()),
+            work: Box::new(work()),
+        },
+    );
+    let plan = limits::limited("child", DelegateAccess::Commands);
+    store
+        .begin_group(&request, &folder(), &[plan], admission(true, 12))
+        .unwrap();
+    let IncomingAssignment::Accepted(task) = store.incoming_assignment(&id, Some(&work())).unwrap() else {
+        panic!("missing task")
+    };
+    assert_eq!(task.child.unwrap().thread, "child");
+    let changed = FleetWork {
+        brief: "A different brief".into(),
+        ..work()
+    };
+    assert!(store.incoming_assignment(&id, Some(&changed)).is_err());
+    let moved = FleetTaskId {
+        position: 0,
+        ..id.clone()
+    };
+    let replacement = FleetTaskId {
+        task: "replacement".into(),
+        ..id.clone()
+    };
+    for altered in [&moved, &replacement] {
+        assert!(store.incoming_assignment(altered, None).is_err());
+    }
+    store.finish_turn("child", 1, &TurnState::Done, None, 13).unwrap();
+    store.finish_task("child", 1, 14).unwrap();
+    store.finish_turn("owner", 1, &TurnState::Done, None, 15).unwrap();
+    store.delete_thread("child", 16).unwrap();
+    assert!(matches!(store.fleet_result(&task.id),
+        Ok(IncomingResult::Deleted { child: FleetChild { thread, turn: 1 }, independent: false }) if thread == "child"
+    ));
+    store.delete_thread("owner", 17).unwrap();
+    assert!(matches!(
+        store.incoming_assignment(&id, Some(&work())),
+        Ok(IncomingAssignment::Closed(State::Unconfirmed))
+    ));
+    assert!(store.incoming_assignment(&replacement, None).is_err());
+    let forgotten: bool = store
+        .conn
+        .query_row(
+            "SELECT task IS NULL AND summary IS NULL AND deleted_child IS NULL FROM fleet_inbox",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(forgotten);
+}

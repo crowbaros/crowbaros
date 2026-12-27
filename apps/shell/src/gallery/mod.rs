@@ -165,6 +165,9 @@ pub(crate) const SCENES: &[&str] = &[
     "thread-no-harness",
     "trouble",
     "delegates",
+    "delegates-paired",
+    "delegates-paired-stop",
+    "delegate-paired-child",
     "delegates-done",
     "delegates-failed",
     "delegates-retrying",
@@ -1183,6 +1186,30 @@ mod tests {
                 }
                 "delegates" | "delegates-done" | "delegates-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "delegates-paired" | "delegates-paired-stop" => {
+                    use crowbar_protocol::lever::{FleetTaskState::*, TaskSummary};
+                    let tasks = &state.turns()[1].tasks;
+                    assert!(tasks.iter().all(|task| task.child.is_none()));
+                    let statuses: Vec<_> = tasks
+                        .iter()
+                        .map(|task| task.fleet.as_deref().unwrap().status().unwrap())
+                        .collect();
+                    assert!(tasks[0].excerpt.is_some());
+                    if name == "delegates-paired-stop" {
+                        assert_eq!(statuses, [Done, Stopping, Stopping]);
+                        assert_eq!(TaskSummary::group_status(tasks), Some("Stopping group"));
+                        assert!(!tasks.iter().any(TaskSummary::can_stop_group));
+                    } else {
+                        assert_eq!(statuses, [Done, Unconfirmed, Question]);
+                        assert!(tasks[2].waiting && tasks[2].can_stop_group());
+                    }
+                }
+                "delegate-paired-child" => {
+                    let parent = state.task_parent().unwrap();
+                    assert_eq!(parent.fleet.as_deref().unwrap().location(), "From Book · CCCCCCCC");
+                    assert_eq!(parent.thread, "parent");
+                    assert!(controller.render_snapshot().parent_state.is_some());
                 }
                 "delegates-retrying" | "delegates-retry-spent" => {
                     let status: Vec<_> = state.turns()[1]

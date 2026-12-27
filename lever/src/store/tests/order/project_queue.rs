@@ -247,13 +247,13 @@ fn a_delegate_answers_in_the_project_that_still_counts_its_assignment() {
     let changes = store.take_changed_waits().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].1.id, middle.id);
-    assert_eq!(changes[0].1.delegates.unwrap().project_limit, Some(1));
+    assert_eq!(changes[0].1.delegates.as_ref().unwrap().project_limit, Some(1));
     store.set_answer_waits(&waits).unwrap();
     assert!(store.take_changed_waits().unwrap().is_empty());
     store.set_answer_waits(&BTreeMap::new()).unwrap();
     let changes = store.take_changed_waits().unwrap();
     assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0].1.delegates.unwrap().project_limit, None);
+    assert_eq!(changes[0].1.delegates.as_ref().unwrap().project_limit, None);
     assert!(changes[0].1.child.is_some());
     discard(store);
 }

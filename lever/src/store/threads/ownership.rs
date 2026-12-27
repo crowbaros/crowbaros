@@ -141,7 +141,8 @@ impl Store {
             "INSERT INTO goal_turns(thread,turn,goal,revision,assignment)
              SELECT t.child_thread,t.child_turn,w.goal,w.revision,t.id FROM tasks t
              JOIN task_groups g ON g.id=t.group_id JOIN goal_turns w ON w.thread=g.parent_thread AND w.turn=g.parent_turn
-             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)",
+             WHERE t.id=?1 AND t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+               AND NOT EXISTS (SELECT 1 FROM fleet_inbox i WHERE i.task=t.id)",
             [task],
         ).map_err(failed)?;
         Ok(())

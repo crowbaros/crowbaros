@@ -29,6 +29,7 @@ pub(crate) enum Update {
         contact: Box<ProjectContact>,
     },
     Incoming {
+        peer: u64,
         route: Route,
         call: FleetCall,
         reply: mpsc::Sender<FleetReport>,
@@ -48,6 +49,12 @@ struct Job {
 impl Fleet {
     pub(crate) fn fds(&self) -> impl Iterator<Item = RawFd> {
         self.jobs.values().map(|job| job.wake.as_raw_fd())
+    }
+
+    pub(crate) fn serving(&self, peer: u64, pair: &FleetPair) -> bool {
+        self.jobs
+            .get(&peer)
+            .is_some_and(|job| !job.removing && job.pending && job.pair.as_ref() == Some(pair))
     }
 
     pub(crate) fn disconnect(&mut self, peer: u64) {
@@ -82,15 +89,10 @@ impl Fleet {
             return Ok(Vec::new());
         }
         let removing = matches!(request, FleetRequest::Revoke { .. });
-        let answering = matches!(
-            request,
-            FleetRequest::Contact {
-                operation: FleetCall::Answer { .. },
-                ..
-            }
-        );
+        let answering = matches!(&request,FleetRequest::Contact {operation,..} if operation.is_answer());
         let pair = match &request {
-            FleetRequest::Revoke { pair }
+            FleetRequest::AcceptTasks { pair, .. }
+            | FleetRequest::Revoke { pair }
             | FleetRequest::ShareProject { pair, .. }
             | FleetRequest::Listen { pair, .. }
             | FleetRequest::Route { pair, .. } => Some(pair.clone()),
@@ -162,7 +164,12 @@ impl Fleet {
                         result: Ok(answer),
                     });
                 }
-                Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming { route, call, reply }),
+                Ok(News::Incoming { route, call, reply }) => updates.push(Update::Incoming {
+                    peer,
+                    route,
+                    call,
+                    reply,
+                }),
                 Ok(News::Project(contact)) => updates.push(Update::Project { peer, contact }),
                 Ok(News::Done(result, suggestions)) => {
                     if job.pending {

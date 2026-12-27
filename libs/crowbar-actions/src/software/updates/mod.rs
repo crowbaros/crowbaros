@@ -570,6 +570,19 @@ pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -
     settled.and(id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to)))
 }
 
+/// Invalidates the last update check when an install needs a newer system.
+pub fn note_install_refusal(mut error: ActionError) -> ActionError {
+    if root_helper::waits_for_an_update(&error.message)
+        && let Err(why) = Jobs::for_user().and_then(|jobs| ReadyUpdates::note_behind(&jobs, now()))
+    {
+        error.message = format!(
+            "{}\nSoftware couldn't be told to check for updates. {why}",
+            error.message
+        );
+    }
+    error
+}
+
 pub(crate) fn waits_no_more(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
     ReadyUpdates::waits_no_more(jobs, app).and(leave_the_last_result(jobs, app, updated_to))
 }

@@ -35,6 +35,13 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(super) struct TempDir(pub(super) PathBuf);
 
+pub(super) fn is_launcher_cache(home: &Path, path: &Path) -> bool {
+    matches!(
+        path.strip_prefix(home).ok().and_then(Path::to_str),
+        Some(".local/share/applications/mimeinfo.cache" | ".local/share/applications/intent.cache")
+    )
+}
+
 impl TempDir {
     pub(super) fn new(label: &str) -> Self {
         let id = SEQ.fetch_add(1, Ordering::Relaxed);

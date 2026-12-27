@@ -25,6 +25,11 @@ pub(super) fn body(view: &View<'_>, w: &mut Window, cx: &mut App) -> Div {
         return page().child(nothing.child(ask));
     }
     let mut body = page().child(pen.title(format!("“{query}”"), w, cx));
+    if found.is_empty() && view.shelf.void_incomplete && matches!(found.void, Loaded::Failed(_)) {
+        let as_a_website = super::website::offer(view, query, w, cx);
+        let ask = agent::ask(view, query, as_a_website, w, cx);
+        return body.children(pen.unread(&found.void, Part::Void, w, cx)).child(ask);
+    }
     if !found.apps.is_empty() {
         let rows: Vec<_> = found
             .apps

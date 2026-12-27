@@ -21,6 +21,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
+use crate::launcher;
 use crate::output::Output;
 use crate::store::{BACKUP, DOWNLOAD, Home, Lock, Record, UNPACKED};
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
@@ -160,12 +161,12 @@ impl<'a> JournalState<'a> {
         self.save()
     }
 
-    fn clean_up(&self) -> Vec<String> {
+    fn clean_up(&self, out: &Output<'_>) -> Vec<String> {
         #[cfg(test)]
         if self.clean_up_fails {
             return vec!["what was set aside could not be removed".into()];
         }
-        clean_up(self.home, &self.app, &self.entries)
+        clean_up(self.home, &self.app, &self.entries, out)
     }
 }
 
@@ -293,7 +294,7 @@ impl<'a, 'o> Journal<'a, 'o> {
         stop_point("before-record");
         self.state.home.write_record(&self.state.app, record)?;
         self.state.done = true;
-        for problem in self.state.clean_up() {
+        for problem in self.state.clean_up(self.output) {
             self.output.err_line(&format!(
                 "crowbar vendor-apps: {} is installed, but {problem}; the next run tries again",
                 self.state.app
@@ -319,7 +320,7 @@ impl Drop for Journal<'_, '_> {
                 report_kept(&self.state.app, &e, self.output);
                 return;
             }
-            let problems = undo(self.state.home, &self.state.app, &self.state.entries);
+            let problems = undo(self.state.home, &self.state.app, &self.state.entries, self.output);
             if problems.is_empty() && self.state.entries.iter().any(|entry| entry.by_step) {
                 self.output.out_line(&format!(
                     "What was there before this install of {} began is put back.",
@@ -443,12 +444,17 @@ fn split(path: &str) -> (&Path, &OsStr) {
 
 /// Removes what was set aside, the app's old folder, and the journal.
 /// What cannot be removed is said, and the journal kept.
-fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
+fn clean_up(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.had) {
+    let mut links = launcher::Links::default();
+    for entry in entries {
         let Some(kind) = entry.taken() else {
             continue;
         };
+        links.changed(Path::new(&entry.path));
+        if !entry.had {
+            continue;
+        }
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
             Some(dir) => remove(kind, &dir, &backup_name(name)).map(|_| ()),
@@ -457,6 +463,7 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             problems.push(e);
         }
     }
+    links.refresh(home, out);
     if let Err(e) = home.drop_backup(app) {
         problems.push(e);
     }
@@ -473,8 +480,9 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
 /// Removes what the install added and puts back what it set aside, the
 /// app's folder too, then the journal. Each part that cannot be is
 /// returned, and the journal is then kept for the next run.
-fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
+fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
+    let mut links = launcher::Links::default();
     for entry in entries.iter().rev() {
         let shown = format!("~/{}", entry.path);
         let Some(kind) = entry.taken() else {
@@ -483,6 +491,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
             ));
             continue;
         };
+        links.changed(Path::new(&entry.path));
         let (folder, name) = split(&entry.path);
         let dir = match beneath::dir(home.root(), folder, false) {
             Ok(Some(dir)) => dir,
@@ -521,6 +530,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
     {
         problems.push(e);
     }
+    links.refresh(home, out);
     if problems.is_empty()
         && let Err(e) = home
             .apps_dir()
@@ -559,13 +569,13 @@ pub(crate) fn recover(home: &Home, app: &str, out: &Output<'_>) -> Result<(), St
         return Ok(());
     }
     if is_committed(home, app, &written.id) {
-        for problem in clean_up(home, app, &written.entries) {
+        for problem in clean_up(home, app, &written.entries, out) {
             out.err_line(&format!(
                 "crowbar vendor-apps: {app} is installed, but {problem}; the next run tries again"
             ));
         }
     } else {
-        report_undone(app, undo(home, app, &written.entries), true, out);
+        report_undone(app, undo(home, app, &written.entries, out), true, out);
     }
     Ok(())
 }

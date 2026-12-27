@@ -38,6 +38,8 @@ fn kept_up_note() -> String {
     )
 }
 
+const PARTIAL: &str = "When incomplete is true, a repository did not answer. A package or version missing from the result may still be available.";
+
 const ABOUT_APPS: &str = "app is the one the package is known by, but the package can be far more than that app, as nvidia is, and other packages can have an app of the same name. So with the person, give the app's name together with the package's, and before an install or removal say what the package is from its description. software install and remove take the package's name.";
 
 fn packaged_app_schema() -> Value {
@@ -280,7 +282,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Search Void packages by name or description. For an app, look in vendor-apps list first.".to_string(),
-            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} A package with only other_apps is a collection. Runs as the person with no root and no ask. When the person names an app, look in vendor-apps list first, also for one Void has. An app that neither has needs a recipe, which vendor-apps save makes."),
+            description: format!("Search Void Linux repositories for packages matching a name or description, returning each match's version, summary, and installed version if installed. A package is found by the names of the apps in it too. {ABOUT_APPS} {PARTIAL} A package with only other_apps is a collection. Runs as the person with no root and no ask. When the person names an app, look in vendor-apps list first, also for one Void has. An app that neither has needs a recipe, which vendor-apps save makes."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -327,7 +329,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         }
                     },
                     "total": { "type": "integer", "minimum": 0 },
-                    "truncated": { "type": "boolean" }
+                    "truncated": { "type": "boolean" },
+                    "incomplete": { "type": "boolean", "description": PARTIAL }
                 },
                 "required": ["query", "packages", "total", "truncated"],
                 "additionalProperties": false
@@ -337,7 +340,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Show details and installed status for a Void package.".to_string(),
-            description: format!("Show a Void Linux package's repository version, description, installed and download sizes, license, the apps in it, and whether and what version is installed. {ABOUT_APPS} Runs as the person with no root and no ask."),
+            description: format!("Show a Void Linux package's repository version, description, installed and download sizes, license, the apps in it, and whether and what version is installed. {ABOUT_APPS} {PARTIAL} Runs as the person with no root and no ask."),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -367,6 +370,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "license": { "type": ["string", "null"] },
                     "homepage": { "type": ["string", "null"] },
                     "repository": { "type": ["string", "null"] },
+                    "incomplete": { "type": "boolean", "description": PARTIAL },
                     "architecture": { "type": ["string", "null"] },
                     "app": packaged_app_schema(),
                     "other_apps": {
