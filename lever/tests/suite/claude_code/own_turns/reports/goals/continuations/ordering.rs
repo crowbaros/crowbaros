@@ -146,6 +146,6 @@ fn goal_ordering_claude_a_report_taking_the_prompt_mid_command_cannot_use_its_ac
     assert_eq!(report.last().unwrap()["event"], "done", "{report:?}");
     let prompt = turn_events(&mut book.peer, &book.thread, 3);
     assert_eq!(prompt.last().unwrap()["event"], "done", "{prompt:?}");
-    assert_eq!(text_of(&prompt), "Read: Compare endings Reviewed.");
     assert_eq!(json!(calls(&dir.0)), json!([["late", false]]));
+    assert_eq!(text_of(&prompt), "Read: Compare endings \n\nReviewed.");
 }
