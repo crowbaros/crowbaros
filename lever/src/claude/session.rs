@@ -271,7 +271,7 @@ impl ClaudeHarness {
                 ids.extend(subs.iter().map(String::as_str));
             }
             for (launcher, task) in &self.launcher_to_task {
-                if self.task_to_thread.get(task).map(String::as_str) == Some(tid) {
+                if self.task_to_thread.get(task).is_some_and(|owner| owner.thread == tid) {
                     ids.push(launcher.as_str());
                 }
             }

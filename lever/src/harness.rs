@@ -1193,8 +1193,7 @@ pub trait Harness {
     fn own_session_ids(&self) -> Vec<String>;
     /// Parent subagent session ID that launched `child_session_id`, if nested.
     fn launcher_of(&self, child_session_id: &str) -> Option<&str>;
-    /// Original turn number recorded for a subagent routed from a retired
-    /// pre-move root session, if any.
+    /// Original turn of a subagent reported after its prompt or root session retired.
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64>;
     /// Current Model ID of `session_id`, if known.
     fn session_current_model(&self, session_id: &str) -> Option<&str>;

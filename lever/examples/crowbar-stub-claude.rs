@@ -179,6 +179,8 @@ enum Step {
     },
     #[serde(rename = "emit")]
     Emit { message: Value },
+    #[serde(rename = "session_event")]
+    SessionEvent { message: Value },
     #[serde(rename = "end_with")]
     EndWith { result: Value },
     #[serde(rename = "exit_mid_turn")]
@@ -1310,6 +1312,11 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 let backgrounds = lock.lock().unwrap().script.background_always_on
                     || std::env::var("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS").as_deref() != Ok("1");
                 execute_steps(ctx, &command_steps(run, backgrounds), parent_tool_use_id, task_id_scope);
+            }
+            Step::SessionEvent { message: raw } => {
+                let mut event = raw.clone();
+                event["session_id"] = json!(lock.lock().unwrap().session_id);
+                message(&event);
             }
             Step::Emit { message: raw } => match raw {
                 Value::Array(all) => all.iter().for_each(message),

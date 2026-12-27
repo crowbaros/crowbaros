@@ -1651,7 +1651,7 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
-                self.caller.task_started(value);
+                let retired_turn = self.caller.task_started(value);
                 if (value["is_backgrounded"] != true
                     || value["tool_use_id"]
                         .as_str()
@@ -1689,7 +1689,12 @@ impl ClaudeHarness {
                     .entry(thread_id.clone())
                     .or_default()
                     .insert(task_id.clone());
-                self.task_to_thread.insert(task_id.clone(), thread_id.clone());
+                self.task_to_thread
+                    .entry(task_id.clone())
+                    .or_insert_with(|| SubagentOwner {
+                        thread: thread_id.clone(),
+                        retired_turn,
+                    });
 
                 let desc = value
                     .get("description")
@@ -1936,9 +1941,8 @@ impl ClaudeHarness {
             return;
         }
         self.stop_requested = true;
-        if whole_thread
-            && !self.prompt_taken
-            && (self.active_turn.is_some() || self.pending_prompt.behind_report.is_some())
+        if !self.prompt_taken
+            && (self.active_turn.is_some() || whole_thread && self.pending_prompt.behind_report.is_some())
         {
             self.pending_prompt.stopping = true;
         }

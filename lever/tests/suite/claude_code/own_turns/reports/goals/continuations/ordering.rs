@@ -1,5 +1,78 @@
 use super::*;
 
+#[test]
+fn goal_registration_a_late_helper_stays_with_its_stopped_goal_during_a_new_message() {
+    let dir = TempDir::new();
+    let launch = json!({"step":"session_event","message":{
+        "type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[{
+            "type":"tool_use","id":"start-review","name":"Agent",
+            "input":{"prompt":"Review the ending","subagent_type":"general-purpose","run_in_background":true}
+        }]}
+    }});
+    let started = json!({"step":"session_event","message":{
+        "type":"system","subtype":"task_started","task_id":"review","tool_use_id":"start-review",
+        "run_id":"run-review","task_type":"local_agent","subagent_type":"general-purpose",
+        "spawn_depth":1,"is_backgrounded":true,"description":"Review the ending"
+    }});
+    let draft = command("draft", json!([]));
+    let next = json!([launch,{"step":"text","text":"Starting."},{"step":"sleep_ms","ms":30000}]);
+    let options = json!({"rules":[{"contains":"Check dates","steps":[started,{"step":"text","text":"Checking."}]}]});
+    let mut book = Conversation::scripted(&dir.0, next, draft, &[], options);
+    book.send(1, "Compare endings");
+    read_until(&mut book.peer, |event| event["event"] == "text" && event["turn"] == 3);
+    book.change(1, "stop", 1);
+    assert_eq!(
+        turn_events(&mut book.peer, &book.thread, 3).last().unwrap()["event"],
+        "stopped"
+    );
+    let prompt = json!({"op":"send","thread":book.thread,"conversation":book.project,
+        "draft_key":"dates","workspace":{"type":"root","folder":book.folder},
+        "expected_mode":"ask-first","text":"Check dates","goal":{"goal":book.goals[0],"expected_revision":1}});
+    let reply = call(&mut book.peer, prompt);
+    assert_eq!(reply["turn"], 4, "{reply}");
+    let registered = read_until(&mut book.peer, |event| event["event"] == "subagent");
+    assert_eq!(registered["turn"], 3, "{registered}");
+    let result = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(text_of(&result), "Checking.");
+    logged(&dir.0, "stop_task");
+    assert_eq!(stop_requests(&dir.0), ["review"]);
+    let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+    assert_eq!(history["turns"][2]["subagents"][0]["title"], "Review the ending");
+    assert!(history["turns"][3]["subagents"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(book.page()["goals"][0]["scope"]["background"], 1);
+}
+
+#[test]
+fn goal_registration_a_queued_prompt_returned_after_the_report_ends_is_withdrawn_on_goal_stop() {
+    let dir = TempDir::new();
+    let mut book = overlapping(
+        &dir.0,
+        command("draft", json!([{"step":"text","text":"Reviewed."}])),
+        json!([{"step":"text","text":"Compared."}]),
+        json!({"keep_queued_on_interrupt":true}),
+    );
+    release(&dir.0, "submit");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    let report = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(text_of(&report), "Reviewed.");
+    book.change(1, "stop", 1);
+    logged(&dir.0, "cancel_async_message");
+    let log = live_log_entries(&dir.0.join("log"));
+    let waiting = log.iter().find(|event| event["event"] == "steer_queued").unwrap();
+    let cancelled = log
+        .iter()
+        .find(|event| event["event"] == "cancel_async_message")
+        .unwrap();
+    assert_eq!(cancelled["message_uuid"], waiting["uuid"]);
+    assert_eq!(cancelled["cancelled"], true);
+    let ended = turn_events(&mut book.peer, &book.thread, 3);
+    assert_eq!(ended.last().unwrap()["event"], "stopped", "{ended:?}");
+    assert_eq!(text_of(&ended), "");
+    let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+    assert_eq!(history["turns"][3]["state"], "done");
+    assert_eq!(history["turns"][3]["answer"], "Reviewed.");
+}
+
 fn logged(dir: &Path, name: &str) {
     common::wait_within(std::time::Duration::from_secs(5), name, || {
         live_log_entries(&dir.join("log"))

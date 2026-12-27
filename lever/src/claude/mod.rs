@@ -344,6 +344,11 @@ struct PendingPrompt {
     cancel_sent: bool,
 }
 
+struct SubagentOwner {
+    thread: String,
+    retired_turn: Option<u64>,
+}
+
 #[derive(Debug, Clone)]
 struct PendingSubagentLaunch {
     title: Option<String>,
@@ -430,7 +435,7 @@ pub(crate) struct ClaudeHarness {
     thread_subagent_ids: HashMap<String, HashSet<String>>,
     pending_subagent_launches: HashMap<String, PendingSubagentLaunch>,
     launcher_to_task: HashMap<String, String>,
-    task_to_thread: HashMap<String, String>,
+    task_to_thread: HashMap<String, SubagentOwner>,
     task_titles: HashMap<String, String>,
     prompted_subagents: HashMap<String, String>,
     stopped_subagent_tasks: HashSet<String>,
@@ -915,8 +920,8 @@ impl Harness for ClaudeHarness {
         None
     }
 
-    fn retired_turn_of(&self, _child_session_id: &str) -> Option<u64> {
-        None
+    fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
+        self.task_to_thread.get(child_session_id)?.retired_turn
     }
 
     fn session_current_model(&self, session_id: &str) -> Option<&str> {

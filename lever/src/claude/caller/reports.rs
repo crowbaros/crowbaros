@@ -118,7 +118,7 @@ impl Origins {
         self.launches.remove(id);
     }
 
-    fn started(&mut self, task: &str, value: &Value) -> Option<Origin> {
+    fn started(&mut self, task: &str, value: &Value) -> Option<(Origin, bool)> {
         if self.tasks.remove(task).is_some()
             || self.notifications.remove(task).is_some()
             || self.tasks.len() + self.notifications.len() >= MAX_PENDING_TASKS
@@ -156,7 +156,7 @@ impl Origins {
                 background,
             },
         );
-        Some(origin)
+        Some((origin, interrupted))
     }
 
     fn notified(&mut self, id: &str, value: &Value) -> bool {
@@ -418,19 +418,25 @@ impl ParentCalls {
         self.end();
     }
 
-    pub(in crate::claude) fn task_started(&mut self, value: &Value) {
-        if self.session.as_deref() == value["session_id"].as_str()
-            && let Some(id) = identifier(&value["task_id"])
-        {
-            self.stop_task(id);
-            if let Some(Origin::Turn(turn)) = self.origins.started(id, value)
-                && let Some(reports) = &mut self.reports
-                && turn == reports.request.turn
-                && reports.phase == Phase::Working
-            {
-                reports.pending.insert(id.into());
-            }
+    pub(in crate::claude) fn task_started(&mut self, value: &Value) -> Option<u64> {
+        if self.session.as_deref() != value["session_id"].as_str() {
+            return None;
         }
+        let id = identifier(&value["task_id"])?;
+        self.stop_task(id);
+        let (Origin::Turn(turn), interrupted) = self.origins.started(id, value)? else {
+            return None;
+        };
+        if interrupted {
+            return Some(turn);
+        }
+        if let Some(reports) = &mut self.reports
+            && turn == reports.request.turn
+            && reports.phase == Phase::Working
+        {
+            reports.pending.insert(id.into());
+        }
+        None
     }
 
     pub(in crate::claude) fn task_updated(&mut self, value: &Value) {
