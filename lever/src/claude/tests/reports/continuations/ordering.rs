@@ -63,6 +63,43 @@ fn goal_ordering_an_acknowledged_withdrawal_keeps_the_other_reports_submission()
 }
 
 #[test]
+fn goal_ordering_two_completions_can_join_one_report_while_a_different_prompt_is_withdrawn() {
+    for acknowledged in [false, true] {
+        let mut h = waiting_for_two();
+        let [first, submit, begin] = report("draft", "run", "bash", "late");
+        heard(&mut h, first);
+        let uuid = send(&mut h, 8);
+        assert!(heard(&mut h, submit).is_empty());
+        h.revoke_background_request(Some(8));
+        h.cancel_prompt("s", Some(8));
+        let acknowledge = |h: &mut ClaudeHarness| {
+            let ended = heard(h, lifecycle(&uuid, "cancelled"));
+            assert!(
+                matches!(
+                    ended.as_slice(),
+                    [HarnessEvent::PromptFinished {
+                        turn: 8,
+                        outcome: TurnOutcome::Stopped,
+                        ..
+                    }]
+                ),
+                "{ended:?}"
+            );
+        };
+        if acknowledged {
+            acknowledge(&mut h);
+        }
+        let [second, joined, _] = report("map", "second", "check", "late");
+        heard(&mut h, second);
+        assert!(heard(&mut h, joined).is_empty());
+        original_report(&mut h, begin);
+        if !acknowledged {
+            acknowledge(&mut h);
+        }
+    }
+}
+
+#[test]
 fn goal_ordering_interruption_before_registration_keeps_only_the_original_launch() {
     for agent in [false, true] {
         for after_result in [false, true] {

@@ -213,8 +213,7 @@ fn goal_arrival_a_notification_heard_during_a_turn_does_not_hold_the_next_messag
     late_origin(&mut h, submit, begin);
 }
 
-#[test]
-fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_message() {
+fn waiting_for_two() -> ClaudeHarness {
     let (mut h, command) = person();
     let tasks =
         json!([{"id":"draft","type":"shell","status":"running"},{"id":"map","type":"shell","status":"running"}]);
@@ -225,6 +224,12 @@ fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_me
     {
         heard(&mut h, event);
     }
+    h
+}
+
+#[test]
+fn goal_arrival_one_report_may_cover_two_completions_without_holding_the_next_message() {
+    let mut h = waiting_for_two();
     let [first, start, init] = report("draft", "run", "bash", "report");
     let [second, submit, begin] = report("map", "second", "check", "late");
     heard(&mut h, first);

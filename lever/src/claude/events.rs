@@ -881,7 +881,7 @@ impl ClaudeHarness {
                 || value
                     .get("session_id")
                     .is_some_and(|id| id != &req["input"]["session_id"]);
-            if rejected || self.stop_requested {
+            if rejected || self.stop_requested && !self.caller.submitted_report() {
                 self.caller.end();
             }
             let (response, reference) = self.caller.callback(req);
