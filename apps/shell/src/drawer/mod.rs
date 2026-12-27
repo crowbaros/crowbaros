@@ -1586,6 +1586,7 @@ impl AgentSurface {
             AgentIntent::ReturnHistory(_)
             | AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::WorkFolder(agent::controller::FolderAction::OpenVersion { .. })
                 | ThreadAction::VisitActivity(_)
                 | ThreadAction::BackFromSide
                 | ThreadAction::Side { .. }
@@ -1925,6 +1926,9 @@ impl AgentSurface {
             ThreadAction::WorkFolder(
                 agent::controller::FolderAction::Show
                     | agent::controller::FolderAction::ShowFork
+                    | agent::controller::FolderAction::Compare { .. }
+                    | agent::controller::FolderAction::RefreshVersions
+                    | agent::controller::FolderAction::SaveVersions { .. }
                     | agent::controller::FolderAction::Manage
                     | agent::controller::FolderAction::Review(_)
                     | agent::controller::FolderAction::ConfirmRemoval { .. }

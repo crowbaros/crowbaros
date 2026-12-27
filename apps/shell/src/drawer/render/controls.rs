@@ -152,6 +152,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             match action {
                 FolderAction::Manage => "manage-copies".into(),
                 FolderAction::Compare { group, .. } => format!("compare-versions:{group}"),
+                FolderAction::RefreshVersions => "check-versions".into(),
                 FolderAction::ToggleVersion { task, .. } => format!("choose-version:{task}"),
                 FolderAction::OpenVersion { task, .. } => format!("open-version:{task}"),
                 FolderAction::SaveVersions { .. } => "save-versions".into(),

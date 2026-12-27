@@ -23,7 +23,7 @@ fn show(row: &ProjectVersion) {
     if let Some(answer) = &row.excerpt {
         println!("  {}", plain(answer));
     }
-    if let Some(changes) = &row.changes {
+    if let Some(changes) = row.earlier_changes() {
         for line in changes.changed().into_iter().chain(changes.doubted()) {
             println!("  {}", plain(&line));
         }
@@ -35,16 +35,13 @@ fn show(row: &ProjectVersion) {
             plain(turn.outcome.as_str()),
             plain(&turn.comparison)
         );
-        if child.turn != turn.turn
+        if !row.same_turn()
             && let Some(answer) = &turn.excerpt
         {
             println!("  {}", plain(answer));
         }
-        for path in &turn.reported {
-            println!("  Reported  {}", plain(path));
-        }
-        for path in &turn.unattributed {
-            println!("  Also changed  {}", plain(path));
+        for (label, path) in row.latest_files() {
+            println!("  {label}  {}", plain(path));
         }
         if turn.omitted > 0 {
             println!("  {} more files", turn.omitted);

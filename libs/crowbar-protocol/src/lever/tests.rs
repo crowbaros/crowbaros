@@ -2492,6 +2492,35 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 }
 
 #[test]
+fn each_turn_names_a_changed_file_once_with_its_own_attribution() {
+    let mut row: ProjectVersion = serde_json::from_value(json!({
+        "task":"check","name":"Short","assigned":"done","child":{"thread":"child","turn":1},
+        "copy":{"copy_id":"c-one","copy_path":"/copies/c-one","copy_source":"/work/Book"},
+        "alternative":{"project":"book","source_identity":"original","working_identity":"own",
+            "basis":"common","observed":1,"decision":0},
+        "changes":{"unattributed":["book.txt"],"unattributed_count":1,"alone":true},
+        "latest":{"turn":1,"outcome":"done","reported":["cover"],"unattributed":["book.txt"],"comparison":"complete","omitted":0}
+    })).unwrap();
+    assert!(row.earlier_changes().is_none());
+    assert_eq!(
+        row.latest_files().collect::<Vec<_>>(),
+        [("Reported", "cover"), ("Changed", "book.txt")]
+    );
+    row.latest.as_mut().unwrap().turn += 1;
+    assert_eq!(
+        row.earlier_changes().unwrap().changed().as_deref(),
+        Some("Changed book.txt.")
+    );
+    assert_eq!(
+        row.latest_files().last(),
+        Some(("Changed by an unknown author", "book.txt"))
+    );
+    row.latest = None;
+    assert!(row.earlier_changes().is_some());
+    assert_eq!(row.latest_files().count(), 0);
+}
+
+#[test]
 fn a_chosen_version_is_current_only_for_the_same_finished_turn_and_working_files() {
     let alternative = json!({"project":"book","source_identity":"original","working_identity":"own",
         "basis":"common","observed":1,"decision":2,"chosen":{"turn":2,"outcome":"done","revision":"edited","at":4}});

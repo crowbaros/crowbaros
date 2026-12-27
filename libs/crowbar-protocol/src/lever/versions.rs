@@ -58,6 +58,32 @@ pub struct VersionTurn {
 }
 
 impl ProjectVersion {
+    pub fn same_turn(&self) -> bool {
+        self.child
+            .as_ref()
+            .zip(self.latest.as_ref())
+            .is_some_and(|(child, latest)| child.turn == latest.turn)
+    }
+
+    pub fn earlier_changes(&self) -> Option<&TaskChanges> {
+        self.changes.as_deref().filter(|_| !self.same_turn())
+    }
+
+    pub fn latest_files(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let alone = self.same_turn() && self.changes.as_ref().is_some_and(|changes| changes.alone);
+        let observed = if alone {
+            "Changed"
+        } else {
+            "Changed by an unknown author"
+        };
+        self.latest.iter().flat_map(move |turn| {
+            turn.reported
+                .iter()
+                .map(|s| ("Reported", s.as_str()))
+                .chain(turn.unattributed.iter().map(move |s| (observed, s.as_str())))
+        })
+    }
+
     pub fn can_choose(&self) -> bool {
         self.blocked.is_none()
             && !self.copy.copy_removed

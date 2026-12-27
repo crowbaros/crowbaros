@@ -28,25 +28,20 @@ fn details(row: &ProjectVersion, picked: bool) -> Vec<String> {
         lines.push(format!("Branch {}", style::middle_ellipsis(branch, 44)));
     }
     lines.extend(row.excerpt.clone());
-    if let Some(changes) = &row.changes {
+    if let Some(changes) = row.earlier_changes() {
         lines.extend(changes.changed());
         lines.extend(changes.doubted());
     }
     if let Some(turn) = &row.latest {
-        if row.child.as_ref().is_some_and(|child| child.turn != turn.turn) {
+        if !row.same_turn() {
             lines.push(format!("Latest revision · turn {} · {}", turn.turn, turn.outcome));
             lines.extend(turn.excerpt.clone());
         }
         if turn.comparison != "complete" {
             lines.push(format!("File comparison {}", turn.comparison));
         }
-        let files = turn
-            .reported
-            .iter()
-            .map(|s| ("Reported", s))
-            .chain(turn.unattributed.iter().map(|s| ("Also changed", s)));
         let total = turn.reported.len() + turn.unattributed.len() + turn.omitted;
-        for (label, path) in files.take(3) {
+        for (label, path) in row.latest_files().take(3) {
             lines.push(format!("{label} · {}", style::middle_ellipsis(path, 48)));
         }
         if total > 3 {
@@ -68,14 +63,10 @@ impl AgentSurface {
     ) -> Div {
         let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(12.)).px(px(8.));
         let Some(versions) = &picker.versions else { return list };
-        let check = FolderAction::Compare {
-            thread: versions.thread.clone(),
-            group: versions.group.clone(),
-        };
         let refresh = self.button(
             "check-versions",
             "Check again",
-            ThreadAction::WorkFolder(check),
+            ThreadAction::WorkFolder(FolderAction::RefreshVersions),
             connected,
             p,
             cx,

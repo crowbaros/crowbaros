@@ -182,6 +182,7 @@ pub(crate) enum TaskPlace {
 pub(crate) enum FolderAction {
     Manage,
     Compare { thread: String, group: String },
+    RefreshVersions,
     ToggleVersion { review: String, task: String },
     OpenVersion { review: String, task: String },
     SaveVersions { review: String },

@@ -218,6 +218,9 @@ impl FolderPicker {
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
         match (event, &self.pending) {
+            (AgentEvent::Disconnected, Some(AgentCommand::Versions { .. })) => {
+                self.failed("Connection lost. Compare the versions again to check your choice.".into());
+            }
             (AgentEvent::CopiesChecked { key, result }, Some(AgentCommand::Versions { key: pending, request }))
                 if key == pending =>
             {
@@ -539,7 +542,10 @@ impl Composer {
                 return true;
             }
             _ if busy || !desk.state.connected() => return false,
-            FolderAction::Compare { .. } | FolderAction::ToggleVersion { .. } | FolderAction::SaveVersions { .. } => {
+            FolderAction::Compare { .. }
+            | FolderAction::RefreshVersions
+            | FolderAction::ToggleVersion { .. }
+            | FolderAction::SaveVersions { .. } => {
                 return self.version_action(action, shown, desk, effects);
             }
             FolderAction::Manage | FolderAction::Review(_) | FolderAction::ConfirmRemoval { .. } => {
@@ -660,19 +666,44 @@ impl Composer {
         else {
             return false;
         };
-        let Some(project) = &parent.project else { return false };
+        let action = if action == FolderAction::RefreshVersions {
+            let Some(versions) = shown.as_ref().and_then(|picker| picker.versions.as_ref()) else {
+                return false;
+            };
+            FolderAction::Compare {
+                thread: versions.thread.clone(),
+                group: versions.group.clone(),
+            }
+        } else {
+            action
+        };
+        let group = match &action {
+            FolderAction::Compare { group, .. } => group,
+            _ => {
+                let Some(versions) = shown.as_ref().and_then(|picker| picker.versions.as_ref()) else {
+                    return false;
+                };
+                &versions.group
+            }
+        };
+        let Some(project) = state
+            .tasks()
+            .filter(|task| task.group == *group)
+            .find_map(|task| task.alternative().map(|version| &version.project))
+        else {
+            return false;
+        };
         let mut picker = shown
             .unwrap_or_else(|| FolderPicker::new(Owner::Thread(parent.thread.clone()), project.clone(), None, None));
-        if picker.owner != Owner::Thread(parent.thread.clone()) || picker.project != *project {
+        if picker.owner != Owner::Thread(parent.thread.clone())
+            || picker.project != *project
+            || parent.project.as_ref().is_some_and(|id| id != project)
+        {
             return false;
         }
         let request = match action {
             FolderAction::Compare { thread, group } => {
-                if thread != parent.thread
-                    || !state
-                        .tasks()
-                        .any(|task| task.group == group && task.alternative().is_some_and(|v| v.project == *project))
-                {
+                if thread != parent.thread {
                     return false;
                 }
                 picker.versions = Some(VersionPicker {
@@ -698,6 +729,7 @@ impl Composer {
                     return false;
                 }
                 self.folders.keep(picker);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return true;
             }
             FolderAction::SaveVersions { review } => {
