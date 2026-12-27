@@ -59,7 +59,6 @@ fn settle_file(
     let unavailable = || {
         if !point.staged {
             if places.integration
-                && !applying
                 && change.before.is_none()
                 && change.path.contains('/')
                 && step
