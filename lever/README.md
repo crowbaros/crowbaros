@@ -3027,6 +3027,12 @@ immediately on `accept` with `SO_PEERCRED`:
   accepting a frame only when it matches Lever's single active `read_terminal`
   request and ignoring unsolicited pushes.
 
+On the person socket, [`crowbar-remote`](remote/README.md) watches projects,
+threads and turns. Only the person may request `{"op":"remote-status"}`.
+The reply lists thread IDs under `roots` and `shares` for desktop-only
+decisions. Its `prompts` map groups pending harness and private requests
+by thread. An Agent thread cannot use this operation.
+
 The person socket also carries [fleet requests](fleet.md). A person can
 pair two machines and open a direct route for questions from one local
 thread or [share one project](linked-projects.md) with a selected peer.

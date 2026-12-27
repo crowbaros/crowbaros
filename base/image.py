@@ -37,7 +37,7 @@ PROGRAMS = {
     "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
     "crowbar-identity": "base/identity",
     "crowbar-lever": "lever", "crowbar-tree-driver": "lever",
-    "crowbar-agent": "lever/client",
+    "crowbar-agent": "lever/client", "crowbar-remote": "lever/remote",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
     "crowbar": "libs/crowbar-actions/cli",

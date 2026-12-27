@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+mod bridge;
 mod http;
+mod project;
 mod proof;
+mod server;
 mod store;
+mod stream;
 
 pub use http::{Outcome, Request};
 
@@ -312,6 +316,34 @@ impl Auth {
         self.commit(next)?;
         Ok(resume)
     }
+}
+
+/// Serve the configured HTTPS origin through the person's loopback listener.
+pub fn run(home: &Path) -> std::io::Result<()> {
+    use crowbar_fs::config::{person_config_dir, person_state_dir};
+    use std::{io, num::NonZeroU16};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Settings {
+        origin: String,
+        port: NonZeroU16,
+        name: Option<String>,
+    }
+
+    let settings = crowbar_fs::read_regular_bounded(&person_config_dir(home).join("remote.json"), 4096)
+        .map_err(|_| io::Error::other("Cannot read remote settings."))?;
+    let settings: Settings = decode(&settings)?;
+    let name = settings
+        .name
+        .unwrap_or_else(|| rustix::system::uname().nodename().to_string_lossy().into_owned());
+    let auth = Auth::open(&person_state_dir(home).join("remote"), &settings.origin, name)
+        .map_err(|_| io::Error::other("Cannot open remote settings or private state."))?;
+    let listener = server::bind(settings.port.get())?;
+    let stream = stream::Stream::new()?;
+    let feed = stream.feed();
+    let bridge = bridge::start(crowbar_protocol::lever::default_person_socket_path(), stream)?;
+    server::serve(listener, auth, bridge, feed)?.wait()
 }
 
 #[cfg(test)]

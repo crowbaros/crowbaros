@@ -68,6 +68,14 @@ fn exchange(auth: &mut Auth, key: &Key, grant: &PairingGrant, scopes: Scopes, no
     Ok(session)
 }
 
+pub(crate) fn live_connection(auth: &mut Auth, now: u64) -> (Connection, String) {
+    let key = Key::new();
+    let grant = auth.pair(Scopes::READ_ONLY, now).unwrap();
+    let session = exchange(auth, &key, &grant, Scopes::READ_ONLY, now).unwrap();
+    let client = Client { key, session };
+    (client.connect(auth, now), client.session.device_id)
+}
+
 struct Client {
     key: Key,
     session: Session,
@@ -305,3 +313,5 @@ fn only_a_fresh_ticket_and_its_key_can_open_a_socket_once() {
 }
 
 mod policy;
+
+mod host;

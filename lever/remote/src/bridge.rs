@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+
+mod events;
+mod requests;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    project,
+    stream::{self, Stream},
+};
+use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
+use crowbar_protocol::{
+    lever::{self, ClientRequest, Reply, ServerMessage},
+    remote::lever as wire,
+};
+use rustix::event::{PollFd, PollFlags, Timespec};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+
+struct Call {
+    request: wire::Request,
+    deadline: Instant,
+    result: mpsc::Sender<wire::Reply>,
+}
+
+struct Inbox {
+    sender: mpsc::SyncSender<Call>,
+    wake: UnixStream,
+}
+
+#[derive(Clone)]
+pub(crate) struct Bridge(Arc<Mutex<Option<Inbox>>>);
+
+fn disconnected() -> io::Error {
+    io::Error::from(io::ErrorKind::NotConnected)
+}
+
+impl Bridge {
+    pub(crate) fn request(&self, request: wire::Request) -> io::Result<wire::Reply> {
+        let deadline = Instant::now() + TIMEOUT;
+        let (result, receive) = mpsc::channel();
+        {
+            let mut inbox = self.0.lock().map_err(|_| disconnected())?;
+            let inbox = inbox.as_mut().ok_or_else(disconnected)?;
+            inbox
+                .sender
+                .try_send(Call {
+                    request,
+                    deadline,
+                    result,
+                })
+                .map_err(|_| disconnected())?;
+            inbox.wake.write_all(&[1])?;
+        }
+        receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| disconnected())
+    }
+}
+
+pub(crate) fn start(path: PathBuf, mut stream: Stream) -> io::Result<Bridge> {
+    let bridge = Bridge(Arc::new(Mutex::new(None)));
+    let inbox = Arc::downgrade(&bridge.0);
+    thread::Builder::new().name("remote-lever".into()).spawn(move || {
+        while inbox.strong_count() != 0 {
+            let _ = Session::connect(&path, &mut stream).and_then(|mut session| session.run(&inbox));
+            stream.offline();
+            let Some(current) = inbox.upgrade() else { break };
+            let Ok(mut slot) = current.lock() else { break };
+            *slot = None;
+            drop(slot);
+            drop(current);
+            thread::sleep(Duration::from_millis(250));
+        }
+    })?;
+    Ok(bridge)
+}
+
+struct Session<'a> {
+    reader: FramedStream,
+    writer: UnixStream,
+    stream: &'a mut Stream,
+    initial: Option<wire::Snapshot>,
+    projects: Vec<lever::ProjectSummary>,
+    threads: BTreeMap<String, lever::ThreadSummary>,
+    status: lever::RemoteStatus,
+    refresh: BTreeSet<String>,
+    closing: BTreeSet<String>,
+    next_status: Instant,
+    deadline: Instant,
+}
+
+impl<'a> Session<'a> {
+    fn connect(path: &Path, stream: &'a mut Stream) -> io::Result<Self> {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut socket = FramedStream::connect_before(path, LARGE_MAX_FRAME, deadline)?;
+        if crowbar_ipc::peer_uid(&socket)? != crowbar_ipc::current_euid() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        socket.handshake_before(VERSION_1, deadline)?;
+        let writer = socket.into_inner();
+        let mut session = Self {
+            reader: FramedStream::from_stream(writer.try_clone()?, LARGE_MAX_FRAME),
+            writer,
+            stream,
+            initial: Some(wire::Snapshot {
+                projects: vec![],
+                threads: vec![],
+                turns: vec![],
+            }),
+            projects: Vec::new(),
+            threads: BTreeMap::new(),
+            status: lever::RemoteStatus::default(),
+            refresh: BTreeSet::new(),
+            closing: BTreeSet::new(),
+            next_status: Instant::now(),
+            deadline,
+        };
+        let Reply::Projects { projects, .. } = session.ask(ClientRequest::Projects { watch: true })? else {
+            return Err(disconnected());
+        };
+        session.projects(projects)?;
+        let Reply::List { threads } = session.ask(ClientRequest::List {
+            watch: true,
+            archived: true,
+        })?
+        else {
+            return Err(disconnected());
+        };
+        session.threads(threads, vec![])?;
+        session.check_status()?;
+        let busy = std::mem::take(&mut session.refresh);
+        for thread in busy {
+            session.resume(&thread)?;
+        }
+        Ok(session)
+    }
+
+    fn activate(&mut self) -> io::Result<()> {
+        self.stream.reset(self.initial.take().ok_or_else(disconnected)?)
+    }
+
+    fn run(&mut self, inbox: &Weak<Mutex<Option<Inbox>>>) -> io::Result<()> {
+        let (mut signal, wake) = UnixStream::pair()?;
+        let (sender, calls) = mpsc::sync_channel(32);
+        {
+            let current = inbox.upgrade().ok_or_else(disconnected)?;
+            let mut slot = current.lock().map_err(|_| disconnected())?;
+            self.activate()?;
+            *slot = Some(Inbox { sender, wake });
+        }
+        loop {
+            self.deadline = Instant::now() + TIMEOUT;
+            if Instant::now() >= self.next_status {
+                self.check_status()?;
+            }
+            if let Some(thread) = self.refresh.pop_first() {
+                self.resume(&thread)?;
+            }
+            let timeout = if self.refresh.is_empty() {
+                self.next_status.saturating_duration_since(Instant::now())
+            } else {
+                Duration::ZERO
+            };
+            let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
+            let mut fds = [
+                PollFd::new(&self.reader, PollFlags::IN),
+                PollFd::new(&signal, PollFlags::IN),
+            ];
+            rustix::io::retry_on_intr(|| rustix::event::poll(&mut fds, Some(&timeout)))?;
+            let [socket, pending] = fds.map(|fd| !fd.revents().is_empty());
+            if socket {
+                self.receive()?;
+            }
+            if pending {
+                signal.read_exact(&mut [0])?;
+                let call = calls.recv().map_err(|_| disconnected())?;
+                self.deadline = call.deadline;
+                if Instant::now() < self.deadline {
+                    let reply = self.dispatch(call.request)?;
+                    let _ = call.result.send(reply);
+                }
+            }
+        }
+    }
+}

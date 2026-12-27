@@ -4,19 +4,24 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Host authentication and authorization for the CrowbarOS remote bridge"
+description = "Authenticated loopback service for remote access to Lever"
 
 [dependencies]
 async-channel = { workspace = true }
+async-tungstenite = { version = "0.35", default-features = false }
 aws-lc-rs = { version = "1", default-features = false, features = ["non-fips", "alloc"] }
 base64 = { workspace = true }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 getrandom = { workspace = true }
-rustix = { workspace = true, features = ["fs", "process"] }
+httparse = { workspace = true }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "system"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha1_smol = { workspace = true }
 sha2 = { workspace = true }
+smol = "2"
 url = { workspace = true }
 
 [dev-dependencies]
