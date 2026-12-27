@@ -770,17 +770,33 @@ fn a_locked_order_leaves_the_project_place_available_to_a_group_that_needs_it_no
     };
     let plan = on_two_harnesses(&keyring, settings);
     keyring.set_locked(true);
-    let mut plan = plan
-        .restart(|store, harness, fulcrum, dir, _| serve_two(store, harness, fulcrum, dir, settings(dir), &keyring));
+    let mut plan = plan.restart(|store, harness, fulcrum, dir, log| {
+        let mut service = serve_two(store, harness, fulcrum, dir, settings(dir), &keyring);
+        catalog::settle_instances(&mut service, log);
+        service
+    });
     plan.until("the order needs an unlock", |plan| plan.row(1)["needs"] == "unlock");
     let pair = &mut plan.working.pair;
     pair.harness.take_calls();
     pair.harness.send_models_to_the_asker();
-    offer_model(pair, "fake", MODEL);
+    refresh(pair, "fake");
+    answer_models(pair, MODEL);
+    let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+    assert_eq!(offered["reply"], "models", "{offered}");
+    let query = json!({"op":"delegate-targets","thread":pair.target});
+    let listed = by_person(pair, &query);
+    assert_eq!(
+        listed["capacity"]["project"],
+        json!({"limit":1,"active":0,"queued":0}),
+        "{listed}"
+    );
     let send = json!({"op":"delegate","thread":pair.target,"turn":1,"key":"together","messages":true,
         "assignments":[assign("fake")]});
     let given = by_person(pair, &send);
-    assert!(given["tasks"][0]["child"].is_string(), "{given}");
+    let child = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+    let prompt = plan.working.opens(child, 1, MODEL);
+    assert!(prompt.contains("Check with fake."), "{prompt}");
+    assert_eq!(plan.row(1)["needs"], "unlock");
     assert!(plan.child(1).is_none());
 }
 
