@@ -25,7 +25,7 @@ impl Picker {
                 if let super::QuoteTarget::NewInProject(project) | super::QuoteTarget::Conversation { project, .. } =
                     &choice.target
                 {
-                    for folder in &project.folders {
+                    for folder in [&project.id, &project.primary].into_iter().chain(&project.folders) {
                         text.push(' ');
                         text.push_str(&folder.to_lowercase());
                     }

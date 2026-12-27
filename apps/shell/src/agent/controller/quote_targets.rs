@@ -100,12 +100,23 @@ impl AgentController {
         for choice in &choices {
             *counts.entry((choice.title.clone(), choice.detail.clone())).or_insert(0) += 1;
         }
+        let mut roots = HashMap::new();
+        for project in self.project().saved.iter() {
+            *roots.entry((&project.name, &project.primary)).or_insert(0) += 1;
+        }
         for choice in &mut choices {
-            if let QuoteTarget::Thread(id) | QuoteTarget::Draft(id) = &choice.target
-                && counts[&(choice.title.clone(), choice.detail.clone())] > 1
-            {
-                choice.detail = format!("{id} · {}", choice.detail);
+            if counts[&(choice.title.clone(), choice.detail.clone())] == 1 {
+                continue;
             }
+            let label = match &choice.target {
+                QuoteTarget::Thread(id) | QuoteTarget::Draft(id) => id.clone(),
+                QuoteTarget::Conversation { project, .. } if roots[&(&project.name, &project.primary)] == 1 => {
+                    display_folder_path(&project.primary, home)
+                }
+                QuoteTarget::Conversation { project, .. } | QuoteTarget::NewInProject(project) => project.id.clone(),
+                QuoteTarget::NewThread => continue,
+            };
+            choice.detail = format!("{label} · {}", choice.detail);
         }
         let default = self.default_global_quote_target().0;
         if let Some(index) = choices.iter().position(|choice| choice.target == default) {
