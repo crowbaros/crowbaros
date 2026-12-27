@@ -2,8 +2,8 @@ use std::{io, rc::Rc};
 
 use fulcrum_sys::{
     drm::{
-        Change, Device, DumbBuffer, FORMAT_ARGB8888, FORMAT_XRGB8888, ModeInfo, OBJECT_CONNECTOR, OBJECT_CRTC,
-        OBJECT_PLANE,
+        Change, Connector, Device, DumbBuffer, FORMAT_ARGB8888, FORMAT_XRGB8888, ModeInfo, OBJECT_CONNECTOR,
+        OBJECT_CRTC, OBJECT_PLANE, Plane,
     },
     gbm,
     gles::{Dmabuf, DmabufPlane, Gles, Target},
@@ -35,11 +35,80 @@ pub(super) struct Props {
     pub(super) crtc_h: u32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Scanout {
     connector: u32,
     pub(super) crtc: u32,
     pub(super) plane: u32,
     pub(super) props: Props,
+}
+
+impl Scanout {
+    pub(super) fn find<'a>(
+        device: &Device,
+        connector: &Connector,
+        crtcs: &[u32],
+        planes: &[Plane],
+        used: impl Iterator<Item = &'a Self> + Clone,
+    ) -> io::Result<(usize, Self)> {
+        let possible = connector
+            .encoders
+            .iter()
+            .filter_map(|encoder| device.encoder_crtcs(*encoder).ok())
+            .fold(0, |mask, crtcs| mask | crtcs);
+        let (index, crtc, plane) = crtcs
+            .iter()
+            .copied()
+            .enumerate()
+            .take(u32::BITS as usize)
+            .filter(|(index, crtc)| possible & (1 << index) != 0 && !used.clone().any(|route| route.crtc == *crtc))
+            .find_map(|(index, crtc)| {
+                planes
+                    .iter()
+                    .find(|plane| {
+                        plane.possible_crtcs & (1 << index) != 0
+                            && !used.clone().any(|route| route.plane == plane.id)
+                            && device
+                                .properties(plane.id, OBJECT_PLANE)
+                                .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 1))
+                    })
+                    .map(|plane| (index, crtc, plane.id))
+            })
+            .ok_or_else(|| io::Error::other("no free CRTC with a primary plane"))?;
+        let find = |object, kind, name: &str| -> io::Result<u32> {
+            device
+                .properties(object, kind)?
+                .into_iter()
+                .find(|(property, _, _)| property == name)
+                .map(|(_, id, _)| id)
+                .ok_or_else(|| io::Error::other(format!("no {name} property")))
+        };
+        let props = Props {
+            crtc_mode: find(crtc, OBJECT_CRTC, "MODE_ID")?,
+            crtc_active: find(crtc, OBJECT_CRTC, "ACTIVE")?,
+            connector_crtc: find(connector.id, OBJECT_CONNECTOR, "CRTC_ID")?,
+            plane_fb: find(plane, OBJECT_PLANE, "FB_ID")?,
+            plane_crtc: find(plane, OBJECT_PLANE, "CRTC_ID")?,
+            plane_in_fence_fd: find(plane, OBJECT_PLANE, "IN_FENCE_FD").ok(),
+            src_x: find(plane, OBJECT_PLANE, "SRC_X")?,
+            src_y: find(plane, OBJECT_PLANE, "SRC_Y")?,
+            src_w: find(plane, OBJECT_PLANE, "SRC_W")?,
+            src_h: find(plane, OBJECT_PLANE, "SRC_H")?,
+            crtc_x: find(plane, OBJECT_PLANE, "CRTC_X")?,
+            crtc_y: find(plane, OBJECT_PLANE, "CRTC_Y")?,
+            crtc_w: find(plane, OBJECT_PLANE, "CRTC_W")?,
+            crtc_h: find(plane, OBJECT_PLANE, "CRTC_H")?,
+        };
+        Ok((
+            index,
+            Self {
+                connector: connector.id,
+                crtc,
+                plane,
+                props,
+            },
+        ))
+    }
 }
 
 pub(super) struct Monitor {
@@ -227,7 +296,7 @@ pub(super) fn modeset(monitor: &Scanout, size: (u32, u32), mode_blob: u32) -> [C
     ]
 }
 
-fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
+pub(super) fn dumb_pair(device: &Device, width: u32, height: u32, format: u32) -> io::Result<[DumbBuffer; 2]> {
     let first = device.dumb_buffer_in(width, height, format)?;
     match device.dumb_buffer_in(width, height, format) {
         Ok(second) => Ok([first, second]),
@@ -392,31 +461,18 @@ impl Tty {
                 }
                 Hotplug::Light(mode) => mode,
             };
-            let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.scanout.crtc).collect();
-            let possible = connector
-                .encoders
-                .iter()
-                .filter_map(|encoder| self.device.encoder_crtcs(*encoder).ok())
-                .fold(0, |mask, crtcs| mask | crtcs);
-            let Some((index, crtc)) = crtcs
-                .iter()
-                .copied()
-                .enumerate()
-                .find(|(index, crtc)| possible & (1 << index) != 0 && !used.contains(crtc))
-            else {
-                log::warning!("no CRTC is free for {}", connector.name());
-                continue;
-            };
-            let primary = planes.iter().find(|plane| {
-                plane.possible_crtcs & (1 << index) != 0
-                    && self
-                        .device
-                        .properties(plane.id, OBJECT_PLANE)
-                        .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 1))
-            });
-            let Some(plane) = primary.copied() else {
-                log::warning!("no primary plane for {}", connector.name());
-                continue;
+            let (index, scanout) = match Scanout::find(
+                &self.device,
+                &connector,
+                &crtcs,
+                &planes,
+                self.monitors.iter().map(|monitor| &monitor.scanout),
+            ) {
+                Ok(route) => route,
+                Err(error) => {
+                    log::warning!("could not light {}: {error}", connector.name());
+                    continue;
+                }
             };
             let taken: Vec<u32> = self
                 .monitors
@@ -436,7 +492,7 @@ impl Tty {
                 .map(|plane| plane.id);
             let mut attempts = initial_modes(&connector.modes, mode).into_iter();
             while let Some(candidate) = attempts.next() {
-                match self.light(state, &connector, crtc, (plane.id, cursor), candidate, &identity) {
+                match self.light(state, &connector, scanout, cursor, candidate, &identity) {
                     Ok(mut monitor) => {
                         if candidate != mode {
                             state.preserve_saved_mode(monitor.output);
@@ -451,7 +507,7 @@ impl Tty {
         }
     }
 
-    fn identity(&self, connector: &fulcrum_sys::drm::Connector) -> String {
+    fn identity(&self, connector: &Connector) -> String {
         self.device
             .edid(connector.id)
             .and_then(|edid| crate::edid::identity(&edid))
@@ -460,13 +516,7 @@ impl Tty {
 
     /// Takes the modes a lit monitor offers now, and shows it in
     /// `switch_to` where that is given.
-    fn retake_modes(
-        &mut self,
-        state: &mut State,
-        index: usize,
-        connector: &fulcrum_sys::drm::Connector,
-        switch_to: Option<ModeInfo>,
-    ) {
+    fn retake_modes(&mut self, state: &mut State, index: usize, connector: &Connector, switch_to: Option<ModeInfo>) {
         let monitor = &mut self.monitors[index];
         monitor.modes.clone_from(&connector.modes);
         let output = monitor.output;
@@ -487,44 +537,14 @@ impl Tty {
     fn light(
         &mut self,
         state: &mut State,
-        connector: &fulcrum_sys::drm::Connector,
-        crtc: u32,
-        (plane, cursor): (u32, Option<u32>),
+        connector: &Connector,
+        scanout: Scanout,
+        cursor: Option<u32>,
         mode: ModeInfo,
         identity: &str,
     ) -> io::Result<Monitor> {
-        let find = |object, kind, name: &str| -> io::Result<u32> {
-            self.device
-                .properties(object, kind)?
-                .into_iter()
-                .find(|(property, _, _)| property == name)
-                .map(|(_, id, _)| id)
-                .ok_or_else(|| io::Error::other(format!("no {name} property")))
-        };
-        let props = Props {
-            crtc_mode: find(crtc, OBJECT_CRTC, "MODE_ID")?,
-            crtc_active: find(crtc, OBJECT_CRTC, "ACTIVE")?,
-            connector_crtc: find(connector.id, OBJECT_CONNECTOR, "CRTC_ID")?,
-            plane_fb: find(plane, OBJECT_PLANE, "FB_ID")?,
-            plane_crtc: find(plane, OBJECT_PLANE, "CRTC_ID")?,
-            plane_in_fence_fd: find(plane, OBJECT_PLANE, "IN_FENCE_FD").ok(),
-            src_x: find(plane, OBJECT_PLANE, "SRC_X")?,
-            src_y: find(plane, OBJECT_PLANE, "SRC_Y")?,
-            src_w: find(plane, OBJECT_PLANE, "SRC_W")?,
-            src_h: find(plane, OBJECT_PLANE, "SRC_H")?,
-            crtc_x: find(plane, OBJECT_PLANE, "CRTC_X")?,
-            crtc_y: find(plane, OBJECT_PLANE, "CRTC_Y")?,
-            crtc_w: find(plane, OBJECT_PLANE, "CRTC_W")?,
-            crtc_h: find(plane, OBJECT_PLANE, "CRTC_H")?,
-        };
         let (width, height) = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
         let name = connector.name();
-        let scanout = Scanout {
-            connector: connector.id,
-            crtc,
-            plane,
-            props,
-        };
         let (buffers, mode_blob) = self.prepare_mode(&scanout, &name, &mode, None)?;
         let cursor = match (cursor, &buffers) {
             (Some(id), Buffers::Gpu(_)) => match self.cursor_plane(id) {
@@ -552,7 +572,7 @@ impl Tty {
             front: 1,
             needs_modeset: true,
             flip_pending: false,
-            in_fence_supported: props.plane_in_fence_fd.is_some(),
+            in_fence_supported: scanout.props.plane_in_fence_fd.is_some(),
             pending_fence: None,
             damage: DamageTracker::default(),
             frames: 0,

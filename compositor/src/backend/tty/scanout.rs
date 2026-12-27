@@ -1,0 +1,281 @@
+use std::{io, os::fd::BorrowedFd};
+
+use fulcrum_sys::drm::{Connector, Device, DumbBuffer, FORMAT_XRGB8888, ModeInfo};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+use super::{
+    drm::{Scanout, dumb_pair, modeset},
+    mirror,
+};
+use crate::{image::Image, log};
+
+pub(super) struct Mirrors {
+    device: Device,
+    sinks: Vec<Sink>,
+}
+
+struct Sink {
+    connector: Connector,
+    scanout: Scanout,
+    buffers: Option<[DumbBuffer; 2]>,
+    flip: Flip,
+}
+
+#[derive(Default)]
+struct Flip {
+    front: usize,
+    pending: Option<u64>,
+    shown: Option<u64>,
+}
+
+impl Flip {
+    fn back(&self, serial: u64) -> Option<usize> {
+        (self.pending.is_none() && !self.shown(serial)).then_some(1 - self.front)
+    }
+
+    fn finish(&mut self) {
+        if let Some(serial) = self.pending.take() {
+            self.front = 1 - self.front;
+            self.shown = Some(serial);
+        }
+    }
+
+    fn shown(&self, serial: u64) -> bool {
+        self.shown.is_some_and(|shown| shown >= serial)
+    }
+}
+
+impl Mirrors {
+    pub(super) fn new(device: Device) -> Self {
+        Self {
+            device,
+            sinks: Vec::new(),
+        }
+    }
+
+    pub(super) fn fd(&self) -> BorrowedFd<'_> {
+        self.device.fd()
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        !self.sinks.is_empty()
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.sinks.iter().any(|sink| sink.flip.pending.is_none())
+    }
+
+    pub(super) fn shown(&self, serial: u64) -> bool {
+        self.sinks.iter().all(|sink| sink.flip.shown(serial))
+    }
+
+    pub(super) fn flips(&mut self) -> io::Result<()> {
+        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+        let fd = self.device.fd();
+        let mut events = [PollFd::new(&fd, PollFlags::IN)];
+        if poll(&mut events, Some(&zero))? == 0 {
+            return Ok(());
+        }
+        if !events[0].revents().contains(PollFlags::IN) {
+            return Err(io::Error::other("mirror card is unavailable"));
+        }
+        for event in self.device.read_flips()? {
+            if let Some(sink) = self.sinks.iter_mut().find(|sink| sink.scanout.crtc == event.crtc) {
+                sink.flip.finish();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.blank();
+    }
+
+    pub(super) fn blank(&mut self) {
+        for mut sink in self.sinks.drain(..) {
+            sink.release(&self.device);
+        }
+    }
+
+    pub(super) fn scan(&mut self) {
+        if let Err(error) = self.rescan() {
+            log::warning!("could not scan mirror card: {error}");
+            self.blank();
+        }
+    }
+
+    fn rescan(&mut self) -> io::Result<()> {
+        let (crtcs, connectors) = self.device.resources()?;
+        let planes = self.device.planes()?;
+        let connected: Vec<_> = connectors
+            .into_iter()
+            .filter_map(|id| match self.device.connector(id) {
+                Ok(connector) => (connector.connected && !connector.modes.is_empty()).then_some(connector),
+                Err(error) => {
+                    log::warning!("could not read mirror connector {id}: {error}");
+                    None
+                }
+            })
+            .collect();
+        self.sinks.retain_mut(|sink| {
+            if connected
+                .iter()
+                .any(|connector| connector.id == sink.connector.id && connector.modes == sink.connector.modes)
+            {
+                return true;
+            }
+            log::info!("mirror disconnected name={}", sink.connector.name());
+            sink.release(&self.device);
+            false
+        });
+        self.flips()?;
+        for connector in connected {
+            if self.sinks.iter().any(|sink| connector.id == sink.connector.id) {
+                continue;
+            }
+            match Scanout::find(
+                &self.device,
+                &connector,
+                &crtcs,
+                &planes,
+                self.sinks.iter().map(|sink| &sink.scanout),
+            ) {
+                Ok((_, scanout)) => self.sinks.push(Sink {
+                    connector,
+                    scanout,
+                    buffers: None,
+                    flip: Flip::default(),
+                }),
+                Err(error) => log::warning!("could not set up mirror {}: {error}", connector.name()),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn present(&mut self, image: &Image, serial: u64) {
+        self.sinks.retain_mut(|sink| {
+            let Some(back) = sink.flip.back(serial) else {
+                return true;
+            };
+            match sink.commit(&self.device, image, back) {
+                Ok(()) => {
+                    sink.flip.pending = Some(serial);
+                    true
+                }
+                Err(error) => {
+                    log::warning!("could not show mirror {}: {error}", sink.connector.name());
+                    sink.release(&self.device);
+                    false
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Mirrors {
+    fn drop(&mut self) {
+        self.blank();
+    }
+}
+
+impl Sink {
+    fn release(&mut self, device: &Device) {
+        if let Some(buffers) = self.buffers.take() {
+            for buffer in buffers {
+                device.destroy(buffer);
+            }
+        }
+    }
+
+    fn commit(&mut self, device: &Device, image: &Image, back: usize) -> io::Result<()> {
+        let scanout = &self.scanout;
+        if let Some(buffers) = &mut self.buffers {
+            let buffer = &mut buffers[back];
+            let change = write(scanout, buffer, image);
+            return device.commit(&[change], false, false);
+        }
+        let mut failure = io::Error::other("no usable mode");
+        let mut modes = self.connector.modes.clone();
+        modes.sort_by_key(|mode| !mode.preferred());
+        for mode in modes {
+            match light(device, scanout, mode, image, back) {
+                Ok(buffers) => {
+                    log::info!(
+                        "mirror connected name={} size={}x{} refresh={}",
+                        self.connector.name(),
+                        mode.hdisplay,
+                        mode.vdisplay,
+                        mode.refresh_millihertz()
+                    );
+                    self.buffers = Some(buffers);
+                    return Ok(());
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
+                Err(error) => failure = error,
+            }
+        }
+        Err(failure)
+    }
+}
+
+fn write(scanout: &Scanout, buffer: &mut DumbBuffer, image: &Image) -> fulcrum_sys::drm::Change {
+    let frame = mirror::scale(image, (buffer.width as i32, buffer.height as i32));
+    buffer.write(&frame.pixels, buffer.width);
+    (scanout.plane, scanout.props.plane_fb, u64::from(buffer.framebuffer))
+}
+
+fn light(
+    device: &Device,
+    scanout: &Scanout,
+    mode: ModeInfo,
+    image: &Image,
+    back: usize,
+) -> io::Result<[DumbBuffer; 2]> {
+    let size = (u32::from(mode.hdisplay), u32::from(mode.vdisplay));
+    let mut buffers = dumb_pair(device, size.0, size.1, FORMAT_XRGB8888)?;
+    let result = device.mode_blob(&mode).and_then(|blob| {
+        let mut changes = modeset(scanout, size, blob).to_vec();
+        changes.push(write(scanout, &mut buffers[back], image));
+        let result = device.commit(&changes, true, false);
+        device.destroy_blob(blob);
+        result
+    });
+    if let Err(error) = result {
+        for buffer in buffers {
+            device.destroy(buffer);
+        }
+        return Err(error);
+    }
+    Ok(buffers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Flip;
+
+    #[test]
+    fn each_mirror_waits_only_for_its_own_flip_and_skips_superseded_frames() {
+        let mut fast = Flip::default();
+        let mut slow = Flip::default();
+        for flip in [&mut fast, &mut slow] {
+            assert_eq!(flip.back(0), Some(1));
+            flip.pending = Some(0);
+        }
+        fast.finish();
+        assert_eq!(fast.back(0), None);
+        assert_eq!(fast.back(1), Some(0));
+        fast.pending = Some(1);
+        assert!(!fast.shown(1));
+        fast.finish();
+        assert!(fast.shown(1));
+        assert!(!slow.shown(0));
+        assert_eq!(slow.back(2), None);
+        slow.finish();
+        assert_eq!(slow.back(2), Some(0));
+        slow.pending = Some(2);
+        slow.finish();
+        assert!(slow.shown(1));
+        assert_eq!(slow.back(1), None);
+        assert_eq!(slow.back(3), Some(1));
+    }
+}
