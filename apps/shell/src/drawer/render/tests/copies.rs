@@ -199,6 +199,50 @@ fn the_words_for_a_place_stay_whole_and_the_status_stays_in_the_row() {
 }
 
 #[gpui::test]
+fn the_parent_can_open_review_and_both_threads_keep_their_result_after_removal(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 428.);
+    let mut copy = made(COPY);
+    let in_project = json!({"project":"tide","cwd":PROJECT});
+    let child = |copy: &Value| joined(json!({"project":"tide","cwd":COPY}), copy);
+    let done = |copy: &Value| {
+        task(
+            "done",
+            &json!({"copy":copy,"changes":{"reported":["result.txt"],"reported_count":1}}),
+        )
+    };
+    drawer.hear(&projects());
+    drawer.hear(&threads(in_project.clone(), child(&copy)));
+    drawer.hear(&parent(&done(&copy)));
+    assert!(drawer.shows("Review copies for retry"));
+    drawer.click("review-group-copies:retry");
+    assert!(drawer.shows("Project copies"), "{:?}", drawer.labels());
+    drawer.win.simulate_keystrokes("escape");
+    assert!(!drawer.shows("Project copies"));
+    assert!(row(&mut drawer).contains(ONLY_THERE));
+    copy["copy_removed"] = json!(true);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":done(&copy)}));
+    drawer.hear(&threads(in_project, child(&copy)));
+    assert!(!drawer.shows("Review copies for retry"));
+    let label = row(&mut drawer);
+    assert!(
+        label.contains("Copy removed") && label.contains("Changed result.txt."),
+        "{label}"
+    );
+    assert!(!label.contains(ONLY_THERE), "{label}");
+    let turns = json!([{"turn":1,"message":"Fix it","state":"done","answer":"The count is saved."}]);
+    open_child(&mut drawer, &child(&copy), &turns);
+    assert_eq!(
+        described(drawer.win, "Copy removed").as_deref(),
+        Some(crowbar_protocol::lever::COPY_REMOVED)
+    );
+    assert!(
+        drawer.shows(crowbar_protocol::lever::COPY_REMOVED),
+        "{:?}",
+        drawer.labels()
+    );
+}
+
+#[gpui::test]
 fn a_finished_task_says_that_its_changes_are_only_in_its_copy(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let changed = json!({"copy":made(COPY),"changes":{"reported":["worker.py"],"reported_count":1}});
