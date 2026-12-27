@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Choice, Desktop, Entry, NOTHING_SAVED, PictureFile, queue::Sending, title};
+use super::{
+    AppearanceState, Choice, Desktop, Entry, NOTHING_SAVED, PictureFile,
+    queue::{Sending, changes_lock_wallpaper, changes_own_lock_wallpaper},
+    title,
+};
 use crowbar_actions::appearance::{
-    AppearanceChange, AppearancePreferences, Wallpaper, WallpaperChange, WallpaperOrigin,
+    AppearanceChange, AppearancePreferences, LockWallpaperChange, Wallpaper, WallpaperChange, WallpaperOrigin,
+    WallpaperTarget,
 };
 use crowbar_theme::{
     Theme, ThemeColors,
     accessibility::{DisplayColors, display_colors},
     store::{LibraryTheme, SavedAppearance, ThemeOrigin},
-    wallpaper::{Adjustments, Ground, Plain, PlainWallpaper, Setup, Source},
+    wallpaper::{Adjustments, Ground, Info, Plain, PlainWallpaper, Setup, Source},
 };
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Picture<'a> {
     Saved,
+    SavedLock,
     Builtin,
     Theme(&'a str),
     Picked(Cow<'a, Source>),
@@ -34,7 +40,10 @@ pub(super) struct Look<'a> {
     kept: Option<Ground>,
     adjustments: Adjustments,
     pub(super) preferences: AppearancePreferences,
+    pub(super) lock: Option<Box<Look<'a>>>,
 }
+
+pub(super) type Backdrop = (Option<Choice>, Option<String>, bool, Option<Ground>);
 
 fn first(theme: &Theme) -> Option<&str> {
     theme.backgrounds.first().map(String::as_str)
@@ -54,6 +63,7 @@ impl<'a> Look<'a> {
             kept: None,
             adjustments: Adjustments::default(),
             preferences: AppearancePreferences::default(),
+            lock: None,
         };
         let setup = look.record().wallpaper();
         if let Some(plain) = setup.plain {
@@ -66,6 +76,17 @@ impl<'a> Look<'a> {
         look.background = look.record().background();
         look.builtin = look.record().builtin_wallpaper();
         look.preferences = *look.record().preferences();
+        look.lock = look.record().lock_wallpaper().map(|own| {
+            let plain = own.setup.plain;
+            Box::new(Self {
+                picture: plain.map_or(Picture::SavedLock, |plain| Picture::Plain(plain.kind)),
+                kept: plain.map(|plain| plain.ground(&look.record().display_colors().colors)),
+                keep: true,
+                builtin: own.builtin,
+                adjustments: own.setup.adjustments,
+                ..look.clone()
+            })
+        });
         look
     }
 
@@ -87,9 +108,9 @@ impl<'a> Look<'a> {
     pub(super) fn is_own(&self) -> bool {
         let own = match self.picture {
             Picture::Theme(_) | Picture::Builtin => true,
-            Picture::Picked(_) | Picture::Plain(_) => false,
+            Picture::Picked(_) | Picture::Plain(_) | Picture::SavedLock => false,
             Picture::Saved => {
-                let bundled = |info: &crowbar_theme::wallpaper::Info| info.origin == WallpaperOrigin::Bundled;
+                let bundled = |info: &Info| info.origin == WallpaperOrigin::Bundled;
                 self.theme() == self.record().theme_id()
                     && self.record().wallpaper().source.is_none()
                     && self.record().wallpaper_info().is_none_or(bundled)
@@ -105,6 +126,7 @@ impl<'a> Look<'a> {
                 .revision
                 .wallpaper_source()
                 .or_else(|| self.named_builtin()),
+            Picture::SavedLock => self.record().lock_wallpaper()?.setup.source,
             Picture::Theme(name) => Some(Source::Theme {
                 id: self.theme().to_owned(),
                 file: (*name).to_owned(),
@@ -128,13 +150,31 @@ impl<'a> Look<'a> {
         plain.or_else(|| self.source().map(Choice::Picture))
     }
 
+    pub(super) fn info(&self) -> Option<&'a Info> {
+        match self.picture {
+            Picture::Saved => self.record().wallpaper_info(),
+            Picture::SavedLock => self.record().lock_wallpaper_info(),
+            _ => None,
+        }
+    }
+
+    fn backdrop(&self) -> Backdrop {
+        let nameless = self.info().filter(|_| self.source().is_none());
+        let pixels = nameless.map(|info| info.revision.clone());
+        (self.wallpaper(), pixels, self.keep, self.kept)
+    }
+
     pub(super) fn shows_same_wallpaper(&self, other: &Self) -> bool {
-        let shown = |look: &Self| {
-            let info = look.record().wallpaper_info();
-            let nameless = look.picture == Picture::Saved && look.source().is_none() && info.is_some();
-            (look.wallpaper(), nameless, look.keep, look.kept)
-        };
-        shown(self) == shown(other)
+        self.backdrop() == other.backdrop()
+    }
+
+    pub(super) fn lock_backdrop(&self) -> Option<Backdrop> {
+        self.lock.as_ref().map(|own| own.backdrop())
+    }
+
+    pub(super) fn on(mut self, target: WallpaperTarget) -> Self {
+        let own = self.lock.take().filter(|_| target == WallpaperTarget::Lock);
+        own.map_or(self, |own| *own)
     }
 
     pub(super) fn background(&self) -> Option<String> {
@@ -200,7 +240,7 @@ impl AppearanceState {
         let source = match &look.picture {
             Picture::Saved => look.record().wallpaper().source.as_ref()?,
             Picture::Picked(source) => source.as_ref(),
-            Picture::Builtin | Picture::Theme(_) | Picture::Plain(_) => return None,
+            Picture::SavedLock | Picture::Builtin | Picture::Theme(_) | Picture::Plain(_) => return None,
         };
         let Source::Theme { id, file } = source else {
             return None;
@@ -217,7 +257,7 @@ impl AppearanceState {
         let left_behind = match look.picture {
             Picture::Saved if recorded.is_some() => None,
             Picture::Saved | Picture::Theme(_) | Picture::Builtin => look.source(),
-            Picture::Picked(_) | Picture::Plain(_) => None,
+            Picture::SavedLock | Picture::Picked(_) | Picture::Plain(_) => None,
         };
         let own_before = look.is_own();
         if choice.theme.is_some() && choice.setup.keep == Some(true) {
@@ -292,10 +332,35 @@ impl AppearanceState {
         look.keep = setup.keep;
         self.settle(&mut look);
         choice.preferences.apply(&mut look.preferences);
+        self.change_lock_screen(&mut look, choice);
         look
     }
 
-    pub(super) fn promised(&self) -> Vec<Look<'_>> {
+    fn change_lock_screen<'a>(&'a self, look: &mut Look<'a>, choice: &'a AppearanceChange) {
+        if choice.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop) {
+            look.lock = None;
+        }
+        if !changes_own_lock_wallpaper(choice) {
+            return;
+        }
+        let mut own = look.lock.take().unwrap_or_else(|| Box::new(look.clone()));
+        own.keep = true;
+        match &choice.lock_wallpaper {
+            Some(LockWallpaperChange::Picture(source)) => own.picture = Picture::Picked(Cow::Borrowed(source)),
+            Some(LockWallpaperChange::Plain(kind)) => {
+                own.picture = Picture::Plain(*kind);
+                own.kept = Some(kind.ground(&self.colors_of(look).colors));
+            }
+            _ => {}
+        }
+        self.settle(&mut own);
+        let mut setup = own.setup();
+        choice.lock_setup.apply(&mut setup);
+        own.adjustments = setup.adjustments;
+        look.lock = Some(own);
+    }
+
+    pub(super) fn on_its_way(&self) -> Vec<Look<'_>> {
         let saved = Look::of(self.latest.as_ref());
         let undone = || Look::of(self.latest.as_ref().and_then(|desktop| desktop.undone.as_deref()));
         let mut looks = vec![saved.clone()];
@@ -307,6 +372,14 @@ impl AppearanceState {
         if self.queue.undo {
             let back = if looks.len() > 1 { saved } else { undone() };
             looks.push(Look { saved: true, ..back });
+        }
+        looks
+    }
+
+    pub(super) fn promised(&self) -> Vec<Look<'_>> {
+        let mut looks = self.on_its_way();
+        for choice in &self.queue.ahead {
+            looks.push(self.after(&looks, choice));
         }
         looks
     }
@@ -366,11 +439,34 @@ impl AppearanceState {
     }
 
     pub(in crate::pages) fn wallpaper(&self) -> Option<Choice> {
-        self.look().wallpaper()
+        self.wallpaper_on(WallpaperTarget::Desktop)
+    }
+
+    pub(in crate::pages) fn wallpaper_on(&self, target: WallpaperTarget) -> Option<Choice> {
+        self.look().on(target).wallpaper()
     }
 
     pub(in crate::pages) fn setup(&self) -> Setup {
-        self.look().setup()
+        self.setup_on(WallpaperTarget::Desktop)
+    }
+
+    pub(in crate::pages) fn setup_on(&self, target: WallpaperTarget) -> Setup {
+        self.look().on(target).setup()
+    }
+
+    pub(in crate::pages) fn lock_screen_follows(&self) -> bool {
+        self.look().lock.is_none()
+    }
+
+    pub(in crate::pages) fn in_use(&self, target: WallpaperTarget) -> Option<Choice> {
+        let look = self.look();
+        let colors = self.colors_of(&look).colors;
+        let own = target == WallpaperTarget::Lock && look.lock.is_some();
+        let shown = look.on(target);
+        shown.wallpaper().filter(|choice| match choice {
+            Choice::Plain(kind) => !own || shown.kept.is_none_or(|kept| kept == kind.ground(&colors)),
+            Choice::Picture(_) => true,
+        })
     }
 
     fn file_of(&self, source: &Source) -> Option<&PictureFile> {
@@ -381,26 +477,38 @@ impl AppearanceState {
     }
 
     pub(in crate::pages) fn picture_file(&self) -> Option<&PictureFile> {
-        let look = self.look();
+        self.picture_file_on(WallpaperTarget::Desktop)
+    }
+
+    pub(in crate::pages) fn picture_file_on(&self, target: WallpaperTarget) -> Option<&PictureFile> {
+        let look = self.look().on(target);
         match look.picture {
             Picture::Saved => look.desktop?.picture.as_ref(),
-            Picture::Builtin => self.builtin_file(),
+            Picture::SavedLock => look.desktop?.lock_picture.as_ref(),
+            Picture::Builtin => Self::builtin_file_of(&look),
             _ => self.file_of(&look.source()?),
         }
     }
 
     pub(in crate::pages) fn builtin_file(&self) -> Option<&PictureFile> {
-        let look = self.look();
+        Self::builtin_file_of(&self.look())
+    }
+
+    fn builtin_file_of<'a>(look: &Look<'a>) -> Option<&'a PictureFile> {
         let index = Wallpaper::ALL.iter().position(|builtin| *builtin == look.builtin)?;
         look.desktop?.builtins.get(index)
     }
 
-    pub(in crate::pages) fn listed_file(&self) -> Option<&PictureFile> {
-        self.file_of(&self.look().source()?)
+    pub(in crate::pages) fn listed_file_on(&self, target: WallpaperTarget) -> Option<&PictureFile> {
+        self.file_of(&self.look().on(target).source()?)
     }
 
-    pub(in crate::pages) fn picture_before(&self) -> Option<&PictureFile> {
-        self.latest.as_ref()?.undone.as_ref()?.picture.as_ref()
+    pub(in crate::pages) fn pictures_before(&self) -> impl Iterator<Item = &PictureFile> {
+        let undone = self.latest.as_ref().and_then(|latest| latest.undone.as_ref());
+        undone
+            .into_iter()
+            .flat_map(|before| [before.picture.as_ref(), before.lock_picture.as_ref()])
+            .flatten()
     }
 
     pub(in crate::pages) fn card_file<'a>(&'a self, entry: &'a Entry) -> Option<&'a PictureFile> {
@@ -420,15 +528,23 @@ impl AppearanceState {
     }
 
     pub(in crate::pages) fn wallpaper_name(&self) -> String {
-        let look = self.look();
+        self.wallpaper_name_on(WallpaperTarget::Desktop)
+    }
+
+    pub(in crate::pages) fn wallpaper_origin_on(&self, target: WallpaperTarget) -> Option<WallpaperOrigin> {
+        self.look().on(target).info().map(|info| info.origin)
+    }
+
+    pub(in crate::pages) fn wallpaper_name_on(&self, target: WallpaperTarget) -> String {
+        let look = self.look().on(target);
         match look.wallpaper() {
             Some(Choice::Plain(kind)) => kind.label().into(),
             Some(Choice::Picture(source)) => title(&source),
-            None => match (&look.picture, look.record().wallpaper_info().map(|info| info.origin)) {
-                (Picture::Saved, Some(WallpaperOrigin::Personal)) => "Your picture".into(),
-                (Picture::Saved, Some(WallpaperOrigin::Ambiguous)) => "Unverified picture".into(),
-                (Picture::Saved, Some(WallpaperOrigin::Bundled)) => "Saved wallpaper".into(),
-                _ => look.builtin.label().into(),
+            None => match look.info().map(|info| info.origin) {
+                Some(WallpaperOrigin::Personal) => "Your picture".into(),
+                Some(WallpaperOrigin::Ambiguous) => "Unverified picture".into(),
+                Some(WallpaperOrigin::Bundled) => "Saved wallpaper".into(),
+                None => look.builtin.label().into(),
             },
         }
     }
@@ -438,10 +554,12 @@ impl AppearanceState {
         let what = match (theme, &choice.wallpaper) {
             (Some(entry), _) => self.name_of(entry.theme()),
             (None, Some(_)) => "The wallpaper".into(),
+            (None, None) if changes_lock_wallpaper(choice) => return "The lock screen wallpaper was".into(),
             (None, None) => return "Your change was".into(),
         };
         let picture = theme.is_some() && !matches!(choice.wallpaper, None | Some(WallpaperChange::Follow));
-        match (picture, choice.preferences.is_empty() && choice.setup.is_empty()) {
+        let alone = choice.preferences.is_empty() && choice.setup.is_empty() && !changes_lock_wallpaper(choice);
+        match (picture, alone) {
             (false, true) => format!("{what} was"),
             (true, true) => format!("{what} and the wallpaper were"),
             (false, false) => format!("{what} and your other changes were"),

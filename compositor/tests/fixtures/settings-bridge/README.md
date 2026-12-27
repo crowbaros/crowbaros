@@ -1,6 +1,7 @@
 # The settings bridge's contract
 
-Display, input, power and window settings reach Fulcrum over the settings bridge.
+Display, input, power and window settings reach Fulcrum over the settings bridge,
+and so does a request to lock the desktop.
 A client sends the shell one request on the socket `CROWBAR_DISPLAY_SOCKET`
 names, the shell passes it to Fulcrum over its control channel, and Fulcrum's
 reply goes back the same way. The shell also shares the frame capabilities it
@@ -25,6 +26,7 @@ Each file is one JSON document, named `<op>.<direction>.json`.
 | `configure_window_default` | [`configure_window_default.request.json`](configure_window_default.request.json) | [`configure_window_default.reply.json`](configure_window_default.reply.json) |
 | `configure_window_app` | [`configure_window_app.request.json`](configure_window_app.request.json) | [`configure_window_app.reply.json`](configure_window_app.reply.json) |
 | `clear_window_placement` | [`clear_window_placement.request.json`](clear_window_placement.request.json) | [`clear_window_placement.reply.json`](clear_window_placement.reply.json) |
+| `lock` | [`lock.request.json`](../shell-control/lock.request.json) | [`lock.reply.json`](../shell-control/lock.reply.json) |
 | `frame_capabilities` | [`frame_capabilities.request.json`](../shell-control/frame_capabilities.request.json) | [`frame_capabilities.reply.json`](../shell-control/frame_capabilities.reply.json) |
 
 Each write reply shows a successful request. Each query's reply is what Fulcrum
@@ -40,6 +42,11 @@ sends for one known state:
   Writes carry one flat rectangle in whole basis points. An app may opt out
   with `mode: "app_default"` and no rectangle. Clear by app ID, or pass
   `all: true` to clear the whole configuration before replay.
+
+The `lock` exchange is the [shell's own](../shell-control/README.md). The reply
+says that the session is locked. It comes once every display shows that, or
+after a second. The shell sends Fulcrum a `lock` from the person's own programs
+alone and refuses everyone else's itself. The bridge has no `unlock`.
 
 The `frame_capabilities` exchange is shared with the [shell's control
 channel](../shell-control/README.md#window-frames). The tests
@@ -72,7 +79,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | Fulcrum | `control::requests::tests`, in [`src/control/requests.rs`](../../../src/control/requests.rs) | Each request is read as its op and fields and does what it names, and each reply is what Fulcrum writes for the state above |
 | The shared definition both ends below are built on | `every_message_of_the_contract_is_read_into_its_type_and_written_back_as_it_was`, in [`libs/crowbar-protocol/src/settings_bridge.rs`](../../../../libs/crowbar-protocol/src/settings_bridge.rs) | Every request and reply here is read into its type and written back as it was, and each op is named as it is here |
 | The shell | `display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged`, in [`apps/shell/src/control_server.rs`](../../../../apps/shell/src/control_server.rs) | The shell takes each request, sends Fulcrum the same op and fields, and hands back the reply as it came |
-| The actions library | `socket_bridge_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/fulcrum.rs`](../../../../libs/crowbar-actions/src/fulcrum.rs) | The client sends the input, power and window placement requests and reads their replies |
+| The actions library | `socket_bridge_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/fulcrum.rs`](../../../../libs/crowbar-actions/src/fulcrum.rs) | The client sends the input, power, window placement and lock requests and reads their replies |
 | The actions library's display client, which the `displays` actions and Studio Settings call | `display_client_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/displays/tests.rs`](../../../../libs/crowbar-actions/src/displays/tests.rs) | The client queries and configures displays, starts a trial and returns its name and deadline in each decision |
 
 An op or a field renamed at one end fails that end's test. Renamed here to

@@ -144,6 +144,37 @@ fn the_beside_view_uses_the_parent_and_never_substitutes_the_open_child() {
 }
 
 #[test]
+fn a_child_can_return_its_own_results_while_its_parent_is_open_beside_it() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("two".into()));
+    let mut task = assignment("other", 0, "held");
+    task["group"] = json!("nested");
+    task["state"] = json!("done");
+    ctrl.handle_event(
+        parse_agent_event(&json!({"reply":"resumed","thread":"two",
+        "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"two"},
+        "turns":[{"turn":1,"state":"done","message":"Check the chapter","tasks":[task]}]}))
+        .unwrap(),
+    );
+    ctrl.handle_event(parse_agent_event(&json!({"reply":"task-parent","thread":"two","parent":parent()})).unwrap());
+    let report = RecoverTasks {
+        thread: "two".into(),
+        group: "nested".into(),
+        ..request(RecoveryAction::ReturnResults {})
+    };
+    let mut wrong = report.clone();
+    wrong.thread = "parent".into();
+    assert!(act(&mut ctrl, ThreadAction::RecoverTasks(wrong)).is_empty());
+    let mut stale = report.clone();
+    stale.revision -= 1;
+    assert!(act(&mut ctrl, ThreadAction::RecoverTasks(stale)).is_empty());
+    let sent = act(&mut ctrl, ThreadAction::RecoverTasks(report.clone()));
+    assert!(sent.contains(&AgentEffect::SendLeverCommand(AgentCommand::RecoverTasks(report))));
+    assert_eq!(ctrl.state().thread(), Some("two"));
+}
+
+#[test]
 fn group_stop_closes_the_repeat_warning_before_a_late_confirmation_can_act() {
     for from_drawer in [true, false] {
         let mut ctrl = open_parent();

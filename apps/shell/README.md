@@ -43,10 +43,10 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-reply`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-question-answered`, `request-question-long`, `request-question-several`, `request-question-skipped`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, `delegates-project-queue`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-result-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -144,6 +144,8 @@ that the confirmation wraps without hiding **Cancel**.
 | `delegates-waiting-held` | A task waits for an interrupted one. Resume that one, or close the group. The note says that closing it ends the task that waits. |
 | `delegates-waiting-message` | Two results are on hold and the last task is ready. Its row and the note say that writing to the thread releases both. |
 | `delegate-order-held` | A delegate was interrupted after it gave an order. The last task is ready. Its row asks for a decision, and the group can only be closed. The parent's row says **Waiting for you**. |
+| `delegate-result-held` | **1 on hold** opens the thread that gave the work and offers **Return saved results**. |
+| `delegates-project-queue` | Two delegates are working in Tide. The summary waits for a project place. Its row gives the limit of two and offers **Stop**. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -1710,6 +1712,14 @@ exercise the choices and verify which prompts reach the harness.
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
+- **Result on hold** means the person can bring back a result that would
+  otherwise stay there, including one for a child whose own task ended.
+  The **on hold** count above the list opens the thread that gave the work
+  or offers a choice of threads. A folded project shows its own count
+  when no question, failure or live work takes its place.
+  Each count includes a thread once, even when it holds several results.
+  A parent row can show a child's hold without adding to that count.
+  A question still shows **Waiting for you**.
 - **Results for turn 2** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Retry**. **Stop all** in the
@@ -1900,7 +1910,8 @@ exercise the choices and verify which prompts reach the harness.
   task gives that space to its parent until all three columns fit.
   An expanded heading shows drafts and the five most recently active threads.
   Older threads stay visible when selected, waiting, working, queued or
-  holding a draft. **Show more** reveals up to five more threads at a time.
+  holding a draft or a result. **Show more** reveals up to five more
+  threads at a time.
   The list scrolls to fit the new rows and puts the keyboard on the first one.
   Click a failed or unread count to open the thread, or choose one when
   several match. The count stays available when a matching thread is
@@ -2520,13 +2531,35 @@ exercise the choices and verify which prompts reach the harness.
   compositor to unlock; a wrong one shows "Wrong password" after a pause.
   Without a helper, as in the nested experiment, its Unlock button or Enter
   asks the compositor to unlock.
-  The time, name and sign-in controls stay together as the display changes
-  size or scale. The date, logo and avatar appear when space allows.
-  Progress and errors have a place below the field. The password field
-  shows up to 22 dots and keeps its value out of the accessibility tree.
-  Backspace removes the last character and Escape clears the field.
+  The password field shows up to 22 dots and keeps its value out of the
+  accessibility tree. Backspace removes the last character and Escape
+  clears the field. While Caps Lock is on, the field has a sign for it and
+  the line below says so. Progress and errors use that same line, and
+  nothing moves.
+- The lock screen has [four layouts](../../DESIGN.md#lock-screen) and draws
+  the desktop's wallpaper with its Fit, Dim and Tint, or
+  [its own](../../docs/appearance/architecture.md#the-lock-screens-wallpaper).
+  It follows the applied theme and style, and keeps Manrope and its own
+  sizes. The [shared face](../../libs/crowbar-ui/README.md#lock-screen)
+  chooses the ink of the clock and the date from the pixels behind them. The
+  shell [makes it ready](src/lock/look.rs) for each display, at the size
+  and scale its wallpaper layer has, on a background thread. It does so when
+  the appearance, a display, its scale, the time format or the number of
+  digits in the hour changes, so the lock screen opens finished. Theme
+  previews never reach it. A picture that was replaced leaves the lock
+  screen as soon as the shell reads the new choice, before the next
+  picture's pixels arrive. Until the next one is ready, and until the
+  launcher sends the first appearance, the controls stand on the plain
+  canvas color of the saved theme. A new color, dimming or layout for the
+  same picture keeps the last look until the new one is ready, also during
+  a preview. If its own picture cannot be read, it shows the desktop's.
 
-  ![The sign-in field and arrow beside the Nightwatch wing at 300% scale](docs/assets/sign-in-compact.webp)
+  ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
+
+  [Split over a gradient in Warm Paper](docs/assets/lock-split.webp) ·
+  [Left in Nullkeel Light](docs/assets/lock-left.webp) ·
+  [Minimal with Caps Lock on](docs/assets/lock-minimal.webp) ·
+  [An error on a small display](docs/assets/lock-compact.webp)
 - The shell asks Base's launcher service to start an app, and the launcher
   starts it as the person's account. The shell follows the person's
   [saved appearance](#following-the-saved-appearance) through that service.
@@ -2537,6 +2570,10 @@ exercise the choices and verify which prompts reach the harness.
   `configure_input`, `power_config`, and `configure_power`.
   It also answers `frame_capabilities` from the same negotiation the shell
   uses for window frames. Apps cannot set frames or cursors on this socket.
+  `lock` locks the desktop, for `crowbar power lock` and **Lock Now** in Studio
+  Settings. Only the person's own programs may send it: it is refused to an
+  Agent's thread, to Lever, to a program that a bus started and to a caller
+  the shell cannot identify. `unlock` is refused to everyone.
   Before serving requests, it reads saved Input and Power files through the
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never
@@ -2811,7 +2848,9 @@ schedules no more frames. Run `cargo test --locked --all-features
 Choose an original in the theme switcher. The launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
 the same revision in the active selection, and for the same theme and
-filename where the picture belongs to the applied theme. A
+filename where the picture belongs to the applied theme. The catalog has
+to name the same family for the desktop's picture or the lock screen's own,
+so an override of the theme brings the ordinary picture back. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
 Personal pictures, local overrides, unmarked pixels, artwork with no
@@ -2819,8 +2858,9 @@ painter and any picture shown with **Fit** or **Center** keep their ordinary
 rendering.
 
 - The [worker](src/wallpaper/native.rs) runs one job at a time, including
-  cache I/O and conversion for GPUI. It keeps at most four distinct
-  targets and 256 MiB of native RGBA frames for the current artwork.
+  cache I/O and conversion for GPUI, over the desktop's artwork and the lock
+  screen's own. For each of the two it keeps at most four distinct
+  targets and 256 MiB of native RGBA frames.
   Equal sizes share one result. An extra display outside either budget
   continues showing the fallback.
 - Each render allows up to 16,384 pixels per edge, 33,554,432 pixels in

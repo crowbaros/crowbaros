@@ -148,6 +148,10 @@ pub(super) fn encode(
 
 impl PersonalPicture {
     pub fn read(path: &Path) -> Result<Self, ActionError> {
+        Self::read_with_digest(path).map(|(picture, _)| picture)
+    }
+
+    pub(super) fn read_with_digest(path: &Path) -> Result<(Self, [u8; 32]), ActionError> {
         if !path.is_absolute() {
             return Err(ActionError::invalid_input("Choose an absolute local image path."));
         }
@@ -155,6 +159,7 @@ impl PersonalPicture {
             .map_err(|_| ActionError::invalid_input("Choose a readable image file of at most 64 MiB."))?;
         let unusable = |_| ActionError::invalid_input("This image is damaged, too large or unsupported.");
         let own = images::size(&source).map_err(unusable)?;
+        let digest = Sha256::digest(&source).into();
         let image = images::wallpaper_pixels(source).map_err(unusable)?;
         let bytes = encode(
             WallpaperOrigin::Personal,
@@ -163,6 +168,6 @@ impl PersonalPicture {
             image.height(),
             image.as_raw(),
         )?;
-        Ok(Self(Arc::new(bytes)))
+        Ok((Self(Arc::new(bytes)), digest))
     }
 }

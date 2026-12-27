@@ -609,6 +609,7 @@ fn after_a_restart_lever_starts_or_ends_the_work_but_wakes_no_parent_until_the_p
             if finished {
                 let prompt = plan.open(1);
                 assert!(prompt.contains("Twelve calls."), "{prompt}");
+                assert!(plan.working.holding_results().is_empty());
                 plan.ends(1, "All is well.", TurnOutcome::Done);
             } else {
                 plan.never_starts(
@@ -620,6 +621,7 @@ fn after_a_restart_lever_starts_or_ends_the_work_but_wakes_no_parent_until_the_p
             assert_eq!(plan.parent_turns(), "1");
             assert!(plan.shown.is_empty(), "{:?}", plan.shown);
             if writes {
+                assert_eq!(plan.working.holding_results(), std::slice::from_ref(&parent));
                 let sent = json!({"op":"send","thread":parent,"text":"Where were we?"});
                 assert_eq!(person(&mut plan.working.pair, &sent)["reply"], "sent");
                 open_on(&mut plan.working, &parent, "main", FULL, MODEL);

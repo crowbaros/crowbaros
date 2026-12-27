@@ -49,6 +49,8 @@ conventions:
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
+     - `wallpaper set`, `wallpaper adjust`, `wallpaper pin` and
+       `wallpaper follow` also do this for the [lock screen](#lock-screen).
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
      - [`theme export`](#export-a-theme) (`mutates: true`,
@@ -137,6 +139,9 @@ conventions:
        `lock_after_secs` (`0..=7200`) and `suspend_after_secs` (`0..=14400`),
        applies live via Fulcrum's settings bridge when configured, and saves
        `power.json` atomically under `power.lock`.
+     - `power lock` (`mutates: true`, `needs_root: false`) — [locks the
+       desktop](#locking-the-desktop) now, for the person alone. No action
+       unlocks it.
      - `power restart`, `power off`, and `power sleep` (`mutates: true`,
        `needs_root: true`) — run Void's `reboot`, `poweroff`, or `zzz` through
        Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
@@ -944,6 +949,25 @@ atomically under `input.lock` / `power.lock`).
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
 
+### Locking the desktop
+
+`crowbar power lock` locks the desktop, as **Lock** in the bar and the launcher
+does, and returns `{"locked": true}` once the session is locked. It takes no
+arguments. Locking a locked desktop changes nothing. Locking ends a recording,
+which is saved, and clears the clipboard history. With no desktop to lock it
+fails with `unavailable`. **Lock Now** in [Studio
+Settings](../../apps/studio-settings/README.md#the-lock-screen) calls the same
+function, `power::lock_with`.
+
+The request is `lock` on the settings bridge above. The bridge has no `unlock`,
+and neither has this library: only the person's password on the lock screen
+unlocks the desktop.
+
+Locking is the person's alone. The catalog names `power lock` in `person_only`,
+so Lever makes no tool of it, and the shell refuses it to an Agent's thread, to
+Lever, to a program that a bus started and to a caller it cannot identify, with
+`unavailable`.
+
 ## Sound
 
 Run `crowbar sound get` to choose an output or input. Use the ID and exact
@@ -1253,12 +1277,11 @@ A start while the Agent records ends that recording, saves it and then begins.
 A second start of the person's own, or a stop with nothing recording, is
 `conflict`. So is a start that the person stopped before it began. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
-disk or a missing service is `unavailable`. The catalog has no mark for an
-action only the person may take, so Lever lists these six to the Agent. The
-recorder refuses every one from a thread as `permission-denied`, and their
-summaries say so. It refuses a program that the session bus started the same way,
-in a terminal the portal opened for the person too, since the bus does not say
-who asked for it.
+disk or a missing service is `unavailable`. The catalog names these six in
+`person_only`, so Lever makes no tools of them. The recorder refuses every one
+from a thread as `permission-denied`. It refuses a program that the session bus
+started the same way, in a terminal the portal opened for the person too, since
+the bus does not say who asked for it.
 
 ## Services
 
@@ -2356,7 +2379,9 @@ show Nullkeel Dark.
 `wallpaper adjust`, `wallpaper pin` and `wallpaper follow` return the
 revision each saved, or the current one if the desktop already matched. They add `applications`,
 the [result for each app](#retrying-application-settings), and `warnings`
-if an app's files could not be updated.
+if an app's files could not be updated. When a change reaches the
+[lock screen](#lock-screen), `lock_screen_change` says in a sentence what it
+did there. It is absent if the lock screen looks and acts as before.
 
 | Field | Meaning |
 | --- | --- |
@@ -2373,6 +2398,7 @@ if an app's files could not be updated.
 | `wallpaper_pinned` | The wallpaper stays when the theme changes. |
 | `wallpaper_choice` | What `wallpaper set` takes to show this wallpaper again, unless its picture or theme was removed since. Null for pixels without a file. |
 | `wallpaper_adjustments` | [`fit`, `dim` and `tint`](#wallpapers). |
+| `lock_screen` | The [lock screen](#lock-screen): its `layout`, whether it `follows_desktop`, and the wallpaper on show there in `wallpaper`, `wallpaper_origin`, `wallpaper_revision`, `wallpaper_choice` and `wallpaper_adjustments`. While it follows, these are the desktop's. |
 | `visuals` | [Style, density and overrides](#desktop-style-and-density). |
 | `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
 | `icons`, `cursor` | [Icon treatment, folder color and app icons](#icons), and [cursor family and size](#cursors). |
@@ -2519,8 +2545,8 @@ with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark, Signal Feather and the
-default style, density, fonts, icons, cursor and text size. The lock
-screen is centered and follows the desktop. Reset keeps reduced motion,
+default style, density, fonts, icons, cursor and text size. The [lock
+screen](#lock-screen) is centered and follows the desktop. Reset keeps reduced motion,
 ends any trial and pauses automatic appearance changes. The library and
 its files stay in place.
 
@@ -2668,7 +2694,8 @@ Use JSON for a filename that starts with a hyphen.
 
 ### Wallpapers
 
-Any wallpaper goes with any theme. Studio Settings’ [Wallpapers page](../../apps/studio-settings/README.md#wallpapers)
+Any wallpaper goes with any theme, and the [lock screen](#lock-screen) can
+have one of its own. Studio Settings’ [Wallpapers page](../../apps/studio-settings/README.md#wallpapers)
 and these commands share one [list](src/appearance/wallpapers.rs).
 
 ```sh
@@ -2680,8 +2707,8 @@ crowbar wallpaper adjust --fit fit --dim 20 --tint on --keep on
 crowbar wallpaper remove @added/coast.jpg
 ```
 
-`wallpaper list` returns the wallpaper `shown`, null if it is not in the
-list, and all `wallpapers`, each with its ID as `wallpaper` and the `themes`
+`wallpaper list` returns the wallpaper `shown` on the desktop and the one on
+the `lock_screen`, null if it is not in the list, and all `wallpapers`, each with its ID as `wallpaper` and the `themes`
 that have it. Two themes with
 the same file give one entry. An ID has one of these forms.
 
@@ -2709,15 +2736,51 @@ They hold for every wallpaper and one [Undo](#undo) takes them back.
 `wallpaper add PATH` copies a picture to `Pictures/Wallpapers` and answers
 with its ID. The original stays as it is, a picture that is already there is
 not copied twice and the desktop does not change. A new picture never takes
-the ID of one that the desktop or Undo still shows, even after that one was
+the ID of one that the desktop, the lock screen or Undo still shows, even after that one was
 removed. A long filename is cut so that it and its number fit. `--generated` files it with the pictures a Model made. `wallpaper remove` moves an `@added` or
 `@generated` picture to the Trash and refuses every other ID. The desktop
-goes on showing a removed picture until another is chosen.
+and the lock screen go on showing a removed picture until another is chosen.
 
 Every PNG, JPEG, WebP, GIF, BMP and TIFF file the person puts in the folder by
 hand is listed too, whatever their number. Hidden files, links and names with
 `..` or a backslash are not, and no command takes them. Adding a link copies
 the picture it points to. The folder itself may be a link to another disk.
+
+### Lock screen
+
+The lock screen shows the desktop's wallpaper with the same fit, dim and
+tint until the person gives it its own. Its own wallpaper stays when the
+theme or the desktop changes, and a solid color or gradient keeps the colors
+it was chosen in. None of these commands changes the desktop.
+
+```sh
+crowbar appearance set --lock-layout split
+crowbar wallpaper set nord/long-night.webp --lock
+crowbar wallpaper pin ./portrait.png --lock
+crowbar wallpaper adjust --lock --dim 20
+crowbar wallpaper follow --lock
+```
+
+| Command | On the lock screen |
+| --- | --- |
+| `wallpaper set`, `wallpaper pin` | Show this wallpaper there. The lock screen's fit, dim and tint stay. |
+| `wallpaper adjust` | Set `fit`, `dim` or `tint`. `--keep on` keeps what is on show there when the desktop changes. `--keep off` is refused, because `wallpaper follow` does that. |
+| `wallpaper follow` | Show the desktop's wallpaper again, now and after each change. |
+
+A lock screen that follows the desktop first gets a copy of the desktop's
+wallpaper with its fit, dim and tint, so only what the command names looks
+different. In JSON, pass `"target":"lock"`, for example
+`{"background":"@solid","target":"lock"}`. `wallpaper next` changes the
+desktop alone, and a lock screen that follows it.
+
+`appearance set` takes the same choices together with those of the desktop,
+as one revision and one [Undo](#undo).
+
+| Flag | JSON key | Values |
+| --- | --- | --- |
+| `--lock-layout` | `lock_layout` | `centered` (default), `left`, `split`, `minimal` |
+| `--lock-wallpaper` | `lock_wallpaper` | What `wallpaper set` takes, where a filename is a background of the theme in the same change or of the applied one. `@desktop` follows the desktop. |
+| `--lock-fit`, `--lock-dim`, `--lock-tint` | `fit`, `dim` and `tint` in `lock_adjustments` | As for `wallpaper adjust`. They are refused beside `@desktop`. |
 
 ### Personal pictures
 
@@ -2735,8 +2798,9 @@ The JSON input for `wallpaper pin` takes an absolute path, for example
 `{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
 filename. The source path stays out of replies and the saved record.
 The picture is kept across themes, as with `wallpaper adjust --keep on`.
-`wallpaper follow` takes `{}` and restores the applied theme's own
-picture, also after a color, a gradient or a picture of another theme. A missing or damaged picture leaves the pinned one intact. An
+`wallpaper follow` with `{}` restores the applied theme's own picture on the
+desktop, also after a color, a gradient or a picture of another theme. For the
+lock screen it takes a [`target`](#lock-screen). A missing or damaged picture leaves the pinned one intact. An
 unverified picture has the same protection as a personal photo.
 
 Naming a background with `wallpaper set BACKGROUND`,
@@ -2769,7 +2833,8 @@ while let Some((request, image)) = arrivals.next().await { /* keep it and redraw
 - `queue.show` takes the pictures the view still lacks, the most urgent
   first. It replaces the list before it: what scrolled away is dropped
   unless a worker already began it, and then its result is dropped.
-- The first argument of the closure is an error for a file that is no picture.
+- The first argument of the closure is an error for a file that is no picture,
+  and for the pixels of a saved wallpaper that are not as they were saved.
   Remember that too, or the view asks again. After the library changes, forget
   the view's pictures and call `queue.restart`.
 - `Thumbnails::get` does the same for one picture on the calling worker.
@@ -3206,8 +3271,8 @@ the lock. Under it, the writer checks the chosen theme, image location and
 SHA-256 of the source bytes again before publishing the prepared pixels.
 
 [`apply`](src/appearance/change.rs) takes an `AppearanceChange` with a
-theme, a wallpaper, preferences or any of them, and merges it with the
-latest desktop in one revision. Two programs that change different
+theme, a wallpaper, preferences, the lock screen's wallpaper or any of them,
+and merges it with the latest desktop in one revision. Two programs that change different
 settings both succeed. `expected_revision` refuses a change to a desktop
 the person has not seen. `undo` takes one too.
 
@@ -3218,7 +3283,14 @@ its digest. Both run on a worker and leave the account untouched.
 Viewer and Files call `set_personal_wallpaper` with normalized pixels and
 the revision they showed. `crowbar wallpaper pin` reads a file once with
 `PersonalPicture::read` and passes it to `apply`. A newer wallpaper or
-theme is a conflict. A change to another setting is not.
+theme is a conflict. A change to another setting is not. Viewer calls
+`set_personal_lock_wallpaper` and `follow_desktop_wallpaper` the same way for
+the lock screen, where only a newer wallpaper of the lock screen is a conflict.
+
+These checks run under the lock and cover what changed while the pixels were
+prepared. Viewer and Files start with `load_wallpaper_for_edit`, which is
+stricter: any change of the appearance since the control was drawn is a
+conflict, a change to another setting too.
 
 A [`WorkingTheme`](src/appearance/library/mod.rs) is a theme open for
 editing, in memory. `open_theme` reads one, `save_theme` writes it and

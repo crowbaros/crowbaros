@@ -41,12 +41,20 @@ pub struct Status {
     pub origin: Option<Origin>,
     pub plain: Option<Plain>,
     pub keep: bool,
+    /// Who supplied the pixels of the lock screen's own wallpaper. None while it follows the
+    /// desktop, or shows built-in artwork or a plain color.
+    pub lock_origin: Option<Origin>,
 }
 
 impl Status {
     /// Whether the wallpaper stays when the theme changes.
     pub fn pinned(self) -> bool {
         self.keep
+    }
+
+    /// Whether the lock screen has a picture of its own that does not come from a theme.
+    pub fn lock_is_personal(self) -> bool {
+        self.lock_origin.is_some_and(|origin| origin != Origin::Bundled)
     }
 }
 

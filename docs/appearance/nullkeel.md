@@ -142,13 +142,12 @@ separate 64 px mark is 1,081 bytes.
   still need a desktop review.
 - In static center crops of the wallpaper files at 16:9, 4:3 and 43:18,
   the contour studies keep the central spine visible. Nightwatch loses
-  part of the beak at 4:3 and the perch at 43:18. The shell positions its
-  built-in Nightwatch at the right edge. Catalog pixels use a centered
-  cover fit, so review this optional background through both paths.
+  part of the beak at 4:3 and the perch at 43:18. The shell places it like
+  any other picture, on the desktop and on the lock screen.
 - The [frame request](../../apps/shell/src/compositor/fulcrum.rs) carries
   focus, line and canvas. [Fulcrum's ask](../../compositor/src/ask/look.rs)
   owns its palette and type. This separation was checked in source only.
   Follow the [requested review](../../apps/theme-studio/README.md#requested-captures)
   for live focus, Agent states, trusted asks, reduced motion,
   small and high-DPI displays and narrow and ultrawide crops behind windows
-  and the dock. Check that Nightwatch keeps the crow and perch visible.
+  and the dock.

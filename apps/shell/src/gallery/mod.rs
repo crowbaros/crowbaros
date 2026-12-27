@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 177] = [
+pub(crate) const SCENES: &[&str] = &[
     "thread",
     "thread-more",
     "generated-image",
@@ -203,6 +203,7 @@ pub(crate) const SCENES: [&str; 177] = [
     "delegate-waiting",
     "delegate-order",
     "delegate-order-held",
+    "delegate-result-held",
     "delegate-grandchild",
     "delegate-copies-preparing",
     "delegate-copies",
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn every_scene_reaches_a_state_from_its_records() {
-        for name in SCENES {
+        for &name in SCENES {
             let scene = scene(name);
             let mut controller = AgentController::restore(
                 crate::gallery::DraftArchive::default(),
@@ -1149,6 +1150,17 @@ mod tests {
                             .collect::<Vec<_>>(),
                         [false, false, true]
                     );
+                }
+                "delegate-result-held" => {
+                    assert!(state.list_view());
+                    let owners: Vec<_> = state
+                        .threads()
+                        .iter()
+                        .filter(|row| row.result_on_hold)
+                        .map(|row| row.thread.as_str())
+                        .collect();
+                    assert_eq!(owners, ["restart"]);
+                    assert!(state.threads().iter().all(|row| !row.waiting && !row.working));
                 }
                 "delegate-order-held" => {
                     let snapshot = controller.render_snapshot();

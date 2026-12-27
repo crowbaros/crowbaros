@@ -310,13 +310,20 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
     } else {
         saved.shipped_backgrounds(store)
     };
+    let lock_wallpaper = saved.lock_wallpaper_info().cloned();
+    let family = |(id, file): (&str, &str)| {
+        let theme = catalog.iter().find(|theme| theme.id == id)?;
+        store.collection_family(theme, file).map(str::to_owned)
+    };
     let original_family = wallpaper
         .as_ref()
         .and_then(|info| active.artwork(info))
-        .and_then(|(id, file)| {
-            let theme = catalog.iter().find(|theme| theme.id == id)?;
-            store.collection_family(theme, file).map(str::to_owned)
-        });
+        .and_then(family);
+    let lock_original_family = lock_wallpaper
+        .as_ref()
+        .zip(active.lock_screen.wallpaper.as_ref())
+        .and_then(|(info, own)| own.artwork(info))
+        .and_then(family);
     let mut snapshot = AppearanceSnapshot {
         trial_sequence: trial.as_ref().map(|shown| shown.sequence),
         requires_receipt: trial.as_ref().is_some_and(|shown| shown.requires_receipt),
@@ -328,9 +335,10 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
             themes: Vec::new(),
             shipped_backgrounds,
             original_family,
+            lock_original_family,
         },
         wallpaper,
-        lock_wallpaper: saved.lock_wallpaper_info().cloned(),
+        lock_wallpaper,
     };
     let mut bytes = Reply::Accepted(&snapshot).to_value().to_string().len() + 1;
     if bytes > MAX_APPEARANCE_REPLY_BYTES {
@@ -628,6 +636,22 @@ mod tests {
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
         );
+        let families = || {
+            let Themes {
+                original_family,
+                lock_original_family,
+                ..
+            } = snapshot_in(&store, uid, None).unwrap().catalog;
+            (original_family, lock_original_family)
+        };
+        assert_eq!(families(), (None, Some("ember".into())));
+        let folder = store.user_themes_dir().join("ember-daylight");
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        assert_eq!(families(), (None, None));
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(families(), (None, Some("ember".into())));
         apply(&theme.id);
         fs::remove_file(art).unwrap();
         assert!(original(&revision).is_null());

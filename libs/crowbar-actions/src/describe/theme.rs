@@ -173,8 +173,8 @@ pub(super) fn change(id: ActionId, summary: &str, description: &str, input_schem
 pub(super) fn wallpaper_adjust(id: ActionId) -> ActionDescriptor {
     change(
         id,
-        "Change how the wallpaper is shown on every display.",
-        "Set any of fit, dim, tint and keep. Omitted choices stay. They hold for every wallpaper until changed. Keep leaves the wallpaper, and the colors of a solid or gradient one, in place when the theme changes. Reverse it with appearance undo.",
+        "Change how the wallpaper is shown on every display or on the lock screen.",
+        "Set any of fit, dim, tint and keep. Omitted choices stay. They hold for every wallpaper until changed. Keep leaves the wallpaper, and the colors of a solid or gradient one, in place when the theme changes. With target lock, a lock screen that follows the desktop first gets its own copy of that wallpaper, and the desktop stays. Reverse it with appearance undo.",
         super::wallpaper::adjust_input(),
     )
 }
@@ -230,10 +230,10 @@ pub(super) fn wallpaper_set(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Set any wallpaper: a background of the applied theme, one from wallpaper list, @solid or @gradient.",
-        "Use a background filename of the applied theme to show it and follow the theme again. Use an ID from wallpaper list for a wallpaper of another theme or a picture of the person's, @solid for the theme's canvas color, or @gradient for a calm gradient of its colors. The theme does not change, and wallpaper adjust --keep decides whether the wallpaper stays when it does. Reverse it with appearance undo.",
+        "Use a background filename of the applied theme to show it and follow the theme again. Use an ID from wallpaper list for a wallpaper of another theme or a picture of the person's, @solid for the theme's canvas color, or @gradient for a calm gradient of its colors. The theme does not change, and wallpaper adjust --keep decides whether the wallpaper stays when it does. With target lock, the lock screen gets its own wallpaper, which stays when the theme or the desktop changes. Reverse it with appearance undo.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["background"],
-            "properties": { "background": super::wallpaper::choice() }
+            "properties": { "background": super::wallpaper::choice(), "target": super::wallpaper::target() }
         }),
     )
 }
@@ -242,7 +242,7 @@ pub(super) fn wallpaper_next(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Choose the next background from the saved theme.",
-        "Choose the next background in catalog order, wrapping to the first. If a wallpaper is pinned, release it with wallpaper follow first.",
+        "Choose the next background in catalog order, wrapping to the first. If a wallpaper is pinned, release it with wallpaper follow first. A lock screen with its own wallpaper keeps it.",
         json!({ "type": "object", "additionalProperties": false, "properties": {} }),
     )
 }
@@ -251,10 +251,13 @@ pub(super) fn wallpaper_pin(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Pin a personal picture across themes.",
-        "Save a normalized local image without its path. The picture stays through theme changes until wallpaper follow or a named background. Nothing is added to the person's wallpapers. Use wallpaper add and wallpaper set for that.",
+        "Save a normalized local image without its path. The picture stays through theme changes until wallpaper follow or a named background. Nothing is added to the person's wallpapers. Use wallpaper add and wallpaper set for that. With target lock, only the lock screen shows the picture.",
         json!({
             "type":"object", "additionalProperties":false, "required":["path"],
-            "properties":{"path":{"type":"string","pattern":"^/","description":"Absolute path to a local image, up to 64 MiB."}}
+            "properties":{
+                "path":{"type":"string","pattern":"^/","description":"Absolute path to a local image, up to 64 MiB."},
+                "target":super::wallpaper::target()
+            }
         }),
     )
 }
@@ -262,9 +265,9 @@ pub(super) fn wallpaper_pin(id: ActionId) -> ActionDescriptor {
 pub(super) fn wallpaper_follow(id: ActionId) -> ActionDescriptor {
     change(
         id,
-        "Follow theme wallpaper.",
-        "Release the pinned wallpaper and return to the applied theme's last one. If its file cannot be read the pinned one stays.",
-        json!({"type":"object","additionalProperties":false,"properties":{}}),
+        "Follow the theme's wallpaper, or the desktop's on the lock screen.",
+        "Release the pinned wallpaper and return to the applied theme's last one. If its file cannot be read the pinned one stays. With target lock, the lock screen shows the desktop's wallpaper again, now and after each change.",
+        json!({"type":"object","additionalProperties":false,"properties":{"target":super::wallpaper::target()}}),
     )
 }
 

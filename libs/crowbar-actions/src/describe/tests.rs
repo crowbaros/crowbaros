@@ -335,6 +335,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
             "wallpaper_revision",
             "wallpaper_choice",
             "wallpaper_adjustments",
+            "lock_screen",
         ] {
             assert!(
                 writer.output_schema["required"]
@@ -380,6 +381,10 @@ fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
     let power_set = descriptor_for(ActionId::PowerSet);
     assert!(power_set.mutates);
     assert!(!power_set.needs_root);
+
+    let power_lock = descriptor_for(ActionId::PowerLock);
+    assert!(power_lock.mutates);
+    assert!(!power_lock.needs_root);
 
     let list = descriptor_for(ActionId::SnapshotsList);
     assert!(!list.mutates);
