@@ -2472,6 +2472,63 @@ fn ask_again(id: &str, prompt: &str) -> Value {
 }
 
 #[test]
+fn goal_shutdown_only_a_confirmed_follow_up_owns_a_reused_helper() {
+    for (anonymous, accepted, failed_first) in [
+        (true, 1usize, true),
+        (true, 1, false),
+        (false, 2, true),
+        (false, 2, false),
+        (false, 1, true),
+        (false, 1, false),
+    ] {
+        let second = if anonymous {
+            json!({"kind":"subagent_start","id":"ses_other","title":"Names","prompt":"Check names","call":"names","hold_launcher":true})
+        } else {
+            ask_again("names", "Check names")
+        };
+        let (ok, fail) = if accepted == 1 {
+            ("dates", "names")
+        } else {
+            ("names", "dates")
+        };
+        let mut answers = [
+            json!({"kind":"act_update","id":fail,"status":"failed","content":"Refused"}),
+            json!({"kind":"act_update","id":ok,"status":"completed","content":"ok"}),
+        ];
+        if !failed_first {
+            answers.reverse();
+        }
+        let turns = launch_history(vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"First follow-up","steps":[ask_again("dates","Check dates"),{"kind":"text","text":"Waiting."}]}),
+            json!({"match":"Second follow-up","steps":[
+              second,{"kind":"subagent_end","subagent":"ses_check","status": if anonymous {"created"}else{"running"}},
+              answers[0],answers[1],{"kind":"text","text":"Next."}
+            ]}),
+        ]);
+        assert_eq!(
+            turns[0]["subagents"][0]["state"], "done",
+            "{anonymous} {ok} {failed_first}: {turns}"
+        );
+        assert_eq!(
+            turns[accepted]["subagents"][0]["state"], "working",
+            "{anonymous} {ok} {failed_first}: {turns}"
+        );
+        assert_eq!(
+            turns[accepted]["subagents"][0]["messages"][0]["text"],
+            format!("Check {ok}"),
+            "{turns}"
+        );
+        assert_eq!(turns[3 - accepted]["acts"][0]["state"], "failed", "{turns}");
+        assert!(turns[3 - accepted]["subagents"][0].is_null(), "{turns}");
+    }
+}
+
+#[test]
 fn goal_shutdown_ambiguous_running_status_cannot_make_every_pending_call_the_launcher() {
     for (refused, accepted) in [("dates", "names"), ("names", "dates")] {
         let turns = launch_history(vec![
@@ -2496,6 +2553,60 @@ fn goal_shutdown_ambiguous_running_status_cannot_make_every_pending_call_the_lau
             format!("Check {accepted}"),
             "{turns}"
         );
+    }
+}
+
+#[test]
+fn goal_shutdown_each_accepted_follow_up_gets_its_own_run() {
+    for (intervening, status_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut runs = vec![
+            json!({"match":"Read","steps":[
+              {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"text","text":"Read."}
+            ]}),
+            json!({"match":"Checks","steps":[
+              ask_again("dates","Check dates"),ask_again("names","Check names"),
+              {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+              {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+              {"kind":"act_update","id":"dates","status":"completed","content":"ok"},
+              {"kind":"text","text":"Waiting."}
+            ]}),
+        ];
+        if intervening {
+            runs.push(json!({"match":"Other","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Pages","prompt":"Count pages","call":"pages"},
+                {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                {"kind":"text","text":"Counted."}
+            ]}));
+        }
+        let mut last = Vec::new();
+        if status_first {
+            last.push(json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}));
+        }
+        last.push(json!({"kind":"act_update","id":"names","status":"completed","content":"ok"}));
+        last.push(json!({"kind":"text","text":"Next."}));
+        runs.push(json!({"match":"Last","steps":last}));
+        let turns = launch_history(runs);
+        let checks = turns[1]["subagents"].as_array().unwrap();
+        assert_eq!(checks.len(), 1 + usize::from(intervening), "{turns}");
+        assert_eq!(
+            checks.last().unwrap()["state"],
+            "working",
+            "{intervening} {status_first}: {turns}"
+        );
+        let prompts: Vec<_> = checks
+            .iter()
+            .flat_map(|c| c["messages"].as_array().unwrap())
+            .map(|msg| msg["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(prompts, ["Check dates", "Check names"], "{turns}");
+        if intervening {
+            assert_eq!(checks[0]["state"], "done", "{turns}");
+        }
+        if intervening {
+            assert_eq!(turns[2]["subagents"][0]["state"], "done", "{turns}");
+        }
     }
 }
 

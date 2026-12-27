@@ -271,11 +271,16 @@ struct ChildLauncher {
     parent: Option<String>,
     turn: Option<u64>,
     status: ChildStatus,
+    runs: Vec<ObservedRun>,
 }
 
+type LauncherKey = (String, String);
+
 struct ObservedRun {
-    exclusive: bool,
+    calls: Vec<LauncherKey>,
     ended: bool,
+    replaced: bool,
+    waiting: Option<Vec<HarnessEvent>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -289,7 +294,7 @@ enum ChildStatus {
 pub(super) struct PendingSubagentCall {
     pub(super) thread_id: String,
     turn: Option<u64>,
-    runs: HashMap<String, ObservedRun>,
+    assigned: bool,
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,

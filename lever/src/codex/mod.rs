@@ -190,6 +190,7 @@ struct HelperSession {
     parent: String,
     turn: Option<u64>,
     input: Option<HelperInput>,
+    early: Option<Vec<Event>>,
     answer_end: AnswerEnd,
 }
 
@@ -206,6 +207,7 @@ struct HelperTurn {
     stopping: bool,
     offline: failure::Offline,
     ended: Option<HelperEnd>,
+    early_answer: String,
 }
 
 type HelperEnd = (&'static str, Option<String>);
@@ -226,6 +228,7 @@ impl HelperTurn {
             stopping: false,
             offline: failure::Offline::default(),
             ended: None,
+            early_answer: String::new(),
         }
     }
 }
@@ -595,8 +598,17 @@ impl Protocol {
         self.events.push(event);
     }
 
+    fn report_early_helpers(&mut self) {
+        for helper in self.children.values_mut() {
+            if let Some(early) = helper.early.take() {
+                self.events.extend(early);
+            }
+        }
+    }
+
     fn finish(&mut self, outcome: TurnOutcome) {
         let Some(turn) = self.turn.take() else { return };
+        self.report_early_helpers();
         self.pending.retain(|_, task| {
             if let Pending::Steer(steer, _) = task {
                 self.events.push(Event::SteerUncertain { steer: *steer });
@@ -1401,7 +1413,11 @@ impl Harness for Codex {
         false
     }
     fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
-    fn remember_subagent_ids(&mut self, _: &str, _: Vec<String>) {}
+    fn remember_subagent_ids(&mut self, _: &str, ids: Vec<String>) {
+        let p = &mut self.protocol;
+        p.ended_helpers
+            .extend(ids.into_iter().filter(|sid| !p.children.contains_key(sid)));
+    }
 }
 
 impl Protocol {

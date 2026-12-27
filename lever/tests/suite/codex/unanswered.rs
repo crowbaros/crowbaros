@@ -205,41 +205,42 @@ fn goal_shutdown_two_codex_runs_in_one_read_keep_their_own_launch_turns() {
 
 #[test]
 fn goal_shutdown_codex_can_report_a_whole_run_before_the_input_is_named() {
-    let (dir, mut lever, _, thread) = helped(&["helper starts, helper ends, parent ends"]);
-    lever.kill_and_wait();
-    let lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    call(&mut peer, json!({"op":"instances"}));
-    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
-    let (_, turn) = send(
-        &mut peer,
-        Some(&thread),
-        "network: helper continues, helper ends, parent follows, parent ends",
-    );
-    turn_events(&mut peer, &thread, turn);
-    let rec = resume(&mut peer, &thread);
-    for index in 0..2 {
-        assert_eq!(rec["turns"][index]["subagents"][0]["state"], "done", "{rec}");
+    for restart in [false, true] {
+        let (dir, mut lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
+        if restart {
+            lever.kill_and_wait();
+            lever = start(&dir.0);
+            peer = handshake(&lever.person);
+            call(&mut peer, json!({"op":"instances"}));
+            call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        }
+        let (_, turn) = send(
+            &mut peer,
+            Some(&thread),
+            "network: helper continues, helper says, helper ends, parent follows, parent ends",
+        );
+        turn_events(&mut peer, &thread, turn);
+        let rec = resume(&mut peer, &thread);
+        assert_eq!(
+            rec["turns"][1]["subagents"][0]["messages"][0]["text"], "Still here. ",
+            "restart={restart}: {rec}"
+        );
+        for index in 0..2 {
+            assert_eq!(rec["turns"][index]["subagents"][0]["state"], "done", "{rec}");
+        }
     }
 }
 
 #[test]
 fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
-    for (delay, restart, early) in [
-        (false, true, true),
-        (false, true, false),
-        (true, true, false),
-        (false, false, false),
-        (true, false, false),
-    ] {
-        let mut steps = Vec::new();
-        if early {
-            steps.push("helper continues, parent follows, parent ends");
-        } else if delay {
-            steps.extend(["parent follows, parent ends", "helper continues, parent ends"]);
-        } else {
-            steps.push("parent follows, helper continues, parent ends");
-        }
+    let cases: [&[&str]; 5] = [
+        &["helper continues, parent follows, parent ends"],
+        &["parent waited, helper continues, parent follows, parent ends"],
+        &["helper starts, parent follows, parent ends"],
+        &["parent follows, parent ends", "helper continues, parent ends"],
+        &["parent follows, helper continues, parent ends"],
+    ];
+    for (steps, restart) in cases.into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
         let (dir, mut lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
         if restart {
             lever.kill_and_wait();
@@ -253,8 +254,14 @@ fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
             turn_events(&mut peer, &thread, turn);
         }
         let rec = resume(&mut peer, &thread);
-        assert_eq!(rec["turns"][0]["subagents"][0]["state"], "done", "{rec}");
-        assert_eq!(rec["turns"][1]["subagents"][0]["state"], "working", "{rec}");
+        assert_eq!(
+            rec["turns"][0]["subagents"][0]["state"], "done",
+            "{steps:?} {restart}: {rec}"
+        );
+        assert_eq!(
+            rec["turns"][1]["subagents"][0]["state"], "working",
+            "{steps:?} {restart}: {rec}"
+        );
         assert!(rec["turns"][2]["subagents"][0].is_null(), "{rec}");
         let (_, turn) = send(&mut peer, Some(&thread), "network: helper ends, parent ends");
         turn_events(&mut peer, &thread, turn);

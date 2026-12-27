@@ -541,6 +541,33 @@ impl Codex {
     }
 
     fn notification(&mut self, method: &str, params: &Value) {
+        let sid = params["threadId"].as_str();
+        if method == "turn/started"
+            && let Some(early) = sid
+                .and_then(|id| self.protocol.children.get_mut(id))
+                .and_then(|helper| helper.early.take())
+        {
+            self.protocol.events.extend(early);
+        }
+        let start = self.protocol.events.len();
+        self.apply_notification(method, params);
+        if let Some(early) = sid
+            .and_then(|id| self.protocol.children.get_mut(id))
+            .and_then(|helper| helper.early.as_mut())
+        {
+            let updates = self.protocol.events.split_off(start);
+            for event in updates {
+                match event {
+                    Event::SubagentUpdated { .. } | Event::SubagentMessage { .. } | Event::SubagentAct { .. } => {
+                        early.push(event)
+                    }
+                    _ => self.protocol.events.push(event),
+                }
+            }
+        }
+    }
+
+    fn apply_notification(&mut self, method: &str, params: &Value) {
         let p = &mut self.protocol;
         if method == "account/rateLimits/updated" {
             self.observe(method, params);
@@ -611,6 +638,8 @@ impl Codex {
                         turn: helper.turn,
                         unfollowed: false,
                     });
+                } else if p.turn.is_some() && helper.turn != p.turn && p.ended_helpers.contains(sid) {
+                    helper.early = Some(Vec::new());
                 }
                 p.child_turns.insert(sid.into(), HelperTurn::new(id, helper.turn));
                 p.ended_helpers.remove(sid);
@@ -638,6 +667,24 @@ impl Codex {
             return;
         }
         if !child && p.session.as_deref() != Some(sid) && !(checking_limited && method == "thread/settings/updated") {
+            if let Some(helper) = p.unclaimed_turns.get_mut(sid)
+                && helper.ended.is_none()
+                && params["turnId"] == helper.id.as_str()
+            {
+                if method == "item/agentMessage/delta"
+                    && let (Some(id), Some(text)) = (params["itemId"].as_str(), params["delta"].as_str())
+                    && !text.is_empty()
+                {
+                    p.streamed.insert((sid.into(), id.into()));
+                    helper.early_answer.push_str(text);
+                } else if method == "item/completed"
+                    && params["item"]["type"] == "agentMessage"
+                    && let (Some(id), Some(text)) = (params["item"]["id"].as_str(), params["item"]["text"].as_str())
+                    && !p.streamed.remove(&(sid.into(), id.into()))
+                {
+                    helper.early_answer.push_str(text);
+                }
+            }
             return;
         }
         if method == "thread/settings/updated" {
@@ -946,7 +993,7 @@ impl Protocol {
     }
 
     fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
-        if self.ended_helpers.contains(sid) {
+        if self.ended_helpers.contains(sid) && !self.unclaimed_turns.contains_key(sid) {
             return None;
         }
         match status {
@@ -970,6 +1017,7 @@ impl Protocol {
             return;
         }
         let (mut state, mut error) = (state, error);
+        let mut early_answer = String::new();
         let claimed = self
             .unclaimed_turns
             .get(sid)
@@ -979,21 +1027,53 @@ impl Protocol {
                 sid.into(),
                 HelperSession {
                     parent: parent.to_owned(),
-                    turn: self.sender_turn(parent),
+                    turn: if self.ended_helpers.contains(sid) && !claimed {
+                        None
+                    } else {
+                        self.sender_turn(parent)
+                    },
                     input: None,
+                    early: None,
                     answer_end: AnswerEnd::default(),
                 },
             );
             if let Some(mut turn) = self.unclaimed_turns.remove(sid) {
+                early_answer = std::mem::take(&mut turn.early_answer);
                 if let Some((end, reason)) = turn.ended.take() {
                     (state, error) = (Some(end), reason);
                     self.ended_helpers.insert(sid.into());
                 } else {
+                    self.ended_helpers.remove(sid);
                     self.child_turns.insert(sid.into(), turn);
                 }
             }
         }
-        let launch = input.and_then(|(call, item)| self.helper_input(parent, sid, call, item, claimed));
+        let mut launch = None;
+        if let Some((call, item)) = input {
+            let waiting = self.children.get(sid).is_some_and(|helper| helper.early.is_some());
+            launch = self.helper_input(
+                parent,
+                sid,
+                call,
+                item,
+                claimed || waiting && self.sender_turn(parent) == self.turn,
+            );
+            if let Some(helper) = self.children.get_mut(sid)
+                && let Some(origin) = launch
+                && let Some(mut early) = helper.early.take()
+            {
+                helper.parent = parent.to_string();
+                helper.turn = origin.turn;
+                if let Some(turn) = self.child_turns.get_mut(sid) {
+                    turn.parent_turn = origin.turn;
+                }
+                if let Some(Event::SubagentUpdated { launch, .. }) = early.first_mut() {
+                    *launch = Some(origin);
+                }
+                self.events.extend(early);
+                return;
+            }
+        }
         if title.is_none() && state.is_none() && error.is_none() {
             return;
         }
@@ -1005,6 +1085,7 @@ impl Protocol {
             error,
             launch,
         });
+        self.text(sid, true, &early_answer);
     }
 
     fn item(&mut self, sid: &str, child: bool, item: &Value, done: bool) {
@@ -1448,6 +1529,7 @@ impl Codex {
     }
 
     pub(super) fn push_exited(&mut self) {
+        self.protocol.report_early_helpers();
         self.protocol.exited = true;
         if self.protocol.limited.is_some() && !self.protocol.initialized {
             self.protocol.initialized = true;

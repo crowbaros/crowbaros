@@ -2394,6 +2394,16 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
         }
         codex.protocol.events.clear();
         codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"two"}}));
+        if !starts {
+            assert!(
+                codex
+                    .protocol
+                    .events
+                    .iter()
+                    .all(|event| !matches!(event, Event::SubagentUpdated { launch: Some(_), .. }))
+            );
+            codex.protocol.finish(TurnOutcome::Done);
+        }
         let launch = codex.protocol.events.iter().find_map(|event| match event {
             Event::SubagentUpdated {
                 state: Some(state),

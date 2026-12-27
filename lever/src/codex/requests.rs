@@ -137,6 +137,9 @@ impl Codex {
         let p = &mut self.protocol;
         let sid = params["threadId"].as_str().unwrap_or_default();
         let child = p.children.contains_key(sid);
+        if let Some(early) = p.children.get_mut(sid).and_then(|h| h.early.take()) {
+            p.events.extend(early);
+        }
         let mut options = choices();
         let mut prompts = Vec::new();
         let item = params["itemId"].as_str().unwrap_or_default();
