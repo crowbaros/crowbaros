@@ -232,3 +232,55 @@ fn rolling_back_wall_time_cannot_revive_a_proof_after_pruning() {
     let mut auth = open(&dir);
     assert!(matches!(auth.handle(signed(), START + 60), Err(Error::Unauthorized)));
 }
+
+#[test]
+fn a_timer_tick_on_an_empty_store_cannot_disable_pairing_after_a_clock_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    auth.expire(START + 600);
+    let grant = auth.pair(Scopes::READ_ONLY, START).unwrap();
+    drop(auth);
+    let mut auth = open(&dir);
+    exchange(&mut auth, &Key::new(), &grant, Scopes::READ_ONLY, START).unwrap();
+}
+
+#[test]
+fn the_origin_authority_and_proof_agree_on_default_and_nondefault_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+    let token = client.session.access_token.as_str();
+    let header = format!("DPoP {token}");
+    let renew = |auth: &mut Auth, authority: &str, origin: &str| {
+        let jwt = client.key.sign(
+            "POST",
+            &format!("{origin}{}", routes::RENEW),
+            Some(token),
+            START,
+            &random().unwrap(),
+        );
+        let mut req = request(routes::RENEW, &[], Some(&header), &jwt);
+        req.authority = authority;
+        auth.handle(req, START)
+    };
+    for authority in [
+        "example.org:8443",
+        "example.org:443/",
+        "example.org:443?",
+        "name@example.org",
+        "example.org:443:443",
+    ] {
+        assert!(renew(&mut auth, authority, ORIGIN).is_err());
+    }
+    renew(&mut auth, "EXAMPLE.ORG:443", "https://example.org:443").unwrap();
+    drop(auth);
+    let mut auth = Auth::open(&dir.path().join("remote"), "https://example.org:443", "Desktop".into()).unwrap();
+    assert_eq!(auth.pair(Scopes::READ_ONLY, START).unwrap().origin, ORIGIN);
+    drop(auth);
+    let custom = "https://example.org:8443";
+    let mut auth = Auth::open(&dir.path().join("remote"), custom, "Desktop".into()).unwrap();
+    assert!(renew(&mut auth, "example.org", custom).is_err());
+    assert!(renew(&mut auth, "example.org:443", custom).is_err());
+    assert!(renew(&mut auth, "example.org:8443", ORIGIN).is_err());
+    renew(&mut auth, "example.org:8443", custom).unwrap();
+}

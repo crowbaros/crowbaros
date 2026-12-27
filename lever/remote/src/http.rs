@@ -43,9 +43,26 @@ enum Operation {
 }
 
 pub(super) fn origin(value: &str) -> Result<String, Error> {
-    let url = Url::parse(value).map_err(|_| Error::BadRequest)?;
+    let (scheme, authority) = value
+        .strip_suffix('/')
+        .unwrap_or(value)
+        .split_once("://")
+        .ok_or(Error::BadRequest)?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(Error::BadRequest);
+    }
+    https_origin(authority)
+}
+
+fn https_origin(authority: &str) -> Result<String, Error> {
+    let value = format!("https://{authority}");
+    let url = Url::parse(&value).map_err(|_| Error::BadRequest)?;
     let canonical = url.origin().ascii_serialization();
-    if url.scheme() != "https" || value.strip_suffix('/').unwrap_or(value) != canonical {
+    let default_port = url.port().is_none()
+        && value
+            .strip_suffix(":443")
+            .is_some_and(|base| base.eq_ignore_ascii_case(&canonical));
+    if !value.eq_ignore_ascii_case(&canonical) && !default_port {
         return Err(Error::BadRequest);
     }
     Ok(canonical)
@@ -55,9 +72,7 @@ impl Request<'_> {
     fn check_transport(&self, origin: &str) -> Result<(), Error> {
         if self.peer != Ipv4Addr::LOCALHOST
             || self.scheme != "https"
-            || !origin
-                .strip_prefix("https://")
-                .is_some_and(|host| host.eq_ignore_ascii_case(self.authority))
+            || https_origin(self.authority).as_deref() != Ok(origin)
         {
             return Err(Unauthorized);
         }
@@ -107,7 +122,7 @@ impl Auth {
         let uri = format!("{}{}", self.origin, request.target);
         let proof = proof::verify(request.dpop, request.method, &uri, token, now)?;
         self.expire(now);
-        if proof.expires_at <= self.state.pruned_at || self.state.replay.contains_key(&proof.replay) {
+        if proof.expires_at <= self.state.last_replay_expiry || self.state.replay.contains_key(&proof.replay) {
             return Err(Unauthorized);
         }
         let mut next = self.state.clone();

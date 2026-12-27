@@ -28,9 +28,10 @@ operations outside the session's scopes.
 A DPoP proof signs the HTTPS URI and method with ES256. The host checks
 the P-256 JWK thumbprint, accepts at most 60 seconds of clock skew in
 either direction and remembers the key and proof ID through the last
-valid second. The latest cleanup time prevents a clock correction from
-reviving a proof after its record is removed. After exchange, `ath` must match the presented credential.
-Renewing returns the same session and moves the 30-day inactivity deadline.
+valid second. The latest expiry among removed records prevents a clock
+correction from reviving a proof after cleanup. After exchange, `ath`
+must match the presented credential. Renewing returns the same session
+and moves the 30-day inactivity deadline.
 
 Mint a ticket over authenticated HTTP. Upgrade within 30 seconds using
 the ticket and a fresh proof in the handshake headers. Each socket calls
