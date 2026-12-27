@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    child_drawer, click_drawer_control, focus_button, press_and_hold, projects::control_bounds, visible_turns::wheel_at,
+    child_drawer, click_drawer_control, focus_button, press_and_hold,
+    projects::{control_bounds, has},
+    visible_turns::wheel_at,
 };
 use crate::{
     agent::wire::parse_agent_event,
@@ -9,10 +11,16 @@ use crate::{
         test_support::{PATIENCE, exchange_versions, framed, patient, read_frame},
     },
     drawer::AgentSurface,
+    model::Model,
 };
-use gpui::{Focusable, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
-use std::{io::Write, os::unix::net::UnixStream, sync::Arc};
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 fn children() -> Value {
     let child = |thread: &str, task: &str| {
@@ -96,8 +104,25 @@ fn recheck(peer: &mut UnixStream, desktop: &Snapshot) {
     );
 }
 
-#[gpui::test]
-fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mut TestAppContext) {
+fn workspace_alert(win: &mut VisualTestContext, message: &str) {
+    let start = Instant::now();
+    while !has(win, Role::Alert, message) {
+        assert!(start.elapsed() < PATIENCE, "Missing workspace alert: {message}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn short_parent() -> Value {
+    let mut parent = versions();
+    parent["turns"][0]["answer"] = json!("Read.");
+    parent
+}
+
+fn parent_surface(
+    cx: &mut TestAppContext,
+    popped: bool,
+    parent: Value,
+) -> (Entity<Model>, Entity<AgentSurface>, &mut VisualTestContext, UnixStream) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = child_drawer(cx);
@@ -108,14 +133,83 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     model.update(cx, |m, _| {
         m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
         m.snapshot = desktop();
-        for event in [children(), versions()] {
+        for event in [children(), parent] {
             m.agent.handle_event(parse_agent_event(&event).unwrap());
         }
     });
     let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., popped, cx));
     win.simulate_resize(size(px(427.), px(936.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    (model, view, win, peer)
+}
+
+#[gpui::test]
+fn a_popped_out_visit_names_the_global_way_back_before_the_window_can_disappear(cx: &mut TestAppContext) {
+    let (model, _view, win, mut peer) = parent_surface(cx, true, short_parent());
+    win.simulate_input("Keep this draft");
+    win.run_until_parked();
+    for workspace in 1..=9 {
+        model.update(win, |m, _| m.snapshot.workspace = workspace);
+        let label = format!("Visit workspace for right. Press Super+{workspace} to return.");
+        assert!(has(win, Role::Button, &label), "Missing {label}");
+        assert!(has(win, Role::Label, &format!("Press Super+{workspace} to return.")));
+    }
+    focus_button(win, "Visit workspace for right. Press Super+9 to return.");
+    press_and_hold(win, "enter");
+    let mut live = desktop();
+    live.workspace = 9;
+    recheck(&mut peer, &live);
+    let mut visit = arrangement("visit", Some("0x2"), None);
+    visit["workspace"] = json!(9);
+    expect(&mut peer, visit, json!({"reply":"ok"}));
+    for visiting in [Some("two"), None] {
+        model.update(win, |m, _| m.snapshot.visiting = visiting.map(str::to_owned));
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+            "Keep this draft"
+        );
+        assert_eq!(
+            has(win, Role::Button, "Return to workspace 9 from right"),
+            visiting.is_some()
+        );
+    }
+}
+
+#[gpui::test]
+fn a_changed_owner_or_an_unavailable_desktop_explains_why_visit_failed(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, short_parent());
+    win.run_until_parked();
+    let changed = "The window or workspace changed. Check the task and try again.";
+    let unavailable = "The desktop is unavailable. Try again.";
+    let visit = "task-workspace:right";
+    click_drawer_control(&view, win, visit);
+    let mut live = desktop();
+    live.clients[2].thread = Some("one".into());
+    recheck(&mut peer, &live);
+    workspace_alert(win, changed);
+    click_drawer_control(&view, win, visit);
+    expect(
+        &mut peer,
+        json!({"op":"snapshot"}),
+        json!({"reply":"error","message":"desktop unavailable"}),
+    );
+    workspace_alert(win, unavailable);
+    assert!(!has(win, Role::Alert, changed));
+    win.executor().advance_clock(Duration::from_secs(6));
+    win.run_until_parked();
+    assert!(!has(win, Role::Alert, unavailable));
+    model.update(win, |m, _| m.compositor = CompositorClient::disconnected());
+    click_drawer_control(&view, win, visit);
+    workspace_alert(win, unavailable);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mut TestAppContext) {
+    let (model, view, win, mut peer) = parent_surface(cx, false, versions());
     win.simulate_input("Keep this draft");
     view.update(win, |v, cx| {
         v.input.update(cx, |input, cx| input.restore_selection((0, 4), cx));
@@ -193,6 +287,7 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     );
     let name = "Bring here 0x3 · Editor — chapter.txt · right";
     focus_button(win, name);
+    let before_refusal = place(win);
     press_and_hold(win, "enter");
     recheck(&mut peer, &live);
     expect(
@@ -200,6 +295,14 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
         arrangement("bring_here", Some("0x3"), Some("two")),
         json!({"reply":"error","message":"no such window"}),
     );
+    let refused = "Couldn’t bring that window here. Check the task and try again.";
+    workspace_alert(win, refused);
+    assert_eq!(place(win), before_refusal);
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep this draft"
+    );
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).selection(), (0, 4)));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert!(
         tree.nodes
@@ -216,6 +319,7 @@ fn an_assigned_window_is_checked_again_without_leaving_the_parents_place(cx: &mu
     live.clients[0].workspace.id = 4;
     live.visiting = None;
     paint(win, &live);
+    assert!(!has(win, Role::Alert, refused));
     assert!(control_bounds(&view, win, bring).is_none());
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     click_drawer_control(&view, win, visit);
