@@ -199,55 +199,48 @@ impl Sink {
             let change = write(scanout, buffer, image);
             return retry_busy(|| device.commit(&[change], false, false));
         }
-        let mut failure = io::Error::other("no usable mode");
-        let mut modes = self.connector.modes.clone();
-        modes.sort_by_key(|mode| !mode.preferred());
-        for mode in modes {
-            match light(device, scanout, mode, image, back) {
-                Ok(buffers) => {
-                    log::info!(
-                        "mirror connected name={} size={}x{} refresh={}",
-                        self.connector.name(),
-                        mode.hdisplay,
-                        mode.vdisplay,
-                        mode.refresh_millihertz()
-                    );
-                    self.buffers = Some(buffers);
-                    return Ok(());
-                }
-                Err(error) if matches!(retry(error.kind()), Retry::NextMode) => failure = error,
-                Err(error) => return Err(error),
-            }
+        let (mode, buffers) = try_modes(&self.connector.modes, |mode| light(device, scanout, mode, image, back))?;
+        log::info!(
+            "mirror connected name={} size={}x{} refresh={}",
+            self.connector.name(),
+            mode.hdisplay,
+            mode.vdisplay,
+            mode.refresh_millihertz()
+        );
+        self.buffers = Some(buffers);
+        Ok(())
+    }
+}
+
+fn try_modes<T>(modes: &[ModeInfo], mut attempt: impl FnMut(ModeInfo) -> io::Result<T>) -> io::Result<(ModeInfo, T)> {
+    let mut failure = io::Error::other("no usable mode");
+    let mut modes = modes.to_vec();
+    modes.sort_by_key(|mode| !mode.preferred());
+    for mode in modes {
+        match retry_busy(|| attempt(mode)) {
+            Ok(result) => return Ok((mode, result)),
+            Err(error) if busy(&error) || error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
+            Err(error) => failure = error,
         }
-        Err(failure)
     }
+    Err(failure)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Retry {
-    Commit,
-    NextMode,
-    Never,
+fn busy(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
 }
 
-fn retry(error: io::ErrorKind) -> Retry {
-    match error {
-        io::ErrorKind::ResourceBusy | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Retry::Commit,
-        io::ErrorKind::PermissionDenied => Retry::Never,
-        _ => Retry::NextMode,
-    }
-}
-
-fn retry_busy(mut commit: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+fn retry_busy<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for delay in [4, 8, 16, 32] {
-        match commit() {
-            Err(error) if matches!(retry(error.kind()), Retry::Commit) => {
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
+        match attempt() {
+            Err(error) if busy(&error) => std::thread::sleep(std::time::Duration::from_millis(delay)),
             result => return result,
         }
     }
-    commit()
+    attempt()
 }
 
 fn scale(snapshot: &Snapshot, size: (i32, i32)) -> Image {
@@ -286,7 +279,7 @@ fn light(
     let result = device.mode_blob(&mode).and_then(|blob| {
         let mut changes = modeset(scanout, size, blob).to_vec();
         changes.push(write(scanout, &mut buffers[back], image));
-        let result = retry_busy(|| device.commit(&changes, true, false));
+        let result = device.commit(&changes, true, false);
         device.destroy_blob(blob);
         result
     });
@@ -301,21 +294,54 @@ fn light(
 
 #[cfg(test)]
 mod tests {
-    use super::{Flip, Image, Retry, Snapshot, io, retry, retry_busy, scale};
+    use super::{Flip, Image, ModeInfo, Snapshot, io, scale, try_modes};
 
     #[test]
-    fn a_busy_card_retries_the_commit_without_exhausting_every_mode() {
-        for (error, action) in [
-            (io::ErrorKind::ResourceBusy, Retry::Commit),
-            (io::ErrorKind::WouldBlock, Retry::Commit),
-            (io::ErrorKind::Interrupted, Retry::Commit),
-            (io::ErrorKind::PermissionDenied, Retry::Never),
-            (io::ErrorKind::InvalidInput, Retry::NextMode),
+    fn a_transient_setup_error_retries_the_preferred_mode_and_a_bad_mode_falls_back() {
+        let modes = [
+            ModeInfo::default(),
+            ModeInfo {
+                kind: 1 << 3,
+                ..ModeInfo::default()
+            },
+        ];
+        for kind in [
+            io::ErrorKind::ResourceBusy,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::InvalidInput,
         ] {
-            assert_eq!(retry(error), action);
-            let mut refusal = Some(error);
-            let result = retry_busy(|| refusal.take().map_or(Ok(()), |kind| Err(io::Error::from(kind))));
-            assert_eq!(result.is_ok(), action == Retry::Commit);
+            let mut attempted = Vec::new();
+            let (selected, ()) = try_modes(&modes, |mode| {
+                attempted.push(mode);
+                if attempted.len() == 1 {
+                    Err(io::Error::from(kind))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+            let expected = if kind == io::ErrorKind::InvalidInput {
+                modes[0]
+            } else {
+                modes[1]
+            };
+            assert_eq!(attempted, [modes[1], expected]);
+            assert_eq!(selected, expected);
+        }
+    }
+
+    #[test]
+    fn a_card_wide_refusal_does_not_restart_the_retry_budget_for_each_mode() {
+        let modes = [ModeInfo::default(); 20];
+        for (kind, limit) in [(io::ErrorKind::ResourceBusy, 5), (io::ErrorKind::PermissionDenied, 1)] {
+            let mut attempts = 0;
+            let result = try_modes(&modes, |_| {
+                attempts += 1;
+                Err::<(), _>(io::Error::from(kind))
+            });
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert_eq!(attempts, limit);
         }
     }
 
