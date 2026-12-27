@@ -14,6 +14,7 @@ pub(in crate::project::recovery) struct Target {
     file: Option<progress::Identity>,
     create: BTreeMap<String, (u32, u32)>,
     recreated: bool,
+    pub(in crate::project::recovery) changed_group: bool,
 }
 
 impl Target {
@@ -42,7 +43,14 @@ impl Target {
         let path = Path::new(path);
         for parent in path.ancestors().skip(1).take_while(|p| !p.as_os_str().is_empty()) {
             let Some(name) = parent.to_str() else { return false };
-            let Some(original) = saved.get(name) else { return false };
+            let Some(original) = saved.get(name) else {
+                if !saved.is_empty() || self.parents.contains_key(name) {
+                    return false;
+                }
+                let Some(group) = inherited else { return false };
+                self.create.insert(name.into(), (0o700, group));
+                continue;
+            };
             if let Some(now) = self.parents.get(name) {
                 if original.identity == now.identity {
                     continue;
@@ -80,7 +88,15 @@ impl Target {
         };
         let step = Progress::load(book, point, path)?;
         let created = step.as_ref().and_then(|step| step.created);
-        let finished = change.temporary.is_none() && step.as_ref().is_some_and(|step| step.written);
+        let finished = match &step {
+            Some(step) if !step.written || change.temporary.is_some() => return Ok(None),
+            Some(_) => true,
+            None => book.conn.query_row(
+                "SELECT ended AND staged AND NOT interrupted FROM points WHERE id=?1",
+                [point],
+                |row| row.get::<_, bool>(0),
+            )?,
+        };
         let parent = Path::new(path).parent().and_then(Path::to_str);
         let saved = step.as_ref().and_then(|step| step.folder.as_ref());
         let same = parent
@@ -103,25 +119,20 @@ impl Target {
                 return Ok(None);
             }
         }
-        if let Some(file) = target.file
+        if change.before.is_none()
+            && let Some(file) = target.file
             && created != Some(file)
         {
-            if change.before.is_none() {
-                if !change
-                    .group
-                    .is_some_and(|group| created == Some(file.with_group(group)))
-                {
-                    return Ok(None);
-                }
-            } else if !finished && matches!(created, Some(progress::Identity::Local(_))) {
+            if !file.only_group_changed(created) {
                 return Ok(None);
             }
+            target.changed_group = true;
         }
         Ok(Some(target))
     }
 
-    pub(in crate::project::recovery) fn original_folder(&self) -> bool {
-        !self.recreated && self.create.is_empty()
+    pub(in crate::project::recovery) fn can_check(&self) -> bool {
+        !self.recreated && self.create.is_empty() && !self.changed_group
     }
 
     pub(in crate::project::recovery) fn modes(&self) -> impl Iterator<Item = (String, u32)> + '_ {
@@ -137,7 +148,8 @@ impl Target {
         let Some((now, place)) = Self::observe(places, path) else {
             return false;
         };
-        if self.file != now.file
+        if self.changed_group
+            || self.file != now.file
             || self
                 .parents
                 .iter()

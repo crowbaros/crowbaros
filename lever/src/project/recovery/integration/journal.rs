@@ -157,9 +157,8 @@ fn verified_result(book: &Book, receipt: &IntegrationReceipt, places: &Places<'_
         && book.changes(&apply).is_ok_and(|changes| {
             changes.len() == receipt.written.len()
                 && changes.iter().all(|change| {
-                    change.temporary.is_none()
-                        && receipt.written.contains(&change.path)
-                        && matches!(restore::Target::review(places, book, &apply, change), Ok(Some(target)) if target.original_folder())
+                    receipt.written.contains(&change.path)
+                        && matches!(restore::Target::review(places, book, &apply, change), Ok(Some(target)) if target.can_check())
                 })
         })
 }
@@ -345,7 +344,7 @@ impl Job {
         let mut remaining = resume::remaining(book, &mut receipt, &places)?;
         let current = receipt.state == IntegrationState::Applied
             && remaining.held.is_empty()
-            && remaining.targets.values().all(restore::Target::original_folder)
+            && remaining.targets.values().all(restore::Target::can_check)
             && same(&receipt, &places);
         let (mut files, mut wanted, mut stamps) = (Vec::new(), Vec::new(), Vec::new());
         for change in std::mem::take(&mut remaining.files) {
@@ -357,8 +356,8 @@ impl Job {
             }
             let actual = places.look(&path);
             let result = contents(actual).and_then(|now| {
-                if let Some(file) = &now
-                    && change.group.is_some() && file.group != change.group
+                if remaining.targets.get(&path).is_some_and(|target| target.changed_group)
+                    || now.as_ref().is_some_and(|file| change.group.is_some() && file.group != change.group)
                 {
                     return Err(lost("The file’s group changed. Check its access before recovering it."));
                 }

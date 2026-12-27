@@ -11,11 +11,9 @@ pub(super) enum Identity {
 }
 
 impl Identity {
-    pub(super) fn with_group(mut self, group: u32) -> Self {
-        if let Self::Local(bytes) = &mut self {
-            bytes[24..].copy_from_slice(&group.to_le_bytes());
-        }
-        self
+    pub(super) fn only_group_changed(self, saved: Option<Self>) -> bool {
+        matches!((self, saved), (Self::Local(now), Some(Self::Local(then)))
+            if now[..24] == then[..24] && now[24..] != then[24..])
     }
 }
 
