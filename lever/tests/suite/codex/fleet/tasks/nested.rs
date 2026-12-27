@@ -202,6 +202,130 @@ fn closing_a_lost_nested_stop_preserves_the_unknown_outcome_for_the_parent() {
 }
 
 #[test]
+fn closing_the_remote_wait_before_stopping_the_group_cannot_confirm_a_stop() {
+    let mut work = Nested::start("wait");
+    lifecycle::miss_contact(&mut work.origin, &work.task);
+    assert_eq!(lifecycle::close(&mut work.origin, &work.task)["result"], "closed-task");
+    assert_ne!(heading(&work.outer()), Some("Stop unconfirmed"));
+    work.stop();
+    assert_eq!(heading(&work.outer()), Some("Stop unconfirmed"));
+    work.origin.restart();
+    assert_eq!(heading(&work.outer()), Some("Stop unconfirmed"));
+    assert_eq!(work.owner.tasks()[0]["state"], "working");
+}
+
+#[test]
+fn a_working_child_confirmed_independent_releases_the_pending_stop_in_the_open_parent() {
+    let mut work = Nested::start("wait");
+    work.stop();
+    let pending = work.outer();
+    assert_eq!(heading(&pending), Some("Stopping group"));
+    let mut watcher = handshake(&work.origin.lever.person);
+    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    resume(&mut watcher, &work.parent);
+    let row = work.owner.tasks().remove(0);
+    let action = json!({"op":"promote","thread":row["child"]["thread"],"task":row["id"]});
+    assert_eq!(call(&mut work.owner.person, action)["reply"], "ok");
+    let receipt = work.origin.status(&work.task, work.address, false);
+    assert!(receipt.independent);
+    assert_eq!(receipt.state, State::Working);
+    let released = work.outer();
+    assert_eq!(heading(&released), Some("Group stopped"));
+    assert!(released.supersedes(&pending) && !pending.supersedes(&released));
+    read_until(&mut watcher, |e| {
+        e["event"] == "task" && e["task"]["id"] == released.id && e["task"]["delegates"].is_null()
+    });
+}
+
+fn follow_up() -> Nested {
+    let mut origin = Machine::new();
+    std::fs::remove_file(origin.directory.0.join("limited-tools")).unwrap();
+    let owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (route, address) = owner.route(&pair);
+    let (reader, group) = local(&mut origin, "read", "part 1");
+    wait_until("first assignment", || origin.directory.0.join("ready-1").exists());
+    let parent = std::mem::replace(&mut origin.thread, reader);
+    let (child, _) = local(&mut origin, "hold", "wait");
+    wait_until("work below the reader", || {
+        resume(&mut origin.person, &child)["turns"][0]["answer"] == "waiting"
+    });
+    origin.release(1);
+    wait_until("reader awaiting its assignment", || {
+        resume(&mut origin.person, &origin.thread)["turns"][0]["state"] == "done"
+    });
+    let reply = call(
+        &mut origin.person,
+        json!({"op":"send","thread":origin.thread,"text":"wait"}),
+    );
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    wait_until("the person’s follow-up", || {
+        resume(&mut origin.person, &origin.thread)["turns"][1]["answer"] == "waiting"
+    });
+    let assignment = FleetRequest::Assign {
+        thread: origin.thread.clone(),
+        turn: 2,
+        key: "remote".into(),
+        purpose: None,
+        assignments: vec![member(&pair, &owner, "wait")],
+    };
+    let FleetReply::Assigned { mut tasks, .. } = request(&mut origin.person, assignment) else {
+        panic!("expected a paired assignment on the follow-up")
+    };
+    let task = tasks.remove(0);
+    assert_eq!(origin.status(&task, address, false).state, State::Working);
+    Nested {
+        origin,
+        owner,
+        parent,
+        group,
+        task,
+        route,
+        address,
+    }
+}
+
+#[test]
+fn only_the_persons_stop_reaches_a_paired_assignment_given_in_a_follow_up() {
+    for by_person in [false, true] {
+        let mut work = follow_up();
+        if !by_person {
+            std::mem::swap(&mut work.parent, &mut work.origin.thread);
+            let reply = lifecycle::cancel(&mut work.origin, json!({"group":work.group}));
+            assert_eq!(reply["reply"], "ok", "{reply}");
+            assert!(!reply["message"].as_str().unwrap_or_default().contains("fleet sync"));
+            std::mem::swap(&mut work.parent, &mut work.origin.thread);
+            assert_eq!(work.synced(), State::Working);
+            assert!(work.outer().pending_stop_threads(&work.parent).next().is_none());
+            continue;
+        }
+        let (ok, message) = promotion::terminal(&work.origin.directory.0, &work.origin.lever)(
+            &["stop-group", &work.parent, &work.group],
+            "",
+        );
+        assert!(ok, "{message}");
+        wait_until("the follow-up to stop", || {
+            resume(&mut work.origin.person, &work.origin.thread)["turns"][1]["state"] == "stopped"
+        });
+        assert_eq!(
+            work.origin.tasks().iter().find(|t| t["id"] == work.task).unwrap()["fleet"]["state"],
+            "stopping"
+        );
+        assert_eq!(heading(&work.outer()), Some("Stopping group"));
+        assert!(
+            message.contains("fleet sync") && message.contains(&work.origin.thread),
+            "{message}"
+        );
+        work.origin.restart();
+        assert_eq!(heading(&work.outer()), Some("Stopping group"));
+        work.synced();
+        work.owner.wait_for("stopped", 1);
+        assert_eq!(work.synced(), State::Stopped);
+        assert_eq!(heading(&work.outer()), Some("Group stopped"));
+    }
+}
+
+#[test]
 fn cancelling_the_outer_task_or_group_tells_the_agent_where_the_person_must_confirm_stop() {
     for by_group in [true, false] {
         let mut work = Nested::start("wait");
