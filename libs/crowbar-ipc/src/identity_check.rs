@@ -15,6 +15,7 @@
 //! place only the unlock helper says ([`Offered`]).
 
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Where the unlock helper listens for the identity service.
 pub const SOCKET: &str = "/run/crowbar-identity/socket";
@@ -84,6 +85,11 @@ impl Action {
     /// files.
     pub fn program(self) -> &'static str {
         "1password"
+    }
+
+    /// Where that program is while the app is installed.
+    pub fn place(self) -> &'static Path {
+        Path::new("/opt/1Password/1password")
     }
 
     /// What a yes allows, for the person to read.

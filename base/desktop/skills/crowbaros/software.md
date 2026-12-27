@@ -69,11 +69,11 @@ have to approve a call, 1Password asks them in a window of its own, which can na
 only as an unknown application, or on a card that takes their CrowbarOS password. Only
 they can answer either. So tell them first that the request is yours, which item you
 need and why, and use no other. It asks them for each use of an SSH key.
-A yes to `op` covers the whole account until `op` goes unused for 10 minutes. So a later
-command of yours can go through unasked, also in a later turn or one that a reminder
-starts: use it only for what the person asked for, and leave no command running that
-goes on using it. `op` can also ask again, or be turned away in a command you left in the
-background.
+A yes to `op` covers the whole account until `op` goes unused for 10 minutes, or for 12
+hours at most. So a later command of yours can go through unasked, also in a later turn
+or one that a reminder starts: use it only for what the person asked for, and leave no
+command running that goes on using it. `op` can also ask again, or be turned away in a
+command you left in the background.
 Pass a secret to a program with `op run` alone, as in
 `KEY=op://vault/item/field op run -- program`. While that program runs, the person's
 other programs can read the secret from it. To find the reference, `op vault list`
