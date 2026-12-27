@@ -1201,6 +1201,11 @@ class Desktop(BuildFixture):
         for told in (delegation, council):
             told = ' '.join(told.split())
             for phrase in (
+                'background command or subagent',
+                'scheduled jobs',
+                'ask the person to continue',
+                'When Lever returns delegate results',
+                'without a new message',
                 '"workspace":{"type":"copy"',
                 '"workspace":{"type":"root"}',
                 '`allows` says whether it can',

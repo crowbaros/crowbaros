@@ -824,7 +824,24 @@ impl Harness for ClaudeHarness {
     }
 
     fn task_call_current(&self, session: &str, evidence: &str) -> bool {
-        self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
+        !self.stop_requested
+            && (self.active_turn.is_some() || self.reporting_request().is_some())
+            && self.caller.current(session, evidence)
+    }
+
+    fn begin_background_request(&mut self, request: crate::harness::BackgroundRequest) {
+        self.caller.begin_background_request(request);
+    }
+
+    fn revoke_background_request(&mut self, turn: Option<u64>) {
+        self.caller.revoke_background_request(turn);
+    }
+
+    fn reporting_request(&self) -> Option<&crate::harness::BackgroundRequest> {
+        if self.stop_requested || !self.runs_own_turn() {
+            return None;
+        }
+        self.caller.reporting_request()
     }
 
     fn runs_own_turn(&self) -> bool {

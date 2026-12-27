@@ -1,5 +1,7 @@
 //! Turns Claude Code begins itself when its background work reports back.
 
+mod reports;
+
 use super::*;
 
 fn started(dir: &Path, steps: &Value, extra: &[&str]) -> (RunningLever, UnixStream, String, u64) {
@@ -214,7 +216,7 @@ fn a_request_from_an_agent_lever_does_not_know_leaves_no_turn_working() {
 }
 
 #[test]
-fn claude_cannot_use_a_tool_of_the_persons_turn_in_a_turn_it_began_itself() {
+fn claude_explains_why_an_unverified_background_report_cannot_delegate() {
     let dir = TempDir::new();
     let targets =
         |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate_targets","arguments":{}});
@@ -233,6 +235,16 @@ fn claude_cannot_use_a_tool_of_the_persons_turn_in_a_turn_it_began_itself() {
         .map(|entry| json!([entry["id"], entry["ok"]]))
         .collect();
     assert_eq!(json!(calls), json!([["persons", true], ["own", false]]));
+    let log = live_log_entries(&dir.0.join("log"));
+    let refusal = log
+        .iter()
+        .find(|e| e["event"] == "refusal" && e["id"] == "own")
+        .unwrap();
+    let reason = refusal["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("background work") && reason.contains("ask the person") && reason.contains("delegate results"),
+        "{reason}"
+    );
 }
 
 #[test]

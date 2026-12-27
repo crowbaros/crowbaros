@@ -74,7 +74,11 @@ fn every_five_minutes(now: u64, offset: u64) -> String {
 fn after_idle(recurring: bool) {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     let dir = TempDir::new();
-    let note = "Read the next draft.";
+    let note = if recurring {
+        "Read the next draft."
+    } else {
+        "Check who can review the draft."
+    };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let calls = if recurring {
         json!([
@@ -142,10 +146,14 @@ fn after_idle(recurring: bool) {
     assert_eq!(opening["thread"], thread);
     assert_eq!(opening["origin"], "harness");
     assert_eq!(opening["text"], "Claude Code started a scheduled turn");
-    assert_eq!(
-        text_of(&turn_events(&mut watcher, thread, 2)),
-        "The next draft is ready."
-    );
+    let answer = text_of(&turn_events(&mut watcher, thread, 2));
+    if recurring {
+        assert_eq!(answer, "The next draft is ready.");
+    } else {
+        for phrase in ["background work", "Scheduled jobs", "ask the person"] {
+            assert!(answer.contains(phrase), "{answer}");
+        }
+    }
     let later = resume(&mut peer, thread)["turns"][1].clone();
     let second = resume(&mut peer, sibling)["turns"].as_array().unwrap().len();
     let active = call(&mut peer, json!({"op":"waits","thread":thread}))["waits"].clone();
@@ -158,7 +166,7 @@ fn after_idle(recurring: bool) {
     assert!(started.elapsed() > Duration::from_secs(120));
     assert_eq!(later["origin"], "harness");
     assert_eq!(later["message"], "Claude Code started a scheduled turn", "{later}");
-    assert_eq!(later["answer"], "The next draft is ready.", "{later}");
+    assert_eq!(later["answer"], answer, "{later}");
     assert_eq!(second, 1);
     assert_eq!(running, true);
     assert_eq!(stopped, 0);

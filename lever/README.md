@@ -1226,7 +1226,7 @@ ACP today:
   the background reports back after the turn ends, and Claude Code goes on
   with no prompt. It sends `init` at the start of such a run, which opens a
   turn with `"origin":"harness"`, and one `result` at its end, which ends the
-  turn. Quiet never does, and each report is a turn of its own. A
+  turn. Quiet never does. Several reports can arrive in the same turn. A
   [scheduled job](#claude-code-jobs) starts its turn the same way.
   The harness stays busy while such a turn works, a session job is pending
   or `background_tasks_changed` lists work that is not ambient. A settings
@@ -1247,8 +1247,11 @@ ACP today:
   A Stop reaches the run even while the person's message still waits. Lever
   then shows nothing more of the run, and stops the harness when the run has
   not ended within `--stop-timeout-ms`. A request from an agent Lever does not
-  know opens no turn. Tools kept for the main session on the person's turn,
-  such as `delegate`, are refused in a turn Claude Code begins.
+  know opens no turn. The main session can use the
+  [task tools](#the-agents-task-tools) when Lever can link the report of a
+  background command or subagent to the person's current request. A Stop
+  or a newer message ends that permission. A scheduled job, Side or a
+  native helper cannot use a report to give work.
 
   When the person sends a message while a step waits on a command or a
   subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does
@@ -5172,6 +5175,31 @@ replacement process can resume the session without accepting an earlier
 prompt. If the recorded references or call IDs cannot be read, task
 tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
+
+For a [Claude Code report](../docs/development/lever-claude-reports-2026-12-27.md),
+Lever must have seen the main session start the command or subagent on
+the person's prompt. Claude Code must list it as running in the background
+when that turn ends successfully. Lever matches the session, task, run
+and call on the completion notification, then matches the notification
+to a fresh prompt and the start of a turn without a new message. Each
+completion counts once. The report text grants nothing. The main session
+must still prove each call. Lever keeps the person's folder, mode and
+choice of delegate and checks limits and approvals across reports.
+Each further assignment on those reports needs confirmation if the
+person named one target. The link ends on a restart or a change to the
+settings that govern project access, harnesses or delegation.
+
+When a harness cannot prove where a turn came from, finish what you can
+and ask the person to continue if blocked. If later work needs these
+tools, keep native work in the current turn or use a Lever delegate.
+When Lever starts a turn to return delegate results, the main session
+can give work again without a new message. If a Claude Code report
+gave work to a target the person chose with less access, that limit
+still applies to the same target as Lever returns the results of that
+work and any further rounds. The limit still applies when the Agent
+reads a result early, even during another group's return. If the Agent
+asks for less access or the person approves more, that choice covers
+only that assignment. A new message from the person ends the limit.
 
 Antigravity names the calling conversation, its root and any parent in each
 call's `_meta`. Lever accepts a call only when the conversation is its own

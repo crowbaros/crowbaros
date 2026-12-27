@@ -13,6 +13,7 @@ use crate::projects::copies::{git, repo};
 use std::fs;
 use std::io::Write;
 
+mod background;
 mod scheduled;
 
 pub(super) fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {

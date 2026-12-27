@@ -23,19 +23,24 @@ fn setup_caller(dir: &TempDir, kind: HarnessKind, child: bool) -> Caller {
     if child {
         super::composer_delegate::add_delegate_instance(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
     }
+    let mode = if kind.configured_access() {
+        "unrestricted"
+    } else {
+        "full-access"
+    };
     let sent = svc
         .handle_request(
             1,
             true,
             false,
-            &json!({"op":"send","text":"Check my work","cwd":dir.0,"mode":"full-access"}),
+            &json!({"op":"send","text":"Check my work","cwd":dir.0,"mode":mode}),
             &mut log,
         )
         .reply
         .unwrap();
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap().to_string();
-    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "full-access");
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", mode);
     wait_for_project_prompt(&mut svc, &handle, &mut log, &thread, 1);
     svc.on_wake(&mut log);
     let (auth, token) = mcp_credentials(&handle, &thread);
@@ -657,6 +662,49 @@ fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         }
         finish_turn(&mut svc, &handle, &mut log, &thread, 1);
         assert_eq!(ask(&mut svc, &mut log, &targets)["ok"], false);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_main_session_id_alone_cannot_authorize_a_turn_the_harness_began() {
+    for kind in HarnessKind::ALL {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, thread, auth, token) = caller(&dir, kind);
+        buffer_continuation(&mut svc, &handle, &mut log, &thread);
+        let refused = |svc: &mut Service, log: &mut Log, mut request: Value| {
+            request["session"] = json!(token);
+            let refusal = svc.handle_request(2, false, true, &request, log).reply.unwrap();
+            assert_eq!(refusal["ok"], false, "{kind:?} {refusal}");
+            let reason = refusal["text"].as_str().unwrap();
+            assert!(
+                reason.contains("background work") && reason.contains("ask the person"),
+                "{kind:?} {refusal}"
+            );
+            reason.to_owned()
+        };
+        let targets =
+            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
+        if kind == HarnessKind::OpenCode {
+            let early = refused(&mut svc, &mut log, targets.clone());
+            assert!(early.contains("current turn"), "{early}");
+        }
+        let events = svc.on_wake(&mut log);
+        assert!(events.broadcasts.iter().any(|event| {
+            event.message["event"] == "message" && event.message["origin"] == "harness" && event.message["turn"] == 2
+        }));
+        for request in [targets, give(&auth), result_call(&auth, &json!({"task":"item"}))] {
+            let reason = refused(&mut svc, &mut log, request);
+            assert!(
+                reason.contains("Scheduled jobs") && reason.contains("delegate results"),
+                "{reason}"
+            );
+        }
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         svc.shutdown(&mut log).unwrap();
     }
 }

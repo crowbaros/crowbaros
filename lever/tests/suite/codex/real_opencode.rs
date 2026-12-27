@@ -95,6 +95,36 @@ fn real_opencode_sets_a_reminder_with_lever() {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
+fn real_opencode_cannot_prove_the_origin_of_a_turn_started_after_a_helper_reports() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([{"name":"subagent","arguments":{
+        "agent":"general","description":"Inspect the draft","prompt":"Inspect the draft as a helper."
+    }}]);
+    let (_model, instance) = real_opencode(&dir.0, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &work);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":work,"instance":"real","model":MODEL,
+        "mode":"full-access","text":"Find reviewers after the helper reports."}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    let first = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&first), "Waiting for the draft.", "{first:?}");
+    fs::write(work.join("draft-ready"), "").unwrap();
+    let report = turn_events(&mut peer, thread, 2);
+    let answer = text_of(&report);
+    assert!(report.iter().any(|e| e["origin"] == "harness"), "{report:?}");
+    assert!(
+        answer.contains("background work") && answer.contains("ask the person"),
+        "{report:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
 fn real_opencode_project_subagent_cannot_schedule_an_automation() {
     let legacy = json!({"agent":{"author":{"mode":"subagent","description":"Review a book",
         "permission":{"*":"allow","automation_create":"allow"}}}});
