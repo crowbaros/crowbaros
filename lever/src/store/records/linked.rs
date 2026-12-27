@@ -1,6 +1,11 @@
 use crate::project::{Folder, FolderFingerprint};
-use crowbar_protocol::lever::{FleetPair, ProjectPlace, ProjectVisit};
+use crowbar_protocol::lever::{FleetPair, LinkedTurn, ProjectPlace, ProjectVisit};
 use sha2::{Digest, Sha256};
+
+pub(crate) struct LinkedSearch {
+    pub(crate) hits: Vec<(String, Option<LinkedTurn>)>,
+    pub(crate) next: Option<u32>,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct LinkedMessage {

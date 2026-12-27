@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 const VISIBLE: &str = "t.project_id=?1 AND t.cwd=?2 AND t.project_state IN ('chosen','matched')
     AND t.archived=0 AND t.copy_id IS NULL AND NOT t.needs_history
-    AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND NOT independent)
+    AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id)
     AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
     AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
     AND EXISTS (SELECT 1 FROM projects p JOIN project_folders f ON f.project=p.id
@@ -73,10 +73,11 @@ impl Store {
 
     pub(crate) fn linked_thread(&self, target: &OwnedThread) -> Result<Option<LinkedThread>, ProjectError> {
         let sql = format!(
-            "SELECT t.title,t.harness_instance,t.model,t.effort,t.mode,t.switches,r.turn_number,r.state
+            "SELECT {title},t.harness_instance,t.model,t.effort,t.mode,t.switches,r.turn_number,r.state
             FROM threads t LEFT JOIN turns r ON r.thread_id=t.id AND r.turn_number=(
                 SELECT max(turn_number) FROM turns WHERE thread_id=t.id)
-            WHERE t.id=?3 AND {VISIBLE}"
+            WHERE t.id=?3 AND {VISIBLE}",
+            title = history::shared_title()
         );
         Ok(self
             .conn

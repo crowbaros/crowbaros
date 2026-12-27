@@ -204,7 +204,7 @@ fn linked_receipt_survives_a_lost_answer_restart_and_colliding_thread_ids() {
     let (offer, suggestions) = inspect(&visitor, &destination);
     assert_eq!(offer.place.project, id);
     assert_eq!(offer.place.folder, root.to_str().unwrap());
-    assert_eq!(suggestions, [local.clone()]);
+    assert_eq!(suggestions, std::slice::from_ref(&local));
     assert!(!serde_json::to_string(&offer).unwrap().contains("example.org"));
     let mistake = link(&visitor, &wrong, &destination, &offer);
     assert!(
@@ -530,7 +530,41 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
             [thread],
         )
         .unwrap();
-    drop(connection);
+    connection
+        .execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person)
+         VALUES(?1,3,'Read this','<shared-clipboard>Protected text</shared-clipboard>','done',1,1),
+               (?1,4,'Request','Protected decision','done',1,1),
+               (?1,5,'Another message','Protected steer','done',1,1)",
+            [thread],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,seq)
+         VALUES('decision',?1,4,'question','Choose','[]','answered',1)",
+            [thread],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO steers(thread_id,turn_number,text,seq,created_at)
+         VALUES(?1,5,'Only here',1,1)",
+            [thread],
+        )
+        .unwrap();
+    connection.execute(
+        "INSERT INTO threads(id,title,cwd,harness_instance,harness_name,mode,created_at,updated_at,project_id,project_state)
+         SELECT 't-shared','Protected first message',cwd,harness_instance,harness_name,mode,1,1,project_id,project_state
+         FROM threads WHERE id=?1", [thread],
+    ).unwrap();
+    connection
+        .execute(
+            "INSERT INTO turns(thread_id,turn_number,message,answer,state,created_at,from_person,shares)
+         VALUES('t-shared',1,'Protected first message','Only on this machine','done',1,1,'[]')",
+            [],
+        )
+        .unwrap();
     let (_control, destination) = share(&owner, &pair, &id);
     let (offer, _) = inspect(&visitor, &destination);
     let saved = link(&visitor, &local, &destination, &offer);
@@ -545,6 +579,19 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
         visit(&visitor, &saved, opened(&side)),
         ProjectReport::Unavailable { .. }
     ));
+    connection
+        .execute("UPDATE thread_sides SET independent=1 WHERE child='t-private'", [])
+        .unwrap();
+    drop(connection);
+    assert!(matches!(
+        visit(&visitor, &saved, opened(&side)),
+        ProjectReport::Unavailable { .. }
+    ));
+    let ProjectReport::Threads { threads: listed, .. } = visit(&visitor, &saved, search("")) else {
+        panic!("missing shared list")
+    };
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|row| !row.title.contains("Protected")));
     let target = OwnedThread {
         place: offer.place,
         thread: thread.into(),
@@ -564,6 +611,6 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
         expected: actual.start,
     };
     let receipt = visit(&visitor, &saved, reply);
-    assert!(matches!(receipt,ProjectReport::Accepted {turn:3,target:here,..} if here==target));
+    assert!(matches!(receipt,ProjectReport::Accepted {turn:6,target:here,..} if here==target));
     assert!(threads(&visitor).is_empty());
 }

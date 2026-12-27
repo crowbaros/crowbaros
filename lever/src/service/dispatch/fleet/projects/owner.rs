@@ -154,10 +154,14 @@ impl Service {
         }
         let response = match operation.as_ref() {
             ProjectVisit::Threads { .. } => match matches {
-                Some((ids, next)) => {
-                    let threads = ids
+                Some(results) => {
+                    let threads = results
+                        .hits
                         .into_iter()
-                        .filter_map(|thread| {
+                        .filter_map(|(thread, matched)| {
+                            if matched.as_ref().is_some_and(|turn| !self.can_send_to_peer(turn)) {
+                                return None;
+                            }
                             self.visible_thread(
                                 &OwnedThread {
                                     place: place.clone(),
@@ -167,7 +171,11 @@ impl Service {
                             )
                         })
                         .collect();
-                    ProjectReport::Threads { start, threads, next }
+                    ProjectReport::Threads {
+                        start,
+                        threads,
+                        next: results.next,
+                    }
                 }
                 None => unavailable("Results are incomplete. Try searching the owning machine again."),
             },

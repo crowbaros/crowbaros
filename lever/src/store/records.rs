@@ -1,7 +1,7 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 mod linked;
-pub(crate) use linked::LinkedMessage;
+pub(crate) use linked::{LinkedMessage, LinkedSearch};
 
 use crate::attachments::PictureFile;
 use crate::harness::{GIVEN, LIMITED_ACCESS};

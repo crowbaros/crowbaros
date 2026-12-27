@@ -182,14 +182,16 @@ The owner checks the actual folder and applicable policy at acceptance.
 It commits the receipt with the turn. Reusing the key for a different
 payload fails. A receipt names the owner's thread and accepted turn.
 The projected record contains ordinary person messages and answers in
-this primary folder. Private Side work, assignments, archived threads,
-working copies, attachment and Share payloads, protected decisions and
-tool details stay on the owner. Free text may still contain sensitive
-material. Review a project before sharing it.
+this primary folder. Side history, including after making a Side thread
+independent, assignments, archived threads, working copies and tool
+details stay on the owner. A turn with a request, steer, attachment or
+Share stays there too. Lever hides the thread title if the first turn
+was private. Free text may still contain sensitive material. Review a
+project before sharing it.
 
 Search accepts up to 512 bytes and returns at most 12 matches per page.
 Pass `next` as `offset` with the same query. Open returns up to eight
 turns. Pass `before` back to read earlier turns. `partial` marks shortened
-text. A message is limited to 16 KiB. The owner can answer `unavailable`
-with a reason. A timeout or an incomplete search is never evidence of
-an empty project.
+text. Search covers the same excerpts. A message is limited to 16 KiB.
+The owner can answer `unavailable` with a reason. A timeout or an
+incomplete search is never evidence of an empty project.

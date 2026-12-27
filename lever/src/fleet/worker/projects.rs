@@ -3,7 +3,7 @@ use super::{
     listen,
 };
 use crate::project::Folder;
-use crate::store::{LinkedMessage, Store};
+use crate::store::{LinkedMessage, LinkedSearch, Store};
 use crowbar_protocol::lever::{FleetProjectCall, FleetProjectReport, ProjectPlace, ProjectVisit};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
@@ -27,7 +27,7 @@ pub(crate) struct ProjectContact {
     pub(crate) folders: Vec<Folder>,
     pub(crate) repository: Option<String>,
     pub(crate) call: FleetProjectCall,
-    pub(crate) matches: Option<(Vec<String>, Option<u32>)>,
+    pub(crate) matches: Option<LinkedSearch>,
     pub(crate) reply: mpsc::Sender<FleetReport>,
 }
 
