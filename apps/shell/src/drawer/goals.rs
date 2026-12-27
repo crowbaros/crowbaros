@@ -1,11 +1,17 @@
 use super::{AgentSurface, ThreadAction};
 use crate::agent::AgentIntent;
-use crate::agent::controller::{GoalAction, GoalTarget, GoalWords, GoalsPanel};
+use crate::agent::controller::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords, GoalsPanel, PasteFailure};
 use crate::composer::Composer;
 use crate::theme::Palette;
 use crowbar_protocol::lever::{GoalState, MAX_GOAL_BYTES};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
+
+const FIELDS: [(&str, &str); 3] = [
+    ("Goal", "What do you want to accomplish?"),
+    ("Done when", "Optional completion condition"),
+    ("Stop when", "Optional stopping condition"),
+];
 
 pub(super) struct GoalForm {
     pub(super) fields: [Entity<Composer>; 3],
@@ -15,15 +21,10 @@ pub(super) struct GoalForm {
 
 impl GoalForm {
     pub(super) fn new(palette: Palette, scroll: ScrollHandle, cx: &mut Context<AgentSurface>) -> Self {
-        let fields = [
-            ("Goal", "What do you want to accomplish?"),
-            ("Done when", "Optional completion condition"),
-            ("Stop when", "Optional stopping condition"),
-        ]
-        .map(|(name, hint)| {
+        let fields = FIELDS.map(|(name, hint)| {
             cx.new(|cx| {
                 let mut field = Composer::for_note(name, hint, MAX_GOAL_BYTES, scroll.clone(), cx);
-                field.require_whole_paste("Paste failed. Keep each field within 4 KB.");
+                field.require_whole_paste();
                 field.palette = palette;
                 field
             })
@@ -43,9 +44,10 @@ impl GoalForm {
         }
     }
 
-    pub(super) fn fill(&self, words: GoalWords, cx: &mut App) {
-        for (field, text) in self.fields.iter().zip([words.text, words.done_when, words.stop_when]) {
-            field.update(cx, |field, cx| field.begin_note(text, cx));
+    pub(super) fn fill(&self, words: GoalWords, errors: GoalPasteErrors, cx: &mut App) {
+        let fields = [words.text, words.done_when, words.stop_when];
+        for ((field, text), failure) in self.fields.iter().zip(fields).zip(errors) {
+            field.update(cx, |field, cx| field.resume_note(text, failure, cx));
         }
     }
 
@@ -58,18 +60,31 @@ impl GoalForm {
         }
     }
 
-    pub(super) fn paste_status(&self, cx: &App) -> Option<(&'static str, bool)> {
-        self.fields
-            .iter()
-            .filter_map(|field| {
-                let state = field.read(cx);
-                Some((state.comment_paste_status()?, state.pasting_comment()))
+    fn paste_errors(&self, cx: &App) -> GoalPasteErrors {
+        self.fields.each_ref().map(|field| field.read(cx).unresolved_paste())
+    }
+
+    pub(super) fn paste_status(&self, cx: &App) -> Option<(String, bool)> {
+        if self.fields.iter().any(|field| field.read(cx).pasting_comment()) {
+            return Some(("Pasting text…".into(), true));
+        }
+        FIELDS
+            .into_iter()
+            .zip(self.paste_errors(cx))
+            .find_map(|((name, _), error)| {
+                let message = match error? {
+                    PasteFailure::Incomplete => format!("Paste failed in “{name}”. Try again or edit that field."),
+                    PasteFailure::TooLong => format!("“{name}” would exceed 4 KB. Paste less or edit that field."),
+                };
+                Some((message, false))
             })
-            .max_by_key(|(_, pending)| *pending)
     }
 
     pub(super) fn can_save(&self, cx: &App) -> bool {
-        self.paste_status(cx).is_none() && !self.fields.iter().any(|f| f.read(cx).is_composing())
+        self.fields.iter().all(|field| {
+            let state = field.read(cx);
+            state.unresolved_paste().is_none() && !state.is_composing()
+        })
     }
 
     pub(super) fn words(&self, cx: &App) -> GoalWords {
@@ -122,8 +137,13 @@ impl AgentSurface {
     fn goal_field_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = self.goals_panel(cx).filter(|panel| panel.editing()) {
             let words = self.goal_form().words(cx);
-            if panel.edit.as_ref().is_some_and(|edit| edit.words != words) {
-                let update = ThreadAction::Goal(GoalAction::Typed(words));
+            let errors = self.goal_form().paste_errors(cx);
+            if panel
+                .edit
+                .as_ref()
+                .is_some_and(|edit| edit.words != words || edit.paste_errors != errors)
+            {
+                let update = ThreadAction::Goal(GoalAction::Typed(words, errors));
                 self.update_project_field(AgentIntent::Action(update), cx);
             }
         }

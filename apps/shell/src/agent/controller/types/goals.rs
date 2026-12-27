@@ -1,4 +1,7 @@
+use super::PasteFailure;
 use crowbar_protocol::lever::GoalRevision;
+
+pub(crate) type GoalPasteErrors = [Option<PasteFailure>; 3];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GoalWords {
@@ -37,7 +40,7 @@ pub(crate) enum GoalAction {
     Step { up: bool },
     Edit(GoalTarget),
     History(GoalTarget),
-    Typed(GoalWords),
+    Typed(GoalWords, GoalPasteErrors),
     Save(GoalWords),
     Resume,
     Cancel,
@@ -61,7 +64,7 @@ impl GoalAction {
             Self::Select(target) => format!("goal:{}:{}", target.id, target.revision),
             Self::Edit(_) => "goal-edit".into(),
             Self::History(_) => "goal-history".into(),
-            Self::Typed(_) => "goal-fields".into(),
+            Self::Typed(..) => "goal-fields".into(),
             Self::Save(_) => "goal-save".into(),
             Self::Resume => "goal-resume".into(),
             Self::Cancel => "goal-cancel".into(),

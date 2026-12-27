@@ -18,6 +18,7 @@
 //! and Escape pass through to whoever holds it, and Left and Right too while
 //! the list has a rail (`rail_open`).
 
+use crate::agent::controller::PasteFailure;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -217,8 +218,8 @@ pub(crate) struct Composer {
     label: &'static str,
     pastes: paste::Pastes,
     comment_session: Rc<()>,
-    comment_paste_error: Option<&'static str>,
-    paste_limit_error: Option<&'static str>,
+    comment_paste_error: Option<PasteFailure>,
+    whole_paste: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -250,7 +251,7 @@ impl Composer {
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_error: None,
-            paste_limit_error: None,
+            whole_paste: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -310,6 +311,11 @@ impl Composer {
         self.opened.set(true);
     }
 
+    pub(crate) fn resume_note(&mut self, text: String, failure: Option<PasteFailure>, cx: &mut Context<Self>) {
+        self.begin_note(text, cx);
+        self.comment_paste_error = failure;
+    }
+
     pub(crate) fn is_composing(&self) -> bool {
         self.state.is_composing()
     }
@@ -357,16 +363,16 @@ impl Composer {
         cx.notify();
     }
 
-    pub(crate) fn require_whole_paste(&mut self, message: &'static str) {
-        self.paste_limit_error = Some(message);
+    pub(crate) fn require_whole_paste(&mut self) {
+        self.whole_paste = true;
     }
 
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.paste_limit_error.is_some() {
+        if self.whole_paste {
             let point = self.paste_point();
             self.comment_paste_error = None;
             if !self.paste_at(point, text, cx) {
-                self.comment_paste_error.get_or_insert("Paste failed. Try again.");
+                self.comment_paste_error.get_or_insert(PasteFailure::Incomplete);
                 cx.notify();
             }
         } else if self.state.paste_text(text) {
@@ -379,10 +385,8 @@ impl Composer {
     }
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
-        if let Some(message) = self.paste_limit_error
-            && point.exceeds_limit(&self.state, text)
-        {
-            self.comment_paste_error = Some(message);
+        if self.whole_paste && point.exceeds_limit(&self.state, text) {
+            self.comment_paste_error = Some(PasteFailure::TooLong);
             return false;
         }
         if !self.pastes.insert(point, &mut self.state, text) {
@@ -717,29 +721,31 @@ impl Composer {
             cx.emit(ComposerEvent::PasteRequested);
             return;
         }
-        if let Some(offered) = cx.clipboard_mime_types() {
+        self.paste_offered_text(cx.clipboard_mime_types().as_deref(), cx);
+    }
+
+    fn paste_offered_text(&mut self, offered: Option<&[String]>, cx: &mut Context<Self>) {
+        let text = if let Some(offered) = offered {
             let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
-            if let Some(mime) = crate::composer_attachments::select_text_mime(&refs)
-                && let Some((owned, reader)) = cx.open_clipboard_mime(mime)
-            {
-                if owned {
-                    if let Some(text) = read_text_stream_bounded(reader) {
-                        self.paste_text(&text, cx);
-                    } else if self.paste_limit_error.is_some() {
-                        self.comment_paste_error = Some("Paste failed. Try again.");
-                        cx.notify();
-                    }
-                } else {
+            match crate::composer_attachments::select_text_mime(&refs).and_then(|mime| cx.open_clipboard_mime(mime)) {
+                Some((true, reader)) => read_text_stream_bounded(reader),
+                Some((false, reader)) => {
                     let read_task = cx
                         .background_executor()
                         .spawn(async move { read_text_stream_bounded(reader) });
                     self.receive_comment_paste(read_task, cx);
+                    return;
                 }
+                None => None,
             }
-            return;
-        }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        } else {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        if let Some(text) = text {
             self.paste_text(&text, cx);
+        } else if self.whole_paste {
+            self.comment_paste_error = Some(PasteFailure::Incomplete);
+            cx.notify();
         }
     }
 
@@ -751,8 +757,13 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_error
+            self.comment_paste_error.map(|_| "Paste failed. Try again.")
         }
+    }
+
+    pub(crate) fn unresolved_paste(&self) -> Option<PasteFailure> {
+        self.comment_paste_error
+            .or_else(|| self.pasting_comment().then_some(PasteFailure::Incomplete))
     }
 
     pub(crate) fn receive_comment_paste(&mut self, read: Task<Option<String>>, cx: &mut Context<Self>) {
@@ -772,7 +783,7 @@ impl Composer {
                     let inserted = text.is_some_and(|text| composer.paste_at(point, &text, cx));
                     composer.comment_paste_error = earlier
                         .or(composer.comment_paste_error)
-                        .or_else(|| (!inserted).then_some("Paste failed. Try again."));
+                        .or_else(|| (!inserted).then_some(PasteFailure::Incomplete));
                     cx.notify();
                 }
             });
@@ -1621,6 +1632,29 @@ mod tests {
             window.run_until_parked();
             assert_eq!(input.read_with(window, |input, _| input.text()), expected, "{action}");
         }
+    }
+
+    #[gpui::test]
+    fn a_text_offer_that_cannot_be_opened_leaves_the_existing_words_and_requires_correction(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+
+        let window = cx.add_empty_window();
+        let input = window.new(|cx| super::Composer::new("Goal", 4096, cx));
+        input.update(window, |input, cx| {
+            input.require_whole_paste();
+            input.begin_note("Check the map".into(), cx);
+            input.state.select_all();
+            let mime = "text/plain";
+            assert!(cx.open_clipboard_mime(mime).is_none());
+            input.paste_offered_text(Some(&[mime.into()]), cx);
+            assert_eq!(input.text(), "Check the map");
+            assert_eq!(input.unresolved_paste(), Some(super::PasteFailure::Incomplete));
+            input.paste_text("Check the index", cx);
+            assert_eq!(input.text(), "Check the index");
+            assert_eq!(input.unresolved_paste(), None);
+        });
     }
 
     #[gpui::test]

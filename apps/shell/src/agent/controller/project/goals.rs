@@ -2,7 +2,7 @@ mod drafts;
 pub(crate) use drafts::GoalDrafts;
 
 use super::ProjectFormState;
-use crate::agent::controller::{AgentEffect, FocusTarget, GoalAction, GoalTarget, GoalWords};
+use crate::agent::controller::{AgentEffect, FocusTarget, GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, GoalsEvent};
 use crowbar_protocol::lever::{
@@ -41,6 +41,7 @@ pub(crate) struct GoalEdit {
     pub(crate) target: Option<GoalTarget>,
     pub(crate) source: GoalSource,
     pub(crate) words: GoalWords,
+    pub(crate) paste_errors: GoalPasteErrors,
     changed: bool,
 }
 
@@ -54,6 +55,7 @@ impl GoalEdit {
         Self {
             target: None,
             changed: false,
+            paste_errors: Default::default(),
             source,
             words: GoalWords {
                 text,
@@ -66,6 +68,7 @@ impl GoalEdit {
         Self {
             target: Some(current.into()),
             changed: false,
+            paste_errors: Default::default(),
             source: GoalSource {
                 turn: current.turn,
                 message: current.source.clone(),
@@ -82,6 +85,10 @@ impl GoalEdit {
     fn replace(&mut self, words: GoalWords) {
         self.changed |= self.words != words;
         self.words = words;
+    }
+
+    fn needs_paste_correction(&self) -> bool {
+        self.paste_errors.iter().any(Option::is_some)
     }
 
     fn confirmed(&self, rows: &[GoalRevision], source: Option<&GoalSource>) -> bool {
@@ -376,9 +383,10 @@ impl GoalsPanel {
                 self.list(effects);
             }
             GoalAction::Cancel if self.editing() => self.list(effects),
-            GoalAction::Typed(words) if self.editing() => {
+            GoalAction::Typed(words, paste_errors) if self.editing() => {
                 if let Some(edit) = &mut self.edit {
                     edit.replace(words);
+                    edit.paste_errors = paste_errors;
                 }
             }
             GoalAction::Retry if self.ready && self.retry => self.send(effects),
@@ -396,6 +404,9 @@ impl GoalsPanel {
                     return false;
                 }
                 let Some(edit) = &mut self.edit else { return false };
+                if edit.needs_paste_correction() {
+                    return false;
+                }
                 edit.replace(words);
                 if edit.words.text.trim().is_empty() {
                     self.error = Some("Write what you want to accomplish.".into());

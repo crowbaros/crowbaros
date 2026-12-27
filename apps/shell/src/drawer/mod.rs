@@ -1888,7 +1888,7 @@ impl AgentSurface {
                     .goals()
                     .filter(|goals| goals.editing())
                     .and_then(|goals| goals.edit.as_ref())
-                    .map(|edit| edit.words.clone());
+                    .map(|edit| (edit.words.clone(), edit.paste_errors));
                 self.project_step = if project.goals().is_some() {
                     ProjectStep::Goals
                 } else if project.notes().is_some() {
@@ -1910,8 +1910,8 @@ impl AgentSurface {
                     input.set_text(typed, cx);
                 });
                 self.goal_form().placed.take();
-                if let Some(words) = fields {
-                    self.goal_form().fill(words, cx);
+                if let Some((words, paste_errors)) = fields {
+                    self.goal_form().fill(words, paste_errors, cx);
                 } else {
                     self.goal_form().clear(cx);
                 }

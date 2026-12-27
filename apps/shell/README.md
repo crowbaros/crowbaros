@@ -1954,8 +1954,11 @@ exercise the choices and verify which prompts reach the harness.
   **Done when** and **Stop when**. Both are optional. Press
   `Ctrl+Enter` to save. Repeat for another goal from the same message.
   `Shift+F10` opens the editing menu. Wait for pastes to finish.
-  If the text would put a field over 4 KB, the field keeps its old
-  wording. Paste less or edit the field before saving.
+  If the clipboard cannot be read or the text would put a field over
+  4 KB, the field keeps its old wording. The drawer names the field
+  to edit or paste into again before saving. The same warning appears
+  when you return after leaving a paste unfinished or losing the
+  connection to Lever.
 - Escape keeps an unfinished goal in the running drawer. Press `D` for
   **Resume draft**. Starting again from the same turn or editing the
   same revision also brings back your draft. Closing the panel or

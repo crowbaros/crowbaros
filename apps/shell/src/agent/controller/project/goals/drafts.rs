@@ -30,7 +30,11 @@ impl GoalDrafts {
     pub(in super::super) fn put_away(&mut self, panel: &mut GoalsPanel, resume: bool) {
         let edit = panel.edit.take();
         let pending = panel.pending.take();
-        if pending.is_none() && edit.as_ref().is_none_or(|edit| !edit.changed) {
+        if pending.is_none()
+            && edit
+                .as_ref()
+                .is_none_or(|edit| !edit.changed && !edit.needs_paste_correction())
+        {
             return;
         }
         Arc::make_mut(&mut self.0).push(Draft {

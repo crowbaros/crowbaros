@@ -167,7 +167,7 @@ fn starting_from_a_confirmed_list_never_reuses_words_from_another_source_at_the_
             text: "Keep with the original".into(),
             ..Default::default()
         };
-        act(&mut agent, GoalAction::Typed(words.clone()));
+        act(&mut agent, GoalAction::Typed(words.clone(), Default::default()));
         let query = read(act(&mut agent, GoalAction::Back));
         let mut replaced = page(&query, 1);
         replaced["latest"]["message"] = json!("Check the index");
@@ -406,7 +406,11 @@ fn clicking_save_waits_for_both_conditions_and_shows_a_failed_paste(cx: &mut Tes
     d.click("goal-save");
     d.no_save();
     d.complete();
-    assert!(has(d.win, Role::Alert, "Paste failed. Try again."));
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Stop when”. Try again or edit that field."
+    ));
     assert_eq!(d.words().done_when, "Checked");
     d.keys("ctrl-enter");
     d.no_save();
@@ -429,7 +433,11 @@ fn a_paste_that_exceeds_the_utf8_limit_keeps_the_whole_existing_condition(cx: &m
     d.complete();
     assert_eq!(d.words().stop_when.len(), "Keep this limit".len());
     assert_eq!(d.words().stop_when, "Keep this limit");
-    assert!(has(d.win, Role::Alert, "Paste failed. Keep each field within 4 KB."));
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "“Stop when” would exceed 4 KB. Paste less or edit that field."
+    ));
     d.keys("ctrl-enter");
     d.no_save();
     d.paste(2, Some("é".repeat(MAX_GOAL_BYTES / 2)));
@@ -554,7 +562,11 @@ fn a_synchronous_clipboard_paste_must_also_fit_as_a_whole(cx: &mut TestAppContex
     d.keys("ctrl-v");
     assert_eq!(d.words().text.len(), ORIGINAL.len());
     assert_eq!(d.words().text, ORIGINAL);
-    assert!(has(d.win, Role::Alert, "Paste failed. Keep each field within 4 KB."));
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "“Goal” would exceed 4 KB. Paste less or edit that field."
+    ));
     d.keys("ctrl-enter");
     d.no_save();
 }

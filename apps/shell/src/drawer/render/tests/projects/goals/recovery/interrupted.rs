@@ -254,3 +254,36 @@ fn an_unavailable_clipboard_reports_the_field_and_blocks_both_save_paths(cx: &mu
     d.click("goal-save");
     assert!(matches!(d.change(), GoalChange::Add { done_when: Some(done), .. } if done == "Every square"));
 }
+
+#[gpui::test]
+fn each_unresolved_field_survives_panel_close_until_its_own_successful_edit(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("n");
+    d.paste(1, None);
+    d.paste(2, None);
+    d.complete();
+    d.click("project-close");
+    d.keys("ctrl-shift-g");
+    d.receive(1);
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Done when”. Try again or edit that field."
+    ));
+    d.paste(1, Some("Every square".into()));
+    d.complete();
+    assert!(has(
+        d.win,
+        Role::Alert,
+        "Paste failed in “Stop when”. Try again or edit that field."
+    ));
+    d.intent(AgentIntent::Action(ThreadAction::Goal(GoalAction::Save(d.words()))));
+    d.no_save();
+    d.keys("tab tab");
+    d.win.simulate_input("Before printing");
+    d.keys("ctrl-enter");
+    assert!(
+        matches!(d.change(), GoalChange::Add { done_when: Some(done), stop_when: Some(stop), .. }
+        if done == "Every square" && stop == "Before printing")
+    );
+}

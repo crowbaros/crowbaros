@@ -2324,6 +2324,9 @@ today from the deliveries that establish these guarantees.
   same key through that error. A definitive refusal releases the edit.
   Read the owner and source again before showing a returning draft or
   offering a retry. Keep a stale correction separate from a new edit.
+  Keep failed and interrupted pastes with their fields. Until the
+  person edits each affected field or pastes into it successfully,
+  neither save action can submit the earlier wording.
   Discard only the chosen draft on cancellation. Retire drafts when
   their conversation loses its binding.
 - **Goal state changes independently of work.** Add starts at revision
