@@ -15,6 +15,7 @@ pub(crate) struct LinkedMessage {
     pub(in crate::store) key: String,
     pub(crate) place: ProjectPlace,
     pub(crate) revision: u64,
+    pub(crate) require_images: bool,
 }
 
 impl LinkedMessage {
@@ -32,6 +33,13 @@ impl LinkedMessage {
             key: key.to_owned(),
             place: place.clone(),
             revision,
+            require_images: matches!(
+                visit,
+                ProjectVisit::Launch {
+                    require_images: true,
+                    ..
+                }
+            ),
         })
     }
 

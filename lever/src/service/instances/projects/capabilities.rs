@@ -4,8 +4,8 @@ use crate::log::Log;
 use crate::service::wire::{RequestOutcome, default_cwd, error_outcome};
 use crate::settings::{self, LeverSettings};
 use crowbar_protocol::lever::{
-    CapabilityBackend, ErrorCode, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityRule,
-    ProjectCapabilityScope, ProjectCapabilityStatus, is_valid_instance_id, is_valid_model_id,
+    CapabilityAvailability, CapabilityBackend, ErrorCode, ProjectCapabilityPolicy, ProjectCapabilityQuery,
+    ProjectCapabilityRule, ProjectCapabilityScope, ProjectCapabilityStatus, is_valid_instance_id, is_valid_model_id,
 };
 use std::path::PathBuf;
 
@@ -181,14 +181,29 @@ impl Service {
             revision: self.project_revision(),
             cwd,
             query,
-            paths: self
-                .instances
-                .settings()
-                .project_capabilities
-                .iter()
-                .map(|r| PathBuf::from(&r.folder))
-                .collect(),
+            paths: self.project_capability_paths().collect(),
         })
+    }
+
+    pub(super) fn project_capability_paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.instances
+            .settings()
+            .project_capabilities
+            .iter()
+            .map(|r| PathBuf::from(&r.folder))
+    }
+
+    pub(in crate::service) fn launch_images_ready(&mut self, result: &ProjectResult) -> bool {
+        let Some(matched) = result.image_matches.as_deref() else {
+            return false;
+        };
+        if self.instances.provider_keys.writing()
+            || matched.len() != self.instances.settings().project_capabilities.len()
+        {
+            return false;
+        }
+        let limit = self.project_image_limit(matched);
+        self.capabilities().image_status(limit.as_ref()).state == CapabilityAvailability::Ready
     }
 
     pub(in crate::service) fn checked_project_capability(
@@ -266,6 +281,10 @@ impl Service {
                 return Err(unavailable_folder());
             }
         }
+        Ok((matched, self.project_image_limit(matched)))
+    }
+
+    fn project_image_limit(&self, matched: &[bool]) -> Option<ProjectCapabilityRule> {
         let rules = self
             .instances
             .settings()
@@ -273,6 +292,6 @@ impl Service {
             .iter()
             .zip(matched)
             .filter_map(|(policy, applies)| applies.then_some(&policy.image_generation));
-        Ok((matched, ProjectCapabilityRule::effective(rules)))
+        ProjectCapabilityRule::effective(rules)
     }
 }

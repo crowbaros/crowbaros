@@ -387,7 +387,10 @@ impl LinkedProjects {
         self.cancel_save();
         let Some(view) = &mut self.view else { return false };
         view.pending = None;
-        view.incomplete_search("Lever is offline. Results are incomplete. Check the owner when it reconnects.".into());
+        if let LinkedPage::Threads(peer) = &mut view.page {
+            peer.incomplete = Some("Results are incomplete. Search again.".into());
+        }
+        view.error = Some("Lever went offline. Results are incomplete. Check the owner after reconnecting.".into());
         true
     }
 

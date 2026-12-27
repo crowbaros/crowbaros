@@ -335,7 +335,16 @@ impl Service {
             None
         };
         let copy = launch.workspace.copy().cloned().map(Box::new);
-        let result = self.check_project_folders(peer, ProjectCheck::Launch { source, copy, folders });
+        let require_images = launch.linked.as_ref().is_some_and(|message| message.require_images);
+        let result = self.check_project_folders(
+            peer,
+            ProjectCheck::Launch {
+                source,
+                copy,
+                folders,
+                require_images,
+            },
+        );
         if result.reply.is_none() {
             self.mcp.launches.insert(peer, launch);
         }
@@ -558,6 +567,9 @@ impl Service {
             if !current.is_some_and(|paths| paths.is_subset(checked)) {
                 return Err(refused(CHANGED));
             }
+        }
+        if launch.linked.as_ref().is_some_and(|message| message.require_images) {
+            self.check_linked_images(peer, result)?;
         }
         if matches!(launch.stage, Stage::Opening) {
             launch.selection = Some(LaunchSelection::new(allowed, checked.to_vec()));
@@ -1341,6 +1353,7 @@ mod tests {
         );
         let folders = fx.service.folder_rules(fx.root.to_string_lossy().into_owned());
         let check = ProjectCheck::Launch {
+            require_images: false,
             source: Some(LaunchCallerFolder {
                 thread: "t-caller".into(),
                 cwd: fx.root.clone(),

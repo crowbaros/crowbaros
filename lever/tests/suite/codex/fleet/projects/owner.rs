@@ -76,6 +76,19 @@ impl Machines {
         resume(&mut peer, &target.thread)
     }
 
+    fn add_image_provider(&self) -> UnixStream {
+        std::fs::write(self.here.0.join("full"), "").unwrap();
+        let mut person = handshake(&self.owner.person);
+        let added = call(
+            &mut person,
+            json!({"op":"add-provider","provider":{
+                "id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"
+            }}),
+        );
+        assert_eq!(added["reply"], "capability-status", "{added}");
+        person
+    }
+
     fn hold_launch(&self) -> (std::path::PathBuf, UnixStream) {
         self.hold(launch(&self.offer.start, "held", "Stop before launch"))
     }
@@ -238,15 +251,7 @@ fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selec
 #[test]
 fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_selection() {
     let machines = Machines::new(false);
-    std::fs::write(machines.here.0.join("full"), "").unwrap();
-    let mut person = handshake(&machines.owner.person);
-    let added = call(
-        &mut person,
-        json!({"op":"add-provider","provider":{
-            "id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"
-        }}),
-    );
-    assert_eq!(added["reply"], "capability-status", "{added}");
+    let mut person = machines.add_image_provider();
     let restricted = machines.here.0.join("restricted");
     std::fs::create_dir(&restricted).unwrap();
     let projects = json!([{"folder":restricted,"image_generation":{"mode":"off"}}]);
@@ -262,6 +267,12 @@ fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_
 }
 
 fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw: impl FnOnce(&mut UnixStream)) {
+    let limits = json!([{"folder":machines.link.place.folder,"allowed":["fixture"]}]);
+    let saved = call(
+        person,
+        json!({"op":"set-project-delegation","expected":[],"projects":limits}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
     let status = json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}});
     let ready = call(person, status.clone());
     assert_eq!(ready["state"], "ready", "{ready}");
@@ -291,20 +302,14 @@ fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw
         ProjectReport::Unknown { .. }
     ));
     assert!(threads(&machines.owner).is_empty() && threads(&machines.visitor).is_empty());
+    let plain = machines.launch("text-only", "Read this page");
+    assert!(matches!(&plain, ProjectReport::Accepted { .. }), "{plain:?}");
 }
 
 #[test]
 fn linked_launch_requiring_images_needs_writable_access_even_when_the_folder_has_a_provider() {
     let machines = Machines::new(false);
-    std::fs::write(machines.here.0.join("full"), "").unwrap();
-    let mut person = handshake(&machines.owner.person);
-    let added = call(
-        &mut person,
-        json!({"op":"add-provider","provider":{
-            "id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"
-        }}),
-    );
-    assert_eq!(added["reply"], "capability-status", "{added}");
+    let mut person = machines.add_image_provider();
     let route = call(
         &mut person,
         json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}}),

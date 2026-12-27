@@ -8,9 +8,9 @@ use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::service::{SendCaller, SendClient};
 use crate::store::{LaunchProject, LinkedMessage};
 use crowbar_protocol::lever::{
-    CONFIGURED_ACCESS, CapabilityAvailability, ErrorCode, FleetProjectCall, FleetProjectReport, FleetReport, LastPick,
-    LaunchThread, LaunchWorkspace, LinkedThread, NewThreadStart, OwnedThread, ProjectCapabilityQuery, ProjectOffer,
-    ProjectPlace, ProjectReport, ProjectStart, ProjectVisit, Reply, StartDefaults,
+    CONFIGURED_ACCESS, ErrorCode, FleetProjectCall, FleetProjectReport, FleetReport, LastPick, LaunchThread,
+    LaunchWorkspace, LinkedThread, NewThreadStart, OwnedThread, ProjectOffer, ProjectPlace, ProjectReport,
+    ProjectStart, ProjectVisit, Reply, StartDefaults,
 };
 use std::sync::mpsc;
 
@@ -28,10 +28,6 @@ pub(super) struct Pending {
 }
 
 enum Stage {
-    Images {
-        text: String,
-        review: LaunchReview,
-    },
     Launch(LaunchReview),
     Reply {
         target: OwnedThread,
@@ -42,17 +38,15 @@ enum Stage {
 
 struct LaunchReview {
     expected: ProjectStart,
-    require_images: bool,
     implicit: Option<String>,
     settings: NewThreadStart,
     last: LastPick,
 }
 
 impl LaunchReview {
-    fn new(owner: &Service, expected: ProjectStart, require_images: bool) -> Self {
+    fn new(owner: &Service, expected: ProjectStart) -> Self {
         Self {
             expected,
-            require_images,
             implicit: owner.default_instance_id(),
             settings: owner.new_thread_start().clone(),
             last: owner.last_pick().clone(),
@@ -299,60 +293,34 @@ impl Service {
                             self.finish_visit(reply, place, unavailable(reason));
                             return;
                         }
-                        let stage = match *operation {
+                        let (stage, outcome) = match *operation {
                             ProjectVisit::Resolve { key } => {
                                 self.finish_visit(reply, place, ProjectReport::Unknown { key });
                                 return;
                             }
-                            ProjectVisit::Launch {
-                                text,
-                                expected,
-                                require_images,
-                                ..
-                            } if expected == start => {
-                                let review = LaunchReview::new(self, expected, require_images);
-                                if require_images {
-                                    Stage::Images { text, review }
-                                } else {
-                                    let outcome = self.linked_launch(peer, &message, text, &review.expected);
-                                    self.peers.linked.pending.insert(
-                                        peer,
-                                        Pending {
-                                            message,
-                                            reply,
-                                            stage: Stage::Launch(review),
-                                        },
-                                    );
-                                    effects.push_outcome(Some(peer), outcome);
-                                    return;
-                                }
+                            ProjectVisit::Launch { text, expected, .. } if expected == start => {
+                                let review = LaunchReview::new(self, expected);
+                                let outcome = self.linked_launch(peer, &message, text, &review.expected);
+                                (Stage::Launch(review), outcome)
                             }
                             ProjectVisit::Reply {
                                 target, text, expected, ..
-                            } => Stage::Reply { target, text, expected },
+                            } => (
+                                Stage::Reply { target, text, expected },
+                                self.check_project_folders(
+                                    peer,
+                                    ProjectCheck::Launch {
+                                        source: None,
+                                        copy: None,
+                                        folders: self.folder_rules(place.folder),
+                                        require_images: false,
+                                    },
+                                ),
+                            ),
                             _ => {
                                 self.finish_visit(reply, place, unavailable(CHANGED));
                                 return;
                             }
-                        };
-                        let outcome = match &stage {
-                            Stage::Images { .. } => {
-                                let query = ProjectCapabilityQuery::folder(place.folder);
-                                match self.project_capability_folders(query) {
-                                    Ok(check) => {
-                                        self.check_project_folders(peer, ProjectCheck::Capability(Box::new(check)))
-                                    }
-                                    Err(outcome) => outcome,
-                                }
-                            }
-                            _ => self.check_project_folders(
-                                peer,
-                                ProjectCheck::Launch {
-                                    source: None,
-                                    copy: None,
-                                    folders: self.folder_rules(place.folder),
-                                },
-                            ),
                         };
                         self.peers
                             .linked
@@ -405,6 +373,18 @@ impl Service {
         )
     }
 
+    pub(in crate::service) fn check_linked_images(
+        &mut self,
+        peer: u64,
+        result: &ProjectResult,
+    ) -> Result<(), wire::RequestOutcome> {
+        if self.launch_images_ready(result) {
+            return Ok(());
+        }
+        self.refuse_linked_call(peer, IMAGES);
+        Err(wire::RequestOutcome::default())
+    }
+
     pub(in crate::service) fn check_linked_launch(
         &mut self,
         peer: u64,
@@ -412,6 +392,7 @@ impl Service {
     ) -> Result<(), wire::RequestOutcome> {
         let Some(Pending {
             stage: Stage::Launch(review),
+            message,
             ..
         }) = self.peers.linked.pending.get(&peer)
         else {
@@ -420,7 +401,7 @@ impl Service {
         if !review.matches(self, choice) {
             return Err(refusal(CHANGED));
         }
-        if review.require_images && !crate::service::thread_access::writable_mode(&choice.mode) {
+        if message.require_images && !crate::service::thread_access::writable_mode(&choice.mode) {
             self.refuse_linked_call(
                 peer,
                 "Image generation needs writable access. Check the permissions on the owning machine.",
@@ -513,7 +494,6 @@ impl Service {
             .filter_map(|(&peer, pending)| {
                 let applies = match &pending.stage {
                     Stage::Reply { target, .. } => thread.is_none_or(|id| id == target.thread),
-                    Stage::Images { .. } => thread.is_none(),
                     Stage::Launch(_) => false,
                 };
                 applies.then_some(peer)
@@ -530,38 +510,16 @@ impl Service {
         }
         for item in std::mem::take(&mut effects.replies) {
             let peer = item.peer_id;
-            let Some(Pending { message, reply, stage }) = self.peers.linked.pending.remove(&peer) else {
+            let Some(Pending { message, reply, .. }) = self.peers.linked.pending.remove(&peer) else {
                 effects.replies.push(item);
                 continue;
             };
-            let mut frame = item.message;
-            if let Stage::Images { text, review } = stage {
-                if !matches!(frame.as_reply(),Some(Reply::ProjectCapabilityStatus(status)) if status.state==CapabilityAvailability::Ready)
-                {
-                    self.finish_visit(reply, message.place, unavailable(IMAGES));
-                    continue;
-                }
-                let outcome = self.linked_launch(peer, &message, text, &review.expected);
-                effects.broadcasts.extend(outcome.broadcasts);
-                let Some(result) = outcome.reply else {
-                    self.peers.linked.pending.insert(
-                        peer,
-                        Pending {
-                            message,
-                            reply,
-                            stage: Stage::Launch(review),
-                        },
-                    );
-                    continue;
-                };
-                frame = result;
-            }
             let receipt = self
                 .recorded()
                 .linked_receipt(&message)
                 .ok()
                 .flatten()
-                .unwrap_or_else(|| unavailable(reason(&frame)));
+                .unwrap_or_else(|| unavailable(reason(&item.message)));
             self.finish_visit(reply, message.place, receipt);
         }
     }

@@ -319,6 +319,7 @@ pub(in super::super) enum ProjectCheck {
         source: Option<LaunchCallerFolder>,
         copy: Option<Box<ProjectCopy>>,
         folders: FolderRules,
+        require_images: bool,
     },
     LaunchPrompt {
         thread: String,
@@ -745,6 +746,7 @@ pub(in super::super) struct ProjectResult {
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
+    image_matches: Option<Vec<bool>>,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
     limits: Option<FolderRules>,
@@ -1521,6 +1523,18 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (mut cwd, mut folders) = check.folders();
+        let image_start = matches!(
+            &check,
+            ProjectCheck::Launch {
+                require_images: true,
+                ..
+            }
+        )
+        .then(|| {
+            let start = folders.len();
+            folders.extend(self.project_capability_paths());
+            start
+        });
         let limits = check
             .first_copy_cwd()
             .map(|folder| self.folder_rules(folder.to_owned()));
@@ -1740,6 +1754,10 @@ impl Service {
                 } else {
                     resolve(cwd, &folders, require_real, process_cwd)
                 };
+                let image_matches = image_start.and_then(|start| {
+                    folders.truncate(start);
+                    resolved.as_mut().map(|check| check.matches.split_off(start))
+                });
                 let other_working_folders = other_working_folders.filter(|paths| {
                     copy.as_ref()
                         .is_some_and(|copy| !crate::project::copies::used_through_alias(copy, paths))
@@ -1793,6 +1811,7 @@ impl Service {
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
+                    image_matches,
                     destination,
                     checked_copy,
                     limits,
