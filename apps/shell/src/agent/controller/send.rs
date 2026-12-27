@@ -1,36 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::super::state::{ModePick, SettingPick};
-use super::super::types::{AgentCommand, SendWorkspace};
+use super::super::types::AgentCommand;
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
-use crowbar_protocol::lever::{CopyStart, LaunchWorkspace};
+use crowbar_protocol::lever::CopyStart;
 
 impl AgentController {
-    pub(super) fn conversation_workspace(&mut self, effects: &mut Vec<AgentEffect>) -> Option<Box<SendWorkspace>> {
-        let folder = self.state.cwd().filter(|cwd| !cwd.is_empty());
-        let row = self.state.open_thread_summary();
-        let Some(folder) = folder.filter(|cwd| row.is_none_or(|row| row.cwd == *cwd)) else {
-            self.refuse(
-                "Open the project again to check the working folder before sending.".into(),
-                effects,
-            );
-            return None;
-        };
-        let workspace = match row.and_then(|row| row.copy.as_deref()) {
-            Some(copy) => LaunchWorkspace::ExistingCopy {
-                id: Some(copy.copy_id.clone()),
-                path: Some(folder.to_owned()),
-            },
-            None => LaunchWorkspace::Root {
-                folder: Some(folder.to_owned()),
-            },
-        };
-        Some(Box::new(SendWorkspace {
-            folder: folder.to_owned(),
-            workspace,
-        }))
-    }
-
     pub(super) fn acknowledge_message(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
         if let Some(submission) = self.composer.submission_from(from)
             && let Some(source) = self
@@ -56,13 +31,6 @@ impl AgentController {
             self.in_hand.conversation = Some((thread.to_owned(), id.to_owned()));
         }
         self.composer.acknowledge(from, Some(thread), open)
-    }
-
-    pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
-        self.composer.said_of = Some(self.composer.current_draft.clone());
-        self.state.show_error(why);
-        effects.push(AgentEffect::SyncAgentView);
-        effects.push(AgentEffect::NotifyDrawer);
     }
 
     pub(super) fn take(&mut self, menu: &Menu, effects: &mut Vec<AgentEffect>) {
