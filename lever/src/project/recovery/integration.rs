@@ -183,7 +183,21 @@ fn join(base: Option<&Found>, incoming: Option<&Found>, current: Option<&Found>)
     Err(lost(CONFLICT))
 }
 
-fn preview(destination: &CopyFolder, files: Vec<IntegrationFile>, digest: String) -> IntegrationPreview {
+fn preview(
+    destination: &CopyFolder,
+    mut files: Vec<IntegrationFile>,
+    digest: String,
+    places: &Places<'_>,
+    planned: &[Wanted],
+) -> IntegrationPreview {
+    for file in &mut files {
+        if file.conflict.is_none() && !places.stays_visible(&file.path, planned) {
+            file.conflict = Some(
+                "The combined .gitignore rules would prevent recovery of this file. Review the rules and choose again."
+                    .into(),
+            );
+        }
+    }
     let ready = files.iter().any(|file| !file.unchanged) && files.iter().all(|file| file.conflict.is_none());
     IntegrationPreview {
         destination: destination.clone(),

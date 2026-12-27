@@ -138,7 +138,7 @@ fn same(receipt: &IntegrationReceipt, places: &Places<'_>) -> bool {
 fn project_files(destination: &CopyFolder, registered: &[String]) -> Option<String> {
     let before = compare::head(destination).ok()?;
     let snapshot = history::capture(&scope(destination), registered, LOOK_LIMITS);
-    if snapshot.is_partial() || !snapshot.skipped.is_empty() || compare::head(destination).ok()? != before {
+    if !snapshot.covers_project() || compare::head(destination).ok()? != before {
         return None;
     }
     let files: BTreeMap<_, _> = snapshot
@@ -169,7 +169,19 @@ fn unchanged(expected: &BTreeMap<String, Option<Entry>>, places: &Places<'_>) ->
     expected.iter().all(|(path, value)| places.look(path).matches(*value))
 }
 
-fn advance_expected(expected: &mut BTreeMap<String, Option<Entry>>, restore: &Restore<'_>, path: &str) -> bool {
+fn advance_expected(
+    expected: &mut BTreeMap<String, Option<Entry>>,
+    restore: &Restore<'_>,
+    places: &Places<'_>,
+    path: &str,
+) -> bool {
+    if Path::new(path).ends_with(".gitignore")
+        && !expected
+            .keys()
+            .all(|target| places.stays_visible(target, &restore.wanted))
+    {
+        return false;
+    }
     let Some(file) = restore.wanted.iter().find(|file| file.path == path) else {
         return false;
     };
@@ -228,7 +240,7 @@ impl Job {
                 && self.reports_current()
                 && selection.matches(&self.plan)
                 && unchanged(&selection.expected, &places)
-                && advance_expected(&mut selection.expected, &restore, path)
+                && advance_expected(&mut selection.expected, &restore, &places, path)
         });
         let done = match result {
             Ok(done) => done,
@@ -335,7 +347,7 @@ impl Job {
         let head = compare::head(&receipt.destination)?;
         let digest = fingerprint((point, receipt.state, &head, &stamps));
         let mut expected = stamps.into_iter().map(|(path, now, _)| (path, now)).collect();
-        let mut recovery = preview(&receipt.destination, files, digest);
+        let mut recovery = preview(&receipt.destination, files, digest, &places, &wanted);
         if receipt.state.resolved() {
             recovery.digest = None;
         }
@@ -388,7 +400,7 @@ impl Job {
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)
                 && unchanged(&expected, &places)
-                && advance_expected(&mut expected, &restore, path)
+                && advance_expected(&mut expected, &restore, &places, path)
         })?;
         if done.restored.is_empty() {
             return Err(lost(

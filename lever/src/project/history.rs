@@ -107,6 +107,7 @@ pub(crate) struct Snapshot {
     pub(crate) modes: BTreeMap<PathBuf, u32>,
     pub(crate) folders: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
+    excluded_inputs: bool,
     incomplete: bool,
     stopped: bool,
     large: Large,
@@ -122,6 +123,10 @@ impl Snapshot {
 
     pub(crate) fn is_partial(&self) -> bool {
         self.incomplete || self.stopped
+    }
+
+    pub(super) fn covers_project(&self) -> bool {
+        !self.is_partial() && !self.excluded_inputs && self.skipped.is_empty()
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -351,6 +356,7 @@ impl Scan<'_> {
                 || self.scope.excluded.contains(&full)
                 || self.scope.folders.iter().any(|f| Path::new(&f.path) == full)
             {
+                self.snapshot.excluded_inputs |= name != ".git" || depth != 0;
                 continue;
             }
             let levels = self.ignores.stack.len();

@@ -2,7 +2,7 @@ mod progress;
 
 use super::super::ProjectError;
 use super::super::copies;
-use super::super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
+use super::super::entries::{IGNORE_BYTES, Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::super::history::Scope;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
@@ -293,7 +293,7 @@ impl<'a> Places<'a> {
     }
 
     /// Whether the project's rules leave the file out now.
-    fn ignored(&self, path: &str) -> Result<bool, ProjectError> {
+    fn ignored(&self, path: &str, planned: &[Wanted]) -> Result<bool, ProjectError> {
         let full = self.base.join(path);
         let Some((root, _, folder)) = self.root(&full) else {
             return Ok(true);
@@ -305,7 +305,21 @@ impl<'a> Places<'a> {
         let (mut folder, mut at) = (Some(folder.try_clone()?), root.clone());
         let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
         while let Some(part) = parts.next() {
-            if let Some(folder) = &folder {
+            let replacement = planned.iter().find(|file| {
+                let name = Path::new(&file.path);
+                name.ends_with(".gitignore") && name.parent().is_some_and(|parent| self.base.join(parent) == at)
+            });
+            if let Some(replacement) = replacement {
+                if let Some(file) = &replacement.then {
+                    let Ok(text) = std::str::from_utf8(&file.bytes) else {
+                        return Ok(true);
+                    };
+                    if text.len() as u64 > IGNORE_BYTES {
+                        return Ok(true);
+                    }
+                    ignores.add(&at, text)?;
+                }
+            } else if let Some(folder) = &folder {
                 ignores.read(folder, &at)?;
             }
             at.push(part);
@@ -323,8 +337,17 @@ impl<'a> Places<'a> {
         Ok(true)
     }
 
+    pub(super) fn stays_visible(&self, path: &str, planned: &[Wanted]) -> bool {
+        planned.iter().enumerate().all(|(index, file)| {
+            let rule = Path::new(&file.path);
+            !rule.ends_with(".gitignore")
+                || rule.parent().is_none_or(|dir| !Path::new(path).starts_with(dir))
+                || matches!(self.ignored(path, &planned[..=index]), Ok(false))
+        })
+    }
+
     pub(super) fn look(&self, path: &str) -> Now {
-        if self.ignored(path).unwrap_or(true) {
+        if self.ignored(path, &[]).unwrap_or(true) {
             return Now::Unusable;
         }
         match self.place(path, None) {

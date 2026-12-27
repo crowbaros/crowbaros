@@ -492,7 +492,7 @@ impl Comparison {
         ));
         let result: BTreeMap<_, _> = stamps.iter().map(|(path, _, entry)| (*path, *entry)).collect();
         let destination_revision = fingerprint((&self.destination_head, result));
-        let mut shown = preview(destination, files, digest);
+        let mut shown = preview(destination, files, digest, &places, &wanted);
         shown.other_acts = plan
             .sources
             .iter()
