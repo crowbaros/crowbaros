@@ -1,0 +1,112 @@
+mod hub;
+mod transport;
+mod trust;
+mod worker;
+
+pub(crate) use hub::{Fleet, Update};
+pub(crate) use worker::Route;
+
+use crowbar_protocol::lever::ErrorCode;
+
+type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    Storage,
+    Identity,
+    Name,
+    AlreadyPaired,
+    PairingLimit,
+    InvalidCode,
+    Unpaired,
+    Address,
+    Unavailable,
+    UnknownAnswer,
+    Verification,
+    Expired,
+    Cancelled,
+    Step,
+    Busy,
+    Size,
+}
+
+impl Failure {
+    pub(crate) fn explanation(self) -> (ErrorCode, &'static str) {
+        use ErrorCode::{InvalidRequest, Refused, StorageError, Working};
+        match self {
+            Self::Storage => (
+                StorageError,
+                "Lever could not read or save the private fleet record. Check the state folder and its permissions.",
+            ),
+            Self::Identity => (
+                Refused,
+                "This machine already has a name. Check it with crowbar-agent fleet list.",
+            ),
+            Self::Name => (
+                InvalidRequest,
+                "Use up to 48 letters, numbers, spaces, dots, hyphens or underscores for the machine name.",
+            ),
+            Self::AlreadyPaired => (
+                Refused,
+                "These machines are already paired. Remove the old pairing before pairing again.",
+            ),
+            Self::PairingLimit => (
+                Refused,
+                "The list of paired machines is full. Remove a pairing before adding another.",
+            ),
+            Self::InvalidCode => (
+                InvalidRequest,
+                "Check the one-time code and enter it again while the offer is open.",
+            ),
+            Self::Unpaired => (
+                Refused,
+                "This pairing is no longer available. Check both machines before pairing again.",
+            ),
+            Self::Address => (
+                InvalidRequest,
+                "Choose one machine address and a port. Only a listener can ask for a free port with 0.",
+            ),
+            Self::Unavailable => (
+                Refused,
+                "The machine is unavailable or the connection closed. Check the address and the other machine.",
+            ),
+            Self::UnknownAnswer => (
+                Refused,
+                "Lever could not confirm delivery of the answer. Check the request on its own machine before trying again.",
+            ),
+            Self::Verification => (
+                Refused,
+                "The machines could not verify one another. Check both identities and use a fresh code if pairing.",
+            ),
+            Self::Expired => (Refused, "The pairing code expired. Start a new offer."),
+            Self::Cancelled => (
+                Refused,
+                "Pairing or routing ended. Check both machines before trying again.",
+            ),
+            Self::Step => (
+                InvalidRequest,
+                "This choice no longer matches the request. Start again on the same connection.",
+            ),
+            Self::Busy => (
+                Working,
+                "Lever is busy with other fleet connections. Try again when one finishes.",
+            ),
+            Self::Size => (
+                InvalidRequest,
+                "This request is too large. Answer it on the machine that asked.",
+            ),
+        }
+    }
+}
+
+impl From<std::io::Error> for Failure {
+    fn from(_: std::io::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
+impl From<snow::Error> for Failure {
+    fn from(_: snow::Error) -> Self {
+        Self::Verification
+    }
+}

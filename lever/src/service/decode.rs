@@ -376,6 +376,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
         | ClientRequest::AgentHome(_)
+        | ClientRequest::Fleet(_)
         | ClientRequest::Guidance(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
@@ -766,6 +767,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "fleet" => match ClientRequest::deserialize(value) {
+            Ok(request @ ClientRequest::Fleet(_)) => request,
+            _ => return refused("Check the machines, address and fleet action."),
+        },
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
@@ -2831,6 +2836,7 @@ mod tests {
                 titles: TitleModel::default(),
             },
             ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+            ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
             ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },

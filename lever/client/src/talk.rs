@@ -868,10 +868,14 @@ fn watch(
                 taken = None;
             }
             if asking.as_ref().is_some_and(|a| a.request_id() == id) {
-                if let Some(Asking::Private { mut input, .. }) = asking.take()
-                    && input.discard_pending()
-                {
-                    discarding = Some(input);
+                match asking.take() {
+                    Some(Asking::Private { mut input, .. }) => {
+                        if input.discard_pending() {
+                            discarding = Some(input);
+                        }
+                    }
+                    Some(_) => lever.start_terminal_choice()?,
+                    None => {}
                 }
                 eprintln!();
             }

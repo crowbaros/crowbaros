@@ -189,6 +189,7 @@ pub struct Peer {
     channel: Channel,
     reader: FrameDecoder,
     write_buf: Vec<u8>,
+    private_output: bool,
     /// Bytes of events queued for this peer, less every byte it has taken
     /// since: how far behind the threads it watches it has fallen. A reply it
     /// takes counts too, so a peer still reading a long reply is given that
@@ -242,6 +243,14 @@ pub(crate) struct MissedList {
     pub(crate) finished: bool,
 }
 
+impl Drop for Peer {
+    fn drop(&mut self) {
+        if self.private_output {
+            wipe(&mut self.write_buf);
+        }
+    }
+}
+
 impl Peer {
     pub fn new(id: u64, stream: UnixStream, channel: Channel) -> Self {
         let process = crowbar_ipc::peer_cred(&stream)
@@ -259,6 +268,7 @@ impl Peer {
             channel,
             reader: FrameDecoder::new_private(SURFACE_MAX_FRAME),
             write_buf: Vec::new(),
+            private_output: false,
             events_waiting: 0,
             longest_events: VecDeque::new(),
             queued: 0,
@@ -341,10 +351,23 @@ impl Peer {
         if let Some(thread_id) = subscribe {
             self.subscriptions.insert(thread_id);
         }
-        match self.refusal_key.take().filter(|_| msg.names_no_request()) {
-            Some(key) => self.queue(&msg.clone().for_request(key)),
-            None => self.queue(msg),
-        };
+        let key = self.refusal_key.take().filter(|_| msg.names_no_request());
+        if let ReplyFrame::Reply(message) = msg
+            && let wire::Reply::Fleet(result) = message.as_ref()
+            && matches!(result.as_ref(), wire::FleetReply::Offered { .. })
+        {
+            let mut frame = zeroize::Zeroizing::new(Vec::with_capacity(1028));
+            if frames::write_private_frame(&mut *frame, msg, 1024).is_err() {
+                self.lost = true;
+                return;
+            }
+            self.queue_frame(&frame);
+            self.private_output = true;
+        } else if let Some(key) = key {
+            self.queue(&msg.clone().for_request(key));
+        } else {
+            self.queue(msg);
+        }
         if !self.closing {
             self.held = true;
         }
@@ -377,6 +400,12 @@ impl Peer {
             return None;
         }
         self.queued += frame.len() as u64;
+        if self.private_output && self.write_buf.capacity() - self.write_buf.len() < frame.len() {
+            let mut grown = Vec::with_capacity(self.write_buf.len() + frame.len());
+            grown.extend_from_slice(&self.write_buf);
+            wipe(&mut self.write_buf);
+            self.write_buf = grown;
+        }
         self.write_buf.extend_from_slice(frame);
         Some(frame.len())
     }
@@ -465,7 +494,9 @@ impl Peer {
         self.closing = false;
         self.queue(&Sequenced { event: last, seq });
         self.closing = true;
-        self.write_buf.shrink_to_fit();
+        if !self.private_output {
+            self.write_buf.shrink_to_fit();
+        }
         self.reader = FrameDecoder::new_private(SURFACE_MAX_FRAME);
         self.on_writable()
     }
@@ -492,6 +523,9 @@ impl Peer {
     fn discard_from(&mut self, kept: usize) {
         if kept < self.write_buf.len() {
             self.queued -= (self.write_buf.len() - kept) as u64;
+            if self.private_output {
+                wipe(&mut self.write_buf[kept..]);
+            }
             self.write_buf.truncate(kept);
         }
     }
@@ -652,7 +686,15 @@ impl Peer {
                 Ok(n) => {
                     self.stalled_since = None;
                     self.pass_frames(n);
-                    self.write_buf.drain(..n);
+                    if self.private_output {
+                        let left = self.write_buf.len() - n;
+                        self.write_buf.copy_within(n.., 0);
+                        wipe(&mut self.write_buf[left..]);
+                        self.write_buf.truncate(left);
+                        self.private_output = left != 0;
+                    } else {
+                        self.write_buf.drain(..n);
+                    }
                     self.events_waiting = self.events_waiting.saturating_sub(n);
                     self.taken += n as u64;
                     while self.longest_events.front().is_some_and(|(_, ends)| *ends <= self.taken) {
@@ -786,8 +828,25 @@ impl Peer {
             return;
         };
 
-        let mut outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
+        let process = self.process.filter(|process| {
+            value["op"] != "fleet"
+                || matches!(
+                    crowbar_ipc::cgroup::caller_for_peer_under(
+                        &self.stream,
+                        process.pid,
+                        crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH
+                    ),
+                    Ok(crowbar_ipc::cgroup::CgroupCaller::Other)
+                )
+        });
+        let mut outcome = service.dispatch_request(self.id, self.channel, process, &value, log);
         let refusal_key = refusal_key(&value);
+        if value["op"] == "fleet"
+            && let Some(code) = value.get_mut("code")
+            && let Value::String(text) = code.take()
+        {
+            drop(wire::SecretValue::new(text));
+        }
         if value.get("op").and_then(Value::as_str) == Some("answer-secret")
             && let Some(fields) = value.get_mut("values").and_then(Value::as_object_mut)
         {

@@ -734,8 +734,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   of an assignment. The client then says why, and what lets it go.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
-  the answer, and asks again. Ctrl-D leaves, and stops nothing: a turn another
-  client began, or one that was working when the thread was resumed, goes on.
+  the answer, and asks again. Press Enter to send a line. Ctrl-D on an
+  empty line leaves. If the input ends before Enter, the unfinished line
+  is discarded. A turn another client began, or one that was working when
+  the thread was resumed, goes on.
 - **Ctrl-C stops the turn** the Agent is working on, and the client waits for
   the turn to end (a second Ctrl-C leaves immediately). Between turns, Ctrl-C
   leaves. `--stop ID` asks Lever to stop the thread from another terminal
@@ -769,6 +771,23 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 | 2 | The command line asks for nothing the client does |
 | 75 | Lever let the client go for falling behind, and the turn goes on: `--resume ID` picks it up |
 | 130 | Ctrl-C stopped the turn or left while waiting on Lever |
+
+## Paired machines
+
+Use `crowbar-agent fleet --help` for the commands. On the machine with a
+thread, run `crowbar-agent fleet offer NAME IP:PORT`. On the other machine,
+run `crowbar-agent fleet pair NAME IP:PORT` with its own name and the
+address from the offer. Enter the code at the hidden prompt. Compare both
+public IDs and type `yes` on each terminal only when they match.
+
+`crowbar-agent fleet list` shows the full IDs. Choose the other machine's
+ID for each operation. On the owner, `crowbar-agent fleet route ID THREAD
+IP:PORT` opens a route until Ctrl+C. At the other terminal,
+`crowbar-agent fleet check ID IP:PORT` verifies the owner and
+`crowbar-agent fleet answer ID IP:PORT` asks for one waiting question.
+`crowbar-agent fleet remove ID` revokes trust here. See the
+[fleet guide](../fleet.md) for cancellation, reconnecting and the decisions
+that stay on their own machine.
 
 ## Personal instructions and skills
 

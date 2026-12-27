@@ -16,6 +16,7 @@ pub(crate) mod departing;
 pub mod discovery;
 mod excerpts;
 pub(crate) mod factory;
+pub(crate) mod fleet;
 pub(crate) mod format;
 pub mod fulcrum;
 pub(crate) mod guidance;

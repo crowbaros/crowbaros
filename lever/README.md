@@ -3008,6 +3008,11 @@ immediately on `accept` with `SO_PEERCRED`:
   accepting a frame only when it matches Lever's single active `read_terminal`
   request and ignoring unsolicited pushes.
 
+The person socket also carries [fleet requests](fleet.md). A person can
+pair two machines and open a direct route for questions from one local
+thread. Peers use a separate authenticated protocol with a narrow set of
+operations. They never receive a connection to either local socket.
+
 Every message on both sockets is framed with a 4-byte unsigned big-endian
 length prefix followed by that many bytes of UTF-8 JSON. Lever takes messages
 of up to 24 MiB from a peer: a longer one is refused as soon as its length

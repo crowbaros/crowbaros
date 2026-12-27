@@ -1,5 +1,6 @@
 mod access_orders;
 mod antigravity;
+mod fleet;
 mod forks;
 mod groups;
 mod instances;

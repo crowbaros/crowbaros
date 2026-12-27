@@ -358,6 +358,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::RecoveredFiles(_)
         | WireReply::TitleModel { .. }
         | WireReply::AgentHome(_)
+        | WireReply::Fleet(_)
         | WireReply::CapabilityStatus(_)
         | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)
