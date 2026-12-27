@@ -605,6 +605,14 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   continue as soon as the browser starts, even when it captures output.
   Files, other schemes and calls without a display go to Void's
   `/usr/bin/xdg-open`.
+- Void's [Blender](../libs/crowbar-actions/recipes/blender.toml) entry runs
+  `blender %f`. The desktop finds [`/usr/local/bin/blender`](desktop/blender-wrapper)
+  before `/usr/bin/blender`, whether opening the app or a project. The wrapper
+  sets `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS` for Blender so it leaves the
+  window frame to Fulcrum, then runs Void's program with all the arguments.
+  The wrapper is part of Base. When the package is absent, the command exits
+  with status 127 and points to Software. Check installation with
+  `xbps-query blender`, since `command -v blender` finds the wrapper either way.
 - Base's Chromium, `/usr/local/bin/chromium`, is a wrapper
   ([`desktop/chromium-wrapper`](desktop/chromium-wrapper)) that every
   launcher entry for Chromium runs: native on Wayland, with no first-run

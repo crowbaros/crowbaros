@@ -322,31 +322,6 @@ fn the_web_apps_are_those_people_are_offered_and_no_two_open_alike() {
 }
 
 #[test]
-fn only_voids_blender_entry_skips_the_gnome_window_frame() {
-    let apps = shipped();
-    let blender = apps.iter().find(|app| app.found.name == "blender").unwrap();
-    let void = blender.found.entry.void().unwrap();
-    assert_eq!(void.packages, ["blender"]);
-    let entry = void.entry.as_deref().unwrap();
-    let system = Path::new("/usr/share/applications");
-    for (path, expected) in [
-        (system.join(entry), Some("CrowbarOS")),
-        (system.join("other.desktop"), None),
-        (Path::new("/usr/local/share/applications").join(entry), None),
-        (Path::new("/home/alex/.local/share/applications").join(entry), None),
-    ] {
-        let command = crowbar_actions::apps::gio_launch(std::process::Command::new("gio"), &path, &[]);
-        let original = command
-            .get_envs()
-            .find(|(name, _)| *name == "ORIGINAL_XDG_CURRENT_DESKTOP");
-        assert_eq!(
-            original.and_then(|(_, value)| value),
-            expected.map(std::ffi::OsStr::new)
-        );
-    }
-}
-
-#[test]
 fn the_void_apps_name_their_packages_and_none_is_another_app_of_the_same_name() {
     let mut packages = BTreeMap::new();
     for app in shipped() {

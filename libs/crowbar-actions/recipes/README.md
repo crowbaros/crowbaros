@@ -766,11 +766,12 @@ still runs of the packages that went, and nothing of those that stay.
 [Syncthing](syncthing.toml) are one package each, with nothing to set up. A recipe
 names the packages that are the app, and leaves what they need to XBPS.
 
-- **[Blender](blender.toml)** uses Void's package and launcher entry. Only for
-  `/usr/share/applications/blender.desktop`, the launcher and a thread starting
-  its own app give `gio launch` `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS`. This
-  lets Fulcrum draw the frame. Blender 5.0 otherwise sees GNOME in
-  `XDG_CURRENT_DESKTOP` and draws too early on Wayland. Void ships the source
+- **[Blender](blender.toml)** uses Void's package and launcher entry.
+  Its `blender %f` runs [Base's wrapper](../../../base/desktop/blender-wrapper)
+  for both app starts and files opened with the default app. It gives Blender
+  `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS` so Fulcrum draws the frame.
+  Blender 5.0 otherwise sees GNOME in `XDG_CURRENT_DESKTOP` and draws too
+  early on Wayland. Void ships the source
   of the Cycles kernels for graphics cards without the compiled kernels. The
   app's page says that rendering on a graphics card requires extra tools.
 - **LibreOffice** is a package for each of its programs. Void's `libreoffice` package

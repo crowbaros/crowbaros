@@ -3,7 +3,7 @@
 
 use crate::sys::{self, Account};
 use crowbar_actions::apps::{
-    APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LaunchEnd, LogMark, gio_launch, open_apps_output, wait_for_launch,
+    APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LaunchEnd, LogMark, open_apps_output, wait_for_launch,
 };
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
@@ -56,8 +56,13 @@ pub(super) fn validate_launch_args(args: &[String]) -> Result<(), String> {
 /// launcher itself, so as the person, with the person's environment and
 /// nothing of the launcher's.
 pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) -> Command {
-    let command = app_command("/usr/bin/gio", person, &system_locale(Path::new(LOCALE)));
-    gio_launch(command, entry, args)
+    let mut command = app_command("/usr/bin/gio", person, &system_locale(Path::new(LOCALE)));
+    command.arg("launch");
+    if !args.is_empty() {
+        command.arg("--");
+    }
+    command.arg(entry).args(args).stdin(Stdio::null());
+    command
 }
 
 /// Gives a launch Fulcrum's token for it, under the names Wayland and X11
@@ -184,25 +189,6 @@ mod tests {
             dir: home.into(),
             shell: "/bin/bash".into(),
         }
-    }
-
-    #[test]
-    fn blender_keeps_the_session_desktop_and_the_file_to_open() {
-        let entry = "/usr/share/applications/blender.desktop";
-        let file = "/home/alex/Studio light.blend";
-        let alex = person(Path::new("/home/alex"));
-        let command = launch_command(Path::new(entry), &[file.into()], &alex);
-        let environment: std::collections::HashMap<_, _> = command.get_envs().collect();
-        for (name, value) in [
-            ("XDG_CURRENT_DESKTOP", crowbar_person::app_environment::DESKTOP_NAMES),
-            ("ORIGINAL_XDG_CURRENT_DESKTOP", "CrowbarOS"),
-        ] {
-            assert_eq!(
-                environment[std::ffi::OsStr::new(name)],
-                Some(std::ffi::OsStr::new(value))
-            );
-        }
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["launch", "--", entry, file]);
     }
 
     #[test]

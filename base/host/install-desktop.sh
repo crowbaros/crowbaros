@@ -197,6 +197,7 @@ install_assets() {
   ln -sfn /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf "$R/etc/alsa/conf.d/99-pipewire-default.conf"
   install -D -m 644 "$DESKTOP/mpv.conf" "$R/etc/mpv/mpv.conf"
   install_bin 755 "$DESKTOP/xdg-open" "$R/usr/local/bin/xdg-open"
+  install_bin 755 "$DESKTOP/blender-wrapper" "$R/usr/local/bin/blender"
   install -D -m 644 "$DESKTOP/thread-profile.sh" "$R/usr/local/lib/crowbaros/thread-profile.sh"
   install_bin 755 "$DESKTOP/chromium-wrapper" "$R/usr/local/bin/chromium"
   install_bin 755 "$DESKTOP/google-chrome-start" "$R/usr/local/lib/crowbaros/start/google-chrome"
