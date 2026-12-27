@@ -564,8 +564,9 @@ theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
 without a decoder or personal path.
 The `appearance` reply also reports `original_family` from the current catalog
-without decoding artwork. An edited theme keeps the field while the picture is
-still the original's.
+without decoding artwork, and `lock_original_family` for the lock screen's own
+picture. An edited theme keeps the field while the picture is still the
+original's.
 
 `desktop_font` gives the shell the files of a font, which are in folders its
 own account cannot read. It takes one family name, and only a font the saved

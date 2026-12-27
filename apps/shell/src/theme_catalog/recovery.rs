@@ -271,6 +271,7 @@ pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Up
                 shipped_backgrounds: vec![active.builtin_wallpaper.background_filename().to_owned()],
                 active,
                 original_family: None,
+                lock_original_family: None,
                 themes: catalog.map_or_default(|current| current.themes.clone()),
             },
             preferences: Preferences {

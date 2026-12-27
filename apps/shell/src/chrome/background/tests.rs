@@ -260,6 +260,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
                 themes: Vec::new(),
                 shipped_backgrounds: Vec::new(),
                 original_family: Some("ember".into()),
+                lock_original_family: None,
             },
             wallpaper: Some(picture.info.clone()),
             lock_wallpaper: None,

@@ -83,6 +83,7 @@ fn choice(revision: u64, theme: crowbar_theme::Theme) -> Appearance {
             themes: Vec::new(),
             shipped_backgrounds: Vec::new(),
             original_family: None,
+            lock_original_family: None,
         },
         wallpaper: None,
         lock_wallpaper: None,

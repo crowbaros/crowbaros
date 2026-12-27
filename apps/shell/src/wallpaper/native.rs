@@ -39,10 +39,12 @@ pub(crate) fn selected_for_lock<'a>(
     desktop: Option<&OriginalArtwork>,
     catalog: Option<&ThemeCatalog>,
 ) -> Option<&'a OriginalArtwork> {
-    let wallpaper = catalog?.active.lock_screen.wallpaper.as_ref()?;
+    let catalog = catalog?;
+    let wallpaper = catalog.active.lock_screen.wallpaper.as_ref()?;
     let own = own?;
     let art = own.original.as_ref()?;
-    (wallpaper.setup.adjustments.fit == Fit::Fill
+    (catalog.lock_original_family.as_ref() == Some(&art.family)
+        && wallpaper.setup.adjustments.fit == Fit::Fill
         && wallpaper.artwork(&own.info) == Some((art.theme_id.as_str(), art.file.as_str()))
         && desktop != Some(art)
         && procedural::supports(&art.family, &art.file))

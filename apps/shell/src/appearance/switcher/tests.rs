@@ -26,6 +26,7 @@ fn open_switcher(
             themes: vec![design],
             shipped_backgrounds: vec![],
             original_family: None,
+            lock_original_family: None,
         },
         wallpaper: pin.map(|origin| crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),

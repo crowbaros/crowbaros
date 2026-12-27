@@ -1167,6 +1167,7 @@ mod tests {
                     original_family: None,
                 },
                 wallpaper: None,
+                    lock_original_family: None,
                 lock_wallpaper: None,
             },
             image: None,
