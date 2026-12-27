@@ -4,7 +4,7 @@ use super::super::{CopyStart, Ignores, MAX_DEPTH, MAX_ENTRIES, MAX_PATH, Project
 use super::objects::Objects;
 use super::source::{self, MAX_INDEX, MAX_REFS};
 use super::{MAX_METADATA, Oid, Path, PathBuf, Result, failure, pinned};
-use crate::project::entries::IGNORE_BYTES;
+use crate::project::entries::{IGNORE_BYTES, changed};
 use git2::{Index, ObjectType, Reference};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -29,12 +29,12 @@ type Files = BTreeMap<PathBuf, Version>;
 pub(in super::super) struct Tracked {
     paths: BTreeSet<PathBuf>,
     visited: Visited,
-    pub(super) commits: Option<(PathBuf, [Option<Oid>; 2])>,
+    commits: Option<(PathBuf, [Option<Oid>; 2])>,
     pub(in super::super) ignores: Ignores,
 }
 
 impl Tracked {
-    pub(super) fn index_entry(&mut self, raw: &[u8]) -> Result<()> {
+    fn index_entry(&mut self, raw: &[u8]) -> Result<()> {
         let path = path_for(raw)?;
         self.visited.visit(path)?;
         if !self.paths.insert(path.to_owned()) {
@@ -70,6 +70,57 @@ impl Tracked {
         }
         Ok(self.includes(path))
     }
+}
+
+pub(in super::super) fn version(
+    root: &Path,
+    git: &super::CopyGit,
+    starting: bool,
+    mut tracked: Option<&mut Tracked>,
+    until: Instant,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let admin = root.join(".git");
+    let head = source::reference(&admin, &format!("refs/heads/{}", git.branch))?;
+    let start = source::reference(&admin, "refs/lever-start")?;
+    if start.map(|id| id.to_string()).as_ref() != git.start_revision.as_ref().or(git.base_revision.as_ref())
+        || starting && head.map(|id| id.to_string()) != git.base_revision
+        || source::file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
+    {
+        return Err(changed());
+    }
+    let mut digest = Sha256::new();
+    digest.update([u8::from(head.is_some())]);
+    if let Some(head) = head {
+        digest.update(head.as_bytes());
+    }
+    let file = source::file_at(&admin.join("index"), MAX_INDEX)?.ok_or_else(source::bad_git)?;
+    let index = Index::open(&pinned(&file))?;
+    if index.has_conflicts() || index.len() > MAX_ENTRIES {
+        return Err(source::bad_git());
+    }
+    for item in index.iter() {
+        if Instant::now() >= until {
+            return Err(changed());
+        }
+        if let Some(tracked) = &mut tracked {
+            tracked.index_entry(&item.path)?;
+        }
+        digest.update(item.path);
+        digest.update([0]);
+        digest.update(item.id.as_bytes());
+        digest.update(item.mode.to_le_bytes());
+        digest.update(item.flags.to_le_bytes());
+        digest.update(item.flags_extended.to_le_bytes());
+    }
+    let rules =
+        source::without_own_rules(&source::read(&admin.join("info/exclude"), IGNORE_BYTES)?.unwrap_or_default());
+    if let Some(tracked) = tracked {
+        tracked.commits = Some((root.to_owned(), [head, start]));
+        tracked.ignores.add(Path::new(""), &rules)?;
+    }
+    digest.update(Sha256::digest(rules.as_bytes()));
+    Ok(digest.finalize().into())
 }
 
 #[derive(Default)]

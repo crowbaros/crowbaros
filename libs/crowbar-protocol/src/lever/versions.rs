@@ -1,5 +1,5 @@
 use super::copies::{Alternative, ThreadCopy};
-use super::messages::MAX_ACTIVE_DELEGATES;
+use super::delegate::MAX_ACTIVE_DELEGATES;
 use super::thread::{TaskChanges, TaskChild};
 use super::words::{TaskState, TurnState};
 use serde::{Deserialize, Serialize};

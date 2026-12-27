@@ -34,7 +34,7 @@ pub(super) struct GitSource {
     index: Option<Metadata>,
 }
 
-fn bad_git() -> super::ProjectError {
+pub(super) fn bad_git() -> super::ProjectError {
     failure("Could not verify the Git metadata for this folder. Check the repository and its worktree.")
 }
 
@@ -339,56 +339,6 @@ type SameEntry = (Vec<u8>, Oid, u32, u16, u16);
 fn entries(index: Option<&Index>) -> Vec<SameEntry> {
     let same = |item: IndexEntry| (item.path, item.id, item.mode, item.flags, item.flags_extended);
     index.into_iter().flat_map(|index| index.iter().map(same)).collect()
-}
-
-pub(in super::super) fn version(
-    root: &Path,
-    git: &super::CopyGit,
-    starting: bool,
-    mut tracked: Option<&mut super::Tracked>,
-    until: Instant,
-) -> Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
-    let admin = root.join(".git");
-    let head = reference(&admin, &format!("refs/heads/{}", git.branch))?;
-    let start = reference(&admin, "refs/lever-start")?;
-    if start.map(|id| id.to_string()).as_ref() != git.start_revision.as_ref().or(git.base_revision.as_ref())
-        || starting && head.map(|id| id.to_string()) != git.base_revision
-        || file_at(&admin.join("index.lock"), MAX_INDEX)?.is_some()
-    {
-        return Err(changed());
-    }
-    let mut digest = Sha256::new();
-    digest.update([u8::from(head.is_some())]);
-    if let Some(head) = head {
-        digest.update(head.as_bytes());
-    }
-    let file = file_at(&admin.join("index"), MAX_INDEX)?.ok_or_else(bad_git)?;
-    let index = Index::open(&pinned(&file))?;
-    if index.has_conflicts() || index.len() > super::super::MAX_ENTRIES {
-        return Err(bad_git());
-    }
-    for item in index.iter() {
-        if Instant::now() >= until {
-            return Err(changed());
-        }
-        if let Some(tracked) = &mut tracked {
-            tracked.index_entry(&item.path)?;
-        }
-        digest.update(item.path);
-        digest.update([0]);
-        digest.update(item.id.as_bytes());
-        digest.update(item.mode.to_le_bytes());
-        digest.update(item.flags.to_le_bytes());
-        digest.update(item.flags_extended.to_le_bytes());
-    }
-    let rules = without_own_rules(&read(&admin.join("info/exclude"), IGNORE_BYTES)?.unwrap_or_default());
-    if let Some(tracked) = tracked {
-        tracked.commits = Some((root.to_owned(), [head, start]));
-        tracked.ignores.add(Path::new(""), &rules)?;
-    }
-    digest.update(Sha256::digest(rules.as_bytes()));
-    Ok(digest.finalize().into())
 }
 
 impl GitSource {

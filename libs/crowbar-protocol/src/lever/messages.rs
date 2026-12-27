@@ -7,7 +7,7 @@ use super::capabilities::{
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
-use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate};
+use super::delegate::{DelegateAccess, DelegateTarget, MAX_ACTIVE_DELEGATES, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -175,7 +175,6 @@ pub enum DelegateOutcome {
     },
 }
 
-pub const MAX_ACTIVE_DELEGATES: usize = 3;
 pub const MAX_TASK_PURPOSE_CHARS: usize = 96;
 
 const GIVE_WORK: &str = "Give this work to another thread?";
