@@ -1,0 +1,71 @@
+diff --git a/gpui_base/Cargo.toml b/gpui_base/Cargo.toml
+--- a/gpui_base/Cargo.toml
++++ b/gpui_base/Cargo.toml
+@@ -264,3 +264,3 @@
+ [target.'cfg(target_os = "linux")'.dependencies.ashpd]
+-version = "0.13"
++version = "0.14.3"
+ features = [
+diff --git a/gpui_linux/Cargo.toml b/gpui_linux/Cargo.toml
+--- a/gpui_linux/Cargo.toml
++++ b/gpui_linux/Cargo.toml
+@@ -101,3 +101,3 @@
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.ashpd]
+-version = "0.13"
++version = "0.14.3"
+ features = [
+@@ -164,3 +164,3 @@
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.oo7]
+-version = "0.6"
++version = "0.7.3"
+ features = [
+diff --git a/gpui_linux/src/linux/platform.rs b/gpui_linux/src/linux/platform.rs
+--- a/gpui_linux/src/linux/platform.rs
++++ b/gpui_linux/src/linux/platform.rs
+@@ -19,10 +19,7 @@
+ use anyhow::{Context as _, anyhow};
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+-use ashpd::{
+-    desktop::{
+-        Request,
+-        inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
+-    },
+-    enumflags2::BitFlags,
++use ashpd::desktop::{
++    Request,
++    inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
+ };
+ use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
+@@ -1734,7 +1731,7 @@
+     let request = proxy
+         .inhibit(
+             None,
+-            BitFlags::from(InhibitFlags::Suspend),
++            InhibitFlags::SUSPEND,
+             InhibitOptions::default().set_reason(reason.as_str()),
+         )
+         .await
+diff --git a/gpui_linux/src/linux/power.rs b/gpui_linux/src/linux/power.rs
+--- a/gpui_linux/src/linux/power.rs
++++ b/gpui_linux/src/linux/power.rs
+@@ -35,15 +35,15 @@
+     let mut changes = Vec::new();
+     for (service, path) in POWER_PROFILES_SERVICES {
+         let proxy = Builder::<Proxy<'_>>::new(connection)
+-            .destination(service)?
+-            .path(path)?
+-            .interface(service)?
++            .destination(service)
++            .path(path)
++            .interface(service)
+             .cache_properties(CacheProperties::No)
+             .build()
+             .await?;
+         let properties = PropertiesProxy::builder(connection)
+-            .destination(service)?
+-            .path(path)?
++            .destination(service)
++            .path(path)
+             .build()
+             .await?;
+         changes.push(

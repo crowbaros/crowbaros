@@ -341,6 +341,14 @@ drawn as it was before until the program started again. A face of the same
 family, style, weight and stretch now replaces the earlier one. The test in
 `libs/crowbar-ui/src/typography/tests.rs` gives a font twice and measures it.
 
+### portal-keyring
+
+`gpui-base` and `gpui-pre-linux` share the `ashpd` 0.14 portal client with
+the `oo7` 0.7 keyring client. Both use `zbus` 6. This keeps `cipher` 0.4
+and `inout` 0.1 out of the dependency tree. GPUI passes
+`InhibitFlags::SUSPEND` directly to prevent sleep. The power profile
+proxies report invalid names and paths through `build()`.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node
