@@ -177,6 +177,79 @@ fn an_unconfirmed_exchange_warns_that_the_owner_may_still_accept_the_message_and
 }
 
 #[test]
+fn linked_launch_leaves_a_project_switch_unused_when_the_inherited_model_does_not_offer_it() {
+    let mut machines = Machines::new(false);
+    std::fs::write(machines.here.0.join("second-model"), "").unwrap();
+    let mut person = handshake(&machines.owner.person);
+    let models = call(
+        &mut person,
+        json!({"op":"models","instance":"fixture","cwd":machines.link.place.folder}),
+    );
+    assert_eq!(models["reply"], "models", "{models}");
+    let choice = json!({"instance":"fixture","switches":{"fast":true}});
+    let saved = call(
+        &mut person,
+        json!({"op":"set-project-start","project":machines.link.place.project,"expected":{},"start":choice}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let saved = call(
+        &mut person,
+        json!({"op":"set-new-thread","new_thread":{"instance":"fixture","model":"basic"}}),
+    );
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    machines.offer = inspect(&machines.visitor, &machines.link.destination).0;
+    assert_eq!(machines.offer.start.switches.get("fast"), Some(&true));
+    let result = machines.launch("unused", "Check this page");
+    let ProjectReport::Accepted { target, start, .. } = &result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(start.model.as_deref(), Some("basic"));
+    assert!(start.switches.is_empty());
+    let record = machines.finished(target, 1);
+    assert!(record["switches"]["fast"].is_null());
+}
+
+#[test]
+fn linked_launch_requiring_images_needs_writable_access_even_when_the_folder_has_a_provider() {
+    let machines = Machines::new(false);
+    let mut person = handshake(&machines.owner.person);
+    let added = call(
+        &mut person,
+        json!({"op":"add-provider","provider":{
+            "id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"
+        }}),
+    );
+    assert_eq!(added["reply"], "capability-status", "{added}");
+    let route = call(
+        &mut person,
+        json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}}),
+    );
+    assert_eq!(route["resolved"]["provider"], "local", "{route}");
+    let saved = call(
+        &mut person,
+        json!({"op":"set-new-thread","new_thread":{"instance":"fixture","mode":"read-only"}}),
+    );
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let (offer, _) = inspect(&machines.visitor, &machines.link.destination);
+    assert_eq!(offer.start.mode.as_deref(), Some("read-only"));
+    let result = machines.visit(ProjectVisit::Launch {
+        key: "read-only-images".into(),
+        expected: offer.start,
+        text: "Illustrate this page".into(),
+        require_images: true,
+    });
+    assert!(
+        matches!(&result, ProjectReport::Unavailable { reason } if reason.contains("writable")),
+        "{result:?}"
+    );
+    assert!(matches!(
+        machines.visit(resolve("read-only-images")),
+        ProjectReport::Unknown { .. }
+    ));
+    assert!(threads(&machines.owner).is_empty() && threads(&machines.visitor).is_empty());
+}
+
+#[test]
 fn the_confirmed_switch_reaches_the_harness_and_the_saved_receipt() {
     let machines = Machines::new(true);
     assert_eq!(machines.offer.start.switches.get("fast"), Some(&true));

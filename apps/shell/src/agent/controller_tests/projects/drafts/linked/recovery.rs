@@ -319,6 +319,48 @@ fn toggling_the_last_image_requirement_off_removes_only_an_empty_draft() {
 }
 
 #[test]
+fn linked_search_keeps_the_first_page_and_retries_the_same_offset_after_more_fails() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+    let first = ProjectReport::Threads {
+        start: choices(),
+        threads: vec![thread()],
+        next: Some(1),
+    };
+    quiet(&report(&mut ctrl, serial, first));
+    let (serial, more) = request(&pick(&mut ctrl, Pick::More));
+    quiet(&report(&mut ctrl, serial, unavailable()));
+    let LinkedPage::Threads(peer) = &view(&ctrl).page else {
+        panic!()
+    };
+    assert_eq!(peer.rows, [thread()]);
+    assert!(view(&ctrl).error.as_ref().unwrap().contains("incomplete"));
+    let (serial, retry) = request(&pick(&mut ctrl, Pick::More));
+    assert_eq!(more, retry);
+    let mut second = thread();
+    second.target.thread = "next".into();
+    quiet(&report(&mut ctrl, serial, list(choices(), vec![second.clone()])));
+    let LinkedPage::Threads(peer) = &view(&ctrl).page else {
+        panic!()
+    };
+    assert_eq!(peer.rows, [thread(), second]);
+    assert!(view(&ctrl).error.is_none());
+}
+
+#[test]
+fn linked_draft_keeps_the_reviewed_choices_during_a_local_disconnect() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    quiet(&pick(&mut ctrl, Pick::Compose));
+    quiet(&pick(&mut ctrl, Pick::Edit("Keep this".into())));
+    quiet(&ctrl.handle_event(AgentEvent::Disconnected));
+    assert_eq!(view(&ctrl).composer().unwrap().start(), Some(&choices()));
+    assert_eq!(ctrl.project().linked.drafts[0].text, "Keep this");
+    assert!(view(&ctrl).error.as_ref().unwrap().contains("offline"));
+}
+
+#[test]
 fn a_failed_search_stays_incomplete_through_draft_navigation_until_a_successful_refresh() {
     for query in ["", "chapter"] {
         let mut ctrl = restored();
