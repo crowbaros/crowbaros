@@ -56,15 +56,50 @@ fn cancel_task_distinguishes_unsent_unconfirmed_working_and_stopped_paired_membe
 }
 
 #[test]
+fn closing_an_unconfirmed_group_stop_does_not_claim_the_owner_stopped() {
+    use crowbar_protocol::lever::TaskSummary;
+
+    let mut origin = Machine::new();
+    let mut owner = Machine::new();
+    let pair = pair_machines(&origin.lever, &owner.lever);
+    let (route, address) = owner.route(&pair);
+    let (group, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let task = &tasks[0];
+    assert_eq!(origin.status(task, address, false).state, State::Working);
+    drop(route);
+    let stop = json!({"op":"stop-group","thread":origin.thread,"group":group});
+    assert_eq!(call(&mut origin.person, stop)["reply"], "ok");
+    miss_contact(&mut origin, task);
+    assert_eq!(close(&mut origin, task)["result"], "closed-task");
+    origin.restart();
+    let rows: Vec<TaskSummary> = origin
+        .tasks()
+        .into_iter()
+        .map(|row| serde_json::from_value(row).unwrap())
+        .collect();
+    assert_eq!(owner.tasks()[0]["state"], "working");
+    assert_eq!(TaskSummary::group_status(&rows), Some("Stop unconfirmed"));
+}
+
+#[test]
 fn closing_a_wait_reports_an_unknown_outcome_to_the_working_parent_and_the_person() {
     let mut origin = Machine::new();
     let mut owner = Machine::new();
     let pair = pair_machines(&origin.lever, &owner.lever);
     let (_route, address) = owner.route(&pair);
-    let (_, tasks) = origin.start_group("one", vec![member(&pair, &owner, "wait")]);
+    let mut first = member(&pair, &owner, "wait");
+    first.work.purpose = None;
+    let (_, tasks) = origin.start_group(
+        "one",
+        vec![first, member(&pair, &owner, "part 1"), member(&pair, &owner, "part 2")],
+    );
     let task = &tasks[0];
     assert_eq!(origin.status(task, address, false).state, State::Working);
     miss_contact(&mut origin, task);
+    let unavailable = TcpListener::bind(loopback()).unwrap().local_addr().unwrap();
+    rejected(&mut origin.person, sync(&origin.thread, &tasks[1], unavailable, false));
+    assert_eq!(origin.tasks()[1]["fleet"]["unconfirmed"], true);
+    assert_eq!(origin.tasks()[2]["fleet"]["state"], "unsent");
     let mut watcher = handshake(&origin.lever.surface);
     resume(&mut watcher, &origin.thread);
     let sent = call(
@@ -77,7 +112,13 @@ fn closing_a_wait_reports_an_unknown_outcome_to_the_working_parent_and_the_perso
     assert_eq!(note["turn"], sent["turn"]);
     let notices = std::fs::read_to_string(origin.directory.0.join("notices")).unwrap();
     let said: String = serde_json::from_str(notices.lines().last().unwrap()).unwrap();
+    assert!(
+        note["text"].as_str().unwrap().contains("The task for fixture on "),
+        "{note}"
+    );
     for message in [note["text"].as_str().unwrap(), &said] {
+        assert!(message.contains("2 paired tasks have no final report."), "{message}");
+        assert!(!message.contains("other tasks are still running"), "{message}");
         assert!(
             message.contains(&pair.peer.name) && message.contains(&pair.peer.id.0),
             "{message}"
