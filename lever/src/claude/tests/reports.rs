@@ -1,3 +1,5 @@
+mod continuations;
+
 use super::{heard, idle_claude, lifecycle, send};
 use crate::claude::ClaudeHarness;
 use crate::harness::{BackgroundRequest, Harness, HarnessEvent, OwnTurnSource};
