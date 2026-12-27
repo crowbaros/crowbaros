@@ -43,6 +43,11 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
             Some("Waiting for its delegates"),
         ),
         (
+            json!({"working":0,"awaited":true,"project_limit":2}),
+            false,
+            Some("Waiting for a project place to answer. Limit of 2 delegates at once."),
+        ),
+        (
             json!({"working":0,"starting":1,"awaited":true}),
             false,
             Some("Waiting for 1 task to start"),
@@ -60,6 +65,7 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
                 "Waiting for 2 delegates",
                 "Waiting for its delegates",
                 "Waiting for 1 task to start",
+                "Waiting for a project place to answer. Limit of 2 delegates at once.",
             ] {
                 assert_eq!(name.contains(text), said == Some(text), "{name}");
             }

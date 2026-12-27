@@ -839,7 +839,17 @@ impl LeverSettingsState {
         match limit {
             DelegateLimit::Levels => next.levels = value,
             DelegateLimit::AtOnce => next.active = value,
+            DelegateLimit::PerProject => next.per_project = value,
         }
+        self.save_delegation(next, backend)
+    }
+
+    pub(crate) fn set_project_limit(&mut self, id: &str, limit: Option<u8>, backend: &dyn LeverBackend) -> bool {
+        let mut next = self.instances.delegation.clone();
+        match limit {
+            Some(value) => next.project_limits.insert(id.to_owned(), value),
+            None => next.project_limits.remove(id),
+        };
         self.save_delegation(next, backend)
     }
 

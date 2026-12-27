@@ -8,6 +8,7 @@ mod forks;
 mod instructions;
 mod launches;
 mod order;
+mod project_queue;
 mod projects;
 mod recovery;
 mod retries;
@@ -262,6 +263,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                         WHERE b.id<>t.id AND b.state='starting'),
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
+                            'project_limit',(SELECT a.project_limit FROM answer_waits a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
                                            CROSS JOIN tasks b ON b.group_id=o.id CROSS JOIN task_arrivals a ON a.task=b.id
                                          WHERE o.delivery='held' AND a.arrival='on-hold' AND b.read_turn IS NULL
@@ -304,7 +306,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS waited_for,
                     CASE WHEN t.state='starting' THEN
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
-                    END AS needs,t.copy";
+                    END AS needs,t.copy,
+                    EXISTS (SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing_copy,
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -378,9 +382,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let after: Vec<TaskPrerequisite> = r
         .get::<_, Option<String>>("waited_for")?
         .map_or(Ok(Vec::new()), |saved| from_json(r, "waited_for", &saved))?;
+    let project_limit: Option<u8> = r.get("project_limit")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
-        TaskState::Failed if !after.is_empty() => r.get(13)?,
+        TaskState::Failed if !after.is_empty() || project_limit.is_some() => r.get(13)?,
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             let failure = r
@@ -407,10 +412,13 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
-    let copy: Option<Box<TaskCopy>> = r
+    let mut copy: Option<Box<TaskCopy>> = r
         .get::<_, Option<String>>("copy")?
         .map(|saved| from_json(r, "copy", &saved))
         .transpose()?;
+    if let Some(copy) = &mut copy {
+        copy.preparing = r.get("preparing_copy")?;
+    }
     let folder = match copy.as_ref().and_then(|copy| copy.made.as_ref()) {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,
@@ -458,6 +466,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,
         after,
+        project_limit,
         needs: r.get::<_, Option<String>>("needs")?.map(Into::into),
     })
 }

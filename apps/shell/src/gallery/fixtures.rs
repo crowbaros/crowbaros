@@ -1033,6 +1033,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         },
         TaskSummary {
@@ -1081,6 +1082,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         },
     ];

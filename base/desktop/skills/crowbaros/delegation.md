@@ -101,10 +101,13 @@ Do the same when a refusal says so. It is no reason to leave a harness out.
 
 If `targets` is still empty, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
-If all places are taken, explain that a task or follow-up needs to finish
+If `capacity.available` is zero, explain that a task or follow-up needs to finish
 first. This thread has three places, and Lever Settings limit how many can work
-at once under the thread you all started from. A task that waits for others takes
-its place from the request on. At the last level the tools to
+at once under the thread you all started from. A waiting task takes its place
+from the request on. `capacity.project` counts places shared by all parents
+in the project. When those are full, a fresh assignment can still wait for one.
+Continuing a child or exchanging messages needs room right away.
+At the last level the tools to
 give work are absent: do it here or report what remains.
 
 Write a brief that stands on its own. Say what the work is, which files or
@@ -203,8 +206,10 @@ public purpose labels. Reuse a key only for an identical retry in the same
 turn.
 
 Match the receipt's `tasks` to the assignments in order and keep each task
-ID. An entry has a child and its access, the tasks it waits for, or a refusal.
-Acceptance records the work. A launch can still fail.
+ID. An entry has a child and its access, a wait or a refusal. `after` names
+the tasks it waits for. `project_limit` means it waits for a project place.
+Lever starts it when it can. Use `cancel_task` with that ID to withdraw it
+if the person stops the work. Acceptance records the work. A launch can still fail.
 
 - **One named delegation target on a message.** The person can type `@` in the
   composer (or pass `--delegate` in `crowbar-agent`) to attach one delegation

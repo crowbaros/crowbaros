@@ -1194,6 +1194,10 @@ pub(crate) enum AgentIntent {
         child: String,
         parent: String,
     },
+    WithdrawTask {
+        parent: String,
+        task: String,
+    },
     StopGroup {
         parent: String,
         group: String,

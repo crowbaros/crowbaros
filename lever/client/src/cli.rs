@@ -85,6 +85,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent retry THREAD             send an unanswered message again
        crowbar-agent stop-command THREAD ACT  stop one background command or server
+       crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -219,6 +220,10 @@ pub(crate) enum Command {
     StopRunning {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -1030,7 +1035,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 action,
             });
         }
-        if matches!(first, "stop-command" | "stop-group") {
+        if matches!(first, "stop-command" | "stop-group" | "withdraw-task") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
                 [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopRunning {
@@ -1039,6 +1044,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 }),
                 _ if first == "stop-command" => {
                     Err("Use stop-command THREAD ACT with the IDs beside the command.".into())
+                }
+                [thread, task] if first == "withdraw-task" && id(thread) && id(task) => Ok(Command::WithdrawTask {
+                    thread: thread.clone(),
+                    task: task.clone(),
+                }),
+                _ if first == "withdraw-task" => {
+                    Err("Use withdraw-task THREAD TASK with a waiting task from tasks THREAD.".into())
                 }
                 [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
                     thread: thread.clone(),
@@ -2210,6 +2222,13 @@ mod tests {
             })
         );
         assert_eq!(
+            read(&["withdraw-task", "parent", "task-1"]),
+            Ok(Command::WithdrawTask {
+                thread: "parent".into(),
+                task: "task-1".into(),
+            })
+        );
+        assert_eq!(
             read(&["stop-group", "parent", "g-1"]),
             Ok(Command::StopGroup {
                 thread: "parent".into(),
@@ -2222,6 +2241,9 @@ mod tests {
             &["stop-command", "parent", ""],
             &["stop-command", "parent", "--stop"],
             &["stop-command", "parent", "one", "two"],
+            &["withdraw-task", "parent"],
+            &["withdraw-task", "parent", "--stop"],
+            &["withdraw-task", "parent", "task-1", "task-2"],
             &["stop-group"][..],
             &["stop-group", "parent"],
             &["stop-group", "parent", ""],

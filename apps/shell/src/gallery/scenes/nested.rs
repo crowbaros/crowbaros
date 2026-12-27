@@ -118,6 +118,7 @@ impl Given {
             } else {
                 Vec::new()
             },
+            project_limit: None,
             needs: None,
         }
     }
@@ -148,11 +149,13 @@ fn given() -> [Given; 7] {
         working,
         starting: 0,
         awaited: true,
+        project_limit: None,
     };
     let works = TaskDelegates {
         working: 1,
         starting: 0,
         awaited: false,
+        project_limit: None,
     };
     let crash = "Recovery after a crash";
     [
@@ -202,6 +205,7 @@ fn in_order() -> Vec<Given> {
         working: 1,
         starting: 1,
         awaited: true,
+        project_limit: None,
     });
     given[3].stands = "ended";
     given[3].activity = None;

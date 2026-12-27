@@ -2405,6 +2405,9 @@ impl AgentSurface {
     ) -> Stateful<Div> {
         let (id, element, in_thread): (String, String, bool) = match &intent {
             AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
+            AgentIntent::WithdrawTask { task, .. } => {
+                (format!("withdraw-task:{task}"), format!("withdraw-task:{task}"), true)
+            }
             AgentIntent::StopGroup { group, .. } => {
                 (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
             }

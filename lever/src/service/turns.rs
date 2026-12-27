@@ -126,6 +126,7 @@ pub(super) struct ThreadDelivery {
 
 pub(super) struct RecoveryBinding {
     pub(super) thread: String,
+    pub(super) project: Option<String>,
     pub(super) saved: ThreadMeta,
     pub(super) child_key: Option<String>,
 }

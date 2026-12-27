@@ -323,6 +323,25 @@ impl Service {
         .collect()
     }
 
+    pub(in crate::service) fn releasing_copy_branch(
+        &self,
+        project: &str,
+        branch: &str,
+        source: Option<&CopyFolder>,
+    ) -> bool {
+        self.instances
+            .copies
+            .iter()
+            .filter(|job| job.cancelled())
+            .filter_map(|job| job.saved.as_deref())
+            .chain(&self.instances.unused_copies)
+            .any(|copy| {
+                copy.project == project
+                    && source.is_none_or(|folder| folder.identity == copy.source.identity)
+                    && copy.git.as_ref().is_some_and(|git| git.branch == branch)
+            })
+    }
+
     pub(super) fn cancel_task_copy(&mut self, key: &str) {
         let mut jobs = self.instances.copies.iter();
         if let Some(job) = jobs.find(|job| job.task.is_some() && job.request.key == key) {

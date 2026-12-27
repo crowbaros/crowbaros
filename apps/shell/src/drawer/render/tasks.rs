@@ -53,7 +53,7 @@ impl Activity {
         }
         match task.state {
             TaskState::Refused => Self::Refused,
-            TaskState::Stopped if task.group_stopped || !task.after.is_empty() => Self::Stopped,
+            TaskState::Stopped if task.group_stopped || task.unstarted() => Self::Stopped,
             _ if task.never_started() => Self::NotStarted,
             _ if task.child.is_none() => Self::Unavailable,
             TaskState::Done => Self::Done,
@@ -175,7 +175,7 @@ fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
-        TaskState::Stopped if task.group_stopped || !task.after.is_empty() => "Stopped",
+        TaskState::Stopped if task.group_stopped || task.unstarted() => "Stopped",
         _ if task.never_started() => "Not started",
         _ if task.child.is_none() && task.state != TaskState::Starting && task.dispatch_warning().is_none() => {
             "Child unavailable"
@@ -1418,7 +1418,7 @@ impl AgentSurface {
         if let Some(status) = &retried {
             let _ = write!(details, "\n{status}");
         }
-        let given = task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start());
+        let given = task.state != TaskState::Refused && (!task.unstarted() || task.waits_to_start());
         let edits = !task.access.limited() && mode_can_write(&task.mode);
         let place = WorksIn::of_task(controller, task, parent).filter(|_| given);
         let access = given.then(|| {
@@ -1741,13 +1741,43 @@ impl AgentSurface {
                 None => row.into_any_element(),
             }
         } else {
-            body.pr(px(6.))
+            let row = body
+                .pr(px(6.))
                 .border_1()
                 .border_color(transparent_black())
                 .id(SharedString::from(format!("unavailable-task:{}", task.id)))
                 .role(Role::Label)
-                .aria_label(label)
-                .into_any_element()
+                .aria_label(label);
+            if task.waits_to_start()
+                && !task.group_stopped
+                && state.connected()
+                && state.configured()
+                && !parent.is_empty()
+            {
+                let stop = self
+                    .stop_button(
+                        state,
+                        Some("Stop"),
+                        "Stop this task before it starts. Tasks that need its result won’t start.",
+                        AgentIntent::WithdrawTask {
+                            parent: parent.into(),
+                            task: task.id.clone(),
+                        },
+                        p,
+                        cx,
+                    )
+                    .aria_label(format!("Stop “{}” before it starts", task_title(task)));
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(px(4.))
+                    .child(div().min_w_0().flex_1().child(row))
+                    .child(stop)
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         }
     }
 }

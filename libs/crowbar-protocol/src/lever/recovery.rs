@@ -186,6 +186,7 @@ mod proofs {
             seq: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
         };
         let id = if same { "a" } else { "b" };

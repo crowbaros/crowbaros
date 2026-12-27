@@ -58,7 +58,7 @@ impl Plan {
         plan
     }
 
-    fn copy_is_published(&mut self) -> PathBuf {
+    pub(super) fn copy_is_published(&mut self) -> PathBuf {
         self.working.pair.service.hold_copies_for_test(false);
         self.until("the copy is saved", |plan| {
             plan.working.pair.count("project_copies") == 1

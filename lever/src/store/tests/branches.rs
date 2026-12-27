@@ -138,7 +138,10 @@ impl Tree {
                 let access = waiting.task.access;
                 let access = (access != DelegateAccess::Parent).then_some(access);
                 let plan = self.plan(&self.waiting.borrow()[&id], access);
-                self.store.begin_waiting(&id, &plan, 21).unwrap().unwrap();
+                self.store
+                    .begin_waiting(&id, &plan, 21, PROJECT_LIMIT)
+                    .unwrap()
+                    .unwrap();
                 id
             })
             .collect()
@@ -1118,7 +1121,15 @@ fn check_recovery(tree: &Tree, at: prop::sample::Index) -> Option<String> {
     let count = plan.turns.len();
     let (_, own, branch) = taken(tree, &request.thread);
     let fits = own + count <= MAX_ACTIVE_DELEGATES && branch + count <= limits.active;
-    let went_on = tree.store.recover_assignments(request, &folder(), plan, limits, 31);
+    let went_on = tree.store.recover_assignments(
+        request,
+        &folder(),
+        plan,
+        Admission {
+            limits,
+            ..admission(true, 31)
+        },
+    );
     assert_eq!(
         went_on.is_ok(),
         fits,
@@ -1519,7 +1530,15 @@ fn close_group(tree: &Tree, row: &Row) -> bool {
     };
     let limits = tree.limits.get();
     tree.store
-        .recover_assignments(&request, &folder(), &plan, limits, 31)
+        .recover_assignments(
+            &request,
+            &folder(),
+            &plan,
+            Admission {
+                limits,
+                ..admission(true, 31)
+            },
+        )
         .unwrap();
     true
 }

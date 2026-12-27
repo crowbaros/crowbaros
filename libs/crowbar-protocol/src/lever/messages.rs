@@ -150,9 +150,13 @@ pub enum DelegateOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<Box<super::TaskCopy>>,
     },
-    /// Starts once the tasks named here have succeeded.
+    /// Admitted and waiting for prerequisites or a project place.
     Waits {
         after: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_limit: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<super::StartNeed>,
         access: DelegateAccess,
         mode: String,
         /// Why the delegate gets less access than its parent although nobody
@@ -381,6 +385,10 @@ pub enum ClientRequest {
     StopCommand {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
