@@ -239,6 +239,7 @@ fn a_lock_screen_change_that_makes_no_sense_is_refused_and_saves_nothing() {
         ),
         ("wallpaper", "set", json!({"target": "both", "background": "@solid"})),
         ("wallpaper", "set", json!({"background": "@desktop"})),
+        ("wallpaper", "set", json!({"target": "lock", "background": "@desktop"})),
         (
             "wallpaper",
             "set",
@@ -265,6 +266,56 @@ fn a_lock_screen_change_that_makes_no_sense_is_refused_and_saves_nothing() {
         ErrorKind::Conflict
     );
     assert_eq!(fx.revision(), saved);
+}
+
+#[test]
+fn following_the_desktop_and_an_adjustment_in_one_change_are_refused_for_every_caller() {
+    let fx = Fixture::new();
+    apply(&fx.paths, &own("@solid")).unwrap();
+    let saved = fx.revision();
+    let follow = |lock_setup| AppearanceChange {
+        lock_setup,
+        ..own("@desktop")
+    };
+    let contradiction = SetupEdits {
+        keep: Some(true),
+        ..dimmed(5)
+    };
+    for lock_setup in [dimmed(5), contradiction] {
+        let error = apply(&fx.paths, &follow(lock_setup)).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(error.message.contains("follows the desktop"), "{error}");
+        assert_eq!(fx.revision(), saved);
+    }
+    let kept = SetupEdits {
+        keep: Some(true),
+        ..Default::default()
+    };
+    apply(&fx.paths, &follow(kept)).unwrap();
+    assert!(fx.lock_screen().follows_desktop, "keep has no meaning here");
+}
+
+#[test]
+fn a_new_source_for_the_same_picture_is_saved_without_a_word_about_another_wallpaper() {
+    let fx = Fixture::new();
+    let photo = fx.picture("photo.png", &ONE_BLUE_PIXEL_PNG);
+    fx.run("wallpaper", "pin", json!({"target": "lock", "path": photo}))
+        .unwrap();
+    let pinned = fx.revision();
+    let added = fx.added("photo.png", &ONE_BLUE_PIXEL_PNG);
+    let named = apply(&fx.paths, &own(&added)).unwrap();
+    assert_eq!(named.appearance.lock_screen.wallpaper_choice, Some(added));
+    assert_eq!((named.changed, named.lock_screen_change), (true, None));
+    let pixel = [0, 0, 0, 255];
+    let stale = set_personal_lock_wallpaper(&fx.paths, &pinned, (1, 1), 1, 1, &pixel);
+    assert_eq!(stale.unwrap_err().kind, ErrorKind::Conflict);
+    let another = Some("The lock screen shows another wallpaper.");
+    for other in ["@solid", "@gradient"] {
+        assert_eq!(
+            apply(&fx.paths, &own(other)).unwrap().lock_screen_change.as_deref(),
+            another
+        );
+    }
 }
 
 #[test]
@@ -463,7 +514,7 @@ fn a_lock_screen_picture_that_changes_while_it_is_prepared_is_not_saved() {
             .with_lock_screen(&fx.paths, Some(&change))
             .unwrap()
     };
-    let is_current = |staged: &selection::Selection| staged.is_current(&store, &revision::lock(&fx.paths).unwrap());
+    let is_current = |staged: &selection::Selection| staged.is_current(&fx.paths, &revision::lock(&fx.paths).unwrap());
     let (named, listed) = (staged("first.png"), staged("fixture/first.png"));
     assert!(is_current(&named) && is_current(&listed));
     apply(&fx.paths, &theme("nord")).unwrap();
@@ -474,6 +525,70 @@ fn a_lock_screen_picture_that_changes_while_it_is_prepared_is_not_saved() {
         .unwrap();
     fs::write(file, ONE_ORANGE_PIXEL_PNG).unwrap();
     assert!(!is_current(&listed));
+}
+
+#[test]
+fn a_picture_of_the_persons_own_that_changes_while_it_is_prepared_is_not_saved() {
+    let fx = Fixture::new();
+    let folder = fx.paths.pictures_dir().to_owned();
+    for generated in [false, true] {
+        let args = WallpaperAddArgs {
+            path: fx.picture("coast.png", &ONE_ORANGE_PIXEL_PNG),
+            generated,
+        };
+        let source = add_wallpaper(&fx.paths, &args).unwrap();
+        let file = if generated {
+            folder.join("Generated")
+        } else {
+            folder.clone()
+        }
+        .join(source.file());
+        let desktop =
+            || selection::Selection::stage(&fx.paths, None, Some(&WallpaperChange::Picture(source.clone())), false);
+        let lock_screen = || {
+            let change = LockWallpaperChange::Picture(source.clone());
+            selection::Selection::stage(&fx.paths, None, None, false)?.with_lock_screen(&fx.paths, Some(&change))
+        };
+        let is_current =
+            |staged: &selection::Selection| staged.is_current(&fx.paths, &revision::lock(&fx.paths).unwrap());
+        for stage in [
+            &desktop as &dyn Fn() -> Result<selection::Selection, ActionError>,
+            &lock_screen,
+        ] {
+            fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
+            let staged = stage().unwrap();
+            assert!(is_current(&staged), "{source}");
+            fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
+            assert!(!is_current(&staged), "{source} is another picture now");
+            fs::write(&file, ONE_ORANGE_PIXEL_PNG).unwrap();
+            assert!(is_current(&staged), "{source} is the same picture again");
+            fs::rename(&file, fx.root.join("moved.png")).unwrap();
+            assert!(!is_current(&staged), "{source} is gone");
+        }
+    }
+}
+
+#[test]
+fn a_picture_replaced_while_another_change_is_saved_is_shown_as_it_is_now() {
+    let fx = Fixture::new();
+    let coast = fx.added("coast.png", &ONE_ORANGE_PIXEL_PNG);
+    let file = fx.paths.pictures_dir().join("coast.png");
+    let change = AppearanceChange {
+        wallpaper: Some(WallpaperChange::from(coast.clone())),
+        ..own(&coast)
+    };
+    let held = revision::lock(&fx.paths).unwrap();
+    std::thread::scope(|scope| {
+        let choosing = scope.spawn(|| apply(&fx.paths, &change).map(drop));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
+        drop(held);
+        choosing.join().unwrap().unwrap();
+    });
+    assert_eq!(
+        (fx.pixels().unwrap(), fx.lock_pixels().unwrap()),
+        (BLUE.into(), BLUE.into())
+    );
 }
 
 fn any_step() -> impl Strategy<Value = (AppearanceChange, bool)> {

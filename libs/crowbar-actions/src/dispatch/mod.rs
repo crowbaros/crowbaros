@@ -478,13 +478,7 @@ pub fn run_json_streaming_in(
             if let Some(packs) = ctx.packs {
                 packs.check_choices(&mut parsed.typography, parsed.icons.apps)?;
             }
-            let change = AppearanceChange::from(parsed);
-            if change.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop) && !change.lock_setup.is_empty() {
-                return Err(ActionError::invalid_input(
-                    "A lock screen that follows the desktop has the desktop's fit, dim and tint. Leave out @desktop or the lock screen's adjustments.",
-                ));
-            }
-            saved_appearance(appearance::apply(paths, &change)?)?
+            saved_appearance(appearance::apply(paths, &parsed.into())?)?
         }
         ActionId::AppearanceUndo => {
             let paths = appearance_paths()?;
@@ -681,7 +675,15 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
             match parsed.target {
                 WallpaperTarget::Desktop => set_wallpaper(appearance_paths()?, parsed.background.into())?,
-                WallpaperTarget::Lock => set_lock_wallpaper(appearance_paths()?, parsed.background.into())?,
+                WallpaperTarget::Lock => {
+                    let wallpaper = parsed.background.into();
+                    if wallpaper == LockWallpaperChange::FollowDesktop {
+                        return Err(ActionError::invalid_input(
+                            "Use wallpaper follow --lock for the lock screen to show the desktop's wallpaper.",
+                        ));
+                    }
+                    set_lock_wallpaper(appearance_paths()?, wallpaper)?
+                }
             }
         }
         ActionId::WallpaperPin => {

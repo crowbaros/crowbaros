@@ -246,7 +246,7 @@ impl ThemeTrial {
         if !current() {
             return Err(ActionError::conflict("This preview is no longer current."));
         }
-        if !selection.is_current(&paths.theme_store(), &lock) {
+        if !selection.is_current(paths, &lock) {
             return Err(ActionError::conflict(
                 "The theme or the desktop changed during the preview. Choose the theme again.",
             ));

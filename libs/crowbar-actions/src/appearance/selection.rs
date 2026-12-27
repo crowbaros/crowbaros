@@ -9,7 +9,7 @@ use crowbar_theme::{
     wallpaper::{self, Plain, SetupEdits, Source},
 };
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperChange {
@@ -113,8 +113,12 @@ impl Background {
 
     fn is_unchanged(&self, store: &ThemeStore, theme: &Theme) -> bool {
         store.resolve_background_path(theme, Some(&self.name)).as_ref() == Some(&self.source)
-            && images::read(&self.source).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
+            && has_digest(&self.source, &self.digest)
     }
+}
+
+fn has_digest(file: &Path, digest: &[u8; 32]) -> bool {
+    images::read(file).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == *digest)
 }
 
 pub(super) enum Picture {
@@ -127,17 +131,15 @@ pub(super) enum Picture {
 pub(super) enum Chosen {
     Personal(PersonalPicture),
     Listed(Box<Theme>, Source, Background),
-    Own(Source, PersonalPicture),
+    Own(Source, PersonalPicture, [u8; 32]),
     Plain(Plain),
 }
 
 impl Chosen {
     fn read(paths: &AppearancePaths, store: &ThemeStore, source: &Source) -> Result<Self, ActionError> {
         let Source::Theme { id, file } = source else {
-            return Ok(Self::Own(
-                source.clone(),
-                PersonalPicture::read(&paths.own_wallpaper(source)?)?,
-            ));
+            let (picture, digest) = PersonalPicture::read_with_digest(&paths.own_wallpaper(source)?)?;
+            return Ok(Self::Own(source.clone(), picture, digest));
         };
         Self::of_theme(store, listed(store, id)?, file)
     }
@@ -151,12 +153,13 @@ impl Chosen {
         Ok(Self::Listed(Box::new(theme), source, background))
     }
 
-    fn is_unchanged(&self, store: &ThemeStore) -> bool {
+    fn is_unchanged(&self, paths: &AppearancePaths, store: &ThemeStore) -> bool {
         match self {
             Self::Listed(theme, _, background) => {
                 store.get_theme(&theme.id).as_ref() == Some(theme.as_ref()) && background.is_unchanged(store, theme)
             }
-            _ => true,
+            Self::Own(source, _, digest) => paths.own_wallpaper(source).is_ok_and(|file| has_digest(&file, digest)),
+            Self::Personal(_) | Self::Plain(_) => true,
         }
     }
 }
@@ -274,9 +277,11 @@ impl Selection {
         Ok(self)
     }
 
-    /// Whether the saved desktop and the theme's files are still those this was prepared from.
-    pub(super) fn is_current(&self, store: &ThemeStore, lock: &AppearanceLock) -> bool {
-        let is_unchanged = |chosen: &Chosen| chosen.is_unchanged(store);
+    /// Whether the saved desktop and the files of the theme and the pictures are still those this was
+    /// prepared from.
+    pub(super) fn is_current(&self, paths: &AppearancePaths, lock: &AppearanceLock) -> bool {
+        let store = &paths.theme_store();
+        let is_unchanged = |chosen: &Chosen| chosen.is_unchanged(paths, store);
         if matches!(&self.picture, Picture::Chosen(chosen) if !is_unchanged(chosen))
             || matches!(&self.lock_screen, LockScreen::Chosen(chosen) if !is_unchanged(chosen))
             || self
@@ -329,7 +334,7 @@ impl Selection {
                     source,
                     pixels: &background.pixels,
                 },
-                Chosen::Own(source, picture) => WallpaperEdit::Picture {
+                Chosen::Own(source, picture, _) => WallpaperEdit::Picture {
                     source,
                     pixels: &picture.0,
                 },
@@ -346,7 +351,7 @@ impl Selection {
                     source,
                     pixels: &background.pixels,
                 },
-                Chosen::Own(source, picture) => LockEdit::Picture {
+                Chosen::Own(source, picture, _) => LockEdit::Picture {
                     source,
                     pixels: &picture.0,
                 },

@@ -29,8 +29,9 @@ pub struct AppearanceChange {
     /// What the lock screen shows, after everything this changes on the desktop.
     pub lock_wallpaper: Option<LockWallpaperChange>,
     /// The fit, dim and tint of the lock screen's own wallpaper, after `lock_wallpaper`. A lock
-    /// screen that follows the desktop first gets its own copy. `keep` has no meaning here, because
-    /// that wallpaper always stays.
+    /// screen that follows the desktop first gets its own copy. Any of them beside
+    /// [`LockWallpaperChange::FollowDesktop`] is refused, because a lock screen that follows has the
+    /// desktop's. `keep` has no meaning here, because that wallpaper always stays.
     pub lock_setup: SetupEdits,
     /// Refuse the change if the saved revision is another one.
     pub expected_revision: Option<u64>,
@@ -38,16 +39,20 @@ pub struct AppearanceChange {
 
 impl AppearanceChange {
     pub fn is_empty(&self) -> bool {
-        let lock_setup = SetupEdits {
-            keep: None,
-            ..self.lock_setup
-        };
         self.theme.is_none()
             && self.wallpaper.is_none()
             && self.preferences.is_empty()
             && self.setup.is_empty()
             && self.lock_wallpaper.is_none()
-            && lock_setup.is_empty()
+            && !self.adjusts_lock_screen()
+    }
+
+    fn adjusts_lock_screen(&self) -> bool {
+        let adjustments = SetupEdits {
+            keep: None,
+            ..self.lock_setup
+        };
+        !adjustments.is_empty()
     }
 }
 
@@ -88,7 +93,11 @@ pub(super) fn apply_as(
             "Choose a theme, wallpaper, wallpaper adjustment, style, font, icon, cursor, text size, reduced motion or lock screen setting.",
         ));
     }
-    let store = paths.theme_store();
+    if change.lock_wallpaper == Some(LockWallpaperChange::FollowDesktop) && change.adjusts_lock_screen() {
+        return Err(ActionError::invalid_input(
+            "A lock screen that follows the desktop has the desktop's fit, dim and tint. Leave out @desktop or the lock screen's adjustments.",
+        ));
+    }
     for _ in 0..ATTEMPTS {
         let selection = Selection::stage(
             paths,
@@ -98,7 +107,7 @@ pub(super) fn apply_as(
         )?
         .with_lock_screen(paths, change.lock_wallpaper.as_ref())?;
         let lock = revision::lock_at(paths, change.expected_revision)?.with_agent_source(from_agent);
-        if selection.is_current(&store, &lock) {
+        if selection.is_current(paths, &lock) {
             let edits = Edits {
                 preferences: change.preferences,
                 setup: change.setup,
@@ -197,7 +206,7 @@ pub fn follow_theme_wallpaper(
 ) -> Result<SaveResult, ActionError> {
     let selection = Selection::stage(paths, None, Some(&WallpaperChange::Follow), false)?;
     let lock = revision::lock(paths)?;
-    if !revision::same_look(expected.choice(), lock.current()) || !selection.is_current(&paths.theme_store(), &lock) {
+    if !revision::same_look(expected.choice(), lock.current()) || !selection.is_current(paths, &lock) {
         return Err(replaced());
     }
     selection.publish(paths, lock, Edits::default())

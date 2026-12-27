@@ -201,7 +201,8 @@ when the theme changes. The lock screen follows the desktop's wallpaper
 until `target` `lock` in `wallpaper_set`, `wallpaper_adjust` or
 `wallpaper_pin` gives it its own, and `wallpaper_follow` with it goes back.
 `lock_layout` in `appearance_set` places its clock and sign-in controls.
-These change the desktop or the lock screen, so do it when the person asked for it. `appearance_undo` takes the last change back. Ask before
+These change the desktop or the lock screen, so do it when the person asked
+for it. `appearance_undo` takes the last change back. Ask before
 `wallpaper_remove`.
 
 When the person asks for original artwork, check

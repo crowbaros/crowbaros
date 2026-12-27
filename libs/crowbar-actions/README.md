@@ -2360,7 +2360,7 @@ revision each saved, or the current one if the desktop already matched. They add
 the [result for each app](#retrying-application-settings), and `warnings`
 if an app's files could not be updated. When a change reaches the
 [lock screen](#lock-screen), `lock_screen_change` says in a sentence what it
-did there.
+did there. It is absent if the lock screen looks and acts as before.
 
 | Field | Meaning |
 | --- | --- |
@@ -3264,6 +3264,11 @@ the revision they showed. `crowbar wallpaper pin` reads a file once with
 theme is a conflict. A change to another setting is not. Viewer calls
 `set_personal_lock_wallpaper` and `follow_desktop_wallpaper` the same way for
 the lock screen, where only a newer wallpaper of the lock screen is a conflict.
+
+These checks run under the lock and cover what changed while the pixels were
+prepared. Viewer and Files start with `load_wallpaper_for_edit`, which is
+stricter: any change of the appearance since the control was drawn is a
+conflict, a change to another setting too.
 
 A [`WorkingTheme`](src/appearance/library/mod.rs) is a theme open for
 editing, in memory. `open_theme` reads one, `save_theme` writes it and

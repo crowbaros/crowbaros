@@ -904,11 +904,10 @@ fn a_held_lock_delays_a_change_briefly_and_then_refuses_it() {
 fn a_theme_prepared_before_other_changes_keeps_them_and_a_new_pinned_picture() {
     let fx = Fixture::new();
     fx.save_own_themes();
-    let store = fx.paths.theme_store();
     let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None, false).unwrap();
     apply(&fx.paths, &motion(false)).unwrap();
     let lock = revision::lock(&fx.paths).unwrap();
-    assert!(staged.is_current(&store, &lock));
+    assert!(staged.is_current(&fx.paths, &lock));
     let saved = staged
         .publish(&fx.paths, lock, selection::Edits::default())
         .unwrap()
@@ -916,7 +915,7 @@ fn a_theme_prepared_before_other_changes_keeps_them_and_a_new_pinned_picture() {
     assert!(!saved.reduced_motion);
     let staged = selection::Selection::stage(&fx.paths, Some("plain"), None, false).unwrap();
     fx.pin([5; 4]);
-    assert!(!staged.is_current(&store, &revision::lock(&fx.paths).unwrap()));
+    assert!(!staged.is_current(&fx.paths, &revision::lock(&fx.paths).unwrap()));
     let saved = apply(&fx.paths, &theme("plain")).unwrap().appearance;
     assert_eq!(saved.theme_id, "plain");
     assert_eq!(fx.pixels().unwrap(), [5; 4]);
@@ -928,7 +927,7 @@ fn a_theme_or_picture_replaced_while_it_is_prepared_is_not_saved() {
     fx.save_own_themes();
     let store = fx.paths.theme_store();
     let folder = store.user_themes_dir().join("fixture");
-    let current = |staged: &selection::Selection| staged.is_current(&store, &revision::lock(&fx.paths).unwrap());
+    let current = |staged: &selection::Selection| staged.is_current(&fx.paths, &revision::lock(&fx.paths).unwrap());
     let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None, false).unwrap();
     assert!(current(&staged));
     fs::write(folder.join("backgrounds/first.png"), ONE_ORANGE_PIXEL_PNG).unwrap();

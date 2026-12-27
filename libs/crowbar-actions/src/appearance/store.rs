@@ -3,7 +3,7 @@
 use super::types::{Appearance, AppearancePaths};
 use super::{
     AppReport, projection,
-    revision::{AppearanceRevision, same_lock_wallpaper, store_error},
+    revision::{AppearanceRevision, store_error},
 };
 use crate::error::ActionError;
 use crowbar_theme::{
@@ -22,7 +22,8 @@ pub struct SaveResult {
     /// The choice is saved, and some application settings could not be updated.
     pub theme_sync_warning: Option<String>,
     pub applications: AppReport,
-    /// What the change did to the lock screen, in words for the person. None if it did nothing there.
+    /// What the change did to the lock screen, in words for the person. None if it did nothing there
+    /// that they would notice.
     pub lock_screen_change: Option<String>,
 }
 
@@ -62,11 +63,17 @@ pub(super) fn finish(paths: &AppearancePaths, lock: AppearanceLock, changed: boo
 }
 
 fn lock_screen_change(before: &SavedAppearance, after: &SavedAppearance) -> Option<String> {
+    let drawn = |saved: &SavedAppearance| {
+        let own = saved.lock_wallpaper()?;
+        let pixels = saved.lock_wallpaper_info().map(|info| info.revision.clone());
+        let builtin = (own.setup.plain.is_none() && pixels.is_none()).then_some(own.builtin);
+        Some((own.setup.plain, pixels, builtin))
+    };
     let adjusted = |saved: &SavedAppearance| saved.lock_wallpaper().map(|own| own.setup.adjustments);
     let wallpaper = match (before.lock_wallpaper(), after.lock_wallpaper()) {
         (None, Some(_)) => Some("The lock screen has its own wallpaper now."),
         (Some(_), None) => Some("The lock screen follows the desktop wallpaper again."),
-        _ if !same_lock_wallpaper(before, after) => Some("The lock screen shows another wallpaper."),
+        _ if drawn(before) != drawn(after) => Some("The lock screen shows another wallpaper."),
         _ if adjusted(before) != adjusted(after) => Some("The lock screen wallpaper is shown with other adjustments."),
         _ => None,
     };
