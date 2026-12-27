@@ -1,4 +1,6 @@
 mod interruption;
+mod protection;
+mod remount;
 mod safeguards;
 
 use super::*;

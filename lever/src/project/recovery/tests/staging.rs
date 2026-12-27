@@ -6,6 +6,37 @@ type Fault = fn(&mut fs::File, &[u8]) -> std::io::Result<()>;
 
 thread_local! {
     static NEXT_WRITE: Cell<Option<Fault>> = const { Cell::new(None) };
+    static INHERIT_ANOTHER_GROUP: Cell<bool> = const { Cell::new(false) };
+    static INTERRUPT: Cell<Option<Stop>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::project::recovery) enum Stop {
+    Created,
+    Written,
+}
+
+pub(in crate::project::recovery) fn interrupt(at: Stop) {
+    INTERRUPT.set(Some(at));
+}
+
+pub(in crate::project::recovery) fn reached(at: Stop) {
+    if INTERRUPT.get() == Some(at) {
+        INTERRUPT.set(None);
+        panic!("interrupted at {at:?}");
+    }
+}
+
+pub(in crate::project::recovery) fn inherit_another_group(on: bool) {
+    INHERIT_ANOTHER_GROUP.set(on);
+}
+
+pub(in crate::project::recovery) fn inherited(actual: u32) -> u32 {
+    if INHERIT_ANOTHER_GROUP.get() {
+        actual ^ 1
+    } else {
+        actual
+    }
 }
 
 pub(in crate::project::recovery) fn before_write(output: &mut fs::File, bytes: &[u8]) -> std::io::Result<()> {
@@ -192,6 +223,27 @@ fn a_late_edit_to_the_displaced_file_is_kept_beside_the_result() {
 fn a_crash_between_the_deletion_and_its_journal_update_leaves_proof_in_the_moved_file() {
     let mut kit = Kit::new();
     moved_original(&kit);
+    kit.restart();
+    let preview = kit.preview();
+    assert_eq!(preview.restores.len(), 1);
+    assert_eq!(kit.book().changes("cut").unwrap()[0].path, "page");
+    assert!(kit.holds_no_temporary_file());
+    assert!(kit.read("page").is_none());
+}
+
+pub(in crate::project::recovery) fn another_mount(book: &Book) {
+    book.conn.execute_batch(
+        "UPDATE restore_steps SET
+            original=CASE WHEN length(original)=16 THEN CAST(x'5a00000000000000'||substr(original,9) AS BLOB) ELSE original END,
+            created=CASE WHEN length(created)=16 THEN CAST(x'5a00000000000000'||substr(created,9) AS BLOB) ELSE created END;"
+    ).unwrap();
+}
+
+#[test]
+fn a_remount_between_a_turn_deletion_and_its_journal_update_keeps_the_backup() {
+    let mut kit = Kit::new();
+    moved_original(&kit);
+    another_mount(&kit.book());
     kit.restart();
     let preview = kit.preview();
     assert_eq!(preview.restores.len(), 1);

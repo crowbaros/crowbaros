@@ -467,6 +467,8 @@ impl Restore<'_> {
                     flags,
                     Mode::from_raw_mode(0o600),
                 )?);
+                #[cfg(test)]
+                super::tests::staging::reached(super::tests::staging::Stop::Created);
                 place.progress.created = Some(progress::opened(&output)?);
                 staged.push(place);
                 staged[index].progress.save(book, &self.id, &file.path)?;
@@ -528,6 +530,8 @@ impl Restore<'_> {
         }
         place.folder.sync_all()?;
         Progress::mark_written(book, &self.id, &file.path)?;
+        #[cfg(test)]
+        super::tests::staging::reached(super::tests::staging::Stop::Written);
         if let Some(now) = &file.now {
             return place.release_original(&temporary, now.entry);
         }
