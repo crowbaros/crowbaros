@@ -77,12 +77,16 @@ impl Machines {
     }
 
     fn hold_launch(&self) -> (std::path::PathBuf, UnixStream) {
+        self.hold(launch(&self.offer.start, "held", "Stop before launch"))
+    }
+
+    fn hold(&self, operation: ProjectVisit) -> (std::path::PathBuf, UnixStream) {
         let hold = self.here.0.join("hold-launch-catalog");
         std::fs::write(&hold, &self.link.place.folder).unwrap();
         let mut visitor = handshake(&self.visitor.person);
         frame(Request::Visit {
             link: self.link.clone(),
-            operation: Box::new(launch(&self.offer.start, "held", "Stop before launch")),
+            operation: Box::new(operation),
         })
         .write_to(&mut visitor)
         .unwrap();
@@ -207,6 +211,54 @@ fn linked_launch_leaves_a_project_switch_unused_when_the_inherited_model_does_no
     assert!(start.switches.is_empty());
     let record = machines.finished(target, 1);
     assert!(record["switches"]["fast"].is_null());
+}
+
+#[test]
+fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selection() {
+    let machines = Machines::new(false);
+    std::fs::write(machines.here.0.join("full"), "").unwrap();
+    let program = machines.here.0.join("illustrator");
+    std::os::unix::fs::symlink(crate::common::built_example("crowbar-stub-image"), &program).unwrap();
+    let mut person = handshake(&machines.owner.person);
+    let added = call(
+        &mut person,
+        json!({"op":"add-instance","instance":{
+            "id":"illustrator","kind":"antigravity","name":"Illustrator","enabled":true,"program":program,"args":["acp"]
+        }}),
+    );
+    assert_eq!(added["reply"], "instance", "{added}");
+    let probe = json!({"op":"check-instances","id":"illustrator"});
+    let status = json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}});
+    call(&mut person, probe.clone());
+    let ready = call(&mut person, status.clone());
+    assert_eq!(ready["resolved"]["instance"], "illustrator", "{ready}");
+    let (offer, _) = inspect(&machines.visitor, &machines.link.destination);
+    assert_eq!(offer.start.instance.as_deref(), Some("fixture"));
+    let (hold, mut visitor) = machines.hold(ProjectVisit::Launch {
+        key: "illustrated".into(),
+        expected: offer.start,
+        text: "Illustrate this page".into(),
+        require_images: true,
+    });
+    std::fs::remove_file(program).unwrap();
+    call(&mut person, probe);
+    let unavailable = call(&mut person, status);
+    assert_eq!(unavailable["reply"], "project-capability-status", "{unavailable}");
+    assert_ne!(unavailable["state"], "ready", "{unavailable}");
+    std::fs::remove_file(hold).unwrap();
+    let frame = read_until(&mut visitor, |v| v.get("reply").is_some());
+    let ServerMessage::Reply(Reply::LinkedProject(answer)) = serde_json::from_value(frame.clone()).unwrap() else {
+        panic!("expected the visitor's report: {frame}")
+    };
+    assert!(
+        matches!(*answer, Answer::Visited { response, .. } if matches!(&*response, ProjectReport::Unavailable { reason } if reason.contains("Image generation"))),
+        "{frame}"
+    );
+    assert!(matches!(
+        machines.visit(resolve("illustrated")),
+        ProjectReport::Unknown { .. }
+    ));
+    assert!(threads(&machines.owner).is_empty() && threads(&machines.visitor).is_empty());
 }
 
 #[test]

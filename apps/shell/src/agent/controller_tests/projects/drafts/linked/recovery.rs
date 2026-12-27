@@ -361,6 +361,25 @@ fn linked_draft_keeps_the_reviewed_choices_during_a_local_disconnect() {
 }
 
 #[test]
+fn linked_search_after_reconnecting_keeps_the_warning_without_claiming_lever_is_offline() {
+    let mut ctrl = restored();
+    visit(&mut ctrl);
+    quiet(&ctrl.handle_event(AgentEvent::Disconnected));
+    assert!(view(&ctrl).error.as_ref().unwrap().contains("offline"));
+    let _ = ctrl.handle_event(connected(true));
+    open(&mut ctrl);
+    quiet(&pick(&mut ctrl, Pick::Back));
+    let warning = view(&ctrl).error.as_ref().unwrap();
+    assert!(
+        warning.contains("incomplete") && !warning.contains("offline"),
+        "{warning}"
+    );
+    let (serial, _) = request(&pick(&mut ctrl, Pick::Search));
+    quiet(&report(&mut ctrl, serial, list(choices(), vec![thread()])));
+    assert!(view(&ctrl).error.is_none());
+}
+
+#[test]
 fn a_failed_search_stays_incomplete_through_draft_navigation_until_a_successful_refresh() {
     for query in ["", "chapter"] {
         let mut ctrl = restored();
