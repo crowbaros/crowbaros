@@ -289,9 +289,10 @@ impl RecoveryJob {
         });
         let more = files.len().saturating_sub(MAX_FILES) as u32;
         files.truncate(MAX_FILES);
+        let restores = book.restores(&self.point).map_err(|error| storage(&error))?;
         let mut hash = Sha256::new();
         hash.update(&point.id);
-        hash.update(format!("{:?}", (incomplete, &missing)));
+        hash.update(format!("{:?}", (incomplete, &missing, more, &restores)));
         for file in &files {
             let then = match &file.then {
                 Then::Kept(entry) => entry.map(|entry| entry.digest),
@@ -299,7 +300,6 @@ impl RecoveryJob {
             };
             hash.update(format!("{:?}", (&file.shown, file.now, then)));
         }
-        let restores = book.restores(&self.point).map_err(|error| storage(&error))?;
         let preview = RecoveryPreview {
             thread: self.thread.clone(),
             turn: self.turn,

@@ -307,7 +307,14 @@ fn a_preview_that_is_out_of_date_changes_nothing_and_comes_back_as_it_is_now() {
     assert!(now.stale);
     assert_eq!(kit.text("a"), "after\n");
     assert_eq!(kit.text("b"), "mine\n");
-    assert_eq!(kit.restore(&now, &[]).restored, ["a"]);
+    let done = kit.restore(&now, &[]);
+    assert_eq!(done.restored, ["a"]);
+    let undo = kit.preview_of(done.restore.as_deref());
+    kit.restore(&undo, &[]);
+    assert!(
+        matches!(kit.try_restore(&now, &[]), Ok(Recovery::Preview(_))),
+        "the restores a preview names count too"
+    );
 }
 
 #[test]

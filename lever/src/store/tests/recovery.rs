@@ -79,6 +79,24 @@ fn an_edit_belongs_to_the_file_a_link_led_to_when_it_was_reported() {
 }
 
 #[test]
+fn a_report_that_can_mean_the_link_or_lost_its_folder_proves_nothing_for_the_turn_itself() {
+    let book = Edited::new("recovery-moved-link");
+    symlink("chapter", book.root.join("moved")).unwrap();
+    book.thread("own", &book.root);
+    book.thread("beside", &book.root);
+    for thread in ["own", "beside"] {
+        book.edits(thread, "moved");
+        book.edits(thread, "gone/../part/chapter");
+    }
+    let reported = book.reported("own");
+    assert!(reported.own.is_empty());
+    let during: Vec<_> = reported.during.into_keys().collect();
+    assert_eq!(during, [book.full("chapter"), book.full("part/chapter")]);
+    book.edits("own", "chapter");
+    assert_eq!(book.reported("own").own, BTreeSet::from([book.full("chapter")]));
+}
+
+#[test]
 fn an_edit_of_a_deleted_thread_counts_without_its_name_until_no_turn_needs_it() {
     let book = Edited::new("recovery-deleted");
     let kept = || -> Vec<(Option<String>, String)> {

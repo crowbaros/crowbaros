@@ -329,14 +329,16 @@ impl Store {
             .conn
             .prepare_cached(
                 "INSERT INTO recovery_edits
-                 SELECT id,thread_id,turn_number,?3,(SELECT max(id) FROM turns),?4,?4 FROM turns
+                 SELECT id,thread_id,turn_number,?3,?5,(SELECT max(id) FROM turns),?4,?4 FROM turns
                  WHERE thread_id=?1 AND turn_number=?2
                  ON CONFLICT DO UPDATE SET edited_at=excluded.edited_at",
             )
             .map_err(failed)?;
         for path in paths {
-            if let Some(path) = crate::sys::real_path(&folder.join(path)).to_str() {
-                save.execute(params![thread, turn as i64, path, now]).map_err(failed)?;
+            let (path, certain) = crate::sys::real_path(&folder.join(path));
+            if let Some(path) = path.to_str() {
+                save.execute(params![thread, turn as i64, path, now, certain])
+                    .map_err(failed)?;
             }
         }
         Ok(())

@@ -869,10 +869,11 @@ CREATE TABLE recovery_edits (
     thread_id TEXT,
     turn_number INTEGER NOT NULL,
     path TEXT NOT NULL,
+    certain INTEGER NOT NULL,
     newest_turn INTEGER NOT NULL,
     first_edited_at INTEGER NOT NULL,
     edited_at INTEGER NOT NULL,
-    PRIMARY KEY(turn_id,path,newest_turn)
+    PRIMARY KEY(turn_id,path,certain,newest_turn)
 ) WITHOUT ROWID;
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,

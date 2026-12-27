@@ -351,7 +351,7 @@ fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
     };
     let mut query = conn.prepare(
         "SELECT path,coalesce(thread_id,''),turn_number,first_edited_at,edited_at FROM recovery_edits
-         WHERE turn_id=?1 OR newest_turn>=?1",
+         WHERE turn_id=?1 AND certain OR turn_id<>?1 AND newest_turn>=?1",
     )?;
     let mut rows = query.query([turn])?;
     while let Some(row) = rows.next()? {
