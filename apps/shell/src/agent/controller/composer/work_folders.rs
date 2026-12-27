@@ -181,7 +181,13 @@ impl FolderPicker {
 
     fn hear(&mut self, event: &AgentEvent) -> bool {
         if matches!(self.pending, Some(AgentCommand::Integrate { .. })) {
-            return self.hear_integration(event);
+            return match self.hear_integration(event) {
+                Ok(heard) => heard,
+                Err(reason) => {
+                    self.failed(reason);
+                    true
+                }
+            };
         }
         match (event, &self.pending) {
             (

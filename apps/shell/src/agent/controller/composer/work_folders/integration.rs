@@ -50,20 +50,18 @@ impl FolderPicker {
         })
     }
 
-    pub(super) fn hear_integration(&mut self, event: &AgentEvent) -> bool {
+    pub(super) fn hear_integration(&mut self, event: &AgentEvent) -> Result<bool, String> {
         let Some(AgentCommand::Integrate { key, request }) = &self.pending else {
-            return false;
+            return Ok(false);
         };
         let result = match event {
             AgentEvent::Disconnected => {
-                self.pending = None;
                 self.review = None;
                 self.integration = Selection::default();
-                self.failed("Connection lost. Check saved results when Lever reconnects.".into());
-                return true;
+                return Err("Connection lost. Check saved results when Lever reconnects.".into());
             }
             AgentEvent::CopiesChecked { key: seen, result } if seen == key => result,
-            _ => return false,
+            _ => return Ok(false),
         };
         let Ok(CopyResponse::Integration { view, check }) = result else {
             let reason = result
@@ -75,8 +73,7 @@ impl FolderPicker {
                 self.review = None;
                 self.integration = Selection::default();
             }
-            self.failed(reason);
-            return true;
+            return Err(reason);
         };
         let valid = match (&request.action, view.as_ref()) {
             (Action::Compare { copies }, View::Compared(comparison)) => {
@@ -100,13 +97,12 @@ impl FolderPicker {
             }
             _ => false,
         };
-        self.pending = None;
         self.review = None;
         if !valid {
             self.integration = Selection::default();
-            self.failed("Lever’s result didn’t match this request. Review saved results.".into());
-            return true;
+            return Err("Lever’s result didn’t match this request. Review saved results.".into());
         }
+        self.pending = None;
         let selection = &mut self.integration;
         selection.previous = matches!(**view, View::Preview(_))
             .then(|| selection.view.take())
@@ -116,7 +112,7 @@ impl FolderPicker {
         }
         selection.view = Some(Arc::new((**view).clone()));
         selection.check = check.as_deref().cloned().map(Arc::new);
-        true
+        Ok(true)
     }
 
     fn comparison(&self) -> Option<&CopyComparison> {

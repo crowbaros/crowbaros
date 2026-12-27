@@ -3240,13 +3240,13 @@ fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child
         gives.tasks().matches(" · done · ").count() == 2
     });
     let ended = gives.tasks();
+    let saved = "This task changed its copy. See Saved results for the project.";
     assert!(
-        row(&ended, copied)
-            .contains("\n    Changed made.\n    This task changed its copy. See Saved results for the project.\n"),
+        row(&ended, copied).contains(&format!("\n    Changed made.\n    {saved}\n")),
         "{ended}"
     );
     assert!(!row(&ended, shared).contains("copy"), "{ended}");
-    assert_eq!(ended.matches("Its changes are in").count(), 1, "{ended}");
+    assert_eq!(ended.matches(saved).count(), 1, "{ended}");
     let resumed = gives.ask(json!({"op":"resume","thread":copied}));
     assert_eq!(resumed["turns"][0]["answer"], json!(path));
     assert!(!gives.book.join("made").exists());
