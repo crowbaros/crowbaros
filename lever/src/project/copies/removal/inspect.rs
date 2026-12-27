@@ -26,6 +26,28 @@ pub(super) struct Measured {
     pub(super) inventory: Inventory,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Worktrees {
+    Outside,
+    Registry,
+    Entry,
+}
+
+fn has_git_folders(dir: &File) -> Result<bool> {
+    for name in ["objects", "refs"] {
+        match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat)
+                if matches!(
+                    FileType::from_raw_mode(stat.st_mode),
+                    FileType::Directory | FileType::Symlink
+                ) => {}
+            Ok(_) | Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
 struct Walk {
     until: Instant,
     remaining: usize,
@@ -139,13 +161,7 @@ impl Walk {
         Ok(names)
     }
 
-    fn needed_by_git(&self, path: &Path, names: &[OsString]) -> bool {
-        if path.parent().is_some_and(|parent| parent.ends_with("worktrees")) {
-            let has = |name: &str| names.iter().any(|entry| entry == name);
-            if has("commondir") && (has("gitdir") || has("HEAD")) {
-                return true;
-            }
-        }
+    fn needed_by_git(&self, path: &Path) -> bool {
         path.ends_with(".git/worktrees")
             || path.ends_with(".git/modules")
                 && !path
@@ -154,7 +170,7 @@ impl Walk {
                     .any(|p| !p.as_os_str().is_empty() && self.ignores.matched(p, true))
     }
 
-    fn folder(&mut self, dir: &File, at: &Path, hidden: bool) -> Result<()> {
+    fn folder(&mut self, dir: &File, at: &Path, hidden: bool, worktrees: Worktrees) -> Result<()> {
         if at.components().count() > DEPTH || Instant::now() >= self.until {
             return Err(failure(UNCHECKED));
         }
@@ -164,9 +180,12 @@ impl Walk {
             self.ignores.read(dir, at)?;
         }
         let names = self.names(dir)?;
-        if !names.is_empty() && self.needed_by_git(at, &names) {
+        let has = |name: &str| names.iter().any(|entry| entry == name);
+        let registered = worktrees == Worktrees::Entry && has("commondir") && (has("gitdir") || has("HEAD"));
+        if registered || !names.is_empty() && self.needed_by_git(at) {
             return Err(failure(super::OTHER_GIT_WORK));
         }
+        let repository = has("worktrees") && (at.ends_with(".git") || has_git_folders(dir)?);
         for name in names {
             if Instant::now() >= self.until {
                 return Err(failure(UNCHECKED));
@@ -179,6 +198,16 @@ impl Walk {
             self.charge(&path, &stat);
             let kind = FileType::from_raw_mode(stat.st_mode);
             let folder = kind == FileType::Directory;
+            let child = if worktrees == Worktrees::Registry {
+                Worktrees::Entry
+            } else if repository && name == "worktrees" {
+                Worktrees::Registry
+            } else {
+                Worktrees::Outside
+            };
+            if child != Worktrees::Outside && kind == FileType::Symlink {
+                return Err(failure(super::OTHER_GIT_WORK));
+            }
             let git_meta = self.git.is_some() && path.starts_with(".git");
             let hook =
                 git_meta && path.starts_with(".git/hooks") && matches!(kind, FileType::RegularFile | FileType::Symlink);
@@ -192,7 +221,7 @@ impl Walk {
                     return Err(failure(CHANGED));
                 }
                 self.inventory.add(&path, &stat, Some(&identity(&sub)?))?;
-                self.folder(&sub, &path, ignored)?;
+                self.folder(&sub, &path, ignored, child)?;
             } else {
                 self.inventory.add(&path, &stat, None)?;
                 if hook || !ignored || self.git.as_ref().is_some_and(|git| git.tracked.contains(&path)) {
@@ -275,7 +304,7 @@ pub(super) fn measure(
         ignores,
     };
     walk.seal.update(copy.working.identity.as_bytes());
-    walk.folder(dir, Path::new(""), false)?;
+    walk.folder(dir, Path::new(""), false, Worktrees::Outside)?;
     walk.missing()?;
     verify(&copy.source)?;
     if identity(&super::super::open_folder(working)?)? != copy.working.identity {

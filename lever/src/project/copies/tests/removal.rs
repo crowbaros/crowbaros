@@ -412,6 +412,8 @@ fn ignored_dependency_builds_can_hold_submodules_but_must_keep_external_worktree
     );
     assert!(library.join(".git/modules/dep/HEAD").exists());
     for branch in [
+        "objects",
+        "refs",
         "worktrees/topic",
         "worktrees/example/commondir",
         "worktrees/example/gitdir",
@@ -481,6 +483,9 @@ fn an_external_worktree_needs_the_bare_repository_in_an_ignored_build_cache() {
         assert_eq!(git(&linked, &["show", "HEAD:page"]), "private work");
     };
     protected();
+    fs::rename(cache.join("HEAD"), cache.join("saved")).unwrap();
+    protected();
+    fs::rename(cache.join("saved"), cache.join("HEAD")).unwrap();
     for name in ["objects", "refs"] {
         let original = cache.join(name);
         let saved = root.join("build").join(name);
