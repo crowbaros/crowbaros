@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-fn alternatives(key: &str) -> Value {
+pub(super) fn alternatives(key: &str) -> Value {
     let work = ["Brief", "Detailed", "Illustrated"].map(|name| {
         with(
             "fake",
