@@ -69,17 +69,17 @@ fn owned_copy(
     if latest.turn < child.turn {
         return Err(CHECK_FAILED);
     }
-    let unsuccessful_revision = latest.turn > child.turn
-        && record
-            .task_for_child(&child.thread)
-            .map_err(|_| CHECK_FAILED)?
-            .is_some_and(|(_, task)| {
-                task.child.is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
-            });
-    let revised = row.assigned == TaskState::Interrupted
-        && latest.turn > child.turn
-        && latest.outcome == TurnState::Done
-        && !unsuccessful_revision;
+    let continuation = if latest.turn > child.turn {
+        record.task_for_child(&child.thread).map_err(|_| CHECK_FAILED)?
+    } else {
+        None
+    };
+    let unsuccessful_revision = continuation.as_ref().is_some_and(|(_, task)| {
+        task.child.as_ref().is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
+    });
+    let interrupted = continuation.as_ref().map_or(&row.assigned, |(_, task)| &task.state) == &TaskState::Interrupted;
+    let revised = (latest.turn > child.turn && latest.outcome == TurnState::Done && !unsuccessful_revision)
+        .then_some(latest.turn);
     let mut plan = record.version_plan(parent, &row.task, revised).map_err(|_| NO_COPY)?;
     check_users(&mut plan);
     let owner = plan.review.copies.pop().ok_or(NO_COPY)?;
@@ -94,7 +94,7 @@ fn owned_copy(
     {
         return Err(NO_COPY);
     }
-    let needs_revision = row.assigned == TaskState::Interrupted && !revised && latest.outcome != TurnState::Working;
+    let needs_revision = interrupted && revised.is_none() && latest.outcome != TurnState::Working;
     row.latest = Some(latest);
     if needs_revision {
         return Err("The assignment was interrupted. Ask for another pass in the child thread before choosing it.");

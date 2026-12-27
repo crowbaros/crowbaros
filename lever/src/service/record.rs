@@ -288,7 +288,7 @@ impl<'a> Recorded<'a> {
         self.store.removal_plan(target, caller)
     }
 
-    pub(super) fn version_plan(&self, parent: &str, task: &str, revised: bool) -> Result<Plan, ProjectError> {
+    pub(super) fn version_plan(&self, parent: &str, task: &str, revised: Option<u64>) -> Result<Plan, ProjectError> {
         self.store.version_plan(parent, task, revised)
     }
 
