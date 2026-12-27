@@ -12,20 +12,22 @@ pub(crate) struct ConversationSend {
 pub(crate) enum ConversationTarget {
     Vacant,
     Bound(String),
-    Accepted(String),
+    Accepted(String, Option<(u64, String)>),
 }
 
 impl Store {
     pub(crate) fn conversation_target(&self, send: &ConversationSend) -> Result<ConversationTarget, ProjectError> {
-        let (thread, archived, settled, matches) = self
+        let (thread, archived, settled, matches, waiting) = self
             .conn
             .query_row(
                 "SELECT c.thread, t.archived, d.key IS NOT NULL,
-                    d.thread_id=c.thread AND d.conversation=p.id AND d.digest=?3
+                    d.thread_id=c.thread AND d.conversation=p.id AND d.digest=?3,
+                    q.turn_number, q.id
              FROM projects p
              LEFT JOIN project_conversations c ON c.project=p.id
              LEFT JOIN threads t ON t.id=c.thread AND t.project_id=p.id
              LEFT JOIN draft_sends d ON d.key=?2
+             LEFT JOIN queued q ON q.id=d.queued AND q.thread_id=c.thread AND q.state='queued'
              WHERE p.id=?1 AND p.visibility='visible' AND p.archive_id IS NULL",
                 params![send.project, send.key, send.digest],
                 |row| {
@@ -34,6 +36,9 @@ impl Store {
                         row.get::<_, Option<bool>>(1)?,
                         row.get::<_, bool>(2)?,
                         row.get::<_, Option<bool>>(3)?,
+                        row.get::<_, Option<i64>>(4)?
+                            .map(|n| n as u64)
+                            .zip(row.get::<_, Option<String>>(5)?),
                     ))
                 },
             )
@@ -53,12 +58,18 @@ impl Store {
             Some(_) if archived != Some(false) => Err(ProjectError::Invalid(
                 "Restore the project conversation before sending a message.".into(),
             )),
-            Some(thread) if settled => Ok(ConversationTarget::Accepted(thread)),
+            Some(thread) if settled => Ok(ConversationTarget::Accepted(thread, waiting)),
             Some(thread) => Ok(ConversationTarget::Bound(thread)),
         }
     }
 
-    pub(super) fn accept_conversation(&self, send: &ConversationSend, thread: &str, first: bool) -> Result<(), String> {
+    pub(super) fn accept_conversation(
+        &self,
+        send: &ConversationSend,
+        thread: &str,
+        first: bool,
+        queued: Option<&str>,
+    ) -> Result<(), String> {
         if first {
             let bound = self
                 .conn
@@ -79,8 +90,8 @@ impl Store {
         if let Some(key) = &send.key {
             self.conn
                 .execute(
-                    "INSERT INTO draft_sends(key,thread_id,conversation,digest) VALUES(?1,?2,?3,?4)",
-                    params![key, thread, send.project, send.digest],
+                    "INSERT INTO draft_sends(key,thread_id,conversation,digest,queued) VALUES(?1,?2,?3,?4,?5)",
+                    params![key, thread, send.project, send.digest, queued],
                 )
                 .map_err(|e| format!("could not save the project message receipt: {e}"))?;
         }

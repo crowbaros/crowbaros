@@ -1,6 +1,6 @@
 use super::{ClientRequest, ErrorCode, RequestOutcome, Service, StartRequest, Wanted, WireReply, error_outcome};
 use crate::store::{ConversationSend, ConversationTarget, ThreadProject};
-use crowbar_protocol::lever::{CONFIGURED_ACCESS, LaunchWorkspace};
+use crowbar_protocol::lever::{CONFIGURED_ACCESS, LaunchWorkspace, QueuedState};
 use sha2::{Digest, Sha256};
 
 fn changed() -> RequestOutcome {
@@ -15,19 +15,38 @@ impl Service {
         &self,
         send: &ConversationSend,
         expected: Option<&str>,
+        from_surface: bool,
     ) -> Result<Option<String>, RequestOutcome> {
         let record = self.recorded();
         let target = record
             .conversation_target(send)
             .map_err(|error| error_outcome(error.code(), error.message()))?;
-        let (thread, accepted) = match target {
+        let (thread, accepted, waiting) = match target {
             ConversationTarget::Vacant if expected.is_none() => return Ok(None),
             ConversationTarget::Vacant => return Err(changed()),
-            ConversationTarget::Bound(thread) => (thread, false),
-            ConversationTarget::Accepted(thread) => (thread, true),
+            ConversationTarget::Bound(thread) => (thread, false, None),
+            ConversationTarget::Accepted(thread, waiting) => (thread, true, waiting),
         };
         if expected.is_some_and(|id| id != thread) || record.being_deleted(&thread) {
             return Err(changed());
+        }
+        if !from_surface
+            && let Some((turn, queued)) = waiting
+            && !record.queue_waits_for_person(&thread)
+        {
+            return Err(RequestOutcome {
+                reply: Some(
+                    WireReply::Queued {
+                        thread: thread.clone(),
+                        turn,
+                        queued,
+                        state: QueuedState::Queued,
+                    }
+                    .into(),
+                ),
+                subscribe: Some(thread),
+                ..Default::default()
+            });
         }
         if accepted && let Some(key) = &send.key {
             return Err(RequestOutcome {
@@ -48,8 +67,9 @@ impl Service {
         &self,
         send: &ConversationSend,
         thread: Option<&str>,
+        from_surface: bool,
     ) -> Result<(), RequestOutcome> {
-        if self.conversation_destination(send, thread)?.as_deref() != thread {
+        if self.conversation_destination(send, thread, from_surface)?.as_deref() != thread {
             return Err(changed());
         }
         Ok(())
@@ -58,6 +78,7 @@ impl Service {
     pub(super) fn route_conversation(
         &self,
         request: &mut ClientRequest,
+        from_surface: bool,
     ) -> Result<Option<ConversationSend>, RequestOutcome> {
         let ClientRequest::Send {
             conversation: Some(id),
@@ -106,7 +127,7 @@ impl Service {
             key: draft_key.clone(),
             digest: hasher.finalize().into(),
         };
-        if let Some(bound) = self.conversation_destination(&send, thread.as_deref())?
+        if let Some(bound) = self.conversation_destination(&send, thread.as_deref(), from_surface)?
             && thread.is_none()
         {
             let record = self.recorded();

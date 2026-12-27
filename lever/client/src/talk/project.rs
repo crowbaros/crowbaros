@@ -1,11 +1,11 @@
 use super::{
-    ClientRequest, Connection, Ended, NextSelection, Reply, Result, Selection, ThreadActivity, after_delivery, deliver,
-    lines, plain, refused, resume,
+    ClientRequest, Connection, Ended, NextSelection, Reply, Result, Selection, ThreadActivity, Typing, after_delivery,
+    deliver, follow, lines, plain, refused,
 };
 use crate::{commands::retry_key, places, render::mode_name};
 use crowbar_protocol::lever::{
-    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, LaunchCopy, LaunchThread, LaunchWorkspace, ProjectCopies,
-    ProjectCopy, ProjectStart, ProjectSummary, ThreadSummary, WorkFolder,
+    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, InstancesSnapshot, LaunchCopy, LaunchThread, LaunchWorkspace,
+    ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, StartDefaults, StartSource, ThreadSummary, WorkFolder,
 };
 
 fn choose<'a>(projects: &'a [ProjectSummary], hidden: &'a [ProjectSummary], query: &str) -> Option<&'a ProjectSummary> {
@@ -105,6 +105,7 @@ fn check_choices(
     lever: &mut Connection,
     options: &LaunchThread,
     start: &ProjectStart,
+    snapshot: &InstancesSnapshot,
     access: Option<&str>,
 ) -> Result<bool> {
     let reply = lever.request(&ClientRequest::Models {
@@ -122,29 +123,39 @@ fn check_choices(
     {
         show_access(&mode.id);
     }
-    let uses_project = start.instance == offer.instance;
+    let defaults = StartDefaults {
+        project: start,
+        settings: &snapshot.new_thread,
+        last: &snapshot.last_pick,
+        default_instance: snapshot.default_instance(),
+    };
+    let instance = offer.instance.as_deref();
     let model = options
         .model
-        .as_ref()
-        .or_else(|| start.model.as_ref().filter(|_| uses_project))
-        .or(offer.default_model.as_ref());
-    let effort = options.effort.as_ref().or_else(|| {
-        start
-            .effort
-            .as_ref()
-            .filter(|_| uses_project && (start.model.is_none() || start.model.as_ref() == model))
+        .as_deref()
+        .or_else(|| defaults.model_in(instance?, Some(&offer)).map(|(id, _)| id));
+    let effort = options.effort.as_deref().or_else(|| {
+        defaults
+            .effort(instance?, model)
+            .filter(|(_, source)| *source == StartSource::Project)
+            .map(|(id, _)| id)
     });
     if let (Some(model), Some(effort)) = (model, effort) {
         let reply = lever.request(&ClientRequest::Efforts {
-            instance: offer.instance,
+            instance: offer.instance.clone(),
             cwd: options.cwd.clone(),
-            model: model.clone(),
+            model: model.to_string(),
         })?;
-        let Reply::Efforts { efforts, .. } = reply else {
+        let Reply::Efforts {
+            instance: found,
+            model: target,
+            efforts,
+        } = reply
+        else {
             refused(&reply);
             return Ok(false);
         };
-        if !efforts.iter().any(|level| level.id == *effort) {
+        if found != offer.instance || target != model || !efforts.iter().any(|level| level.id == effort) {
             eprintln!("This Model does not offer that effort here. Check the project choices.");
             return Ok(false);
         }
@@ -155,7 +166,7 @@ fn check_choices(
 pub(super) struct Destination {
     id: String,
     options: LaunchThread,
-    start: Option<Box<ProjectStart>>,
+    start: Option<Box<(ProjectStart, InstancesSnapshot)>>,
     prepare: Option<(Box<WorkFolder>, LaunchCopy)>,
     unsent: Option<String>,
     interactive: bool,
@@ -224,11 +235,16 @@ impl Destination {
         line: String,
         activity: &mut ThreadActivity,
     ) -> Result<Ended> {
-        let line = if line.trim() == "/resend"
-            && let Some(draft) = &self.unsent
-        {
+        let line = if self.interactive && line.trim() == "/resend" {
+            let Some(draft) = &self.unsent else {
+                eprintln!("There is no unsent message to try again.");
+                return Ok(Ended::Refused);
+            };
             draft.clone()
         } else {
+            if self.unsent.as_ref().is_some_and(|previous| previous != &line) {
+                self.options.request_id = None;
+            }
             line
         };
         self.unsent = Some(line.clone());
@@ -250,8 +266,8 @@ impl Destination {
             });
             self.prepare = None;
         }
-        if let Some(start) = self.start.as_deref()
-            && !check_choices(lever, options, start, self.access.as_deref())?
+        if let Some((start, snapshot)) = self.start.as_deref()
+            && !check_choices(lever, options, start, snapshot, self.access.as_deref())?
         {
             return Ok(self.refused());
         }
@@ -259,7 +275,7 @@ impl Destination {
             conversation: Some(self.id.clone()),
             request: None,
             draft_key: Some(key),
-            expected_start: self.start.clone(),
+            expected_start: self.start.as_deref().map(|(start, _)| Box::new(start.clone())),
             project: thread.is_none().then(|| self.id.clone()),
             thread: thread.clone(),
             retry: None,
@@ -280,7 +296,8 @@ impl Destination {
         let ended = if let Reply::DraftResolved { thread: Some(id), .. } = reply {
             eprintln!("Lever already accepted this message in {}.", plain(&id));
             *thread = Some(id.clone());
-            resume(lever, &id, activity)?.map_or(Ended::Failed, |state| state.last)
+            let mut last = Ended::Done;
+            follow(lever, &id, Typing::Waits, activity, &mut last)?.unwrap_or(last)
         } else {
             let outcome = after_delivery(lever, thread, reply, activity)?;
             if !matches!(outcome.selection, NextSelection::Clear) {
@@ -360,7 +377,7 @@ pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<
             .or_else(|| start.mode_for(selected?, default))
             .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
             .to_owned();
-        destination.start = Some(Box::new(start));
+        destination.start = Some(Box::new((start, snapshot)));
         Some(mode)
     };
     if let Some(mode) = access.as_deref() {

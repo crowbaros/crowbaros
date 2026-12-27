@@ -255,7 +255,7 @@ impl Store {
             attachments.retried_turn,
         )?;
         if let Some(send) = attachments.conversation {
-            self.accept_conversation(send, thread_id, new_thread.is_some())?;
+            self.accept_conversation(send, thread_id, new_thread.is_some(), None)?;
         } else if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
@@ -1413,7 +1413,7 @@ impl Store {
             .transpose()?;
         self.all_or_none("queue the message", || {
             if let Some(send) = conversation {
-                self.accept_conversation(send, thread_id, false)?;
+                self.accept_conversation(send, thread_id, false, Some(&id))?;
             }
             self.conn
                 .execute(

@@ -922,29 +922,26 @@ impl AgentSurface {
                 .as_deref()
                 .filter(|_| controller.confirm_delete)
                 .and_then(|id| state.threads().iter().find(|t| t.thread == id));
-            let (title, cwd) =
-                match asked {
-                    Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
-                    None => (
-                        state.title().filter(|s| !s.trim().is_empty()).map_or_else(
-                            || {
-                                if state.in_side() {
-                                    "Side".into()
-                                } else if state.thread().is_some() {
-                                    rows::row_title_or_untitled(state.open_thread_summary().map_or("", |t| &t.title))
-                                } else if controller.unsent_threads.iter().any(|draft| {
-                                    draft.conversation && Some(&draft.id) == controller.active_unsent.as_ref()
-                                }) {
-                                    "Project conversation".into()
-                                } else {
-                                    "New thread".into()
-                                }
-                            },
-                            str::to_string,
-                        ),
-                        state.cwd(),
+            let (title, cwd) = match asked {
+                Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
+                None => (
+                    state.title().filter(|s| !s.trim().is_empty()).map_or_else(
+                        || {
+                            if state.in_side() {
+                                "Side".into()
+                            } else if state.thread().is_some() {
+                                rows::row_title_or_untitled(state.open_thread_summary().map_or("", |t| &t.title))
+                            } else if controller.conversation_draft {
+                                "Project conversation".into()
+                            } else {
+                                "New thread".into()
+                            }
+                        },
+                        str::to_string,
                     ),
-                };
+                    state.cwd(),
+                ),
+            };
             // Omit "~" subtitle because non-project threads run in home.
             let folder = cwd
                 .filter(|cwd| !cwd.is_empty())

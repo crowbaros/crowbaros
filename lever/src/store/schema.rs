@@ -859,13 +859,14 @@ CREATE TABLE draft_sends (
     key TEXT PRIMARY KEY NOT NULL,
     thread_id TEXT,
     conversation TEXT,
+    queued TEXT,
     digest BLOB
 );
 CREATE INDEX draft_thread ON draft_sends(thread_id);
 CREATE UNIQUE INDEX first_draft ON draft_sends(thread_id) WHERE conversation IS NULL;
 CREATE TRIGGER retire_conversation AFTER DELETE ON project_conversations
 BEGIN
-    UPDATE draft_sends SET thread_id=NULL,digest=NULL WHERE thread_id=OLD.thread AND conversation=OLD.project;
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL WHERE thread_id=OLD.thread AND conversation=OLD.project;
 END;
 CREATE TABLE turn_changes (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,

@@ -994,13 +994,7 @@ fn the_launcher_opens_the_bound_conversation_and_offers_new_thread_and_details_s
                 "tab down enter" => {
                     assert_eq!(m.agent.state().draft_project().unwrap().id, "maps");
                     assert!(m.agent.state().thread().is_none());
-                    assert!(
-                        !m.agent
-                            .render_snapshot()
-                            .unsent_threads
-                            .iter()
-                            .any(|draft| draft.conversation)
-                    );
+                    assert!(!m.agent.render_snapshot().conversation_draft);
                 }
                 _ => assert!(
                     matches!(&m.agent.project().panel, agent::controller::ProjectPanel::Inspect(id) if id == "maps")
@@ -1055,7 +1049,7 @@ fn a_new_title_cannot_take_enter_from_a_matching_thread_or_project(cx: &mut Test
         model.read_with(cx, |m, _| {
             if term == "Atlas" {
                 assert_eq!(m.agent.state().draft_project().unwrap().id, "maps");
-                assert!(m.agent.render_snapshot().unsent_threads.iter().any(|d| d.conversation));
+                assert!(m.agent.render_snapshot().conversation_draft);
                 assert!(m.agent.state().thread().is_none());
             } else {
                 assert_eq!(m.agent.state().thread(), Some(if edit { "b" } else { "a" }));

@@ -133,7 +133,7 @@ impl SendRequest {
             documents: Vec::new(),
             delegate: None,
         });
-        let mut request = send(&frame).map_err(|outcome| *outcome)?;
+        let mut request = send(&frame, None).map_err(|outcome| *outcome)?;
         request.catalog_folder = catalog_folder;
         Ok(request)
     }
@@ -162,7 +162,7 @@ impl SendRequest {
             documents: Vec::new(),
             delegate: None,
         });
-        send(&frame).map_err(|outcome| *outcome)
+        send(&frame, None).map_err(|outcome| *outcome)
     }
 
     pub(super) fn to_thread_with_attachments(
@@ -982,13 +982,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "send" => {
             let key = request_key(value)?;
-            let mut request = ClientRequest::from(send(value)?);
+            let project = optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
+            let mut request = ClientRequest::from(send(value, project.as_deref())?);
             if let ClientRequest::Send {
                 request, conversation, ..
             } = &mut request
             {
-                *conversation =
-                    optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
+                *conversation = project;
                 *request = key;
             }
             request
@@ -1658,7 +1658,7 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
     Ok(Some(retry))
 }
 
-fn send(value: &Value) -> Decoded<SendRequest> {
+fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
@@ -1699,7 +1699,6 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let switches = switches(value.get("switches"))?;
     let shares = send_shares(value)?;
-    let conversation = optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
     let draft_key = value
         .get("draft_key")
         .filter(|v| !v.is_null())
@@ -1707,7 +1706,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
             Some(key)
                 if conversation.is_some()
                     && !key.trim().is_empty()
-                    && key.len() <= 128
+                    && key.len() <= MAX_REQUEST_KEY_BYTES
                     && !key.contains(char::is_control) =>
             {
                 Ok(key.to_owned())
@@ -1715,7 +1714,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
             _ => draft_key(key),
         })
         .transpose()?;
-    if let Some(id) = conversation.as_deref() {
+    if let Some(id) = conversation {
         if thread.is_none() && (project.as_deref() != Some(id) || draft_key.is_none()) {
             return refused("Start the project conversation with its project ID, folder and message key.");
         }

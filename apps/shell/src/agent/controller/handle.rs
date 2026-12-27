@@ -573,6 +573,11 @@ impl AgentController {
         let mut effects = Vec::new();
         let active = !self.composer.receipt_for_other_draft(&self.state);
         if let Some(thread) = thread {
+            let conversation = self
+                .composer
+                .pending_owner()
+                .and_then(|owner| self.composer.conversation_project(owner))
+                .map(|project| (thread.clone(), project.to_owned()));
             self.acknowledge_message(None, &thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
                 self.show_thread(ThreadSource::Conversation(thread), false, &mut effects);
@@ -586,6 +591,9 @@ impl AgentController {
                 && text != &self.composer.current_draft
             {
                 self.composer.set_composer_text_only(text.clone(), &mut effects);
+            }
+            if let Some(guard) = conversation.filter(|(id, _)| self.state.thread() == Some(id)) {
+                self.in_hand.conversation = Some(guard);
             }
         } else if let Some(submitted) = self.composer.forget_submission(None) {
             self.composer.prune_unsent_if_empty(&submitted.owner);

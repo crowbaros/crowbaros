@@ -7627,7 +7627,9 @@ Request:
 - The terminal can use a nonblank key of up to 128 bytes without control
   characters on a conversation send. Repeating an accepted key with the
   same project, message, attachments and explicit choices returns
-  `draft-resolved` with the saved thread. A different message needs a
+  `draft-resolved` with the saved thread. While that message still waits
+  in the queue, the terminal receives the same `queued` ID and follows it
+  through to its answer. A different message needs a
   fresh key. A project rename, archive or restore keeps the association.
   A missing folder blocks new work there. Deleting the thread or moving
   it out of the project releases the binding and retires its keys. Even

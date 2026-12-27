@@ -1611,7 +1611,7 @@ impl Service {
             outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
             return outcome;
         }
-        if let Err(outcome) = self.route_conversation(&mut request) {
+        if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
             return outcome;
         }
         if let Err(outcome) = self.place_first_message(&mut request) {
@@ -1852,7 +1852,7 @@ impl Service {
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
         let mut request = request;
-        let conversation = match self.route_conversation(&mut request) {
+        let conversation = match self.route_conversation(&mut request, client.from_surface) {
             Ok(conversation) => conversation,
             Err(outcome) => return outcome,
         };
@@ -2058,7 +2058,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         if let Some(send) = &request.conversation {
-            if let Err(outcome) = self.check_conversation(send, request.thread.as_deref()) {
+            if let Err(outcome) = self.check_conversation(send, request.thread.as_deref(), client.from_surface) {
                 return outcome;
             }
         } else if let Some(key) = &request.draft_key {

@@ -1382,6 +1382,35 @@ pub(crate) fn repl(
     )
 }
 
+fn follow(
+    lever: &mut Connection,
+    thread: &str,
+    typing: Typing,
+    activity: &mut ThreadActivity,
+    last: &mut Ended,
+) -> Result<Option<Ended>> {
+    let Some(stood) = resume(lever, thread, activity)? else {
+        *last = Ended::Failed;
+        return Ok(None);
+    };
+    *last = stood.last;
+    if stood.working.is_none() && stood.waiting.is_empty() && !activity.working_on(thread) {
+        return Ok(Some(stood.last));
+    }
+    watch(
+        lever,
+        thread,
+        WatchStart {
+            turn: stood.working,
+            answer: stood.answer,
+            typing,
+            waiting: stood.waiting,
+        },
+        activity,
+        last,
+    )
+}
+
 fn lines(
     lever: &mut Connection,
     resumed: Option<&str>,
@@ -1393,28 +1422,10 @@ fn lines(
     let mut last = Ended::Done;
     let mut activity = ThreadActivity::for_lines(prompted);
     if let Some(resumed) = resumed {
-        let Some(stood) = resume(lever, resumed, &mut activity)? else {
-            return Ok(Ended::Failed);
+        let Some(ended) = follow(lever, resumed, Typing::UntilItEnds, &mut activity, &mut last)? else {
+            return Ok(left(last));
         };
-        last = stood.last;
-        if stood.working.is_some() || !stood.waiting.is_empty() || activity.working_on(resumed) {
-            let Some(ended) = watch(
-                lever,
-                resumed,
-                WatchStart {
-                    turn: stood.working,
-                    answer: stood.answer,
-                    typing: Typing::UntilItEnds,
-                    waiting: stood.waiting,
-                },
-                &mut activity,
-                &mut last,
-            )?
-            else {
-                return Ok(left(last));
-            };
-            last = ended;
-        }
+        last = ended;
         thread = Some(resumed.to_string());
     } else if project.is_none()
         && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?

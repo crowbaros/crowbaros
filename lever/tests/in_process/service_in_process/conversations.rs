@@ -141,8 +141,13 @@ fn racing_project_messages_commit_once_in_acceptance_order_across_clients_and_re
     for (peer, request) in &requests {
         book.svc.on_peer_gone(*peer);
         let receipt = book.ask(*peer, request).unwrap();
-        assert_eq!(receipt["reply"], "draft-resolved", "{receipt}");
-        assert_eq!(receipt["key"], request["draft_key"]);
+        if peer == second && *peer == TERMINAL {
+            assert_eq!(receipt["reply"], "queued", "{receipt}");
+            assert_eq!(receipt["queued"], queued["queued"]);
+        } else {
+            assert_eq!(receipt["reply"], "draft-resolved", "{receipt}");
+            assert_eq!(receipt["key"], request["draft_key"]);
+        }
         assert_eq!(receipt["thread"], id);
     }
     drive_init_and_session(&mut book.svc, &book.harness, &mut book.log, id, "book", "ask-first");
@@ -382,6 +387,34 @@ fn a_failed_queue_write_cannot_consume_a_project_message_key() {
     let queued = book.call_as(TERMINAL, &second);
     assert_eq!(queued["reply"], "queued", "{queued}");
     assert_eq!(queued["thread"], sent["thread"]);
+    assert_eq!(book.call_as(TERMINAL, &second), queued);
     assert_eq!(book.call(second)["reply"], "draft-resolved");
     assert_eq!(book.rows()[0]["queued"], true);
+}
+
+#[test]
+fn only_a_person_with_a_project_folder_and_message_key_can_start_a_conversation() {
+    let mut book = Book::open();
+    let request = book.first(1, "Check the index");
+    for person_socket in [false, true] {
+        let refused = book
+            .svc
+            .handle_thread_request(4, person_socket, "other", &request, &mut book.log);
+        assert_eq!(refused.reply.unwrap()["code"], "unauthorized");
+        let unknown = book
+            .svc
+            .handle_request_from(5, person_socket, false, None, &request, &mut book.log);
+        assert_eq!(unknown.reply.unwrap()["code"], "unauthorized");
+    }
+    for field in ["draft_key", "project", "cwd"] {
+        let mut missing = request.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        let refused = book.call(missing);
+        assert_eq!(refused["code"], "invalid-request", "{field}: {refused}");
+    }
+    let mut other = request;
+    other["conversation"] = json!("another-project");
+    assert_eq!(book.call(other)["code"], "invalid-request");
+    assert!(book.rows().is_empty());
+    book.assert_no_work();
 }

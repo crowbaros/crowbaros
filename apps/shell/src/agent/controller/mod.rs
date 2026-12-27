@@ -540,7 +540,7 @@ impl AgentController {
     /// Default target `(QuoteTarget, display_label)` when opening the global Quote popover.
     pub(crate) fn default_global_quote_target(&self) -> (QuoteTarget, String) {
         if let Some(sticky) = self.composer.sticky_quote_target.as_deref() {
-            if self.composer.unsent_threads.iter().any(|d| d.id == sticky) {
+            if self.visible_drafts().any(|d| d.id == sticky) {
                 return (QuoteTarget::Draft(sticky.to_string()), self.target_label(sticky));
             }
             if self.state.threads().iter().any(|t| t.thread == sticky) || self.state.thread() == Some(sticky) {
@@ -551,6 +551,15 @@ impl AgentController {
             return (QuoteTarget::Thread(tid.to_string()), self.target_label(tid));
         }
         if let Some(did) = self.composer.active_unsent.as_deref() {
+            if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == did)
+                && self.composer.blank_conversation(draft)
+                && let Some(project) = draft.project.as_ref().and_then(|p| self.project.destination(p))
+            {
+                return (
+                    QuoteTarget::conversation(project, None),
+                    format!("Project conversation in {}", project.name),
+                );
+            }
             return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
         }
         if let Some(project) = self.state.draft_project().and_then(|p| self.project.destination(p)) {
@@ -613,6 +622,12 @@ impl AgentController {
 
     pub(crate) fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
         &self.composer.unsent_threads
+    }
+
+    pub(crate) fn visible_drafts(&self) -> impl Iterator<Item = &UnsentThreadDraft> {
+        self.unsent_drafts()
+            .iter()
+            .filter(|draft| !self.composer.blank_conversation(draft))
     }
 
     /// Display title for a thread ID or unsent draft ID.

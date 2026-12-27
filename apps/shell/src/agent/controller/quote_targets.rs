@@ -3,6 +3,16 @@ use crowbar_protocol::lever::ProjectSummary;
 use std::collections::HashMap;
 
 impl QuoteTarget {
+    pub(super) fn conversation(project: &ProjectSummary, thread: Option<String>) -> Self {
+        Self::Conversation {
+            project: Box::new(ProjectSummary {
+                start: Default::default(),
+                ..project.clone()
+            }),
+            thread,
+        }
+    }
+
     pub(super) fn new_in_project(project: &ProjectSummary) -> Self {
         Self::NewInProject(Box::new(ProjectSummary {
             start: Default::default(),
@@ -33,19 +43,13 @@ impl AgentController {
             }
             let folder = row.map_or(&project.primary, |row| &row.cwd);
             choices.push(QuoteChoice {
-                target: QuoteTarget::Conversation {
-                    project: Box::new(ProjectSummary {
-                        start: Default::default(),
-                        ..project.clone()
-                    }),
-                    thread: row.map(|row| row.thread.clone()),
-                },
+                target: QuoteTarget::conversation(project, row.map(|row| row.thread.clone())),
                 title: format!("Project conversation in {}", project.name),
                 detail: display_folder_path(folder, home),
                 project: Some(project.id.clone()),
             });
         }
-        for draft in self.unsent_drafts() {
+        for draft in self.visible_drafts() {
             let detail = match &draft.project {
                 Some(project) if self.project().destination(project).is_some() => {
                     format!("{} · {}", project.name, display_folder_path(&project.primary, home))

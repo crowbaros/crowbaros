@@ -811,19 +811,25 @@ impl Composer {
         }
     }
 
-    pub(super) fn prune_unsent_if_empty(&mut self, key: &str) {
-        if !key.starts_with(UNSENT_DRAFT_PREFIX)
+    fn has_staged(&self, key: &str) -> bool {
+        self.quotes.get(key).is_some_and(|q| !q.is_empty())
+            || self.attached_images.get(key).is_some_and(|i| !i.is_empty())
+            || self.attached_documents.get(key).is_some_and(|d| !d.is_empty())
+            || self.delegates.contains_key(key)
+            || self.waits_in_copy(key)
             || self.pending_owner() == Some(key)
-            || self.conversation_project(key).is_some()
-        {
+    }
+
+    pub(super) fn blank_conversation(&self, draft: &UnsentThreadDraft) -> bool {
+        draft.conversation && draft.text.trim().is_empty() && !self.has_staged(&draft.id)
+    }
+
+    pub(super) fn prune_unsent_if_empty(&mut self, key: &str) {
+        if !key.starts_with(UNSENT_DRAFT_PREFIX) || self.conversation_project(key).is_some() {
             return;
         }
         let has_text = self.drafts.get(key).is_some_and(|t| !t.trim().is_empty());
-        let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
-        let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
-        let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
-        let has_delegate = self.delegates.contains_key(key);
-        if !has_text && !has_quotes && !has_images && !has_docs && !has_delegate && !self.waits_in_copy(key) {
+        if !has_text && !self.has_staged(key) {
             self.drafts.remove(key);
             self.ignored.remove(key);
             self.quotes.remove(key);
@@ -964,12 +970,7 @@ impl Composer {
             if text.trim().is_empty() {
                 self.ignored.remove(&id);
             }
-            let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
-                || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
-                || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty())
-                || self.delegates.contains_key(&id)
-                || self.waits_in_copy(&id);
-            if has_staged || self.pending_owner() == Some(id.as_str()) || self.conversation_project(&id).is_some() {
+            if self.has_staged(&id) || self.conversation_project(&id).is_some() {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
                 }

@@ -32,6 +32,12 @@ fn the_project_name_keeps_its_own_draft_across_summon_restart_and_fresh_threads(
     let first = active(&ctrl);
     assert!(ctrl.state().thread().is_none());
     assert_eq!(ctrl.state().cwd(), Some("/work/Books"));
+    assert!(ctrl.render_snapshot().conversation_draft);
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    assert!(matches!(
+        ctrl.default_global_quote_target().0,
+        QuoteTarget::Conversation { thread: None, .. }
+    ));
     no_replay(&act(&mut ctrl, ThreadAction::NewInProject("one".into())));
     assert_ne!(first, active(&ctrl));
     ctrl.handle_intent(AgentIntent::DraftChanged("Separate draft".into()));
@@ -84,7 +90,6 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
         c, AgentCommand::Send { conversation: Some(id), project: Some(project), draft_key: Some(key), thread: None, text, .. }
         if id == "one" && project.id == *id && Some(key.as_str()) == pending.key() && text == "Check the index"
     )));
-    no_replay(&ctrl.handle_event(rows(true)));
     let reply = AgentEvent::DraftResolved {
         key: pending.key().unwrap().into(),
         thread: Some("main".into()),
@@ -100,6 +105,18 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
     assert!(ctrl.current_draft().is_empty());
     assert!(ctrl.unsent_drafts().is_empty());
     no_replay(&ctrl.handle_event(reply));
+    no_replay(&ctrl.handle_event(rows(false)));
+    let opened = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books",
+        "turns":[{"turn":1,"message":"Check the index","state":"done","answer":"Ready."}]
+    }))
+    .unwrap();
+    no_replay(&ctrl.handle_event(opened));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |c| matches!(c, AgentCommand::Send {
+        thread: Some(thread), conversation: Some(project), ..
+    } if thread == "main" && project == "one")));
 }
 
 #[test]

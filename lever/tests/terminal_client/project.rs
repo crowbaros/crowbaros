@@ -40,7 +40,8 @@ fn a_terminal_project_opens_quietly_streams_into_one_conversation_and_replays_a_
     let ambiguous = lab.run(&["project", "Book", "Do not guess"], "");
     assert_eq!(ambiguous.status, 1, "{ambiguous:?}");
     assert!(ambiguous.err.contains(&one) && ambiguous.err.contains(&two));
-    let read = lab.run(&["project", &two], "");
+    let read = lab.run(&["project", &two], "/resend\n");
+    assert!(read.err.contains("no unsent message"), "{read:?}");
     assert_eq!(read.status, 0, "{read:?}");
     assert!(read.err.contains("two/Book") && read.err.contains("Access"), "{read:?}");
     assert!(query(json!({"op":"list"}))["threads"].as_array().unwrap().is_empty());
@@ -152,4 +153,58 @@ fn a_terminal_conversation_makes_a_copy_only_on_send_and_keeps_it_on_return() {
     );
     assert_eq!(query(json!({"op":"list"}))["threads"][0]["turns"], 2);
     assert_eq!(only_thread(&lab), row["thread"]);
+}
+
+#[test]
+fn a_terminal_retry_after_a_lost_reply_follows_the_original_turn_until_it_finishes() {
+    let mut lab = Lab::empty();
+    let go = lab.directory.join("go");
+    let folder = lab.directory.join("home/Book");
+    fs::create_dir_all(&folder).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"writer","name":"Writer"}],
+            "default_model":"writer",
+            "turns":[{"steps":[{"kind":"await_file","path":go},{"kind":"text","text":"The index is ready."}]}]
+        })),
+    );
+    let mut query = person(&lab);
+    let saved = query(json!({"op":"open-project","path":folder}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let relay = Lab::empty();
+    let socket = relay.directory.join("runtime/crowbar-lever");
+    fs::create_dir(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let client = relay.agent(&["project", "Book", "Check the index"]).spawn().unwrap();
+    let (mut connection, _) = listener.accept().unwrap();
+    assert_eq!(read_framed(&mut connection), json!({"version":1}));
+    write_framed(&mut connection, &json!({"version":1}));
+    let request = loop {
+        let frame = read_framed(&mut connection);
+        if frame["op"] == "send" {
+            break frame;
+        }
+        let reply = query(frame);
+        assert_ne!(reply["reply"], "error", "{reply}");
+        write_framed(&mut connection, &reply);
+    };
+    assert_eq!(request["conversation"], saved["project"]);
+    let accepted = query(request.clone());
+    assert_eq!(accepted["reply"], "sent", "{accepted}");
+    drop(connection);
+    drop(query);
+    let lost = Ran::of(client.wait_with_output().unwrap());
+    assert_ne!(lost.status, 0, "{lost:?}");
+    let key = request["draft_key"].as_str().unwrap();
+    assert!(lost.err.contains(&format!("--key {key}")), "{lost:?}");
+    let mut attached = Running::start(lab.agent(&["project", "Book", "--key", key, "Check the index"]));
+    attached.wait_for_err("already accepted");
+    attached.wait_for_out("> Check the index");
+    fs::write(go, "").unwrap();
+    attached.wait_for_out("The index is ready.");
+    assert_eq!(attached.ended(), 0);
+    assert_eq!(only_thread(&lab), accepted["thread"]);
+    let list = person(&lab)(json!({"op":"list"}));
+    assert_eq!(list["threads"][0]["turns"], 1);
 }
