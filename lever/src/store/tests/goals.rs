@@ -43,6 +43,7 @@ fn conversation(store: &Store, thread: &str, message: &str) -> ProjectGoals {
         project: "p-book".into(),
         thread: thread.into(),
         goal: None,
+        source_turn: None,
         after: None,
         request: None,
     }

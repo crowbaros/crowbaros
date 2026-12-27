@@ -16,6 +16,8 @@ pub struct ProjectGoals {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
@@ -91,6 +93,8 @@ pub struct GoalPage {
     pub request: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<GoalSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<GoalSource>,
     pub idle: bool,
     pub goals: Vec<GoalRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

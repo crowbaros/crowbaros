@@ -1,4 +1,4 @@
-use super::super::IDLE_THREAD;
+use super::super::idle_branch;
 use super::{ConversationTarget, ProjectError, Store};
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -43,21 +43,24 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
     })
 }
 
-fn latest(conn: &Connection, thread: &str) -> rusqlite::Result<Option<GoalSource>> {
+fn goal_source(conn: &Connection, thread: &str, turn: Option<u64>) -> rusqlite::Result<Option<GoalSource>> {
     conn.prepare_cached(
         "SELECT turn_number,substr(message,1,?2) FROM turns
-         WHERE thread_id=?1 AND from_person=1 ORDER BY turn_number DESC LIMIT 1",
+         WHERE thread_id=?1 AND from_person=1 AND (?3 IS NULL OR turn_number=?3) ORDER BY turn_number DESC LIMIT 1",
     )?
-    .query_row(params![thread, MAX_GOAL_BYTES as i64 + 1], |row| {
-        let mut message: String = row.get(1)?;
-        let shortened = message.len() > MAX_GOAL_BYTES;
-        message.truncate(message.floor_char_boundary(MAX_GOAL_BYTES));
-        Ok(GoalSource {
-            turn: row.get::<_, i64>(0)? as u64,
-            message,
-            shortened,
-        })
-    })
+    .query_row(
+        params![thread, MAX_GOAL_BYTES as i64 + 1, turn.map(|n| n as i64)],
+        |row| {
+            let mut message: String = row.get(1)?;
+            let shortened = message.len() > MAX_GOAL_BYTES;
+            message.truncate(message.floor_char_boundary(MAX_GOAL_BYTES));
+            Ok(GoalSource {
+                turn: row.get::<_, i64>(0)? as u64,
+                message,
+                shortened,
+            })
+        },
+    )
     .optional()
 }
 
@@ -194,7 +197,7 @@ impl Store {
             Ok(ConversationTarget::Bound(id)) if id == thread => Ok(idle
                 && self
                     .conn
-                    .prepare_cached(&format!("SELECT {IDLE_THREAD}"))?
+                    .prepare_cached(&idle_branch())?
                     .query_row([thread], |row| row.get(0))?),
             Err(e @ ProjectError::Storage(_)) => Err(e),
             _ => Err(UNAVAILABLE),
@@ -227,7 +230,11 @@ impl Store {
         }
         let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
         rows.truncate(PAGE);
-        let latest = latest(&tx, &query.thread)?;
+        let latest = goal_source(&tx, &query.thread, None)?;
+        let source = match query.source_turn {
+            Some(turn) => goal_source(&tx, &query.thread, Some(turn))?,
+            None => None,
+        };
         tx.commit()?;
         Ok(GoalPage {
             version: GOAL_VERSION,
@@ -236,6 +243,7 @@ impl Store {
             request: query.request.clone(),
             goal: query.goal.clone(),
             latest,
+            source,
             idle,
             goals: rows.into_iter().map(|(_, goal)| goal).collect(),
             next,

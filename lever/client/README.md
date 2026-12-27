@@ -189,8 +189,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   A fresh key starts it on the next send.
 - **Project goals.** Run `crowbar-agent project "My book" --status`.
   It prints the project and conversation IDs, whether the conversation
-  is idle, your latest message and the current goals in creation order.
-  Each goal includes its ID, revision, source link and who last changed
+  is idle, the opening message of the latest turn you started and
+  the current goals in creation order. Steering during the turn leaves
+  that opening message unchanged. Each goal includes its ID, revision, source link and who last changed
   it. Reading starts no work, even if the project has no conversation.
   Use the ID for projects with the same name.
 
@@ -209,7 +210,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--expect` takes the revision you read. If someone saved another
   revision, read it before editing. Omit a condition to keep it or
   pass `""` to clear it. History shows every retained revision in order.
-  You can edit an open goal. When the conversation is idle,
+  You can edit an open goal. When the conversation and its attached work are idle,
   `--finish-goal` marks it finished and `--reopen-goal` opens it again.
   Neither sends a message. These commands leave your draft and
   [project notes](../README.md#project-notes) alone.

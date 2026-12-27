@@ -441,6 +441,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: "p-book".into(),
             thread: thread(),
             goal: None,
+            source_turn: Some(1),
             after: None,
             request: None,
         }),

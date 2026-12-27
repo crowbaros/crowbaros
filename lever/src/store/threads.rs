@@ -41,11 +41,17 @@ use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlV
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-const IDLE_THREAD: &str = "NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='working')
-    AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id=?1 AND state='waiting')
-    AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id=?1)
-    AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id=?1 AND state='working')
-    AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id=?1 AND state IN ('queued','steering','confirming'))";
+fn idle_branch() -> String {
+    format!(
+        "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,NULL)), {ATTACHED_BRANCH},
+            owners(id) AS (SELECT id FROM roots UNION ALL SELECT child FROM branch)
+        SELECT NOT EXISTS(SELECT 1 FROM turns WHERE thread_id IN owners AND state='working')
+            AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id IN owners AND state='waiting')
+            AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id IN owners)
+            AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id IN owners AND state='working')
+            AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id IN owners AND state IN ('queued','steering','confirming'))"
+    )
+}
 
 fn read_switches(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Switches> {
     let saved: Option<String> = row.get(column)?;
@@ -3270,7 +3276,8 @@ impl Store {
                 &format!(
                     "UPDATE threads SET finished=?3 WHERE id=?1 AND NOT archived AND finished<>?3
                  AND (SELECT COUNT(*) FROM turns WHERE thread_id=?1)=?2
-                 AND {IDLE_THREAD}"
+                 AND ({})",
+                    idle_branch()
                 ),
                 params![thread, turns, finished],
             )

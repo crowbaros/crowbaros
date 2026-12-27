@@ -1238,6 +1238,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             match serde_json::from_value(value.clone()) {
                 Ok(ClientRequest::ProjectGoals(query))
                     if query.after.is_none_or(number)
+                        && query.source_turn.is_none_or(number)
                         && query.goal.as_deref().is_none_or(crate::project::copies::valid_id) =>
                 {
                     ClientRequest::ProjectGoals(query)
@@ -2094,8 +2095,19 @@ mod tests {
     }
 
     fn every_request_with_every_field_and_with_the_fewest() -> Vec<ClientRequest> {
+        use crowbar_protocol::lever::{ChangeGoal, GOAL_VERSION, GoalChange, ProjectGoals};
+
         let thread = || "t-1".to_string();
         let some = |text: &str| Some(text.to_string());
+        let change_goal = |change| {
+            ClientRequest::ChangeGoal(Box::new(ChangeGoal {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                key: "0123456789abcdef0123456789abcdef".into(),
+                change,
+            }))
+        };
         vec![
             ClientRequest::Status,
             ClientRequest::Watch,
@@ -2486,6 +2498,58 @@ mod tests {
                 scripts: Some(Vec::new()),
                 trusted_setup: None,
                 icon: None,
+            }),
+            ClientRequest::ProjectGoals(ProjectGoals {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                goal: some("g-map"),
+                source_turn: Some(2),
+                request: some("goals-1"),
+                after: Some(1),
+            }),
+            ClientRequest::ProjectGoals(ProjectGoals {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                goal: None,
+                source_turn: None,
+                request: None,
+                after: None,
+            }),
+            change_goal(GoalChange::Add {
+                turn: 2,
+                text: "Check the map".into(),
+                done_when: some("Check every label"),
+                stop_when: some("Before printing"),
+            }),
+            change_goal(GoalChange::Add {
+                turn: 2,
+                text: "Check the map".into(),
+                done_when: None,
+                stop_when: None,
+            }),
+            change_goal(GoalChange::Edit {
+                goal: "g-map".into(),
+                expected_revision: 1,
+                text: "Check the grid".into(),
+                done_when: some("Check every square"),
+                stop_when: some(""),
+            }),
+            change_goal(GoalChange::Edit {
+                goal: "g-map".into(),
+                expected_revision: 2,
+                text: "Check the legend".into(),
+                done_when: None,
+                stop_when: None,
+            }),
+            change_goal(GoalChange::Finish {
+                goal: "g-map".into(),
+                expected_revision: 3,
+            }),
+            change_goal(GoalChange::Reopen {
+                goal: "g-map".into(),
+                expected_revision: 4,
             }),
             ClientRequest::ProjectNotes(crowbar_protocol::lever::FindNotes {
                 project: "p-book".into(),

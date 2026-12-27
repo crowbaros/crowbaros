@@ -20,7 +20,7 @@ enum Action {
     },
 }
 
-const USAGE: &str = "Use project PROJECT --status for goal IDs, revisions and the latest turn. To add a goal use --add-goal TEXT --from THREAD TURN.";
+const USAGE: &str = "Use project PROJECT --status for goal IDs, revisions and the latest turn you started. To add a goal use --add-goal TEXT --from THREAD TURN.";
 
 fn number(value: &str) -> Option<u64> {
     value.parse().ok().filter(|n| (1..=i64::MAX as u64).contains(n))
@@ -186,7 +186,7 @@ fn read(lever: &mut Connection, mut query: ProjectGoals) -> Result<Ended> {
             );
             if let Some(source) = page.latest {
                 println!(
-                    "Your latest message  Turn {}  {}{}",
+                    "Latest turn you started  Turn {}  {}{}",
                     source.turn,
                     plain(&source.message),
                     if source.shortened { "…" } else { "" }
@@ -236,6 +236,7 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
                     project: project.id,
                     thread: row.thread,
                     goal: goal.clone(),
+                    source_turn: None,
                     after: None,
                     request: None,
                 },

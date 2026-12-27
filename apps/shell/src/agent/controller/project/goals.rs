@@ -226,6 +226,11 @@ impl GoalsPanel {
             project: self.project.clone(),
             thread: self.thread.clone(),
             goal: self.history.clone(),
+            source_turn: self
+                .edit
+                .as_ref()
+                .filter(|edit| edit.target.is_none())
+                .map(|edit| edit.source.turn),
             after,
             request: Some(format!("goals-{}-{}", self.session, self.serial)),
         };

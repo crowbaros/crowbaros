@@ -6805,8 +6805,12 @@ Omit `goal` for current revisions in creation order. To inspect earlier
 wording, include a goal ID in `goal` for that goal's revisions, oldest
 first. When `next` is present, repeat the same query with its value as
 `after` for the next page. The optional `request` identifies the read
-in the reply or refusal. `latest` gives the person's latest message,
-when one exists. A shortened preview cannot stand for the whole message.
+in the reply or refusal. `latest` shows the opening message of the
+latest turn the person started. Steering during that turn leaves its
+opening message unchanged. To check an older draft, pass its turn
+number as `source_turn`. The reply includes a `source` preview with
+the same fields as `latest` only if that turn still exists and the
+person started it. A shortened preview cannot stand for the whole message.
 Each goal's `turn` and `source` identify the original message and show
 its first 256 characters. Use a message link such as
 `crowbar-thread://t-01a2b3c4d5e6#turn-1` to read it in full. `changed` is the time of the change in Unix seconds.
@@ -6826,7 +6830,8 @@ its first 256 characters. Use a message link such as
   condition to keep it or pass an empty string to clear it. Each text
   field can hold up to 4,096 UTF-8 bytes.
 - `finish` and `reopen` take `goal` and `expected_revision`. Lever
-  checks that the conversation is idle when it commits either change.
+  checks that the conversation and its attached work are idle when it
+  commits either change. An independent Side can keep working.
   Finish takes an open goal to `finished`. Reopen takes a finished goal
   to `open`. Only an open goal can be edited. `stopped` and
   `awaiting-review` are separate states. None of these operations

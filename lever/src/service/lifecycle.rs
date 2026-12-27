@@ -71,14 +71,33 @@ impl Service {
             || record.stop_pending(Some(id))
     }
 
-    fn conversation_idle(&self, thread: &str) -> bool {
-        self.session_wait(thread).is_none() && !self.busy_before_finish(thread)
+    fn finish_blocker(&self, thread: &str) -> Result<Option<&'static str>, String> {
+        let children = self.recorded().attached_children(thread, None)?;
+        for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
+            if self.session_wait(id).is_some() {
+                return Ok(Some(if id == thread {
+                    "Stop the Claude Code jobs in this thread or wait for them to end first."
+                } else {
+                    "Stop the Claude Code jobs in the attached threads or wait for them to end first."
+                }));
+            }
+            if self.busy_before_finish(id) {
+                return Ok(Some("Wait for this thread and its attached work to finish first."));
+            }
+        }
+        Ok(None)
+    }
+
+    fn conversation_idle(&self, thread: &str) -> Result<bool, ProjectError> {
+        self.finish_blocker(thread)
+            .map(|reason| reason.is_none())
+            .map_err(ProjectError::Storage)
     }
 
     pub(super) fn project_goals(&self, query: ProjectGoals, log: &mut Log) -> RequestOutcome {
         match self
-            .recorded()
-            .project_goals(&query, self.conversation_idle(&query.thread))
+            .conversation_idle(&query.thread)
+            .and_then(|idle| self.recorded().project_goals(&query, idle))
         {
             Ok(page) => RequestOutcome {
                 reply: Some(WireReply::ProjectGoals(page).into()),
@@ -94,8 +113,10 @@ impl Service {
         } else {
             GoalActor::Drawer
         };
-        let idle = self.conversation_idle(&request.thread);
-        let saved = match self.record().change_goal(request, idle, actor) {
+        let saved = match self
+            .conversation_idle(&request.thread)
+            .and_then(|idle| self.record().change_goal(request, idle, actor))
+        {
             Ok(saved) => saved,
             Err(error) => return goal_refused(error, log),
         };
@@ -119,26 +140,10 @@ impl Service {
     }
 
     pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
-        let record = self.recorded();
-        let children = match record.attached_children(thread, None) {
-            Ok(children) => children,
+        match self.finish_blocker(thread) {
+            Ok(None) => {}
+            Ok(Some(reason)) => return error_outcome(ErrorCode::Working, reason),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-        };
-        for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
-            if self.session_wait(id).is_some() {
-                let message = if id == thread {
-                    "Stop the Claude Code jobs in this thread or wait for them to end first."
-                } else {
-                    "Stop the Claude Code jobs in the attached threads or wait for them to end first."
-                };
-                return error_outcome(ErrorCode::Working, message);
-            }
-            if self.busy_before_finish(id) {
-                return error_outcome(
-                    ErrorCode::Working,
-                    "Wait for this thread and its attached work to finish first.",
-                );
-            }
         }
         match self.record().finish_thread(thread, turns, finished) {
             Ok(true) => RequestOutcome {
