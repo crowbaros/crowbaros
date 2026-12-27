@@ -907,6 +907,7 @@ fn paired_assignment_actions_round_trip_on_the_person_socket_only() {
                 "task-targets",
                 "assign",
                 "sync-task",
+                "task-question",
                 "answer-task",
                 "close-task"
             ]
