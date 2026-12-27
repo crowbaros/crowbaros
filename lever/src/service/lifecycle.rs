@@ -1,6 +1,7 @@
 //! Thread archive and delete lifecycle handlers.
 
 mod archive;
+mod goals;
 mod waiting;
 
 use super::action_worker::viewed_reply;
@@ -45,6 +46,21 @@ fn limited_cleanup_warning(previous: Option<&str>) -> String {
 }
 
 impl Service {
+    fn busy_before_finish(&self, id: &str) -> bool {
+        let record = self.recorded();
+        self.has_work_to_stop(id)
+            || self.thread_busy(id)
+            || self.waiting_on_person(id)
+            || self.checking_automatic_start(id)
+            || self.checking_thread_send(id)
+            || self.pending_discovery_send(id)
+            || self.project_action_before_start(id)
+            || self.untracked_project_action(id)
+            || record.holds_work(id)
+            || record.end_unsaved(id)
+            || record.stop_pending(Some(id))
+    }
+
     pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
         let record = self.recorded();
         let children = match record.attached_children(thread, None) {
@@ -60,18 +76,7 @@ impl Service {
                 };
                 return error_outcome(ErrorCode::Working, message);
             }
-            if self.has_work_to_stop(id)
-                || self.thread_busy(id)
-                || self.waiting_on_person(id)
-                || self.checking_automatic_start(id)
-                || self.checking_thread_send(id)
-                || self.pending_discovery_send(id)
-                || self.project_action_before_start(id)
-                || self.untracked_project_action(id)
-                || record.holds_work(id)
-                || record.end_unsaved(id)
-                || record.stop_pending(Some(id))
-            {
+            if self.busy_before_finish(id) {
                 return error_outcome(
                     ErrorCode::Working,
                     "Wait for this thread and its attached work to finish first.",

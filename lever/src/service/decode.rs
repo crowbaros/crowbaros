@@ -336,6 +336,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectGoals(_)
+        | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
@@ -1199,6 +1201,58 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             match serde_json::from_value(value.clone()) {
                 Ok(request) => request,
                 Err(_) => return refused("Check the project choices and action definitions."),
+            }
+        }
+        "project-goals" | "change-goal" => {
+            if value["version"].as_u64() != Some(crowbar_protocol::lever::GOAL_VERSION.into()) {
+                return refused("Check the version of the goal request.");
+            }
+            if op == "change-goal" {
+                draft_key(&value["key"])?;
+            } else {
+                request_key(value)?;
+            }
+            let valid = |name: &str| {
+                value
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::project::copies::valid_id)
+            };
+            if !valid("project") || !valid("thread") {
+                return refused("Choose a project conversation.");
+            }
+            let number = |n: u64| (1..=i64::MAX as u64).contains(&n);
+            match serde_json::from_value(value.clone()) {
+                Ok(ClientRequest::ProjectGoals(query))
+                    if query.after.is_none_or(number)
+                        && query.goal.as_deref().is_none_or(crate::project::copies::valid_id) =>
+                {
+                    ClientRequest::ProjectGoals(query)
+                }
+                Ok(ClientRequest::ChangeGoal(request)) => {
+                    use crowbar_protocol::lever::GoalChange;
+                    let valid = match &request.change {
+                        GoalChange::Add { turn, .. } => number(*turn),
+                        GoalChange::Edit {
+                            goal,
+                            expected_revision,
+                            ..
+                        }
+                        | GoalChange::Finish {
+                            goal,
+                            expected_revision,
+                        }
+                        | GoalChange::Reopen {
+                            goal,
+                            expected_revision,
+                        } => crate::project::copies::valid_id(goal) && number(*expected_revision),
+                    };
+                    if !valid {
+                        return refused("Choose a message or the current revision of a goal.");
+                    }
+                    ClientRequest::ChangeGoal(request)
+                }
+                _ => return refused("Check the goal, its source and its revision."),
             }
         }
         "project-notes" | "keep-note" | "forget-note" => match serde_json::from_value(value.clone()) {

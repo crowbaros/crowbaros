@@ -482,6 +482,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Projects { .. }
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
+        | Event::GoalsChanged { .. }
         | Event::NotesChanged { .. }
         | Event::FilesEdited { .. }
         | Event::Threads { .. }
