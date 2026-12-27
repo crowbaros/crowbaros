@@ -40,7 +40,9 @@ fn person_label_from(env_user: Option<&str>, passwd: Option<&str>) -> String {
     "Person".into()
 }
 
-pub(crate) fn person_label() -> String {
+/// What the lock screen calls the person: their full name, or the name of their account. Any account
+/// may ask, the shell's own too.
+pub fn person_label() -> String {
     let env_user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).ok();
     let passwd = std::fs::read_to_string("/etc/passwd").ok();
     person_label_from(env_user.as_deref(), passwd.as_deref())
@@ -51,20 +53,19 @@ mod tests {
     use super::person_label_from;
 
     #[test]
-    fn person_label_prefers_the_human_account_then_the_fallback() {
-        let passwd = concat!(
+    fn the_persons_programs_and_the_shell_call_them_by_the_same_name() {
+        let services = concat!(
             "root:x:0:0:root:/root:/bin/sh\n",
             "crowbar-compositor:x:1000:1000::/home/crowbar-compositor:/bin/sh\n",
             "crowbar-shell:x:1001:1001::/home/crowbar-shell:/bin/sh\n",
         );
-        assert_eq!(person_label_from(Some("crowbar-shell"), Some(passwd)), "Person");
-        let with_lab = format!("{passwd}crowbar:x:1003:1003::/home/crowbar:/bin/bash\n");
-        assert_eq!(person_label_from(Some("crowbar-shell"), Some(&with_lab)), "crowbar");
-        let with_human = format!("{passwd}jason:x:1003:1003:Jason Alexander,,,:/home/jason:/bin/bash\n");
-        assert_eq!(
-            person_label_from(Some("crowbar-shell"), Some(&with_human)),
-            "Jason Alexander"
-        );
-        assert_eq!(person_label_from(Some("jason"), Some(&with_human)), "Jason Alexander");
+        assert_eq!(person_label_from(Some("crowbar-shell"), Some(services)), "Person");
+        assert_eq!(person_label_from(None, None), "Person");
+        for (about, name) in [("", "alex"), (",,,", "alex"), ("Alex Reed,Studio 4,,", "Alex Reed")] {
+            let accounts = format!("{services}alex:x:1003:1003:{about}:/home/alex:/bin/bash\n");
+            for asks in [Some("crowbar-shell"), Some("alex"), None] {
+                assert_eq!(person_label_from(asks, Some(&accounts)), name, "{asks:?}");
+            }
+        }
     }
 }

@@ -6,7 +6,9 @@
 mod backing;
 mod geometry;
 mod parts;
+mod person;
 
 pub use backing::Backing;
 pub use geometry::{Along, Area, Card, Geometry, Line};
 pub use parts::{Entry, Face, MOST_DOTS, Message, Words};
+pub use person::person_label;

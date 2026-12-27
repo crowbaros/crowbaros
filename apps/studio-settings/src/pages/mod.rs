@@ -84,7 +84,7 @@ impl Backends {
             snapshot_action: Arc::new(storage_info::Action::execute),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: FolderApps::for_user(),
-            person: system_info::person(),
+            person: crowbar_ui::lock_screen::person_label(),
         }
     }
 }

@@ -15,21 +15,6 @@ pub(crate) struct SystemSummary {
     pub(crate) disk: String,
 }
 
-pub(crate) fn person() -> String {
-    let accounts = fs::read_to_string("/etc/passwd").unwrap_or_default();
-    person_of(&accounts, crowbar_ipc::current_euid())
-}
-
-fn person_of(accounts: &str, uid: u32) -> String {
-    let account = accounts.lines().find_map(|line| {
-        let mut fields = line.split(':');
-        let (name, id, about) = (fields.next()?, fields.nth(1)?, fields.nth(1)?);
-        let full = about.split(',').next().unwrap_or_default().trim();
-        (id.parse() == Ok(uid)).then_some(if full.is_empty() { name } else { full })
-    });
-    account.unwrap_or("Person").to_owned()
-}
-
 pub(crate) fn parse_os_release(text: &str) -> String {
     for line in text.lines() {
         if let Some(val) = line.strip_prefix("PRETTY_NAME=") {
@@ -165,17 +150,6 @@ pub(crate) fn collect() -> SystemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_person_goes_by_their_full_name_or_the_name_of_their_account() {
-        let accounts = "root:x:0:0:root:/root:/bin/sh\n\
-            alex:x:1003:1003:Alex Reed,Studio 4,,:/home/alex:/bin/bash\n\
-            guest:x:1004:1004::/home/guest:/bin/bash\n";
-        for (uid, name) in [(1003, "Alex Reed"), (1004, "guest"), (1005, "Person")] {
-            assert_eq!(person_of(accounts, uid), name);
-        }
-        assert_eq!(person_of("", 1003), "Person");
-    }
 
     #[test]
     fn parses_os_cpu_and_memory_cleanly() {
