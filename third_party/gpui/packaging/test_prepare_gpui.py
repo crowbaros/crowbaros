@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -34,6 +35,16 @@ def crate(name, version, files):
 
 
 class Patches(unittest.TestCase):
+    def test_cargo_locks_the_prepared_crates_at_their_pinned_versions(self):
+        workspace = prepare_gpui.ROOT.parents[1]
+        overrides = tomllib.loads((workspace / "Cargo.toml").read_text())["patch"]["crates-io"]
+        packages = tomllib.loads((workspace / "Cargo.lock").read_text())["package"]
+        for name, version, directory, _ in prepare_gpui.CRATES:
+            with self.subTest(crate=name):
+                self.assertEqual(workspace / overrides[name]["path"], prepare_gpui.ROOT / "gpui-source" / directory)
+                sources = [p.get("source") for p in packages if p["name"] == name and p["version"] == version]
+                self.assertEqual(sources, [None])
+
     def test_every_patch_file_is_applied_and_every_applied_patch_is_a_file(self):
         files = sorted(path.name for path in (prepare_gpui.ROOT / "patches").glob("*.patch"))
         self.assertEqual(sorted(prepare_gpui.PATCHES), files)
