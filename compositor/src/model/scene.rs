@@ -150,6 +150,16 @@ impl Element {
         }
     }
 
+    pub(crate) fn rescale(&mut self, scale: impl Fn(Rect) -> Rect) {
+        match self {
+            Element::Surface { clip: Some(clip), .. } => *clip = scale(*clip),
+            Element::Frame { rect, tile } => tile.rescale(*rect, &scale),
+            _ => {}
+        }
+        let rect = self.rect_mut();
+        *rect = scale(*rect);
+    }
+
     pub(crate) fn visible_rect(&self) -> Rect {
         match self {
             Element::Surface {
@@ -207,5 +217,56 @@ impl Scene {
         }
         self.size = (area.width, area.height);
         self
+    }
+}
+
+pub(crate) fn fit((width, height): (i32, i32), (tw, th): (i32, i32)) -> Rect {
+    if width <= 0 || height <= 0 || tw <= 0 || th <= 0 {
+        return Rect::default();
+    }
+    let (w, h) = (i64::from(width), i64::from(height));
+    let (width, height) = if w * i64::from(th) >= h * i64::from(tw) {
+        (tw, ((h * i64::from(tw) + w / 2) / w).max(1) as i32)
+    } else {
+        (((w * i64::from(th) + h / 2) / h).max(1) as i32, th)
+    };
+    Rect::new((tw - width) / 2, (th - height) / 2, width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mirror_centres_the_largest_fit_and_rounds_the_other_edge_to_a_pixel() {
+        assert_eq!(fit((6144, 2560), (3840, 2160)), Rect::new(0, 280, 3840, 1600));
+        assert_eq!(fit((3, 2), (4, 4)), Rect::new(0, 0, 4, 3));
+        assert_eq!(fit((0, 1), (4, 4)), Rect::default());
+        let lengths = [1, 2, 3, 7, 16, 511, 1080, 3840, 6144, 65535, i32::MAX];
+        for w in lengths {
+            for h in lengths {
+                for tw in lengths {
+                    for th in lengths {
+                        let r = fit((w, h), (tw, th));
+                        assert!((1..=tw).contains(&r.width) && (1..=th).contains(&r.height));
+                        assert_eq!((r.x, r.y), ((tw - r.width) / 2, (th - r.height) / 2));
+                        let (w, h) = (i64::from(w), i64::from(h));
+                        let (actual, ideal, unit) = if w * i64::from(th) >= h * i64::from(tw) {
+                            assert_eq!(r.width, tw);
+                            (r.height, h * i64::from(tw), w)
+                        } else {
+                            assert_eq!(r.height, th);
+                            (r.width, w * i64::from(th), h)
+                        };
+                        if ideal < unit {
+                            assert_eq!(actual, 1);
+                        } else {
+                            let error = 2 * (i64::from(actual) * unit - ideal);
+                            assert!(-unit < error && error <= unit);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
