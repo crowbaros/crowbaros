@@ -244,7 +244,7 @@ fn failed_saves_leave_no_receipt_or_goal_and_only_a_persons_turn_can_be_a_source
     let page = store.project_goals(&query, true).unwrap();
     assert!(!page.idle);
     assert_eq!(page.latest.unwrap().turn, 1);
-    assert_eq!(page.goals, [saved.goal.clone()]);
+    assert_eq!(page.goals.as_slice(), std::slice::from_ref(&saved.goal));
     change = request(
         &query,
         2,
@@ -310,4 +310,107 @@ fn pages_keep_creation_and_revision_order_even_with_equal_times_and_long_sources
         assert!(tail.next.is_none());
         assert_eq!([page.goals, tail.goals].concat(), expected);
     }
+}
+
+#[test]
+fn stopped_and_awaiting_review_are_neither_open_nor_finished() {
+    let store = store_in_temp("goal-states");
+    let query = conversation(&store, "book", MESSAGE);
+    for (index, state, label) in [
+        (0, GoalState::Stopped, "Stopped"),
+        (1, GoalState::AwaitingReview, "Awaiting review"),
+    ] {
+        let goal = store
+            .change_goal(&request(&query, index, add(label)), true, GoalActor::Drawer, 3)
+            .unwrap()
+            .goal
+            .goal;
+        store
+            .conn
+            .execute(
+                "UPDATE goal_revisions SET state=?1 WHERE goal=?2",
+                rusqlite::params![state.as_str(), goal],
+            )
+            .unwrap();
+        for change in [
+            GoalChange::Edit {
+                goal: goal.clone(),
+                expected_revision: 1,
+                text: "Replace".into(),
+                done_when: None,
+                stop_when: None,
+            },
+            GoalChange::Finish {
+                goal: goal.clone(),
+                expected_revision: 1,
+            },
+            GoalChange::Reopen {
+                goal: goal.clone(),
+                expected_revision: 1,
+            },
+        ] {
+            assert!(
+                store
+                    .change_goal(&request(&query, 10, change), true, GoalActor::Terminal, 4)
+                    .is_err()
+            );
+        }
+        let history = ProjectGoals {
+            goal: Some(goal),
+            ..query.clone()
+        };
+        let page = store.project_goals(&history, true).unwrap();
+        assert_eq!(page.goals.len(), 1);
+        assert_eq!(page.goals[0].state, state);
+        assert_eq!(page.goals[0].state.label(), label);
+    }
+}
+
+#[test]
+fn forgetting_a_source_retires_its_goals_and_keys_but_keeps_the_other_turns_goals() {
+    let store = store_in_temp("goal-source");
+    let query = conversation(&store, "book", MESSAGE);
+    let first = request(&query, 1, add("Check the references"));
+    let saved = store.change_goal(&first, true, GoalActor::Drawer, 3).unwrap();
+    let next = store
+        .begin_turn_with_attachments(
+            "book",
+            None,
+            "Check the cover",
+            None,
+            TurnAttachments {
+                from_person: true,
+                ..Default::default()
+            },
+            4,
+        )
+        .unwrap();
+    let later = request(
+        &query,
+        2,
+        GoalChange::Add {
+            turn: next,
+            text: "Check the cover".into(),
+            done_when: None,
+            stop_when: None,
+        },
+    );
+    let kept = store.change_goal(&later, false, GoalActor::Terminal, 5).unwrap();
+    store
+        .conn
+        .execute("DELETE FROM turns WHERE thread_id='book' AND turn_number=1", [])
+        .unwrap();
+    let page = store.project_goals(&query, false).unwrap();
+    assert_eq!(page.goals, [kept.goal]);
+    let history = ProjectGoals {
+        goal: Some(saved.goal.goal),
+        ..query.clone()
+    };
+    assert!(store.project_goals(&history, false).is_err());
+    assert!(store.change_goal(&first, false, GoalActor::Drawer, 6).is_err());
+    let reused = ChangeGoal {
+        key: first.key,
+        ..later
+    };
+    assert!(store.change_goal(&reused, false, GoalActor::Drawer, 6).is_err());
 }

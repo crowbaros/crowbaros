@@ -1208,7 +1208,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Check the version of the goal request.");
             }
             if op == "change-goal" {
-                draft_key(&value["key"])?;
+                operation_key(&value["key"], "Expected a goal key of 32 hexadecimal digits.")?;
             } else {
                 request_key(value)?;
             }
@@ -1689,11 +1689,15 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-pub(super) fn draft_key(value: &Value) -> Decoded<String> {
+fn operation_key(value: &Value, message: &str) -> Decoded<String> {
     match value.as_str() {
         Some(key) if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(key.to_owned()),
-        _ => refused("Expected a draft key of 32 hexadecimal digits."),
+        _ => refused(message),
     }
+}
+
+pub(super) fn draft_key(value: &Value) -> Decoded<String> {
+    operation_key(value, "Expected a draft key of 32 hexadecimal digits.")
 }
 
 fn send_retry(value: &Value, continuing: bool) -> Decoded<Option<SendRetry>> {

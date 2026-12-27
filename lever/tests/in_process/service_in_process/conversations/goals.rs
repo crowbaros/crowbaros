@@ -195,7 +195,9 @@ fn goals_are_only_on_person_sockets_and_require_a_valid_version_and_exact_target
     }
     let mut invalid = add;
     invalid["key"] = json!("short");
-    assert_eq!(book.call(invalid)["code"], "invalid-request");
+    let error = book.call(invalid);
+    assert_eq!(error["code"], "invalid-request");
+    assert_eq!(error["message"], "Expected a goal key of 32 hexadecimal digits.");
     assert_eq!(book.call(status)["goals"], json!([]));
     book.assert_no_work();
 }
@@ -273,6 +275,7 @@ fn a_deleting_or_unbound_conversation_cannot_expose_goal_text_or_accept_late_cha
             let effects = book.svc.on_harness_readable(&mut book.log);
             assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
         } else {
+            book.db.pragma_update(None, "foreign_keys", true).unwrap();
             book.db
                 .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&thread])
                 .unwrap();
