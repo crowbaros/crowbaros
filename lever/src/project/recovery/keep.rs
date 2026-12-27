@@ -329,7 +329,8 @@ impl Book {
         self.conn.execute(
             "DELETE FROM points WHERE number IN (SELECT number FROM
                 (SELECT number,row_number() OVER (PARTITION BY project ORDER BY number DESC) AS place
-                 FROM points WHERE parent IS NULL) WHERE place>?1)",
+                 FROM points WHERE parent IS NULL) WHERE place>?1)
+             AND NOT EXISTS (SELECT 1 FROM points restore WHERE restore.parent=points.id AND restore.ended=0)",
             [points],
         )?;
         self.drop_unused()?;
@@ -339,7 +340,8 @@ impl Book {
             |row| row.get(0),
         )? {
             let dropped = self.conn.execute(
-                "DELETE FROM points WHERE number=(SELECT min(number) FROM points WHERE parent IS NULL)
+                "DELETE FROM points WHERE number=(SELECT min(number) FROM points point WHERE parent IS NULL AND NOT EXISTS
+                     (SELECT 1 FROM points restore WHERE restore.parent=point.id AND restore.ended=0))
                  AND number<(SELECT max(number) FROM points WHERE parent IS NULL)",
                 [],
             )?;

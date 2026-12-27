@@ -17,7 +17,7 @@ fn why(conflict: Option<RecoveryConflict>) -> &'static str {
         Some(RecoveryConflict::Interrupted) => "the turn never finished, so later edits can’t be told apart",
         Some(RecoveryConflict::ChangedSince) => "it changed in the same place since",
         Some(RecoveryConflict::NotKept) => "its earlier contents were not kept",
-        Some(RecoveryConflict::Unavailable) => "it can’t be read or replaced safely now",
+        Some(RecoveryConflict::Unavailable) => "it is ignored now, or can’t be read or replaced safely",
         None => "it conflicts",
     }
 }

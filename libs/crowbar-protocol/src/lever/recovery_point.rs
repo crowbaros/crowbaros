@@ -66,7 +66,7 @@ pub enum RecoveryConflict {
     ChangedSince,
     /// Its earlier contents were not kept.
     NotKept,
-    /// It cannot be read or replaced safely now.
+    /// It is ignored now, or cannot be read or replaced safely.
     Unavailable,
 }
 

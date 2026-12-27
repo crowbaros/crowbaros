@@ -22,10 +22,12 @@ use restore::{Found, Now, Places, Restore, Wanted};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_LINKS: usize = 40;
 const MAX_FILES: usize = 1000;
 const MAX_NOT_COVERED: usize = 64;
 const MAX_MERGED: usize = 512 * 1024;
@@ -41,44 +43,83 @@ pub(crate) struct Reported {
     pub(crate) other_acts: u32,
 }
 
-impl Reported {
+/// Reported edits by the real path of each file.
+#[derive(Default)]
+struct Edits {
+    own: BTreeSet<String>,
+    during: BTreeMap<String, BTreeSet<String>>,
+    since: BTreeMap<String, BTreeSet<String>>,
+    /// Other threads whose edit of a file with this name was reported through
+    /// a link that has changed, so that it can have been any file so named.
+    unsure: BTreeMap<OsString, BTreeSet<String>>,
+}
+
+impl Edits {
     /// Names every file by its real path, since a thread can work through a
     /// link to the folder. Only files with one of the `names` are kept.
-    fn resolved(self, names: &BTreeSet<OsString>) -> Self {
-        let mut folders = HashMap::new();
-        let mut real = |path: &str| {
+    fn new(reported: Reported, names: &BTreeSet<OsString>, began: i64) -> Self {
+        let mut folders: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut real = |path: &str| -> Option<(OsString, Option<String>)> {
             let path = Path::new(path);
             let (parent, name) = (path.parent()?, path.file_name()?);
             if !names.contains(name) {
                 return None;
             }
-            let folder = folders.entry(parent.to_owned()).or_insert_with(|| real_folder(parent));
-            folder.join(name).to_str().map(str::to_owned)
+            let folder = folders
+                .entry(parent.to_owned())
+                .or_insert_with(|| real_folder(parent, began));
+            let real = folder
+                .as_ref()
+                .and_then(|folder| folder.join(name).to_str().map(str::to_owned));
+            Some((name.to_owned(), real))
         };
-        let mut by_thread = |edits: BTreeMap<String, BTreeSet<String>>| {
-            let mut resolved: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-            for (path, threads) in edits {
-                if let Some(path) = real(&path) {
-                    resolved.entry(path).or_default().extend(threads);
+        let mut edits = Self {
+            own: reported.own.iter().filter_map(|path| real(path)?.1).collect(),
+            ..Self::default()
+        };
+        for (paths, by_thread) in [(reported.during, &mut edits.during), (reported.since, &mut edits.since)] {
+            for (path, threads) in paths {
+                match real(&path) {
+                    Some((_, Some(path))) => by_thread.entry(path).or_default().extend(threads),
+                    Some((name, None)) => edits.unsure.entry(name).or_default().extend(threads),
+                    None => {}
                 }
             }
-            resolved
-        };
-        Self {
-            during: by_thread(self.during),
-            since: by_thread(self.since),
-            own: self.own.iter().filter_map(|path| real(path)).collect(),
-            other_acts: self.other_acts,
         }
+        edits
     }
 }
 
-fn real_folder(folder: &Path) -> PathBuf {
-    let real = folder.ancestors().find_map(|part| {
-        let rest = folder.strip_prefix(part).ok()?;
-        Some(part.canonicalize().ok()?.join(rest))
-    });
-    real.unwrap_or_else(|| folder.to_owned())
+/// Follows the links in a folder's path, or returns none when one was made or
+/// changed since the turn began: it may have led elsewhere.
+fn real_folder(folder: &Path, began: i64) -> Option<PathBuf> {
+    let (mut real, mut rest) = (PathBuf::new(), folder.to_owned());
+    let mut links = 0;
+    loop {
+        let mut parts = rest.components();
+        let Some(part) = parts.next() else {
+            return Some(real);
+        };
+        let next = real.join(part);
+        let after = parts.as_path().to_owned();
+        match next.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => {
+                links += 1;
+                if meta.ctime() >= began || links > MAX_LINKS {
+                    return None;
+                }
+                rest = next.read_link().ok()?.join(after);
+            }
+            _ if part == Component::ParentDir => {
+                real.pop();
+                rest = after;
+            }
+            _ => {
+                real = next;
+                rest = after;
+            }
+        }
+    }
 }
 
 /// Reads who reported edits, away from the thread that serves requests.
@@ -224,13 +265,17 @@ impl RecoveryJob {
         &self,
         book: &Book,
         (places, base): (&Places<'_>, &Path),
-        reported: &Reported,
+        reported: &Edits,
         file: Candidate,
     ) -> rusqlite::Result<Planned> {
         let now = places.look(&file.path);
         let full = base.join(&file.path).to_string_lossy().into_owned();
         let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(&full).cloned().unwrap_or_default();
-        let (during, since) = (named(&reported.during), named(&reported.since));
+        let (mut during, since) = (named(&reported.during), named(&reported.since));
+        let unsure = Path::new(&file.path)
+            .file_name()
+            .and_then(|name| reported.unsure.get(name));
+        during.extend(unsure.into_iter().flatten().cloned());
         let kept = file.before.map_or(Ok(true), |before| book.has(&before.digest))?;
         let who = if file.after.is_none() {
             Some(RecoveryConflict::Interrupted)
@@ -311,18 +356,26 @@ impl RecoveryJob {
     fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
         let base = point.base()?;
         let (candidates, incomplete, missing) = self.candidates(book, point)?;
-        let reported = if self.restore.is_some() {
-            Reported::default()
+        let (reported, other_acts) = if self.restore.is_some() {
+            (Edits::default(), 0)
         } else {
             let names = candidates.iter().filter_map(|file| Path::new(&file.path).file_name());
-            (self.reports)()?.resolved(&names.map(ToOwned::to_owned).collect())
+            let names = names.map(ToOwned::to_owned).collect();
+            let reported = (self.reports)()?;
+            let other_acts = reported.other_acts;
+            (Edits::new(reported, &names, point.at), other_acts)
         };
         let mut files = candidates
             .into_iter()
             .map(|file| self.planned(book, (places, base), &reported, file))
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|error| storage(&error))?;
-        files.sort_by_key(|file| file.shown.outcome == RecoveryOutcome::Unchanged);
+        files.sort_by_key(|file| match (file.shown.outcome, file.shown.conflict) {
+            (RecoveryOutcome::Restores | RecoveryOutcome::KeepsLaterEdits, _) => 0,
+            (_, Some(conflict)) if conflict.can_be_included() => 1,
+            (RecoveryOutcome::Conflict, _) => 2,
+            (RecoveryOutcome::Unchanged, _) => 3,
+        });
         let more = files.len().saturating_sub(MAX_FILES) as u32;
         files.truncate(MAX_FILES);
         let mut hash = Sha256::new();
@@ -349,7 +402,7 @@ impl RecoveryJob {
             incomplete,
             not_covered_count: missing.len() as u32,
             not_covered: missing.into_iter().take(MAX_NOT_COVERED).collect(),
-            other_acts: reported.other_acts,
+            other_acts,
             restores: restores
                 .into_iter()
                 .map(|(id, at, files, interrupted)| RecoveryRecord {
@@ -428,7 +481,7 @@ impl RecoveryJob {
         let restoring = self.keeper.restoring.clone();
         let _restoring = restoring.lock();
         let mut book = self.keeper.open()?;
-        restore::settle(&mut book)?;
+        restore::settle(&mut book, &self.point, &self.scope, &self.registered)?;
         let missing = || lost("The files from before this turn were not kept, or are no longer kept.");
         let wanted_point = self.restore.as_deref().unwrap_or(&self.point);
         let point = book.point(wanted_point)?.ok_or_else(missing)?;

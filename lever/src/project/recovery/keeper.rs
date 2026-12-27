@@ -1,6 +1,5 @@
 use super::super::ProjectError;
 use super::keep::{Book, Ending, Start};
-use super::restore::settle;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -41,27 +40,23 @@ impl Keeper {
             .name("recovery-points".into())
             .spawn(move || {
                 let mut book = None;
-                let mut run = |task: Option<Task>| -> Result<(), ProjectError> {
+                let mut run = |task: Task| -> Result<(), ProjectError> {
                     let book = match &mut book {
                         Some(book) => book,
                         none => none.insert(Book::open(&at)?),
                     };
                     match task {
-                        None => {
-                            let _restoring = lock.lock();
-                            settle(book)
-                        }
-                        Some(Task::Start(start)) => {
+                        Task::Start(start) => {
                             book.save_start(&start)?;
                             let _restoring = lock.lock();
                             book.retain()
                         }
-                        Some(Task::End(point, ending)) => book.save_end(&point, &ending),
-                        Some(Task::Prune(live)) => {
+                        Task::End(point, ending) => book.save_end(&point, &ending),
+                        Task::Prune(live) => {
                             let _restoring = lock.lock();
                             book.prune(&live)
                         }
-                        Some(Task::Settled(_)) => Ok(()),
+                        Task::Settled(_) => Ok(()),
                     }
                 };
                 let report = |result: Result<(), ProjectError>| {
@@ -69,11 +64,10 @@ impl Keeper {
                         let _ = failed.send(error.message().to_owned());
                     }
                 };
-                report(run(None));
                 while let Ok(task) = work.recv() {
                     match task {
                         Task::Settled(done) => drop(done),
-                        task => report(run(Some(task))),
+                        task => report(run(task)),
                     }
                 }
             })

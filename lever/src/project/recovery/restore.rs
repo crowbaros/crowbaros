@@ -1,11 +1,11 @@
 use super::super::ProjectError;
 use super::super::copies;
-use super::super::entries::{READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
+use super::super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::super::history::Scope;
 use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RenameFlags, chmodat, fchmod, mkdirat, openat, renameat_with, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, mkdirat, openat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
@@ -90,6 +90,16 @@ fn read(folder: &File, name: &OsStr) -> Now {
     look().unwrap_or(Now::Unusable)
 }
 
+fn verified(folder: &CopyFolder) -> Result<File, ProjectError> {
+    let dir = copies::verify(folder)?;
+    if git_metadata(&dir)? {
+        return Err(lost(
+            "The project folder now holds Git’s own files. Nothing was changed.",
+        ));
+    }
+    Ok(dir)
+}
+
 impl<'a> Places<'a> {
     pub(super) fn open(
         base: &'a Path,
@@ -109,7 +119,7 @@ impl<'a> Places<'a> {
                 path: folder.path.clone(),
                 identity: folder.identity.clone(),
             };
-            let dir = copies::verify(&source)?;
+            let dir = verified(&source)?;
             roots.push((PathBuf::from(&folder.path), source, dir));
         }
         roots.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
@@ -136,7 +146,7 @@ impl<'a> Places<'a> {
     fn still_holds(&self, place: &Place, path: &str) -> bool {
         let same = || {
             let (_, source, _) = self.root(&self.base.join(path))?;
-            copies::verify(source).ok()?;
+            verified(source).ok()?;
             let now = self.place(path, None).ok()??.folder.metadata().ok()?;
             let then = place.folder.metadata().ok()?;
             Some((now.dev(), now.ino()) == (then.dev(), then.ino()))
@@ -173,16 +183,18 @@ impl<'a> Places<'a> {
                         return Ok(None);
                     };
                     mkdirat(&folder, part, Mode::from_raw_mode(0o700))?;
+                    let new = File::from(openat(&folder, part, FOLDER, Mode::empty())?);
                     made.push(Made {
+                        folder: new.try_clone()?,
                         parent: folder.try_clone()?,
                         name: part.to_owned(),
                         path: at.strip_prefix(self.base).unwrap_or(&at).to_string_lossy().into_owned(),
                     });
-                    openat(&folder, part, FOLDER, Mode::empty())?
+                    new
                 }
-                next => next?,
+                next => next?.into(),
             };
-            folder = next.into();
+            folder = next;
             if folder.metadata()?.dev() != device
                 || self.others.contains(DirectoryIdentity::of(&folder)?.0.as_str())
                 || statat(&folder, ".git", AtFlags::SYMLINK_NOFOLLOW).is_ok()
@@ -194,7 +206,39 @@ impl<'a> Places<'a> {
         Ok(Some(Place { folder, name }))
     }
 
+    /// Whether the project's rules leave the file out now.
+    fn ignored(&self, path: &str) -> Result<bool, ProjectError> {
+        let full = self.base.join(path);
+        let Some((root, _, folder)) = self.root(&full) else {
+            return Ok(true);
+        };
+        let mut ignores = Ignores::default();
+        if let Some(rules) = copies::info_exclude(root)? {
+            ignores.add(root, &rules)?;
+        }
+        let (mut folder, mut at) = (folder.try_clone()?, root.clone());
+        let mut parts = full.strip_prefix(root).unwrap_or(&full).components().peekable();
+        while let Some(part) = parts.next() {
+            ignores.read(&folder, &at)?;
+            at.push(part);
+            if parts.peek().is_none() {
+                return Ok(ignores.matched(&at, false));
+            }
+            if ignores.matched(&at, true) {
+                return Ok(true);
+            }
+            folder = match openat(&folder, part.as_os_str(), FOLDER, Mode::empty()) {
+                Err(Errno::NOENT) => return Ok(false),
+                next => next?.into(),
+            };
+        }
+        Ok(true)
+    }
+
     pub(super) fn look(&self, path: &str) -> Now {
+        if self.ignored(path).unwrap_or(true) {
+            return Now::Unusable;
+        }
         match self.place(path, None) {
             Ok(Some(place)) => read(&place.folder, &place.name),
             Ok(None) => Now::Absent,
@@ -224,6 +268,7 @@ pub(super) struct Restore<'a> {
 
 /// A folder that a restore made. It is private until the restore is done.
 pub(super) struct Made {
+    folder: File,
     parent: File,
     name: OsString,
     path: String,
@@ -264,7 +309,7 @@ pub(super) fn put_back(place: &Place, temporary: &OsStr, written: Option<Entry>)
     if move_file(place, temporary, &place.name, RenameFlags::EXCHANGE).is_err() {
         return Swapped::Beside;
     }
-    if read(&place.folder, temporary).holds(written) {
+    if read(&place.folder, temporary).entry() == written {
         remove(place, temporary);
         return Swapped::Left;
     }
@@ -362,6 +407,15 @@ impl Restore<'_> {
         Swapped::Done
     }
 
+    /// Gives the folders that were made the permissions they had.
+    pub(super) fn open_up(&self, made: &[Made]) {
+        for folder in made.iter().rev() {
+            if let Some(mode) = self.folders.get(&folder.path) {
+                let _ = fchmod(&folder.folder, Mode::from_raw_mode(*mode));
+            }
+        }
+    }
+
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
     pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
@@ -396,16 +450,7 @@ impl Restore<'_> {
             }
         }
         remove_empty(&made);
-        for folder in made.iter().rev() {
-            if let Some(mode) = self.folders.get(&folder.path) {
-                let _ = chmodat(
-                    &folder.parent,
-                    &folder.name,
-                    Mode::from_raw_mode(*mode),
-                    AtFlags::empty(),
-                );
-            }
-        }
+        self.open_up(&made);
         let _ = finish(book, &self.id, &done.left, Ended::Whole);
         done.left.extend(beside_kept);
         Ok(done)
@@ -462,19 +507,19 @@ fn settle_file(places: &Places<'_>, change: &Change, staged: bool) -> Result<boo
     if matches!(beside, Now::Absent) {
         return Ok(change.after.is_some() || !now.holds(change.before));
     }
-    if change.before.is_some() && beside.holds(change.before) {
+    if change.before.is_some() && beside.entry() == change.before {
         remove(&place, temporary);
         return Ok(true);
     }
-    if change.after.is_some() && beside.holds(change.after) {
+    if change.after.is_some() && beside.entry() == change.after {
         remove(&place, temporary);
         return Ok(false);
     }
     Ok(!now.holds(change.after) || put_back(&place, temporary, change.after) != Swapped::Left)
 }
 
-fn settle_one(book: &mut Book, point: &Point) -> Result<(), Trouble> {
-    let places = Places::open(point.base()?, &point.scope, &point.scope, &[])?;
+fn settle_one(book: &mut Book, point: &Point, scope: &Scope, registered: &[String]) -> Result<(), Trouble> {
+    let places = Places::open(point.base()?, &point.scope, scope, registered)?;
     let (mut left, mut ended) = (Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
         match settle_file(&places, &change, point.staged) {
@@ -487,17 +532,17 @@ fn settle_one(book: &mut Book, point: &Point) -> Result<(), Trouble> {
     Ok(())
 }
 
-/// Cleans up after restores that Lever did not finish. One whose folder is
-/// away stays for the next time.
-pub(super) fn settle(book: &mut Book) -> Result<(), ProjectError> {
+/// Cleans up after restores of a turn that Lever did not finish, within the
+/// project as it is now. One whose folder is away stays for the next time.
+pub(super) fn settle(book: &mut Book, turn: &str, scope: &Scope, registered: &[String]) -> Result<(), ProjectError> {
     let unfinished: Vec<String> = book
         .conn
-        .prepare("SELECT id FROM points WHERE parent IS NOT NULL AND ended=0")
-        .and_then(|mut query| query.query_map([], |row| row.get(0))?.collect())
+        .prepare("SELECT id FROM points WHERE parent=?1 AND ended=0")
+        .and_then(|mut query| query.query_map([turn], |row| row.get(0))?.collect())
         .map_err(|error| storage(&error))?;
     for id in unfinished {
         if let Some(point) = book.point(&id)? {
-            let _ = settle_one(book, &point);
+            let _ = settle_one(book, &point, scope, registered);
         }
     }
     Ok(())

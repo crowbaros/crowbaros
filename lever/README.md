@@ -8083,16 +8083,19 @@ A preview changes nothing:
 | `interrupted` | Lever stopped before the turn ended, so it can't tell the turn's edits from later ones. | Yes |
 | `changed-since` | Someone changed the same or a neighboring line since, or a file without lines. | No |
 | `not-kept` | Its earlier contents were not kept. | No |
-| `unavailable` | It is a link, belongs to another project or can't be read. | No |
+| `unavailable` | It is ignored now, is a link, belongs to another project or can't be read. | No |
 
 `threads` names other threads that reported an edit to the file during the
-turn or since. An edit that the person made in a file while the turn's harness
+turn or since. An edit reported through a link that was made or changed since
+the turn began counts for every file with that name, as `shared` or
+`unattributed`. An edit that the person made in a file while the turn's harness
 edited the same file can't be told apart. `incomplete` says that some files
 were not looked at. `not_covered` names up to 64 paths that recovery leaves
 out, such as ignored files, and `not_covered_count` counts them all. It doesn't
 name generated and sensitive files. `other_acts` counts the commands and other
 tools of the turn. Recovery can't reverse what those did elsewhere, such as a
-message sent. It lists up to 1,000 files, and `more` counts the rest.
+message sent. It lists up to 1,000 files, those that can go back first, and
+`more` counts the rest.
 
 To restore, send the `digest` of the preview the person saw, and in `include`
 the conflicts they chose:
@@ -8112,10 +8115,10 @@ at a time. A file that someone changes at that very moment is put straight back
 and named in `left`. If it changes twice, the newest version is in its place
 and `left` also names the hidden file beside it that has the other. Permissions
 that someone changed since the turn stay. The person can take a restore back: give its ID as
-`restore` in both requests. A preview lists earlier ones as `restores`. After a
-restore that stopped partway, Lever removes its temporary files, keeps
-what was already put back and marks it `interrupted`. Another preview shows
-the rest. A folder that is missing or was replaced is refused.
+`restore` in both requests. A preview lists earlier ones as `restores`. If a
+restore stopped partway, the next preview of that turn removes its temporary
+files, keeps what was already put back and marks it `interrupted`. The preview
+then shows the rest. A folder that is missing or was replaced is refused.
 
 Restoring is refused with `working` while the thread works. Only the person
 can use these requests, for a thread in its original project and outside the
