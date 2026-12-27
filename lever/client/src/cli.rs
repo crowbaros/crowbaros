@@ -754,12 +754,13 @@ fn parse_delegate(args: &[String], alternatives: bool) -> Result<Command, String
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
     let text = |value: &str, max: usize| !value.trim().is_empty() && value.len() <= max;
+    let count = if alternatives {
+        2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES
+    } else {
+        1..=1
+    };
     if !valid(thread)
-        || if alternatives {
-            !(2..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&briefs.len())
-        } else {
-            briefs.len() != 1
-        }
+        || !count.contains(&briefs.len())
         || briefs
             .iter()
             .any(|brief| !text(brief, MAX_ASSIGNMENT_BYTES) || brief.starts_with("--"))
@@ -1851,6 +1852,94 @@ mod tests {
             &["home", "resolve", "--folder", "book"],
         ] {
             assert!(read(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn alternatives_give_each_brief_a_fresh_copy_of_the_same_start() {
+        let ask = |rest: &[&str]| {
+            let mut args = vec![
+                "alternatives",
+                "parent",
+                "7",
+                "--harness",
+                "work",
+                "--model",
+                "example",
+                "--effort",
+                "high",
+            ];
+            args.extend_from_slice(rest);
+            read(&args)
+        };
+        for (flags, briefs) in [
+            (&[][..], &["Brief", "Long"][..]),
+            (
+                &["--copy", "last-commit", "--purpose", "Endings"][..],
+                &["Long", "Short", "Quiet"][..],
+            ),
+        ] {
+            let Command::Delegate(request) = ask(&[flags, briefs].concat()).unwrap() else {
+                panic!()
+            };
+            assert!(request.alternatives);
+            assert_eq!(request.report, TaskReport::Group);
+            assert_eq!(request.purpose.as_deref(), (!flags.is_empty()).then_some("Endings"));
+            assert_eq!(request.assignments.len(), briefs.len());
+            for (i, assignment) in request.assignments.iter().enumerate() {
+                assert_eq!(assignment.brief, briefs[i]);
+                assert_eq!(assignment.purpose, Some(format!("Version {}", i + 1)));
+                assert!(assignment.continue_child.is_none());
+                assert!(matches!(assignment.workspace, Some(LaunchWorkspace::Copy(_))));
+                assert_eq!(assignment.workspace, request.assignments[0].workspace);
+            }
+        }
+        for bad in [
+            &["Only one"][..],
+            &["One", "Two", "Three", "Four"],
+            &["One", " "],
+            &["--child", "old", "One", "Two"],
+            &["--copy", "none", "One", "Two"],
+            &["--access", "files-only", "One", "Two"],
+            &["One", "Two", "--key"],
+        ] {
+            assert!(ask(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn versions_only_saves_a_reviewed_set_or_an_explicit_clear() {
+        let review = "a".repeat(64);
+        let compare = |rest: &[&str]| {
+            let mut args = vec!["versions", "parent", "group"];
+            args.extend_from_slice(rest);
+            read(&args)
+        };
+        let request = |selected: Option<Vec<String>>| {
+            Command::Versions(VersionsRequest {
+                thread: "parent".into(),
+                group: "group".into(),
+                review: selected.as_ref().map(|_| review.clone()),
+                selected,
+            })
+        };
+        assert_eq!(compare(&[]), Ok(request(None)));
+        assert_eq!(compare(&["--review", &review, "--clear"]), Ok(request(Some(vec![]))));
+        assert_eq!(
+            compare(&["--review", &review, "--choose", "b", "--choose", "a"]),
+            Ok(request(Some(vec!["b".into(), "a".into()])))
+        );
+        for bad in [
+            &["--choose", "a"][..],
+            &["--clear"],
+            &["--review", "bad", "--clear"],
+            &["--review", &review],
+            &["--review", &review, "--choose", "a", "--choose", "a"],
+            &["--review", &review, "--choose", "a", "--clear"],
+            &["--review", &review, "--clear", "--choose", "b"],
+            &["--review", &review, "--apply", "a"],
+        ] {
+            assert!(compare(bad).is_err(), "{bad:?}");
         }
     }
 

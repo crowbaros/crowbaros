@@ -147,3 +147,207 @@ fn three_alternatives_keep_their_own_edits_and_the_reviewed_choice_through_resta
     assert_eq!(fs::read(path(1)).unwrap(), b"revised");
     assert_eq!(fs::read(work.pair.project.join("text")).unwrap(), b"original");
 }
+
+fn assert_unsent(pair: &mut Pair) {
+    pair.nothing_left();
+    assert_eq!(pair.count("task_groups"), 0);
+    assert_eq!(pair.count("tasks"), 0);
+    assert_eq!(pair.count("threads"), 2);
+    assert!(
+        !pair
+            .harness
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(fs::read(pair.project.join("text")).unwrap(), b"original");
+}
+
+#[test]
+fn competing_versions_never_fall_back_to_the_project_or_start_a_partial_group() {
+    let mut pair = project(FULL);
+    for (index, fields) in [
+        json!({"workspace":{"type":"root"}}),
+        json!({"continue_child":"earlier"}),
+        json!({"access":"read-only"}),
+        json!({"after":[1]}),
+        json!({"instance":"missing"}),
+        json!({"workspace":{"type":"copy","exclude":["text"]}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args = alternatives(&format!("refuse-{index}"));
+        args["assignments"][1] = with("fake", &fields);
+        let reply = pair.response(&tool(&pair, "main", "delegate", args));
+        assert_eq!(reply["ok"], false, "{fields}: {reply}");
+        assert_unsent(&mut pair);
+    }
+    repository(&pair.project);
+    let mut args = alternatives("missing-base");
+    args["assignments"][2]["workspace"] = json!({"type":"copy","compare_with":"0".repeat(40)});
+    let reply = pair.response(&tool(&pair, "main", "delegate", args));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_unsent(&mut pair);
+}
+
+#[test]
+fn one_decision_covers_only_the_proposed_copies_and_the_same_key_cannot_become_ordinary_work() {
+    let mut pair = project("ask-first");
+    let mut args = alternatives("ask");
+    args["assignments"].as_array_mut().unwrap().truncate(2);
+    let call = tool(&pair, "main", "delegate", args.clone());
+    let card = asked(&mut pair, &call);
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("same starting files"), "{detail}");
+    assert_eq!(detail.matches("Works in its own copy").count(), 2, "{detail}");
+    assert!(!card.to_string().contains("Allow in the project folder"));
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    assert_eq!(pair.next()["ok"], false);
+    assert_unsent(&mut pair);
+    args["key"] = json!("allowed");
+    let call = tool(&pair, "main", "delegate", args.clone());
+    let card = asked(&mut pair, &call);
+    assert!(pair.copies().is_empty());
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let given = receipt(&pair.next());
+    assert_eq!(given["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(pair.copies().len(), 2);
+    assert_eq!(receipt(&pair.response(&call))["group"], given["group"]);
+    args["alternatives"] = json!(false);
+    let changed = tool(&pair, "main", "delegate", args);
+    assert_eq!(pair.response(&changed)["ok"], false);
+    assert_eq!((pair.count("tasks"), pair.copies().len()), (2, 2));
+}
+
+#[test]
+fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_removal() {
+    let (mut work, group) = start(true);
+    let tasks = &group["tasks"];
+    let path = |i: usize| Path::new(tasks[i]["copy"]["copy_path"].as_str().unwrap()).join("text");
+    for i in 0..3 {
+        fs::write(path(i), format!("ending {i}")).unwrap();
+        work.done(tasks[i]["child"].as_str().unwrap(), 1);
+    }
+    let review = inspect(&mut work, &group);
+    let save = decision(&review, &[0, 2]);
+    let mut wrong = save.clone();
+    wrong["thread"] = tasks[1]["child"].clone();
+    let mut foreign = save.clone();
+    foreign["selected"][1] = json!("foreign");
+    let mut missing = save.clone();
+    missing["review"] = Value::Null;
+    for request in [wrong, foreign, missing, decision(&review, &[0, 0])] {
+        let refused = by_person(&mut work.pair, &request);
+        assert_eq!(refused["reply"], "error", "{refused}");
+    }
+    assert_eq!(person(&mut work.pair, &save)["reply"], "error");
+    assert_eq!(inspect(&mut work, &group), review);
+    let remove = json!({"op":"review-copies","type":"task","task":tasks[0]["task"]});
+    let old = by_person(&mut work.pair, &remove);
+    let unique = confirm(&mut work, &old);
+    assert_eq!(unique["discard"], true, "{unique}");
+    let saved = by_person(&mut work.pair, &save);
+    assert_eq!(saved["reply"], "versions", "{saved}");
+    assert_eq!(confirm(&mut work, &unique)["reply"], "error");
+    for i in 0..3 {
+        let row = &saved["versions"][i];
+        assert_eq!(row["alternative"]["chosen"].is_object(), i != 1, "{saved}");
+        assert_eq!(row["alternative"]["decision"], 1);
+        assert_eq!(
+            row["alternative"]["basis"],
+            review["versions"][i]["alternative"]["basis"]
+        );
+        assert_eq!(fs::read_to_string(path(i)).unwrap(), format!("ending {i}"));
+    }
+    fs::write(path(0), "editing!").unwrap();
+    let stale = by_person(&mut work.pair, &decision(&saved, &[1]));
+    assert_eq!(stale["reply"], "error", "{stale}");
+    let edited = inspect(&mut work, &group);
+    assert_ne!(edited["versions"][0]["revision"], saved["versions"][0]["revision"]);
+    for i in 0..3 {
+        assert_eq!(
+            edited["versions"][i]["alternative"],
+            saved["versions"][i]["alternative"]
+        );
+    }
+    let cleared = by_person(&mut work.pair, &decision(&edited, &[]));
+    assert_eq!(cleared["reply"], "versions", "{cleared}");
+    for row in cleared["versions"].as_array().unwrap() {
+        assert!(row["alternative"].get("chosen").is_none());
+        assert_eq!(row["alternative"]["decision"], 2);
+    }
+    assert_eq!(work.pair.copies().len(), 3);
+    assert_eq!(fs::read(path(0)).unwrap(), b"editing!");
+    assert_eq!(fs::read(work.pair.project.join("text")).unwrap(), b"original");
+    assert_eq!(fs::read(work.pair.project.join("draft")).unwrap(), b"untracked");
+}
+
+#[test]
+fn disconnecting_during_a_save_and_restarting_during_a_turn_keep_the_last_completed_decision() {
+    let (mut work, group) = start(false);
+    let child = |i: usize| group["tasks"][i]["child"].as_str().unwrap();
+    let unfinished = Path::new(group["tasks"][2]["copy"]["copy_path"].as_str().unwrap()).join("text");
+    fs::write(&unfinished, "unfinished").unwrap();
+    work.done(child(0), 1);
+    work.done(child(1), 1);
+    let review = inspect(&mut work, &group);
+    let saved = by_person(&mut work.pair, &decision(&review, &[0]));
+    assert_eq!(saved["reply"], "versions", "{saved}");
+    let pair = &mut work.pair;
+    let idle = pair.service.wait_poll_fds().len();
+    let pending = pair
+        .service
+        .handle_request(PERSON, true, false, &decision(&saved, &[1]), &mut pair.log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    pair.service.on_peer_gone(PERSON);
+    pair.until("the disconnected check ends", |pair| {
+        pair.service.wait_poll_fds().len() <= idle
+    });
+    assert_eq!(inspect(&mut work, &group), saved);
+    let before = work.pair.copies();
+    let mut work = work.restart();
+    let interrupted = inspect(&mut work, &group);
+    let versions = &interrupted["versions"];
+    assert_eq!(versions[2]["assigned"], "interrupted", "{interrupted}");
+    assert!(versions[2]["blocked"].is_string(), "{interrupted}");
+    assert_eq!(
+        by_person(&mut work.pair, &decision(&interrupted, &[2]))["reply"],
+        "error"
+    );
+    assert_eq!(versions[0]["alternative"], saved["versions"][0]["alternative"]);
+    assert_eq!(versions[1]["alternative"], saved["versions"][1]["alternative"]);
+    assert_eq!(work.pair.copies(), before);
+    assert_eq!(fs::read(&unfinished).unwrap(), b"unfinished");
+    assert!(
+        !work
+            .pair
+            .harness
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+}
+
+#[test]
+fn promotion_closes_the_old_comparison_to_later_independent_turns() {
+    let (mut work, group) = start(false);
+    let first = group["tasks"][0]["child"].as_str().unwrap();
+    work.done(first, 1);
+    let review = inspect(&mut work, &group);
+    work.child = first.to_owned();
+    assert_eq!(work.promote()["reply"], "ok");
+    let revise = json!({"op":"send","thread":first,"text":"Separate request"});
+    assert_eq!(person(&mut work.pair, &revise)["reply"], "sent");
+    assert!(work.prompt_in(first, 2).is_some());
+    work.finishes(first, 2);
+    let later = inspect(&mut work, &group);
+    let row = &later["versions"][0];
+    assert!(row["blocked"].as_str().unwrap().contains("independent"), "{row}");
+    assert!(row.get("latest").is_none() && row.get("revision").is_none(), "{row}");
+    assert!(!later.to_string().contains("Answer 2"));
+    for view in [&review, &later] {
+        assert_eq!(by_person(&mut work.pair, &decision(view, &[0]))["reply"], "error");
+    }
+    assert_eq!(work.pair.copies().len(), 3);
+}
