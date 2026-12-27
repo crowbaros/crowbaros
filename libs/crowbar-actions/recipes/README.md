@@ -419,6 +419,7 @@ be put back: what it keeps is not known.
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
 | `antigravity-cli` | `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/scratch` | The plans, notes and pictures made in each conversation, and what older versions made when started outside a folder the person trusts |
+| `blender` | `~/.config/blender` | The startup scene, templates, scripts and add-ons beside the settings for each version |
 | `chatgpt` | `~/.codex/worktrees`, `~/.codex/generated_images`, `~/.codex/visualizations`, `~/.codex-workspaces`, `~/.config/Codex/artifact-sessions` | Git worktrees, images and charts it made, and the documents its agent has open |
 | `claude-code` | `~/.claude/worktrees` | Git worktrees, when the home is itself a repository |
 | `claude-desktop` | In `~/.config/Claude`: `scratch-workspaces`, `local-agent-mode-sessions`, `cowork-user-files`, `cowork-managed`, `saved-changes`, `glacier` | Folders of sessions with no project, what longer tasks made, and changes to a project it holds back |
@@ -765,6 +766,14 @@ still runs of the packages that went, and nothing of those that stay.
 [Syncthing](syncthing.toml) are one package each, with nothing to set up. A recipe
 names the packages that are the app, and leaves what they need to XBPS.
 
+- **[Blender](blender.toml)** uses Void's package and launcher entry.
+  Its `blender %f` runs [Base's wrapper](../../../base/desktop/blender-wrapper)
+  for both app starts and files opened with the default app. It gives Blender
+  `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS` so Fulcrum draws the frame.
+  Blender 5.0 otherwise sees GNOME in `XDG_CURRENT_DESKTOP` and draws too
+  early on Wayland. Void ships the source of the Cycles kernels for graphics
+  cards without the compiled kernels. The app's page says that rendering on
+  a graphics card requires extra tools.
 - **LibreOffice** is a package for each of its programs. Void's `libreoffice` package
   has no file and only needs the others. The [recipe](libreoffice.toml) names them
   instead. `libreoffice-gnome` is what draws its windows on Wayland. The three
@@ -784,7 +793,7 @@ names the packages that are the app, and leaves what they need to XBPS.
 - **Syncthing** has no service in Void, so it does not start with the machine. Its entry
   starts it with no window, and a second entry, Syncthing Web UI, opens its page in the
   browser.
-- **Telegram** is the one that Void keeps well behind its maker. Its maker's release for
+- **Telegram** also trails its maker's version. Its maker's release for
   Linux is a `.tar.xz` alone, which [a tarball](#a-tarball) of a recipe cannot be.
 - **Tailscale** has no `[[void.undo]]`. By its source, once someone has signed in, the
   person's permission to manage it stays in `/var/lib/tailscale` beside the sign-in,
@@ -797,9 +806,11 @@ names the packages that are the app, and leaves what they need to XBPS.
 - **A Void package can have another app's name.** Void's `notion` is a window manager.
   The catalog's Notion is the website, and no recipe names that package.
 
-Blender is not in the catalog, since Void's does not open on CrowbarOS. That, and what
-each of these did, is in the
-[record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md).
+See the [record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md)
+for the install, update and removal checks and the
+[Blender check](../../../docs/development/catalog-blender-2026-12-27.md) for
+what Cycles can use. The [project check](../../../docs/development/catalog-blender-files-2026-12-27.md)
+covers opening a scene from Files and a file link.
 
 ### The step after the install
 

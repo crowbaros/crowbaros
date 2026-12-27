@@ -79,6 +79,7 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
             "antigravity-cli",
             &[".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"][..],
         ),
+        ("blender", &[".config/blender"]),
         (
             "chatgpt",
             &[

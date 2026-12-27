@@ -77,6 +77,7 @@ its package, in [`/usr/share/crowbaros/void-apps`](../../../docs/development/voi
 
 | App | Package |
 | --- | --- |
+| `blender` | `blender` |
 | `firefox` | `firefox` |
 | `gimp` | `gimp` |
 | `kdenlive` | `kdenlive` |

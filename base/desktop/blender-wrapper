@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ ! -x /usr/bin/blender ]; then
+  echo "Blender isn't installed. Install it in Software." >&2
+  exit 127
+fi
+export ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS
+exec /usr/bin/blender "$@"
