@@ -51,6 +51,32 @@ fn a_deleted_file_recovers_with_the_removed_folder_and_its_access() {
 }
 
 #[test]
+fn older_completed_deletions_without_folder_permissions_recreate_only_private_folders() {
+    for has_step in [true, false] {
+        let (mut kit, point) = deletion();
+        let docs = kit.root.join("docs");
+        fs::remove_dir(&docs).unwrap();
+        let book = kit.keeper.open().unwrap();
+        book.conn.execute("DELETE FROM restore_access", []).unwrap();
+        if !has_step {
+            book.conn.execute("DELETE FROM restore_steps", []).unwrap();
+            book.conn
+                .execute(
+                    "UPDATE files SET temporary='old-name' WHERE point=?1 AND after",
+                    [format!("apply-{point}")],
+                )
+                .unwrap();
+        }
+        drop(book);
+        kit.restart();
+        assert_eq!(kit.recover(&point).state, IntegrationState::Recovered);
+        assert_eq!(fs::read(docs.join("page")).unwrap(), b"original");
+        assert_eq!(fs::metadata(&docs).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(docs.join("page")).unwrap().mode() & 0o777, 0o640);
+    }
+}
+
+#[test]
 fn a_deleted_file_recovers_in_a_recreated_empty_folder_without_changing_its_access() {
     recover_deleted(true);
 }

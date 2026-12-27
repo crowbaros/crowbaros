@@ -220,3 +220,24 @@ fn a_substituted_folder_cannot_certify_or_start_a_check_even_with_the_same_bytes
     assert_eq!(receipts[0].state, IntegrationState::Applied);
     assert!(receipts[0].left.is_empty());
 }
+
+#[test]
+fn an_added_file_with_changed_group_stays_protected_even_without_a_separate_group_record() {
+    let mut kit = Kit::new(&[("src", b"before")], 1);
+    kit.edit(0, "added", "proposal");
+    let point = applied(&kit, kit.all()).point;
+    let path = kit.root.join("added");
+    kit.keeper
+        .open()
+        .unwrap()
+        .conn
+        .execute("DELETE FROM restore_groups", [])
+        .unwrap();
+    crate::project::entries::group_fixture::change(&path);
+    kit.restart();
+    let (_, preview, current) = kit.review(&point);
+    assert!(!current);
+    assert!(preview.digest.is_none());
+    assert!(preview.files[0].conflict.as_ref().unwrap().contains("group"));
+    assert_eq!(fs::read(path).unwrap(), b"proposal");
+}
