@@ -34,7 +34,7 @@ pub(super) struct GitSource {
     index: Option<Metadata>,
 }
 
-fn bad_git() -> super::ProjectError {
+pub(super) fn bad_git() -> super::ProjectError {
     failure("Could not verify the Git metadata for this folder. Check the repository and its worktree.")
 }
 

@@ -19,6 +19,7 @@ use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::removal::{Approved, Outcome, Plan, Recovery};
+use crate::project::copies::version::StartingPaths;
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
@@ -285,6 +286,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan, ProjectError> {
         self.store.removal_plan(target, caller)
+    }
+
+    pub(super) fn version_plan(&self, parent: &str, task: &str, revised: Option<u64>) -> Result<Plan, ProjectError> {
+        self.store.version_plan(parent, task, revised)
     }
 
     pub(super) fn integration_source(
@@ -1245,6 +1250,18 @@ impl<'a> Recorded<'a> {
         self.store.untold_tasks(parent)
     }
 
+    pub(super) fn has_alternative(&self, child: &str) -> Result<bool, String> {
+        self.store.has_alternative(child)
+    }
+
+    pub(super) fn version_paths(&self, parent: &str, group: &str, basis: &str) -> Result<StartingPaths, String> {
+        self.store.version_paths(parent, group, basis)
+    }
+
+    pub(super) fn version_turn(&self, child: &str) -> Result<crowbar_protocol::lever::VersionTurn, String> {
+        self.store.version_turn(child)
+    }
+
     pub(super) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
         self.store.group_tasks(parent, group)
     }
@@ -2007,6 +2024,18 @@ impl<'a> Recorder<'a> {
         seals: &[String],
     ) -> Result<Vec<Approved>, ProjectError> {
         self.store.begin_removal(plan, caller, seals)
+    }
+
+    pub(super) fn save_versions(
+        &self,
+        review: &crowbar_protocol::lever::VersionReview,
+    ) -> Result<Vec<Broadcast>, String> {
+        Ok(self
+            .store
+            .save_versions(review)?
+            .into_iter()
+            .map(|task| task_event(review.thread.clone(), task))
+            .collect())
     }
 
     pub(super) fn settle_removals(

@@ -63,6 +63,69 @@ pub(in crate::codex) fn changed(copy: &Path) -> Vec<String> {
 }
 
 #[test]
+fn a_parent_can_revise_one_alternative_but_only_the_person_saves_the_reviewed_versions() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(book.join("text"), "Start.").unwrap();
+    let (_lever, mut peer, parent) = at_work(&dir.0, Vec::new(), &book);
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    let before = files(&book);
+    let endings = ["Quiet", "Inviting", "Practical"];
+    let members = endings.map(|name| {
+        json!({"instance":"fixture","model":"fixture","effort":"high","purpose":name,
+            "brief":format!("Run here: printf ' {name}.' >> text; cat text"),"files":["text"]})
+    });
+    let mut give = in_copies("endings", &members);
+    give["arguments"]["alternatives"] = json!(true);
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([give]));
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+    assert_eq!(receipt["tasks"].as_array().map(Vec::len), Some(3), "{receipt}");
+    let answers = report(&mut peer, &parent, turn);
+    let inspect = json!({"op":"versions","thread":parent,"group":receipt["group"]});
+    let review = call(&mut peer, inspect.clone());
+    assert_eq!(review["reply"], "versions", "{review}");
+    let rows = &review["versions"];
+    let page = |i: usize| Path::new(rows[i]["copy"]["copy_path"].as_str().unwrap()).join("text");
+    for (i, name) in endings.iter().enumerate() {
+        assert_eq!(answers[i]["answer"], format!("Start. {name}."));
+        assert_eq!(rows[i]["latest"]["excerpt"], answers[i]["answer"]);
+        assert_eq!(rows[i]["alternative"]["basis"], rows[0]["alternative"]["basis"]);
+        assert_eq!(rows[i]["alternative"], receipt["tasks"][i]["copy"]["alternative"]);
+        assert_eq!(rows[i]["latest"]["unattributed"], json!(["text"]));
+        assert_eq!(fs::read_to_string(page(i)).unwrap(), answers[i]["answer"]);
+    }
+    let child = &receipt["tasks"][1]["child"];
+    let ask = json!({"instance":"fixture","model":"fixture","effort":"high","continue_child":child,
+        "brief":"Run here: printf ' Again.' >> text; cat text"});
+    let next = send_calls(&dir.0, &mut peer, &parent, json!([in_copies("again", &[ask])]));
+    let continued = tool_results(&mut peer, &parent, next)["replies"][0].clone();
+    assert_eq!(&continued["tasks"][0]["child"], child, "{continued}");
+    assert_eq!(continued["tasks"][0]["copy"]["copy_id"], rows[1]["copy"]["copy_id"]);
+    assert!(continued["tasks"][0]["copy"].get("alternative").is_none());
+    assert_eq!(report(&mut peer, &parent, next)[0]["answer"], "Start. Inviting. Again.");
+    let updated = call(&mut peer, inspect.clone());
+    assert_eq!(updated["versions"][1]["latest"]["turn"], 2, "{updated}");
+    assert_eq!(updated["versions"][1]["alternative"], rows[1]["alternative"]);
+    assert_ne!(updated["versions"][1]["revision"], rows[1]["revision"]);
+    for i in [0, 2] {
+        assert_eq!(updated["versions"][i], rows[i]);
+    }
+    let mut save = inspect;
+    save["review"] = updated["review"].clone();
+    save["selected"] = json!([rows[1]["task"], rows[2]["task"]]);
+    let saved = call(&mut peer, save);
+    assert_eq!(saved["reply"], "versions", "{saved}");
+    assert!(saved["versions"][0]["alternative"].get("chosen").is_none());
+    assert_eq!(saved["versions"][1]["alternative"]["chosen"]["turn"], 2);
+    assert_eq!(saved["versions"][2]["alternative"]["chosen"]["turn"], 1);
+    assert_eq!(fs::read_to_string(page(0)).unwrap(), "Start. Quiet.");
+    assert_eq!(fs::read_to_string(page(1)).unwrap(), "Start. Inviting. Again.");
+    assert_eq!(fs::read_to_string(page(2)).unwrap(), "Start. Practical.");
+    assert_eq!(files(&book), before);
+}
+
+#[test]
 fn delegates_on_three_harnesses_change_the_same_file_each_in_its_own_copy() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
