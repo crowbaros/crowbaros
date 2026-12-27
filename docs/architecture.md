@@ -4089,20 +4089,39 @@ python3 base/capacity.py status   # what is reserved, and what waits and why
 The Base build, `crowbar_dev.py`, `verify.py` and every lab check reserve their
 own room, and work started inside a reservation shares it.
 
-- **Jobs.** The first build may use every processor. All builds together may
-  have a quarter more jobs than there are processors, so a second one starts
-  beside the first with a quarter of them, and a third waits. The count reaches
+- **Jobs.** Each build takes as many jobs as fit, from one up to the number of
+  processors. Together, builds, tests and proofs may have a quarter more jobs
+  than processors, rounded down with at least one extra. The count reaches
   Cargo and the test runners as `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and
   `RUST_TEST_THREADS`. A job count you set there, with Cargo's `-j` or with
   `--jobs` is used as it is.
-- **Memory.** A build starts when its estimate fits in what is free, beside room
-  for one guest and what running work has reserved and not yet used. Limits come
-  from the machine and from every control group above the command. A reading that
-  is missing is unknown and holds nothing back. `--memory` replaces the estimate.
-- **Order.** Builds start in the order they asked. Guests wait only for memory
-  and for each other: a checkout runs one at a time. When work outside
-  these commands fills the memory, the first in line starts after a minute with
-  one job, or with the count it was given.
+- **Available memory.** Take the smallest of Linux's `MemAvailable` and the
+  room under `memory.high` and `memory.max` in the command's control group and
+  each parent. From `memory.current`, discount clean active and inactive file
+  cache. Shared memory, dirty pages and pages being written back stay charged.
+  Builds, tests and proofs wait if the ten-second average of full memory
+  stalls reaches 10%. A missing reading is unknown and holds nothing back.
+- **Reservations.** Subtract what running work has reserved and has yet to
+  use. Count only resident anonymous memory in each process tree as used, so
+  mapped files cannot count twice. A build or test asks for 2 GiB plus
+  0.75 GiB per job, a proof for 1 GiB plus 1.5 GiB per job. `--memory`
+  replaces the estimate. A guest asks for its configured memory plus 0.5 GiB
+  (4.5 GiB in all). Until one asks, builds can use all the available memory.
+- **Order.** Requests start in the order they asked. A checkout runs one
+  guest at a time. A guest waiting for its checkout lets others pass. When
+  a guest asks during a build, test or proof, eligible guests go first, in
+  order, ahead of even the builds already in line. Once the running builds,
+  tests and proofs end, new guests join the back of the line.
+- **Guest wait.** With its checkout free and earlier guests served, a guest
+  that asked during a build starts on the first check with room. If the work
+  already running gives back enough memory within T seconds, the bound is
+  T plus one half-second poll, apart from scheduling, taking the lock and
+  reading the machine. No queued build can extend that wait. There is no
+  time limit on a running command.
+- **Outside work.** When only outside work is in the way, the first request
+  starts after a minute, with one job for a build unless given a count.
+  A guest inside a reservation skips the queue and its parent's reservation
+  and waits at most a minute for memory.
 - **Ending.** Room comes back when the command ends, fails or is stopped. If
   only the owner was killed, it comes back when its command ends. Nothing here
   stops work it did not start.
