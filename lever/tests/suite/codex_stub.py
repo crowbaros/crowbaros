@@ -33,6 +33,7 @@ history = home / (sid + ".json")
 turns = json.loads(history.read_text()) if forks and history.exists() else []
 turn = len(turns)
 helper_turn = None
+reviewer = None
 offline = {"message": "Reconnecting... waiting for network", "additionalDetails": "Connection failed: error sending request",
            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
 ready = False
