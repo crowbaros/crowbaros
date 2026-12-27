@@ -292,3 +292,44 @@ fn goal_delayed_report_cannot_take_a_sent_but_unacknowledged_prompt() {
         "{events:?}"
     );
 }
+
+#[test]
+fn goal_pending_prompt_keeps_only_its_own_unrevoked_background_access() {
+    for revoke in [false, true] {
+        let mut h = waiting();
+        let [notification, submit, begin] = report("draft", "run", "bash", "late");
+        heard(&mut h, notification);
+        let command = send(&mut h, 8);
+        h.begin_background_request(BackgroundRequest {
+            turn: 8,
+            mode: "ask-first".into(),
+            cwd: "/project".into(),
+            revision: 1,
+        });
+        heard(&mut h, submit);
+        heard(&mut h, begin);
+        h.revoke_background_request(Some(if revoke { 8 } else { 7 }));
+        h.cancel_prompt("s");
+        heard(
+            &mut h,
+            json!({"type":"result","session_id":"s","subtype":"error_during_execution","is_error":true,
+            "origin":{"kind":"task-notification","producer":"session-task","runId":"run"}}),
+        );
+        heard(&mut h, lifecycle(&command, "started"));
+        heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "second"));
+        let mut start = init();
+        start["user_message_uuids"] = json!([command]);
+        heard(&mut h, start);
+        let [mut stop, result] = finish(&command, json!([{"id":"map","type":"shell","status":"running"}]));
+        stop["request"]["input"]["prompt_id"] = json!("second");
+        for event in launch(false, "map", "second-run", "lookup")
+            .into_iter()
+            .chain([stop, result])
+            .chain(report("map", "second-run", "lookup", "return"))
+            .chain(calling("lookup-call", "return"))
+        {
+            heard(&mut h, event);
+        }
+        assert_eq!(claim(&mut h, "lookup-call"), !revoke);
+    }
+}

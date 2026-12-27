@@ -166,32 +166,91 @@ fn goal_arrival_a_completion_without_a_report_releases_the_waiting_message() {
     assert!(book.page()["goals"][1].get("scope").is_none());
 }
 
-#[test]
-fn goal_delayed_report_stays_stopped_after_the_new_prompt_reaches_claude() {
-    let dir = TempDir::new();
-    let mut draft = command(
-        "draft",
-        json!([{"step":"sleep_ms","ms":500},{"step":"text","text":"Old work."}]),
-    );
-    draft["before_submit"] = json!(dir.0.join("submit"));
+fn delayed(dir: &Path, steps: Value) -> Conversation {
+    let mut draft = command("draft", steps);
+    draft["before_submit"] = json!(dir.join("submit"));
     let mut book = Conversation::configured(
-        &dir.0,
+        dir,
         json!([{"step":"text","text":"Compared."}]),
         draft,
         &["--wake-quiet-ms".into(), "500".into()],
     );
-    announced(&mut book, &dir.0, "ready");
+    announced(&mut book, dir, "ready");
     let saved = book.submit(1, "Compare endings");
     assert!(matches!(saved["reply"].as_str(), Some("queued" | "sent")), "{saved}");
     common::wait_within(std::time::Duration::from_secs(5), "the unacknowledged message", || {
-        live_log_entries(&dir.0.join("log"))
+        live_log_entries(&dir.join("log"))
             .iter()
             .any(|event| event["event"] == "steer_queued")
     });
+    book
+}
+
+#[test]
+fn goal_delayed_report_stays_stopped_after_the_new_prompt_reaches_claude() {
+    let dir = TempDir::new();
+    let mut book = delayed(
+        &dir.0,
+        json!([{"step":"sleep_ms","ms":500},{"step":"text","text":"Old work."}]),
+    );
     book.change(0, "stop", 1);
     release(&dir.0, "submit");
     late(&mut book, 4);
     let events = turn_events(&mut book.peer, &book.thread, 3);
     assert_eq!(text_of(&events), "Compared.");
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+fn stop_waiting_prompt(before_submit: bool) {
+    let dir = TempDir::new();
+    let mut book = delayed(
+        &dir.0,
+        json!([
+            {"step":"command","id":"review","movable":false,"until":dir.0.join("finish")},
+            {"step":"text","text":"Reviewed."}
+        ]),
+    );
+    if !before_submit {
+        release(&dir.0, "submit");
+        common::wait_within(std::time::Duration::from_secs(5), "the first goal's report", || {
+            book.page()["goals"][0]["scope"]["turn"] == 4
+        });
+    }
+    book.change(1, "stop", 1);
+    common::wait_within(std::time::Duration::from_secs(5), "Stop to reach Claude Code", || {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|event| matches!(event["event"].as_str(), Some("interrupt" | "cancel_async_message")))
+    });
+    let log = live_log_entries(&dir.0.join("log"));
+    let waiting = log.iter().find(|event| event["event"] == "steer_queued").unwrap();
+    assert!(
+        log.iter().any(|event| event["event"] == "cancel_async_message"
+            && event["message_uuid"] == waiting["uuid"]
+            && event["cancelled"] == true),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|event| event["event"] == "interrupt"), "{log:?}");
+    if before_submit {
+        release(&dir.0, "submit");
+    }
+    release(&dir.0, "finish");
+    assert_eq!(own_turn(&mut book.peer), 4);
+    let report = turn_events(&mut book.peer, &book.thread, 4);
+    assert_eq!(text_of(&report), "Reviewed.");
+    assert_eq!(report.last().unwrap()["event"], "done", "{report:?}");
+    let history = call(&mut book.person, json!({"op":"resume","thread":book.thread}));
+    assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
+    assert_eq!(history["turns"][2]["answer"], "", "{history}");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn goal_pending_prompt_stop_withdraws_only_the_new_prompt_before_the_report_begins() {
+    stop_waiting_prompt(true);
+}
+
+#[test]
+fn goal_pending_prompt_stop_withdraws_only_the_new_prompt_during_the_report() {
+    stop_waiting_prompt(false);
 }
