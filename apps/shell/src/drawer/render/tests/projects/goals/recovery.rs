@@ -152,6 +152,32 @@ fn missing_older_source_cannot_be_inferred_from_a_newer_turn() {
     );
 }
 
+#[test]
+fn starting_from_a_confirmed_list_never_reuses_words_from_another_source_at_the_same_number() {
+    let target = GoalTarget {
+        id: "g-map".into(),
+        revision: 1,
+    };
+    for action in [GoalAction::Add(2), GoalAction::Edit(target)] {
+        let mut agent = loaded();
+        act(&mut agent, action.clone());
+        let words = GoalWords {
+            text: "Keep with the original".into(),
+            ..Default::default()
+        };
+        act(&mut agent, GoalAction::Typed(words.clone()));
+        let query = read(act(&mut agent, GoalAction::Back));
+        let mut replaced = page(&query, 1);
+        replaced["latest"]["message"] = json!("Check the index");
+        replaced["goals"][0]["source"] = json!("Check the index");
+        agent.handle_event(parse_agent_event(&replaced).unwrap());
+        act(&mut agent, action);
+        let edit = agent.project().goals().unwrap().edit.as_ref().unwrap();
+        assert_eq!(edit.source.message, "Check the index");
+        assert_ne!(edit.words, words);
+    }
+}
+
 struct Drawer<'a> {
     view: Entity<AgentSurface>,
     win: &'a mut VisualTestContext,
@@ -352,6 +378,21 @@ fn keyboard_save_waits_for_the_replacement_even_after_focus_leaves_the_field(cx:
     d.complete();
     d.keys("ctrl-enter");
     assert!(matches!(d.change(), GoalChange::Edit { text, .. } if text == "Check the legend"));
+}
+
+#[gpui::test]
+fn a_delayed_paste_cannot_follow_the_field_into_another_goal(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    d.keys("enter tab");
+    d.paste(1, Some("Only for the first goal".into()));
+    d.keys("escape");
+    d.receive(1);
+    d.keys("down enter tab");
+    d.complete();
+    assert_eq!(d.words().text, "Prepare a key");
+    assert_eq!(d.words().done_when, "");
+    assert!(!has(d.win, Role::Status, "Pasting text…"));
+    d.no_save();
 }
 
 #[gpui::test]
