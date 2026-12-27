@@ -7000,6 +7000,8 @@ Lever starts `/bin/sh` in the chosen directory. The command can affect
 files outside that folder with the account's normal access. Protected
 actions still require their usual Asks. Lever requires a working control
 group and stops remaining processes when the command ends.
+Each run leads a session and process group of its own, also when the same
+thread runs the action again.
 
 Through the bridge, `run_project_script` uses only the calling thread.
 An optional `thread_id` must identify that thread. With no `copy_path`,
