@@ -120,6 +120,9 @@ impl Request {
         if self.suggests_note() {
             return if answer == "no" { "Not kept" } else { "Kept" }.to_owned();
         }
+        if self.kind == "question" && self.questions.iter().any(|q| q.answer.as_deref() == Some(answer)) {
+            return answer.to_owned();
+        }
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
             let name = found.label();
             if self.kind != "question"

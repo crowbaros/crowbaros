@@ -7093,6 +7093,7 @@ fn a_settled_question_pairs_each_question_with_what_became_of_it() {
         one.answer = Some(typed.into());
         one.questions[0].answer = Some(typed.into());
         assert!(!one.declined(), "{typed}");
+        assert_eq!(one.answer_name(typed), typed);
         assert_eq!(
             outcomes(&one, TurnState::Done),
             Some((vec![Some(Answer(typed.into()))], None))
