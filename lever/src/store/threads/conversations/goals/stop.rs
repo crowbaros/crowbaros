@@ -24,16 +24,21 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "{WORK}, attached AS (
-                SELECT t.child_thread FROM groups g JOIN tasks t ON t.group_id=g.id
+                SELECT t.id,t.child_thread FROM groups g JOIN tasks t ON t.group_id=g.id
                 WHERE t.ended_at IS NULL AND t.stop_scope IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread))
+                  AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)),
+             working AS (
+                SELECT id FROM attached WHERE child_thread IS NOT NULL
+                UNION
+                SELECT w.assignment FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
+                WHERE w.assignment IS NOT NULL AND t.state='working')
              SELECT (SELECT max(w.turn) FROM work w JOIN turns t ON t.thread_id=w.thread AND t.turn_number=w.turn
                        WHERE w.assignment IS NULL AND t.state='working'),
                     (SELECT count(*) FROM waiting),
                     (SELECT count(*) FROM groups),
-                    (SELECT count(*) FROM attached WHERE child_thread IS NOT NULL),
+                    (SELECT count(*) FROM working),
                     (SELECT count(*) FROM attached WHERE child_thread IS NULL),
-                    (SELECT count(*) FROM waits WHERE goal_source IN (SELECT id FROM work)),
+                    (SELECT count(*) FROM waits WHERE held IS NOT 'passed' AND goal_source IN (SELECT id FROM work)),
                     (SELECT count(*) FROM groups g WHERE EXISTS (
                         SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
                          WHERE t.group_id=g.id AND t.ended_at IS NOT NULL AND t.state<>'refused'
@@ -94,7 +99,7 @@ impl Store {
             .conn
             .prepare_cached(&format!(
                 "{WORK} UPDATE waits SET held='goal',held_at=?3,pending=NULL
-             WHERE goal_source IN (SELECT id FROM work) RETURNING id"
+             WHERE held IS NOT 'passed' AND goal_source IN (SELECT id FROM work) RETURNING id"
             ))?
             .query_map(params![goal, revision as i64, now], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;

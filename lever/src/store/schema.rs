@@ -938,7 +938,7 @@ BEGIN
     UPDATE queued SET state='dropped' WHERE state='queued' AND
         (goal=OLD.id OR goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id));
     UPDATE waits SET held='goal',held_at=unixepoch(),pending=NULL
-        WHERE goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id);
+        WHERE held IS NOT 'passed' AND goal_source IN (SELECT id FROM goal_turns WHERE goal=OLD.id);
 END;
 CREATE TRIGGER leave_project AFTER UPDATE OF project_id ON threads
 WHEN NEW.project_id IS NOT OLD.project_id

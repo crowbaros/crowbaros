@@ -6945,10 +6945,13 @@ the original wording.
 Each open goal with attached work in a current listing has a `scope`.
 Its optional `turn` is the active conversation turn. Counts include
 `queued` messages, `groups` of assignments, `working` attached tasks,
-tasks `starting` when their prerequisites are met, `waits`, pending
-`reports` and `background` work. These counts overlap. A task waiting
-for a prerequisite belongs to a group. Read the current listing again
-when work changes. History and receipts omit live counts.
+tasks `starting`, `waits`, pending `reports` and `background` work.
+These counts overlap. A task counts as starting until it has a child
+thread, including while it waits for a prerequisite. A child working
+again after a report still counts as working. A one-time wait that
+passed while held can no longer run and drops out of the count. Read
+the current listing again when work changes. History and receipts
+omit live counts.
 
 ```json
 {"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000002","change":{"kind":"stop","goal":"g-01a2b3c4d5e6","expected_revision":1}}

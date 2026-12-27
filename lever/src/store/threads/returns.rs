@@ -33,6 +33,11 @@ pub(super) const HOLD_RETURNS: &str = "on_hold=1,delivery=CASE delivery WHEN 're
 const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.read_turn IS NULL AND t.notice_turn IS NULL AND t.state<>'refused'
     AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival NOT IN ('arrived','never'))";
 
+const SAME_ORIGIN: &str = "(SELECT goal FROM goal_turns WHERE thread=?1 AND turn=g.parent_turn)
+    IS (SELECT goal FROM goal_turns WHERE thread=?1 AND turn=?2)
+    AND NOT EXISTS (SELECT 1 FROM goal_turns w JOIN goal_revisions r ON r.goal=w.goal AND r.revision>w.revision
+        WHERE w.thread=?1 AND w.turn IN (g.parent_turn,?2) AND r.state IN ('stopped','finished'))";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Arrival {
     Arrived,
@@ -194,13 +199,15 @@ impl Store {
             let read: Option<(String, bool)> = self
                 .conn
                 .query_row(
-                    "UPDATE tasks SET read_turn=?3 WHERE id=?2 AND ended_at IS NOT NULL
+                    &format!(
+                        "UPDATE tasks SET read_turn=?2 WHERE id=?3 AND ended_at IS NOT NULL
                        AND return_turn IS NULL AND read_turn IS NULL
-                       AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1
+                       AND group_id IN (SELECT g.id FROM task_groups g WHERE g.parent_thread=?1 AND {SAME_ORIGIN}
                          AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.id=g.within_task AND w.ended_at IS NULL
-                           AND w.child_turn<>?3))
-                     RETURNING group_id,state='interrupted'",
-                    params![parent, task, turn as i64],
+                           AND w.child_turn<>?2))
+                     RETURNING group_id,state='interrupted'"
+                    ),
+                    params![parent, turn as i64, task],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
