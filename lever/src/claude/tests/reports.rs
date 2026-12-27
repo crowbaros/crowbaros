@@ -121,6 +121,104 @@ fn try_report(h: &mut ClaudeHarness) -> bool {
     claim(h, "read")
 }
 
+fn report_without_access(h: &mut ClaudeHarness) {
+    let [notification, submit, begin] = report("draft", "run", "bash", "next");
+    heard(h, notification);
+    heard(h, submit);
+    let events = heard(h, begin);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::OwnTurnBegan {
+                source: OwnTurnSource::Report { turn: 7, reference }, ..
+            }] if !reference.is_empty()
+        ),
+        "{events:?}"
+    );
+    assert!(h.reporting_request().is_none());
+    for event in calling("read", "next") {
+        heard(h, event);
+    }
+    assert!(!claim(h, "read"));
+}
+
+#[test]
+fn goal_review_claude_keeps_a_stopped_tasks_origin_without_its_access() {
+    let mut h = waiting();
+    h.revoke_background_request(Some(7));
+    h.stop_task("draft");
+    report_without_access(&mut h);
+}
+
+#[test]
+fn goal_review_claude_keeps_the_first_tasks_origin_after_another_prompt() {
+    let mut h = waiting();
+    let command = send(&mut h, 8);
+    h.begin_background_request(BackgroundRequest {
+        turn: 8,
+        mode: "ask-first".into(),
+        cwd: "/project".into(),
+        revision: 1,
+    });
+    heard(&mut h, lifecycle(&command, "started"));
+    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "second"));
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([command]);
+    heard(&mut h, begin);
+    let [mut stop, result] = finish(&command, json!([]));
+    stop["request"]["input"]["prompt_id"] = json!("second");
+    heard(&mut h, stop);
+    heard(&mut h, result);
+    report_without_access(&mut h);
+}
+
+#[test]
+fn goal_review_claude_tracks_work_started_without_a_background_grant() {
+    let (mut h, command) = person();
+    h.revoke_background_request(None);
+    let tasks = json!([{"id":"draft","type":"shell","status":"running"}]);
+    for event in launch(false, "draft", "run", "bash")
+        .into_iter()
+        .chain(finish(&command, tasks))
+    {
+        heard(&mut h, event);
+    }
+    report_without_access(&mut h);
+}
+
+#[test]
+fn goal_review_claude_needs_an_authentic_completion_in_the_same_session_to_name_the_origin() {
+    for change in ["run", "file", "session", "replay", "close", "notification"] {
+        let mut h = waiting();
+        h.revoke_background_request(None);
+        let [mut notification, mut submit, begin] = report("draft", "run", "bash", "next");
+        match change {
+            "run" => notification["run_id"] = json!("other"),
+            "file" => notification["output_file"] = json!("/tmp/different.output"),
+            "session" => notification["session_id"] = json!("other"),
+            "replay" => submit["request"]["input"]["isReplay"] = json!(true),
+            "close" => h.caller.initialize("s", true, Some("2.1.358")),
+            _ => {}
+        }
+        if change != "notification" {
+            heard(&mut h, notification);
+        }
+        heard(&mut h, submit);
+        let events = heard(&mut h, begin);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HarnessEvent::OwnTurnBegan {
+                    source: OwnTurnSource::Callback,
+                    ..
+                }]
+            ),
+            "{change}: {events:?}"
+        );
+        assert!(h.reporting_request().is_none());
+    }
+}
+
 proptest! {
     #[test]
     fn only_the_same_live_task_run_call_and_report_prompt_can_authorize_a_call(

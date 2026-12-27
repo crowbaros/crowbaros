@@ -3,6 +3,8 @@ use super::super::limits::{limited, ordinary};
 use super::*;
 use crowbar_protocol::lever::{DelegateAccess, GoalWork, QueuedState, RecoveryAction, TaskReport};
 
+mod scope;
+
 fn setup(name: &str) -> (Tree, ProjectGoals, [String; 2]) {
     let tree = Tree::new(name);
     let query = conversation(&tree.store, "book", MESSAGE);
@@ -71,13 +73,17 @@ fn resume(tree: &Tree, query: &ProjectGoals, goal: &str, revision: u64) {
 }
 
 fn wait(tree: &Tree, thread: &str, id: &str) -> WaitRecord {
+    set_wait(tree, thread, id, true)
+}
+
+fn set_wait(tree: &Tree, thread: &str, id: &str, repeat: bool) -> WaitRecord {
     let wait = WaitRecord {
         id: id.into(),
         thread_id: thread.into(),
         kind: "notification_arrived".into(),
         spec: "{}".into(),
         what: "A notification arrives".into(),
-        repeat: true,
+        repeat,
         held: None,
         held_at: None,
         lifted_at: None,
@@ -215,6 +221,8 @@ fn stop_closes_a_ready_start_and_queued_messages_without_consuming_another_goals
     let waiting = queue(&tree, Some(&message(&first, 1, "waiting")));
     let kept = queue(&tree, Some(&message(&second, 1, "kept")));
     let personal = queue(&tree, None);
+    let page = tree.store.project_goals(&query, true).unwrap();
+    assert_eq!(page.goals[0].scope.as_ref().unwrap().starting, 1);
     tree.end("source", &TurnState::Done);
     assert_eq!(tree.store.due_tasks().unwrap()[0].task.id, tasks[1]);
     let scope = tree.store.project_goals(&query, true).unwrap().goals;
