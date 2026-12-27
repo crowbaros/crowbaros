@@ -26,7 +26,16 @@ impl Conversation {
         Self::scripted(dir, next, launch, args, json!({}))
     }
 
-    fn scripted(dir: &Path, next: Value, mut launch: Value, args: &[String], mut script: Value) -> Self {
+    fn scripted(dir: &Path, next: Value, launch: Value, args: &[String], script: Value) -> Self {
+        let mut book = Self::prepared(dir, next, launch, args, script);
+        book.send(0, "Read the index");
+        assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 2)), "Waiting.");
+        let status = book.page();
+        assert_eq!(status["goals"][0]["scope"]["background"], 1, "{status}");
+        book
+    }
+
+    fn prepared(dir: &Path, next: Value, mut launch: Value, args: &[String], mut script: Value) -> Self {
         launch["until"] = json!(dir.join("ready"));
         script["version"] = json!("2.1.358");
         let mut rules = script["rules"].as_array().cloned().unwrap_or_default();
@@ -59,7 +68,7 @@ impl Conversation {
             assert_eq!(saved["reply"], "goal-changed", "{saved}");
             saved["goal"]["goal"].clone()
         });
-        let mut book = Self {
+        Self {
             _lever: lever,
             peer,
             person,
@@ -67,12 +76,7 @@ impl Conversation {
             project,
             folder,
             goals,
-        };
-        book.send(0, "Read the index");
-        assert_eq!(text_of(&turn_events(&mut book.peer, &book.thread, 2)), "Waiting.");
-        let status = book.page();
-        assert_eq!(status["goals"][0]["scope"]["background"], 1, "{status}");
-        book
+        }
     }
 
     fn send(&mut self, index: usize, text: &str) {

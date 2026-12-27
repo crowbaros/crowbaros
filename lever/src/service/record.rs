@@ -998,13 +998,12 @@ impl<'a> Recorded<'a> {
         if self.turns.stop_held(thread_id) || self.goal_closed(thread_id, turn) {
             return Some(Instant::now());
         }
-        if let Some(active) = self.turns.working_turn(thread_id) {
-            return active.stop_asked.filter(|_| active.turn == turn);
+        if let Some(active) = self.turns.working_turn(thread_id)
+            && active.turn == turn
+        {
+            return active.stop_asked;
         }
-        match self.latest_turn(thread_id) {
-            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
-            _ => None,
-        }
+        matches!(self.turn_state(thread_id, turn), Ok(Some(TurnState::Stopped))).then(Instant::now)
     }
 
     pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {

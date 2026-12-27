@@ -629,7 +629,8 @@ impl Store {
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3,
                     resume_after=CASE WHEN resume_after IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM turns report WHERE report.thread_id=?4
-                          AND report.turn_number=turns.resume_after AND report.state='working')
+                          AND report.turn_number=turns.resume_after
+                          AND (report.state='working' OR (?1='stopped' AND report.state='interrupted')))
                       THEN resume_after END
                  WHERE thread_id = ?4 AND turn_number = ?5",
                 params![

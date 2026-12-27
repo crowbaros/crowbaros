@@ -220,6 +220,42 @@ fn goal_ordering_harness_exit_during_a_reports_stop_keeps_follow_ups_behind_the_
 }
 
 #[test]
+fn goal_shutdown_harness_exit_during_a_prompt_stop_keeps_the_reports_follow_up_queued() {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let [first, second] = book.two_goals(&thread);
+    let start = book.goal_work(&thread, &first, "working", "Check references");
+    assert_eq!(book.call_as(TERMINAL, &start)["turn"], 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    compare(&mut book, &thread, &second);
+    begin(&mut book, &thread, Start::Report(2));
+    queued(&mut book, &thread, &first);
+    stop(&mut book, &thread, &second);
+    book.harness.push_event(HarnessEvent::Exited);
+    book.svc.on_harness_readable(&mut book.log);
+    book.svc.on_wake(&mut book.log);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][3]["state"], "interrupted", "{history}");
+    assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4, "{history}");
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+    book.assert_no_work();
+    assert_eq!(book.rows()[0]["state"], "interrupted");
+    drop(book.svc);
+    let (svc, harness, log, _) = build_service(&book.state, full_capabilities(), None);
+    book.svc = svc;
+    book.harness = harness;
+    book.log = log;
+    book.svc.on_wake(&mut book.log);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4, "{history}");
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][0]["scope"]["queued"], 1, "{page}");
+    book.assert_no_work();
+}
+
+#[test]
 fn goal_ordering_restart_keeps_the_interrupted_prompt_ahead_of_its_queue() {
     for stopped in [true, false] {
         let (mut book, thread, [_, second]) = continued(Some(1), stopped);

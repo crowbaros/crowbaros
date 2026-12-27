@@ -75,6 +75,7 @@ pub(super) struct Reports {
 #[derive(Default)]
 pub(super) struct Origins {
     current: Option<Origin>,
+    retiring: Option<Origin>,
     launches: HashMap<String, Launch>,
     tasks: HashMap<String, Task>,
     notifications: HashMap<String, Notification>,
@@ -90,12 +91,15 @@ fn identifier(field: &Value) -> Option<&str> {
 impl Origins {
     pub(super) fn end_prompt(&mut self) {
         self.current = None;
+        self.retiring = None;
         self.launches.retain(|_, launch| launch.interrupted);
         self.tasks.retain(|_, task| task.background);
     }
 
     pub(super) fn launch(&mut self, id: &str, block: &Value) {
-        let Some(origin) = self.current else { return };
+        let Some(origin) = self.current.or(self.retiring) else {
+            return;
+        };
         if self.launches.len() >= MAX_PENDING_TASKS {
             return;
         }
@@ -109,7 +113,7 @@ impl Origins {
             Launch {
                 origin,
                 work,
-                interrupted: false,
+                interrupted: self.current.is_none(),
             },
         );
     }
@@ -326,6 +330,7 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn init(&mut self, value: &Value, prompt: Option<(u64, &str)>) {
+        self.origins.retiring = None;
         self.origins.announced = None;
         if main_event(value) && self.session.as_deref() == value["session_id"].as_str() {
             match (&self.prompt, prompt) {
@@ -412,10 +417,12 @@ impl ParentCalls {
     }
 
     pub(in crate::claude) fn interrupt(&mut self) {
+        let retiring = self.origins.current.or(self.origins.retiring);
         for launch in self.origins.launches.values_mut() {
             launch.interrupted = true;
         }
         self.end();
+        self.origins.retiring = retiring;
     }
 
     pub(in crate::claude) fn task_started(&mut self, value: &Value) -> Option<u64> {

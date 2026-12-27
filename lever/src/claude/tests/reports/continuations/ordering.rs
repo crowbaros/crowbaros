@@ -123,6 +123,37 @@ fn goal_ordering_interruption_before_registration_keeps_only_the_original_launch
 }
 
 #[test]
+fn goal_shutdown_a_tool_observed_during_cancellation_keeps_only_its_original_owner() {
+    for agent in [false, true] {
+        let (mut h, command) = person();
+        let [tool, start] = launch(agent, "draft", "run", "bash");
+        h.revoke_background_request(Some(7));
+        h.cancel_prompt("s", Some(7));
+        heard(&mut h, tool);
+        heard(&mut h, finish(&command, json!([]))[1].clone());
+        let [stray, unowned] = launch(true, "stray", "unknown", "outside");
+        heard(&mut h, stray);
+        heard(&mut h, unowned);
+        assert_eq!(h.retired_turn_of("stray"), None);
+        let uuid = send(&mut h, 8);
+        heard(&mut h, lifecycle(&uuid, "started"));
+        heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "other"));
+        let mut next = init();
+        next["user_message_uuids"] = json!([uuid]);
+        heard(&mut h, next);
+        heard(&mut h, start);
+        if agent {
+            assert_eq!(h.retired_turn_of("draft"), Some(7));
+        }
+        heard(&mut h, finish(&uuid, json!([]))[1].clone());
+        let [notification, submit, begin] = report("draft", "run", "bash", "late");
+        heard(&mut h, notification);
+        heard(&mut h, submit);
+        original_report(&mut h, begin);
+    }
+}
+
+#[test]
 fn goal_ordering_late_registration_does_not_take_a_newer_prompts_access() {
     let (mut h, command) = person();
     let [tool, start] = launch(false, "draft", "run", "bash");

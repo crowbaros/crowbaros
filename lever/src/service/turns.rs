@@ -3669,7 +3669,7 @@ impl Service {
         if goes_on
             && !self.turns.has_working_turn(thread_id)
             && self.recorded().has_queued(thread_id)
-            && !self.recorded().waits_for_retry(thread_id)
+            && !self.recorded().queue_waits_for_person(thread_id)
         {
             self.turns.want_drain(thread_id.to_string());
         }
