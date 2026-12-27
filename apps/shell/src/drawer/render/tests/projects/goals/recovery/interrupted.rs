@@ -598,3 +598,53 @@ fn each_unresolved_field_survives_panel_close_until_its_own_successful_edit(cx: 
         if done == "Every square" && stop == "Before printing")
     );
 }
+
+#[gpui::test]
+fn goal_ordering_drawer_stop_thread_targets_the_continuing_message_after_a_report(cx: &mut TestAppContext) {
+    let mut d = Drawer::open(cx);
+    for event in [
+        json!({"event":"message","thread":"t-1","turn":3,"text":"Check the map"}),
+        json!({"event":"message","thread":"t-1","turn":4,"text":"","origin":"harness"}),
+        json!({"event":"done","thread":"t-1","turn":4}),
+        json!({"event":"text","thread":"t-1","turn":3,"text":"Comparing."}),
+    ] {
+        deliver(&d.view, d.win, event);
+    }
+    d.receive(1);
+    assert!(has(d.win, Role::Button, "Stop thread"));
+    d.click("stop");
+    let sent: Vec<_> = d.commands.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(),[AgentCommand::Stop{thread,turn:Some(3)}] if thread=="t-1"),
+        "{sent:?}"
+    );
+}
+
+#[gpui::test]
+fn goal_ordering_drawer_names_both_turns_under_one_stop(cx: &mut TestAppContext) {
+    let d = Drawer::open(cx);
+    deliver(
+        &d.view,
+        d.win,
+        json!({"event":"goals-changed","version":1,"project":"one","thread":"t-1"}),
+    );
+    let query = d
+        .commands
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::ProjectGoals(query) => Some(query),
+            _ => None,
+        })
+        .unwrap();
+    let mut result = page(&query, 1);
+    result["idle"] = json!(false);
+    result["goals"][0]["scope"] = json!({"turn":4,"waiting_turn":3,"queued":0,"groups":0,
+        "working":0,"starting":0,"waits":0,"reports":0,"background":0});
+    deliver(&d.view, d.win, result);
+    assert!(has(
+        d.win,
+        Role::Status,
+        "Stop scope · Turn 4 · Turn 3 waiting\nOther work continues. Actions may already have taken effect."
+    ));
+    assert!(has(d.win, Role::Button, "Stop goal"));
+}
