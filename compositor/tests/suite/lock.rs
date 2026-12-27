@@ -626,11 +626,15 @@ impl Listener {
     fn pointer(&mut self) -> Vec<(u32, &'static str)> {
         let mut heard = Vec::new();
         for event in self.client.take_pointer_events().unwrap() {
-            if event.name == "enter" {
+            if matches!(event.name, "enter" | "leave") {
                 let Some(Arg::Object(Some(surface))) = event.args.get(1) else {
-                    panic!("an enter names no surface: {event:?}");
+                    panic!("an event names no surface: {event:?}");
                 };
-                assert_eq!(self.pointer_on.replace(surface.0), None, "entered twice");
+                if event.name == "enter" {
+                    assert_eq!(self.pointer_on.replace(surface.0), None, "entered twice");
+                } else {
+                    assert_eq!(self.pointer_on, Some(surface.0), "left another surface");
+                }
             }
             heard.push((
                 self.pointer_on.expect("a pointer event with no surface to go to"),
