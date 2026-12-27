@@ -318,6 +318,8 @@ pub enum ClientRequest {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]

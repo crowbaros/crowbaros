@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+mod conversation;
 mod launch;
 
 use super::catalog::CatalogSource;
@@ -1610,6 +1611,9 @@ impl Service {
             outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
             return outcome;
         }
+        if let Err(outcome) = self.route_conversation(&mut request) {
+            return outcome;
+        }
         if let Err(outcome) = self.place_first_message(&mut request) {
             return outcome;
         }
@@ -1847,6 +1851,11 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
+        let mut request = request;
+        let conversation = match self.route_conversation(&mut request) {
+            Ok(conversation) => conversation,
+            Err(outcome) => return outcome,
+        };
         let membership = match &request {
             ClientRequest::Send {
                 thread: None,
@@ -1933,6 +1942,7 @@ impl Service {
                 log,
             ),
             ClientRequest::Send {
+                conversation: _,
                 draft_key,
                 request: _,
                 thread,
@@ -1988,6 +1998,7 @@ impl Service {
                     None
                 };
                 let request = SendRequest {
+                    conversation,
                     sent_by: None,
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
@@ -2046,7 +2057,11 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
-        if let Some(key) = &request.draft_key {
+        if let Some(send) = &request.conversation {
+            if let Err(outcome) = self.check_conversation(send, request.thread.as_deref()) {
+                return outcome;
+            }
+        } else if let Some(key) = &request.draft_key {
             match self.recorded().draft_settled(key) {
                 Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
                 Err(error) => return error_outcome(ErrorCode::StorageError, &error),
@@ -2158,7 +2173,24 @@ impl Service {
                 );
             }
         }
-        self.send_client_message(client, request, attached, pre_thread_id, log)
+        let mut outcome = self.send_client_message(client, request, attached, pre_thread_id, log);
+        if client.from_surface
+            && request.conversation.is_some()
+            && let (Some(key), Some(thread)) = (&request.draft_key, &request.thread)
+            && matches!(
+                outcome.reply.as_ref().and_then(ReplyFrame::as_reply),
+                Some(WireReply::Sent { .. } | WireReply::Queued { .. })
+            )
+        {
+            outcome.reply = Some(
+                WireReply::DraftResolved {
+                    key: key.clone(),
+                    thread: Some(thread.clone()),
+                }
+                .into(),
+            );
+        }
+        outcome
     }
 
     fn check_place_for_message(&self, thread: &str) -> Result<(), RequestOutcome> {
@@ -2736,7 +2768,17 @@ impl Service {
                 mode,
                 project_baseline,
                 model_gave_way,
-            } = self.first_choices(&instance_id, &cwd, &project, StartRequest::Send(request))?;
+            } = self.first_choices(
+                &instance_id,
+                &cwd,
+                &project,
+                StartRequest::Send(Wanted {
+                    mode: request.mode.as_deref(),
+                    model: request.model.as_deref(),
+                    effort: request.effort.as_deref(),
+                    switches: request.switches.as_ref(),
+                }),
+            )?;
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let desired_effort = match origin {
                 SendOrigin::Launch { record, .. } => record.receipt.effort.clone(),
@@ -2857,7 +2899,7 @@ impl Service {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && (!busy || self.recorded().holds_old_session(tid))
+            && (request.conversation.is_some() || !busy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
@@ -3169,6 +3211,7 @@ impl Service {
         if busy {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
+                && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
                 && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, &instance_id, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
@@ -3758,6 +3801,7 @@ impl Service {
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
                     draft_key: request.draft_key.as_deref(),
+                    conversation: request.conversation.as_ref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),

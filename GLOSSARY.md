@@ -235,6 +235,10 @@ A named set of roles and the choices of harness and Model for them, kept for reu
 **Project**:
 A named place for work with the Agent. It has a primary folder and can include other folders. A thread belongs to one project or none. A project can have many threads and lasts even when it has none.
 
+**Project conversation**
+
+The ordinary thread a person opens by project name in the drawer, launcher or terminal. Its first message starts it. Each local project has at most one.
+
 **Project notes**:
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.
 

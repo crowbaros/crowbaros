@@ -1,0 +1,89 @@
+use super::Store;
+use crate::project::ProjectError;
+use rusqlite::{OptionalExtension, params};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConversationSend {
+    pub(crate) project: String,
+    pub(crate) key: Option<String>,
+    pub(crate) digest: [u8; 32],
+}
+
+pub(crate) enum ConversationTarget {
+    Vacant,
+    Bound(String),
+    Accepted(String),
+}
+
+impl Store {
+    pub(crate) fn conversation_target(&self, send: &ConversationSend) -> Result<ConversationTarget, ProjectError> {
+        let (thread, archived, settled, matches) = self
+            .conn
+            .query_row(
+                "SELECT c.thread, t.archived, d.key IS NOT NULL,
+                    d.thread_id=c.thread AND d.conversation=p.id AND d.digest=?3
+             FROM projects p
+             LEFT JOIN project_conversations c ON c.project=p.id
+             LEFT JOIN threads t ON t.id=c.thread AND t.project_id=p.id
+             LEFT JOIN draft_sends d ON d.key=?2
+             WHERE p.id=?1 AND p.visibility='visible' AND p.archive_id IS NULL",
+                params![send.project, send.key, send.digest],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<bool>>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, Option<bool>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| {
+                ProjectError::Invalid(
+                    "This project is unavailable. Restore it or check its folder before sending.".into(),
+                )
+            })?;
+        if settled && matches != Some(true) {
+            return Err(ProjectError::Invalid(
+                "That message key is already settled. Check the project conversation before sending again.".into(),
+            ));
+        }
+        match thread {
+            None => Ok(ConversationTarget::Vacant),
+            Some(_) if archived != Some(false) => Err(ProjectError::Invalid(
+                "Restore the project conversation before sending a message.".into(),
+            )),
+            Some(thread) if settled => Ok(ConversationTarget::Accepted(thread)),
+            Some(thread) => Ok(ConversationTarget::Bound(thread)),
+        }
+    }
+
+    pub(super) fn accept_conversation(&self, send: &ConversationSend, thread: &str, first: bool) -> Result<(), String> {
+        if first {
+            let bound = self
+                .conn
+                .execute(
+                    "INSERT INTO project_conversations(project,thread)
+                 SELECT p.id,t.id FROM projects p JOIN threads t ON t.project_id=p.id
+                 WHERE p.id=?1 AND t.id=?2 AND p.visibility='visible' AND p.archive_id IS NULL AND NOT t.archived",
+                    params![send.project, thread],
+                )
+                .map_err(|e| format!("could not save the project conversation: {e}"))?;
+            if bound != 1 {
+                return Err("Check the project before starting its conversation.".into());
+            }
+        }
+        if !matches!(self.conversation_target(send), Ok(ConversationTarget::Bound(id)) if id == thread) {
+            return Err("The project conversation changed. Open the project again.".into());
+        }
+        if let Some(key) = &send.key {
+            self.conn
+                .execute(
+                    "INSERT INTO draft_sends(key,thread_id,conversation,digest) VALUES(?1,?2,?3,?4)",
+                    params![key, thread, send.project, send.digest],
+                )
+                .map_err(|e| format!("could not save the project message receipt: {e}"))?;
+        }
+        Ok(())
+    }
+}

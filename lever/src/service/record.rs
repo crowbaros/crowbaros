@@ -414,6 +414,13 @@ impl<'a> Recorded<'a> {
         Ok(writing)
     }
 
+    pub(super) fn conversation_target(
+        &self,
+        send: &crate::store::ConversationSend,
+    ) -> Result<crate::store::ConversationTarget, ProjectError> {
+        self.store.conversation_target(send)
+    }
+
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.store.draft_settled(key)
     }

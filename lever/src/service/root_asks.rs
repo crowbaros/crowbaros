@@ -694,6 +694,7 @@ impl Service {
         };
         self.queue(
             super::queue::QueuedMessage {
+                conversation: None,
                 peer_id: None,
                 catalog_folder,
                 thread_id,

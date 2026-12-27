@@ -380,7 +380,8 @@ pub(crate) fn thread_row(
             _ => None,
         })
         .flatten();
-    let notes: Vec<String> = [outcome, independent, subagents, waits, queued]
+    let conversation = thread.conversation.then(|| "Project conversation".into());
+    let notes: Vec<String> = [outcome, conversation, independent, subagents, waits, queued]
         .into_iter()
         .flatten()
         .collect();
@@ -428,7 +429,11 @@ pub(crate) fn draft_row(
         title: draft.title(),
         stand: Stand::Draft,
         model,
-        notes: draft.side.is_some().then(|| "Side".to_owned()),
+        notes: if draft.conversation {
+            Some("Project conversation".into())
+        } else {
+            draft.side.is_some().then(|| "Side".to_owned())
+        },
         child_notes: Vec::new(),
         harness,
         unread: false,
@@ -950,6 +955,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            conversation: false,
             finished: false,
             copy: None,
             side: None,
@@ -1664,6 +1670,7 @@ mod tests {
         assert!(row.name().contains("Draft"));
 
         let unsent = UnsentThreadDraft {
+            conversation: false,
             side: None,
             project: None,
             mode: None,

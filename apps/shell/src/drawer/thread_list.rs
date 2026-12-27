@@ -1189,7 +1189,11 @@ impl AgentSurface {
         match key {
             "up" | "down" | "home" | "end" => {
                 let rows = &self.navigation().rows;
-                let vertical = |r: &&ListControl| r.focus.tab_stop && !r.id.starts_with("project-options:");
+                let vertical = |r: &&ListControl| {
+                    r.focus.tab_stop
+                        && !r.id.starts_with("project-options:")
+                        && !r.id.starts_with("project-disclosure:")
+                };
                 let next = match key {
                     "up" => rows[..index].iter().rev().find(vertical),
                     "home" => rows.iter().find(vertical),
@@ -1238,6 +1242,12 @@ impl AgentSurface {
         } else {
             description
         };
+        let conversation = group.project.map(|project| project.id.clone());
+        let description = if conversation.is_some() {
+            format!("Open project conversation · {description}")
+        } else {
+            description
+        };
         let tip = format!("{name} · {description}");
         let context_source = heading.clone();
         let renaming = matches!(&self.renaming, Some(Rename::Project { id, .. }) if id == key);
@@ -1264,7 +1274,8 @@ impl AgentSurface {
                     }),
                 )
             })
-            .aria_expanded(expanded)
+            .when(conversation.is_none(), |b| b.aria_expanded(expanded))
+            .aria_disabled(conversation.is_some() && !ready)
             .track_focus(&controls.push(&heading, group.id, true, cx))
             .tab_index(0)
             .relative()
@@ -1281,7 +1292,9 @@ impl AgentSurface {
             .gap(px(5.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-            .child(icon(if expanded { "chevron-down" } else { "chevron-right" }, p.muted, 12.).flex_none())
+            .when(conversation.is_none(), |b| {
+                b.child(icon(if expanded { "chevron-down" } else { "chevron-right" }, p.muted, 12.).flex_none())
+            })
             .child(
                 p.icon(
                     group.project.map_or(crowbar_ui::Icon::Folder, |project| {
@@ -1309,11 +1322,39 @@ impl AgentSurface {
             .map(|button| {
                 activate_button(
                     button,
-                    move |this, _, cx| this.expand_project(&toggle, !expanded, cx),
+                    move |this, w, cx| match &conversation {
+                        Some(id) if ready => this.action(ThreadAction::ProjectConversation(id.clone()), w, cx),
+                        Some(_) => {}
+                        None => this.expand_project(&toggle, !expanded, cx),
+                    },
                     cx,
                 )
             });
         let mut line = div().w_full().flex().items_center().gap(px(2.)).child(title);
+        if let Some(project) = group.project {
+            let toggle = project.id.clone();
+            let id = format!("project-disclosure:{toggle}");
+            let action = if expanded { "Collapse" } else { "Expand" };
+            let disclosure = style::icon_button(
+                SharedString::from(id.clone()),
+                if expanded { "chevron-down" } else { "chevron-right" },
+                format!("{action} {name}"),
+                true,
+                p,
+            )
+            .aria_expanded(expanded)
+            .aria_description(project.primary.clone())
+            .track_focus(&controls.push(&id, group.id, true, cx))
+            .child(tracked(&self.frame, id, in_thread_area))
+            .map(|button| {
+                activate_button(
+                    button,
+                    move |this, _, cx| this.expand_project(&toggle, !expanded, cx),
+                    cx,
+                )
+            });
+            line = line.child(disclosure);
+        }
         let shortcut = requests::Kind::project(group, expanded);
         let project = group.id.unwrap_or("none");
         let focused = controls
@@ -1398,7 +1439,20 @@ impl AgentSurface {
                     this.action(enter.clone(), w, cx);
                 }
             }));
-            line = line.child(plus).child(self.project_options(project, controls, p, cx));
+            line = line.child(plus);
+            let options = self.project_options(project, controls, p, cx);
+            if controls.narrow {
+                let summary = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .children(below.drain(..))
+                    .child(options);
+                below.push(summary.into_any_element());
+            } else {
+                line = line.child(options);
+            }
         }
         let mut panel = div().w_full().flex_none().flex().flex_col();
         if renaming {

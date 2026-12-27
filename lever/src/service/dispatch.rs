@@ -306,7 +306,11 @@ impl Service {
         if (is_person || from_thread)
             && matches!(
                 request,
-                ClientRequest::Send { draft_key: Some(_), .. } | ClientRequest::ResolveDraft { .. }
+                ClientRequest::Send {
+                    conversation: None,
+                    draft_key: Some(_),
+                    ..
+                } | ClientRequest::ResolveDraft { .. }
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
@@ -329,6 +333,10 @@ impl Service {
         if matches!(
             request,
             ClientRequest::ListProjects(_)
+                | ClientRequest::Send {
+                    conversation: Some(_),
+                    ..
+                }
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::ProjectNotes(_)
                 | ClientRequest::KeepNote(_)

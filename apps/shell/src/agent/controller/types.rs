@@ -249,6 +249,7 @@ pub(crate) enum ThreadAction {
     List,
     New,
     CheckDelivery(String),
+    ProjectConversation(String),
     NewInProject(String),
     LauncherPrompt {
         text: String,
@@ -850,6 +851,10 @@ pub(crate) enum QuoteTarget {
     Thread(String),
     Draft(String),
     NewThread,
+    Conversation {
+        project: Box<crowbar_protocol::lever::ProjectSummary>,
+        thread: Option<String>,
+    },
     NewInProject(Box<crowbar_protocol::lever::ProjectSummary>),
 }
 
@@ -922,6 +927,8 @@ pub(crate) struct SideQuote {
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UnsentThreadDraft {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) conversation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideSource>>,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,

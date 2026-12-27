@@ -76,6 +76,7 @@ pub(super) enum DiscussionAction {
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) conversation: Option<crate::store::ConversationSend>,
     pub(super) queued_id: Option<String>,
     pub(super) sent_by: Option<i64>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
@@ -112,6 +113,7 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            conversation: None,
             draft_key: None,
             request: None,
             thread: None,
@@ -140,6 +142,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            conversation: None,
             draft_key: None,
             request: None,
             expected_start: None,
@@ -175,6 +178,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            conversation: None,
             sent_by: None,
             queued_id: None,
             catalog_folder: None,
@@ -209,6 +213,7 @@ impl SendRequest {
 impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
+            conversation: request.conversation.map(|send| send.project),
             draft_key: request.draft_key,
             request: None,
             expected_start: request.expected_start,
@@ -978,7 +983,12 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "send" => {
             let key = request_key(value)?;
             let mut request = ClientRequest::from(send(value)?);
-            if let ClientRequest::Send { request, .. } = &mut request {
+            if let ClientRequest::Send {
+                request, conversation, ..
+            } = &mut request
+            {
+                *conversation =
+                    optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
                 *request = key;
             }
             request
@@ -1637,11 +1647,9 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
         Value::Array(list) => list.is_empty(),
         _ => false,
     };
-    let changed = value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .find(|(name, field)| !matches!(name.as_str(), "op" | "thread" | "retry") && !says_nothing(field));
+    let changed = value.as_object().into_iter().flatten().find(|(name, field)| {
+        !matches!(name.as_str(), "op" | "thread" | "retry" | "conversation" | "request") && !says_nothing(field)
+    });
     if let Some((name, _)) = changed {
         return refused(&format!(
             "Retry sends the message as it was, so it cannot carry `{name}`."
@@ -1691,12 +1699,30 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let switches = switches(value.get("switches"))?;
     let shares = send_shares(value)?;
+    let conversation = optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
     let draft_key = value
         .get("draft_key")
         .filter(|v| !v.is_null())
-        .map(draft_key)
+        .map(|key| match key.as_str() {
+            Some(key)
+                if conversation.is_some()
+                    && !key.trim().is_empty()
+                    && key.len() <= 128
+                    && !key.contains(char::is_control) =>
+            {
+                Ok(key.to_owned())
+            }
+            _ => draft_key(key),
+        })
         .transpose()?;
-    if draft_key.is_some() && thread.is_some() {
+    if let Some(id) = conversation.as_deref() {
+        if thread.is_none() && (project.as_deref() != Some(id) || draft_key.is_none()) {
+            return refused("Start the project conversation with its project ID, folder and message key.");
+        }
+        if thread.is_some() && cwd.is_some() {
+            return refused("An existing conversation keeps its working folder.");
+        }
+    } else if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
     let workspace = match value.get("workspace").filter(|v| !v.is_null()) {
@@ -1722,6 +1748,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         Some(_) => return refused("Check project preferences only for a first message in a folder."),
     };
     Ok(SendRequest {
+        conversation: None,
         queued_id: None,
         sent_by: None,
         expected_start,
@@ -2117,6 +2144,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                conversation: None,
                 draft_key: None,
                 request: some("send-1"),
                 expected_start: None,
@@ -2180,6 +2208,7 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                conversation: None,
                 draft_key: Some("a".repeat(32)),
                 request: None,
                 expected_start: None,

@@ -2211,6 +2211,30 @@ today from the deliveries that establish these guarantees.
   any copy separately. A terminal can start in a subfolder. A copy can
   live outside every project folder. Neither changes the project's identity.
   The shell never reconstructs membership by grouping paths or titles.
+- **One project conversation per local project.** The drawer and launcher
+  open it by project ID. The terminal resolves an exact name or ID and
+  requires an ID for namesakes. Only the ordinary main thread that Lever
+  marked in [`list`](../lever/README.md#list) and its updates can be the
+  conversation. Neither reading the project nor staging an app selection
+  creates a thread. **+**, **New thread**, independent launches, links,
+  requests and search results keep their own destinations.
+- **The first accepted message binds the conversation.** Only the person
+  can name the project in [`send`](../lever/README.md#send) on either
+  client socket. Lever checks the destination, folder or managed copy,
+  access and starting choices, then rechecks the binding after deferred
+  work. Save the project and thread IDs, first turn and draft receipt
+  together. Each ID is unique in the binding table. A competing first
+  send with compatible choices joins the same thread. When it is busy,
+  store the message and its receipt together in the ordinary queue,
+  preserving acceptance order. A mismatch leaves the draft with its
+  sender. Each key identifies one project message across restarts.
+  Replaying it returns its saved destination without another prompt.
+- **The association follows project identity.** A rename, missing folder,
+  archive or restore keeps it. Restore sends nothing. A message that names
+  a thread must still match the association at commit. Deleting the thread
+  or changing its project drops the association and retires its keys
+  atomically. Moving the thread back leaves it independent. Keep goal
+  tracking separate from conversation identity, turn state and access.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified
   threads retain access to their project. Forks and side conversations inherit

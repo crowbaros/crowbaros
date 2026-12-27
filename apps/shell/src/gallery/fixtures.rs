@@ -1323,6 +1323,7 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
+        conversation: false,
         finished: false,
         copy: None,
         side: None,

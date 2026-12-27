@@ -1,6 +1,8 @@
 //! Interactive session driver for `crowbar-agent`: one turn and out, or a
 //! thread a line at a time, watching live events and answering requests.
 
+pub(crate) mod project;
+
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
@@ -139,6 +141,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        conversation: None,
         request: None,
         draft_key: None,
         expected_start: if thread.is_none() {
@@ -1285,6 +1288,15 @@ pub(crate) fn once(
 }
 
 pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Ended> {
+    retry_in(lever, thread, activity, None)
+}
+
+fn retry_in(
+    lever: &mut Connection,
+    thread: &str,
+    activity: &mut ThreadActivity,
+    project: Option<&str>,
+) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
     })?;
@@ -1313,7 +1325,11 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
             }
         }
         let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
-        if let ClientRequest::Send { retry, .. } = &mut request {
+        if let ClientRequest::Send {
+            retry, conversation, ..
+        } = &mut request
+        {
+            *conversation = project.map(str::to_owned);
             *retry = Some(SendRetry { turn, repeat });
         }
         match deliver(lever, &request)? {
@@ -1353,14 +1369,27 @@ pub(crate) fn repl(
     model: Option<&str>,
     mode: Option<&str>,
 ) -> Result<Ended> {
+    lines(
+        lever,
+        resumed,
+        Selection {
+            instance,
+            model,
+            mode,
+            project: None,
+        },
+        None,
+    )
+}
+
+fn lines(
+    lever: &mut Connection,
+    resumed: Option<&str>,
+    mut selection: Selection<'_>,
+    mut project: Option<project::Destination>,
+) -> Result<Ended> {
     let prompted = std::io::stdin().is_terminal();
     let mut thread = None;
-    let mut selection = Selection {
-        instance,
-        model,
-        mode,
-        project: None,
-    };
     let mut last = Ended::Done;
     let mut activity = ThreadActivity::for_lines(prompted);
     if let Some(resumed) = resumed {
@@ -1387,7 +1416,9 @@ pub(crate) fn repl(
             last = ended;
         }
         thread = Some(resumed.to_string());
-    } else if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
+    } else if project.is_none()
+        && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
+    {
         return Ok(ended);
     }
     let mut refresh_project = false;
@@ -1488,6 +1519,10 @@ pub(crate) fn repl(
                             }
                             Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
                                 answer.end()?;
+                                if project.is_some() {
+                                    eprintln!("The conversation was deleted. Open the project again to start another.");
+                                    return Ok(left(last));
+                                }
                                 streaming = None;
                                 thread = None;
                                 match warning {
@@ -1550,9 +1585,18 @@ pub(crate) fn repl(
         }
         if line.trim() == "/retry" {
             last = match &thread {
-                Some(thread) => retry(lever, thread, &mut activity)?,
+                Some(thread) => retry_in(
+                    lever,
+                    thread,
+                    &mut activity,
+                    project.as_ref().map(project::Destination::id),
+                )?,
                 None => nothing_to_retry(),
             };
+            continue;
+        }
+        if let Some(destination) = project.as_mut() {
+            last = destination.send(lever, &mut thread, line, &mut activity)?;
             continue;
         }
         if refresh_project && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
@@ -1865,6 +1909,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
                 expected_start: None,
@@ -1902,6 +1947,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
                 expected_start: None,
@@ -1981,6 +2027,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
                 expected_start: None,
@@ -2083,6 +2130,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
                 expected_start: None,

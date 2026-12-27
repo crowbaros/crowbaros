@@ -139,6 +139,7 @@ fn parses_every_lever_surface_message() {
         })),
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                conversation: false,
                 finished: false,
                 copy: None,
                 side: None,
@@ -3108,6 +3109,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
+        conversation: false,
         finished: false,
         copy: None,
         side: None,
@@ -4635,6 +4637,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        conversation: None,
         workspace: None,
         draft_key: None,
         request: None,
@@ -4924,6 +4927,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                conversation: false,
                 finished: false,
                 copy: None,
                 side: None,

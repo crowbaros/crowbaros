@@ -15,6 +15,9 @@ crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
 crowbar-agent projects                 # list project IDs, names and primary folders
+crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
+              [--exclude PATH]... [--branch NAME] [--harness ID] [--model M]
+              [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]
 crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                        # print a project's notes as Markdown
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -109,6 +112,35 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the current path, choose an available folder and try again.
   `--resume ID` continues in the thread's saved folder. The `--project`
   and `--path` options with `--resume` move an existing thread.
+- **The project conversation.** Run `crowbar-agent project "My book"`
+  from any directory. It shows the conversation you open by name in the
+  drawer or launcher and takes a line at a time. For one streamed answer,
+  run `crowbar-agent project "My book" "Check the index"`. Pass `--`
+  before a message beginning with a dash. If names match more than one
+  project, compare the printed folders and use the intended ID. The ID
+  also works after a rename.
+
+  Before the first message, leaving with Ctrl+D creates no thread and
+  runs no Model. Check the working folder or separate copy and access
+  on standard error. The first send accepts the folder, copy and harness
+  choices below and uses the project's starting preferences and Lever
+  Settings for the rest. Preparing a copy for a conversation runs no
+  setup actions. Later messages keep the thread's location and choices
+  unless you choose another harness, Model, effort, switch or mode.
+  To work elsewhere, use `launch` for an independent thread.
+
+  Each message prints a retry key. If the reply is lost, repeat the same
+  command with `--key KEY` before the message. Lever returns the saved
+  thread when it already accepted that message. Give a different message
+  a fresh key. In the line editor, `/resend` tries the last refused message
+  again. `/retry` is for a turn that started and went unanswered.
+
+  Concurrent first messages with compatible choices go to one thread
+  in the order Lever accepts them. If another client chose a different
+  folder or access, reopen the project to check the destination. Restore
+  archived work in the drawer first. Deleting the thread or moving it to
+  another project leaves the next conversation empty. A fresh key starts
+  it on the next send.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
   [notes](../README.md#project-notes) of a project as Markdown, newest
   first, with each note's ID and revision. `--search` finds notes that have
@@ -139,7 +171,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   [work there now](../README.md#check-work-folder), with the files Lever
   knows of. Lever can't tell which files a command will change. Use
   `--folder DIR` for another of the project's folders. A project that starts
-  work in copies then copies that folder. A message without `launch` always
+  work in copies then copies that folder. The same choices apply to the
+  first message in `project`. A plain `crowbar-agent "List the files"`
   works in the folder you are in.
 
   ```sh

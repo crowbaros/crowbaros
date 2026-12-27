@@ -175,7 +175,7 @@ fn the_list_and_the_choice_of_requests_name_a_thread_two_levels_down(cx: &mut Te
     );
     win.simulate_keystrokes("ctrl-l");
     win.run_until_parked();
-    super::click_drawer_control(&view, win, "project-heading:book");
+    super::click_drawer_control(&view, win, "project-disclosure:book");
     win.update(|_, cx| view.update(cx, |v, cx| v.toggle_details("parent", true, cx)));
     win.run_until_parked();
     let names = |win: &mut gpui::VisualTestContext| {

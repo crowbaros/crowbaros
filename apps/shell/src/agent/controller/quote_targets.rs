@@ -26,6 +26,25 @@ impl AgentController {
             detail: display_folder_path(&project.primary, home),
             project: Some(project.id.clone()),
         }));
+        for project in self.project().saved.iter() {
+            let row = project.conversation(self.state().threads());
+            if row.is_some_and(|row| row.archived) {
+                continue;
+            }
+            let folder = row.map_or(&project.primary, |row| &row.cwd);
+            choices.push(QuoteChoice {
+                target: QuoteTarget::Conversation {
+                    project: Box::new(ProjectSummary {
+                        start: Default::default(),
+                        ..project.clone()
+                    }),
+                    thread: row.map(|row| row.thread.clone()),
+                },
+                title: format!("Project conversation in {}", project.name),
+                detail: display_folder_path(folder, home),
+                project: Some(project.id.clone()),
+            });
+        }
         for draft in self.unsent_drafts() {
             let detail = match &draft.project {
                 Some(project) if self.project().destination(project).is_some() => {

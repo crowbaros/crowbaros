@@ -118,6 +118,7 @@ impl AgentController {
                     action,
                     ThreadAction::List
                         | ThreadAction::New
+                        | ThreadAction::ProjectConversation(_)
                         | ThreadAction::NewInProject(_)
                         | ThreadAction::Open(_)
                         | ThreadAction::OpenDraft(_)
@@ -563,6 +564,27 @@ impl AgentController {
                 self.move_draft(|state| state.choose_destination(project), effects);
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::ProjectConversation(id) => {
+                if self.project.saving {
+                    return false;
+                }
+                let Some(project) = self.project.get(&id) else {
+                    return false;
+                };
+                self.in_hand.history.visit(&id);
+                if let Some(row) = project.conversation(self.state.threads()) {
+                    if row.archived {
+                        return self.apply_action(ThreadAction::ArchivedThread(row.thread.clone()), effects);
+                    }
+                    if !self.state.connected() {
+                        return false;
+                    }
+                    self.open_thread(row.thread.clone(), None, effects);
+                } else {
+                    let draft = self.composer.conversation_draft(project);
+                    self.open_draft(draft, effects);
+                }
             }
             ThreadAction::New | ThreadAction::NewInProject(_) => {
                 if self.project.saving {
@@ -1830,6 +1852,7 @@ impl AgentController {
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
         self.state.select_thread(Some(source.thread().to_owned()));
+        self.in_hand.remember_conversation(&self.state);
         self.in_hand.wait_until_opened();
         if self.state.configured() {
             let command = match source {
@@ -2048,6 +2071,7 @@ impl AgentController {
         };
         self.unfolded.asking_retry = None;
         let command = AgentCommand::Retry {
+            conversation: self.in_hand.conversation_for(&thread),
             request: Some(self.state.begin_sending(&message, None)),
             thread,
             retry: SendRetry { turn, repeat },

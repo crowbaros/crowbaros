@@ -6000,6 +6000,13 @@ Lists unarchived threads in Lever's database, newest activity first. Pass
 `archived: true` to include archived records. Archive hides a thread and ends
 its processes, while keeping the contents of the record.
 
+A thread with `conversation: true` is its project's conversation. Match
+the row's `project` to the stable ID from [`projects`](#projects-open-project-add-project-folder-choose-project).
+List updates carry the same marker. Include archived rows when looking up
+the conversation. An archived conversation keeps its place until restored
+or deleted. With no marked row, offer a draft. The first
+[project message](#send) establishes the association.
+
 Request:
 
 ```json
@@ -7602,6 +7609,29 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- `conversation` is the project ID when the person sends from the project
+  name in the drawer or launcher, or uses `crowbar-agent project`.
+  Both person and surface sockets accept it. A first send omits `thread`
+  and includes the same ID in `project`, the working folder in `cwd` and
+  a fresh `draft_key`. Later sends name the marked `thread` and keep
+  `conversation` so Lever can reject a moved or deleted destination.
+  An ordinary send, a Side thread and [`launch-thread`](#launch-thread)
+  leave this association alone.
+- Lever records the binding and receipt with the first turn. A competing
+  first send can join the same thread when the place, access and starting
+  choices agree. Check the destination again if Lever refuses a conflict.
+  Keyed messages arriving during a turn queue in acceptance order. The
+  queue entry and receipt commit together. The terminal receives `sent`
+  or `queued` and follows the answer. The drawer receives `draft-resolved`
+  when joining a thread started elsewhere, so it opens the saved history.
+- The terminal can use a nonblank key of up to 128 bytes without control
+  characters on a conversation send. Repeating an accepted key with the
+  same project, message, attachments and explicit choices returns
+  `draft-resolved` with the saved thread. A different message needs a
+  fresh key. A project rename, archive or restore keeps the association.
+  A missing folder blocks new work there. Deleting the thread or moving
+  it out of the project releases the binding and retires its keys. Even
+  moving it back leaves the thread independent.
 - The drawer can include a fresh `draft_key` of 32 hexadecimal digits on
   a first message. Lever commits that key with the thread and its first
   turn. A key already settled cannot start another turn. A refusal
@@ -7650,7 +7680,8 @@ Request:
 - `text`: message text (may be empty when `images` is non-empty).
 - `retry`: `{"turn":3}` sends [the message of an unanswered
   turn](#sending-a-message-again) again. `thread` goes with it and `text` is
-  empty. Any other field gets `invalid-request`, and the message names it.
+  empty. The client can include `request` and the `conversation` guard.
+  A change to the original message gets `invalid-request` naming the field.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -7886,8 +7917,9 @@ take how the thread's last turn ended.
 
 #### `resolve-draft`
 
-Only the drawer can settle a first send. It asks about the key saved
-before the attempt, even if Lever or the drawer restarted.
+Only the drawer can use this lookup. It asks about the key saved
+before the attempt, even if Lever or the drawer restarted. The terminal
+can repeat a [conversation send](#send) with its original key.
 
 ```json
 {"op":"resolve-draft","key":"0123456789abcdef0123456789abcdef"}
@@ -7900,10 +7932,11 @@ Lever returns the same key and the result of the attempt.
 ```
 
 The thread ID means Lever saved the message. A `null` thread means
-Lever recorded that the attempt did not commit. It does not look in [another
+the attempt did not commit or the project conversation was deleted
+or moved away. Keep the draft for review. It does not look in [another
 database](#which-databases-lever-opens). Either answer closes the key against
 late delivery, including a pending folder check.
-Repeating the lookup returns the same answer. A storage error leaves
+A retired key stays closed and yields no destination. A storage error leaves
 the outcome unknown. Retry the lookup before allowing a fresh send.
 The lookup starts no harness, sends no prompt and grants no access.
 

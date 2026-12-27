@@ -138,6 +138,7 @@ pub fn run() -> ExitCode {
         Command::RemoveCopy(target) => commands::remove_copy(&mut lever, target),
         Command::FilesBefore(request) => files_before::preview(&mut lever, request),
         Command::RestoreFiles(request) => files_before::restore(&mut lever, request),
+        Command::Project(request) => talk::project::open(&mut lever, request.clone()),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),

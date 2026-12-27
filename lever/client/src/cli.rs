@@ -12,6 +12,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
        crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
+                     [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]...
+                     [--mode MODE] [--key KEY] [MESSAGE]
+                                              talk in the project conversation by name or ID
        crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                               print a project's notes as Markdown
        crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -191,6 +195,7 @@ pub(crate) enum Command {
     Projects,
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
+    Project(LaunchThread),
     Copies(CheckWorkFolder),
     RemoveCopy(ReviewCopies),
     FilesBefore(PreviewRecoveryPoint),
@@ -605,8 +610,12 @@ fn parse_files_before(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn parse_launch(args: &[String]) -> Result<Command, String> {
-    let usage = "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+fn parse_launch(args: &[String], conversation: bool) -> Result<Command, String> {
+    let usage = if conversation {
+        "Use project PROJECT [--folder DIR] [--copy FROM | --use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]."
+    } else {
+        "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]."
+    };
     let Some((destination, mut rest)) = args.split_first() else {
         return Err(usage.into());
     };
@@ -615,7 +624,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     let mut launch = LaunchThread::default();
     let mut place = PlaceOptions::default();
     match destination.as_str() {
-        "--no-project" => launch.plain_talk = true,
+        "--no-project" if !conversation => launch.plain_talk = true,
         name if valid(name) => launch.project = Some(name.to_owned()),
         _ => return Err(usage.into()),
     }
@@ -645,7 +654,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
             "--model" => &mut launch.model,
             "--effort" => &mut launch.effort,
             "--mode" => &mut launch.mode,
-            "--title" => &mut launch.title,
+            "--title" if !conversation => &mut launch.title,
             "--key" if value.len() <= 128 => &mut launch.request_id,
             _ => return Err(usage.into()),
         };
@@ -669,7 +678,11 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         [end, message] if end == "--" && !message.trim().is_empty() => Some(message.clone()),
         _ => return Err(usage.into()),
     };
-    Ok(Command::Launch(launch))
+    Ok(if conversation {
+        Command::Project(launch)
+    } else {
+        Command::Launch(launch)
+    })
 }
 
 fn parse_delegate(args: &[String]) -> Result<Command, String> {
@@ -946,8 +959,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "copies" {
             return parse_copies(&args[1..]);
         }
-        if first == "launch" {
-            return parse_launch(&args[1..]);
+        if first == "launch" || first == "project" {
+            return parse_launch(&args[1..], first == "project");
         }
         if matches!(first, "capabilities" | "capability-status") {
             return match &args[1..] {
@@ -1964,6 +1977,49 @@ mod tests {
             assert!(read(&[&flag]).is_err());
             assert!(read(&[&flag, "t-example", "extra"]).is_err());
             assert!(read(&[&flag, "--list"]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_project_conversation_takes_launch_choices_and_keeps_independent_launches_distinct() {
+        for args in [
+            &["Book"][..],
+            &[
+                "p-book",
+                "--key",
+                "chapter",
+                "--folder",
+                "/work/book",
+                "--mode",
+                "ask-first",
+                "Read",
+            ],
+            &[
+                "Book",
+                "--harness",
+                "work",
+                "--model",
+                "writer",
+                "--effort",
+                "high",
+                "--switch",
+                "fast=on",
+                "Go",
+            ],
+            &["p-book", "--use-copy", "c-one", "Continue"],
+            &["Book", "--copy", "current", "--exclude", "large", "--", "--help"],
+        ] {
+            let Ok(Command::Launch(expected)) = read(&[&["launch"][..], args].concat()) else {
+                panic!()
+            };
+            assert_eq!(read(&[&["project"][..], args].concat()), Ok(Command::Project(expected)));
+        }
+        for args in [
+            &["project"][..],
+            &["project", "--no-project"],
+            &["project", "Book", "--title", "New"],
+        ] {
+            assert!(read(args).is_err());
         }
     }
 

@@ -7,6 +7,8 @@
 //! real SQLite.
 
 mod catalogs;
+mod conversations;
+pub(crate) use conversations::{ConversationSend, ConversationTarget};
 mod folders;
 mod records;
 mod root_asks;

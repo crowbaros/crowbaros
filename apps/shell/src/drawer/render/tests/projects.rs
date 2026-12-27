@@ -783,6 +783,69 @@ fn a_folder_check_still_in_flight_keeps_creation_disabled(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn the_project_name_opens_its_conversation_and_keeps_disclosure_and_new_thread_separate(cx: &mut TestAppContext) {
+    bind(cx);
+    for (width, theme) in [(360., nullkeel_light()), (760., nullkeel_dark())] {
+        let model = new_thread_before_inventory(cx);
+        model.update(cx, |m, _| {
+            let mut catalog = crate::theme_catalog::showing(&theme);
+            catalog.active.text_size = super::text_size(20);
+            m.themes = Some(catalog);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(920.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"newest","project":"one","title":"Separate work","cwd":"/work/Books"},
+                {"thread":"main","project":"two","conversation":true,"title":"Index","cwd":"/other/Books"}
+            ]}),
+        );
+        win.simulate_keystrokes("ctrl-l home enter");
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        win.simulate_input("Check the map");
+        let draft = model.read_with(win, |m, _| {
+            let snap = m.agent.render_snapshot();
+            assert_eq!(snap.state.cwd(), Some("/work/Books"));
+            assert!(snap.state.thread().is_none());
+            assert!(!snap.state.sending());
+            assert!(
+                snap.unsent_threads
+                    .iter()
+                    .any(|d| d.conversation && d.text == "Check the map")
+            );
+            snap.active_unsent.unwrap()
+        });
+        win.simulate_keystrokes("ctrl-l home right");
+        assert!(control_bounds(&view, win, "thread:newest").is_some());
+        click_drawer_control(&view, win, "project-disclosure:one");
+        assert!(control_bounds(&view, win, "thread:newest").is_none());
+        click_drawer_control(&view, win, "new-thread-in:one");
+        win.simulate_input("Independent");
+        model.read_with(win, |m, _| {
+            assert_ne!(m.agent.render_snapshot().active_unsent, Some(draft.clone()));
+            assert_eq!(m.agent.current_draft(), "Independent");
+        });
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "project-heading:one");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.render_snapshot().active_unsent, Some(draft));
+            assert_eq!(m.agent.current_draft(), "Check the map");
+        });
+        win.simulate_keystrokes("ctrl-l");
+        click_drawer_control(&view, win, "project-heading:two");
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("main"));
+            assert!(!m.agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
 fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestAppContext) {
     assert!(gpui::AssetSource::load(&crate::ui::Assets, "plus").unwrap().is_some());
     bind(cx);
@@ -796,9 +859,9 @@ fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestApp
     win.simulate_keystrokes("ctrl-l");
     assert!(has(win, Role::Button, "New thread in Books"));
     assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
-    click_drawer_control(&view, win, "project-heading:one");
+    click_drawer_control(&view, win, "project-disclosure:one");
     assert!(has(win, Role::Button, "Inspect project Books, /work/Books"));
-    click_drawer_control(&view, win, "project-heading:one");
+    click_drawer_control(&view, win, "project-disclosure:one");
     assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
     click_drawer_control(&view, win, "new-thread-in:one");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
@@ -1729,7 +1792,7 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
                 {"thread":"chapter","title":"Footnotes","project":"one","cwd":"/work/Books","instance":"codex"}
             ]}),
         );
-        win.simulate_keystrokes("ctrl-l enter");
+        win.simulate_keystrokes("ctrl-l right");
         click_drawer_control(&view, win, "thread-details:chapter");
         let opener = "Instructions, skills and tools for this thread";
         super::focus_button(win, opener);
@@ -2011,8 +2074,11 @@ fn a_narrow_sidebar_leaves_room_for_the_project_name_and_request_shortcut(cx: &m
     let heading = control_bounds(&view, win, "project-heading:one").unwrap();
     let request = control_bounds(&view, win, "project-waiting:one").unwrap();
     let add = control_bounds(&view, win, "new-thread-in:one").unwrap();
+    let disclosure = control_bounds(&view, win, "project-disclosure:one").unwrap();
+    let options = control_bounds(&view, win, "project-options:one").unwrap();
+    assert!(request.right() <= options.left() && options.top() >= heading.bottom());
     assert!(
-        heading.size.width >= px(128.) && heading.right() <= add.left(),
+        heading.size.width >= px(128.) && heading.right() <= disclosure.left() && disclosure.right() <= add.left(),
         "{heading:?}"
     );
     assert!(
@@ -3239,7 +3305,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             assert!(has(win, Role::Label, "Effort high"));
             click_drawer_control(&view, win, "stop-thread:notes");
             assert!(model.read_with(win, |m, _| m.agent.state().thread().is_none()));
-            click_drawer_control(&view, win, "project-heading:one");
+            click_drawer_control(&view, win, "project-disclosure:one");
             assert!(control_bounds(&view, win, "thread:notes").is_none());
             click_drawer_control(&view, win, "project-heading:none");
             assert!(control_bounds(&view, win, "thread:home").is_none());
@@ -3501,7 +3567,13 @@ fn keyboard_navigation_keeps_every_project_control_clear_of_the_scroll_fade(cx: 
         };
         let rows: Vec<_> = (0..16)
             .flat_map(|i| {
-                ["project-heading", "new-thread-in", "project-options"].map(|action| format!("{action}:p-{i}"))
+                [
+                    "project-heading",
+                    "project-disclosure",
+                    "new-thread-in",
+                    "project-options",
+                ]
+                .map(|action| format!("{action}:p-{i}"))
             })
             .collect();
         visible(win, &rows[0]);
@@ -3517,7 +3589,7 @@ fn keyboard_navigation_keeps_every_project_control_clear_of_the_scroll_fade(cx: 
         for (i, id) in rows
             .iter()
             .rev()
-            .filter(|id| !id.starts_with("project-options:"))
+            .filter(|id| !id.starts_with("project-options:") && !id.starts_with("project-disclosure:"))
             .enumerate()
         {
             if i > 0 {

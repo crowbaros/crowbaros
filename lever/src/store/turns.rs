@@ -54,6 +54,7 @@ pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
     pub sent_by: Option<i64>,
     pub draft_key: Option<&'a str>,
+    pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
     pub delegate: Option<&'a str>,
@@ -87,6 +88,7 @@ pub(crate) enum QueuedFolder {
 }
 
 pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) conversation: Option<&'a super::ConversationSend>,
     pub(crate) thread_id: &'a str,
     pub(crate) catalog_folder: Option<QueuedFolder>,
     pub(crate) turn_number: u64,
@@ -228,8 +230,8 @@ impl Store {
         {
             return Err("The queued message is no longer waiting.".into());
         }
-        if let Some(thread) = new_thread {
-            self.create_thread(thread_id, &thread, now)?;
+        if let Some(ref thread) = new_thread {
+            self.create_thread(thread_id, thread, now)?;
         }
         if let Some(access) = attachments.access {
             self.save_access(thread_id, access)?;
@@ -252,7 +254,9 @@ impl Store {
             attachments.queued_id,
             attachments.retried_turn,
         )?;
-        if let Some(key) = attachments.draft_key {
+        if let Some(send) = attachments.conversation {
+            self.accept_conversation(send, thread_id, new_thread.is_some())?;
+        } else if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
                     "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
@@ -1384,6 +1388,7 @@ impl Store {
     /// whether it took it: the thread shows it, and it does not go.
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
+            conversation,
             thread_id,
             catalog_folder,
             turn_number,
@@ -1407,6 +1412,9 @@ impl Store {
             .map(|sender| serde_json::to_string(sender).map_err(|_| "could not encode message sender"))
             .transpose()?;
         self.all_or_none("queue the message", || {
+            if let Some(send) = conversation {
+                self.accept_conversation(send, thread_id, false)?;
+            }
             self.conn
                 .execute(
                     "INSERT INTO queued (id, thread_id, turn_number, text, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, sender, mode) \

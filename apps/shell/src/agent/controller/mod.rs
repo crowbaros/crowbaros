@@ -564,7 +564,10 @@ impl AgentController {
 
     pub(crate) fn accepts_image_quote(&self, target: &QuoteTarget) -> bool {
         match target {
-            QuoteTarget::Thread(thread) => self.state.accepts_attachments(thread),
+            QuoteTarget::Thread(thread)
+            | QuoteTarget::Conversation {
+                thread: Some(thread), ..
+            } => self.state.accepts_attachments(thread),
             QuoteTarget::Draft(key) => {
                 !self
                     .composer
@@ -573,7 +576,9 @@ impl AgentController {
                     .any(|draft| &draft.id == key && draft.side.is_some())
                     && !(self.state.in_side() && self.composer.active_unsent.as_ref() == Some(key))
             }
-            QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
+            QuoteTarget::NewThread | QuoteTarget::NewInProject(_) | QuoteTarget::Conversation { thread: None, .. } => {
+                true
+            }
         }
     }
 

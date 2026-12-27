@@ -569,6 +569,7 @@ impl AgentController {
             return Vec::new();
         }
         self.composer.checking_receipt = false;
+        self.state.end_sending(None);
         let mut effects = Vec::new();
         let active = !self.composer.receipt_for_other_draft(&self.state);
         if let Some(thread) = thread {
@@ -1033,6 +1034,9 @@ impl AgentController {
         if missing_thread {
             self.state.enter_list_view();
         }
+        if listing || history || is_sent {
+            self.in_hand.remember_conversation(&self.state);
+        }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);
         }
@@ -1398,6 +1402,7 @@ impl AgentController {
                     ThreadAction::Open(_)
                         | ThreadAction::OpenDraft(_)
                         | ThreadAction::New
+                        | ThreadAction::ProjectConversation(_)
                         | ThreadAction::NewInProject(_)
                         | ThreadAction::SetDestination(_)
                         | ThreadAction::LauncherPrompt { .. }
@@ -2169,7 +2174,13 @@ impl AgentController {
         let (target, chosen) = match at {
             super::types::QuoteAt::Current => (self.composer.quote_target_in_view(&self.state), false),
             super::types::QuoteAt::Chosen(mut target) => {
-                if let QuoteTarget::NewInProject(project) = &mut target {
+                if let QuoteTarget::Conversation { project, thread } = &target {
+                    let row = project.conversation(self.state.threads());
+                    if row.is_some_and(|row| row.archived) || row.map(|row| &row.thread) != thread.as_ref() {
+                        return false;
+                    }
+                }
+                if let QuoteTarget::NewInProject(project) | QuoteTarget::Conversation { project, .. } = &mut target {
                     let Some(current) = self.project.destination(project) else {
                         return false;
                     };

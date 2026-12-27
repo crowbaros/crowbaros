@@ -725,6 +725,7 @@ pub(crate) enum AgentCommand {
         key: String,
     },
     Send {
+        conversation: Option<String>,
         draft_key: Option<String>,
         request: Option<String>,
         project: Option<Box<ProjectSummary>>,
@@ -742,6 +743,7 @@ pub(crate) enum AgentCommand {
         delegate: Option<SendDelegate>,
     },
     Retry {
+        conversation: Option<String>,
         thread: String,
         request: Option<String>,
         retry: SendRetry,

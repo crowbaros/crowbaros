@@ -1,0 +1,375 @@
+use super::{
+    ClientRequest, Connection, Ended, NextSelection, Reply, Result, Selection, ThreadActivity, after_delivery, deliver,
+    lines, plain, refused, resume,
+};
+use crate::{commands::retry_key, places, render::mode_name};
+use crowbar_protocol::lever::{
+    CONFIGURED_ACCESS, CheckWorkFolder, EarlierLaunch, LaunchCopy, LaunchThread, LaunchWorkspace, ProjectCopies,
+    ProjectCopy, ProjectStart, ProjectSummary, ThreadSummary, WorkFolder,
+};
+
+fn choose<'a>(projects: &'a [ProjectSummary], hidden: &'a [ProjectSummary], query: &str) -> Option<&'a ProjectSummary> {
+    let all = || projects.iter().chain(hidden);
+    let project = if let Some(project) = all().find(|p| p.id == query) {
+        project
+    } else {
+        let mut matching = all().filter(|p| p.name == query);
+        let Some(project) = matching.next() else {
+            eprintln!(
+                "No project named {}. Use crowbar-agent projects to see names and IDs.",
+                plain(query)
+            );
+            return None;
+        };
+        if matching.next().is_some() {
+            eprintln!("Several projects have that name. Use the project ID.");
+            for p in all().filter(|p| p.name == query) {
+                eprintln!("{}  {}", plain(&p.id), plain(&p.primary));
+            }
+            return None;
+        }
+        project
+    };
+    if project.archive.is_some() || !projects.iter().any(|p| p.id == project.id) {
+        eprintln!("Restore or reopen this project in the drawer first.");
+        return None;
+    }
+    Some(project)
+}
+
+fn copy(lever: &mut Connection, project: &str, id: &str) -> Result<Option<ProjectCopy>> {
+    let reply = lever.request(&ClientRequest::ProjectCopies(ProjectCopies {
+        project: project.into(),
+        id: Some(id.into()),
+        before: None,
+    }))?;
+    let Reply::ProjectCopies { copies, .. } = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    Ok(copies.into_iter().find(|row| row.copy.id == id).map(|row| row.copy))
+}
+
+fn continuing(lever: &mut Connection, options: &LaunchThread, row: &ThreadSummary, id: &str) -> Result<bool> {
+    if row.archived {
+        eprintln!("Restore this project conversation in the drawer before sending.");
+        return Ok(false);
+    }
+    eprintln!("Thread  {}", plain(&row.thread));
+    let source = match &row.copy {
+        Some(copy) => {
+            eprintln!("Separate copy  {}  {}", plain(&copy.copy_id), plain(&copy.copy_path));
+            eprintln!("Copied from  {}", plain(&copy.copy_source));
+            &copy.copy_source
+        }
+        None => {
+            eprintln!("Folder  {}", plain(&row.cwd));
+            &row.cwd
+        }
+    };
+    let same = match &options.workspace {
+        None => true,
+        Some(LaunchWorkspace::Root { .. }) => row.copy.is_none(),
+        Some(LaunchWorkspace::ExistingCopy { id, .. }) => {
+            row.copy.as_ref().is_some_and(|c| Some(&c.copy_id) == id.as_ref())
+        }
+        Some(LaunchWorkspace::Copy(plan)) => {
+            if let (Some(key), Some(saved)) = (&options.request_id, &row.copy) {
+                copy(lever, id, &saved.copy_id)?.is_some_and(|c| {
+                    c.key == *key
+                        && plan.start.as_ref().is_none_or(|start| start == &c.start)
+                        && plan.exclude == c.requested_exclusions
+                        && plan
+                            .branch
+                            .as_ref()
+                            .is_none_or(|b| c.git.as_ref().is_some_and(|git| b == &git.branch))
+                })
+            } else {
+                false
+            }
+        }
+    };
+    if !same || options.cwd.as_ref().is_some_and(|folder| folder != source) {
+        eprintln!("This conversation keeps its working folder. Use launch for a separate thread.");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn show_access(mode: &str) {
+    eprintln!("Access  {}", mode_name(mode));
+    super::onboarding::show_access(mode);
+}
+
+fn check_choices(
+    lever: &mut Connection,
+    options: &LaunchThread,
+    start: &ProjectStart,
+    access: Option<&str>,
+) -> Result<bool> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: options.instance.clone().or_else(|| start.instance.clone()),
+        cwd: options.cwd.clone(),
+        refresh: false,
+        include_hidden: false,
+    })?;
+    let Reply::Models { offer, .. } = reply else {
+        refused(&reply);
+        return Ok(false);
+    };
+    if access == Some(CONFIGURED_ACCESS)
+        && let Some(mode) = offer.modes.first()
+    {
+        show_access(&mode.id);
+    }
+    let uses_project = start.instance == offer.instance;
+    let model = options
+        .model
+        .as_ref()
+        .or_else(|| start.model.as_ref().filter(|_| uses_project))
+        .or(offer.default_model.as_ref());
+    let effort = options.effort.as_ref().or_else(|| {
+        start
+            .effort
+            .as_ref()
+            .filter(|_| uses_project && (start.model.is_none() || start.model.as_ref() == model))
+    });
+    if let (Some(model), Some(effort)) = (model, effort) {
+        let reply = lever.request(&ClientRequest::Efforts {
+            instance: offer.instance,
+            cwd: options.cwd.clone(),
+            model: model.clone(),
+        })?;
+        let Reply::Efforts { efforts, .. } = reply else {
+            refused(&reply);
+            return Ok(false);
+        };
+        if !efforts.iter().any(|level| level.id == *effort) {
+            eprintln!("This Model does not offer that effort here. Check the project choices.");
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) struct Destination {
+    id: String,
+    options: LaunchThread,
+    start: Option<Box<ProjectStart>>,
+    prepare: Option<(Box<WorkFolder>, LaunchCopy)>,
+    unsent: Option<String>,
+    interactive: bool,
+    access: Option<String>,
+}
+
+impl Destination {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn place(&mut self, lever: &mut Connection) -> Result<bool> {
+        let options = &mut self.options;
+        if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &options.workspace {
+            let Some(copy) = copy(lever, &self.id, id)? else {
+                eprintln!("Choose an available project copy.");
+                return Ok(false);
+            };
+            places::show_copy(&copy);
+            options.cwd = Some(copy.working.path);
+            return Ok(true);
+        }
+        let Ok(folder) = places::visit(
+            lever,
+            &CheckWorkFolder {
+                project: self.id.clone(),
+                folder: options.cwd.clone(),
+                request_id: options.request_id.clone(),
+            },
+        )?
+        else {
+            return Ok(false);
+        };
+        eprintln!("Folder  {}", plain(&folder.folder));
+        if let Some(others) = folder.others() {
+            eprintln!("{}", plain(&others));
+        }
+        options.cwd = Some(folder.folder.clone());
+        let plan = match &options.workspace {
+            Some(LaunchWorkspace::Copy(plan)) => plan.as_ref().clone(),
+            None if folder.earlier == Some(EarlierLaunch::Copy) || folder.copy_by_default => LaunchCopy::default(),
+            _ => {
+                options.workspace = Some(LaunchWorkspace::Root { folder: None });
+                return Ok(true);
+            }
+        };
+        eprintln!(
+            "Separate copy on first send  {}",
+            plain(&plan.start.clone().unwrap_or_default().describe())
+        );
+        self.prepare = Some((folder, plan));
+        Ok(true)
+    }
+
+    fn refused(&self) -> Ended {
+        if self.interactive {
+            eprintln!("Use /resend to try this message again.");
+        }
+        Ended::Failed
+    }
+
+    pub(super) fn send(
+        &mut self,
+        lever: &mut Connection,
+        thread: &mut Option<String>,
+        line: String,
+        activity: &mut ThreadActivity,
+    ) -> Result<Ended> {
+        let line = if line.trim() == "/resend"
+            && let Some(draft) = &self.unsent
+        {
+            draft.clone()
+        } else {
+            line
+        };
+        self.unsent = Some(line.clone());
+        let options = &mut self.options;
+        let key = match &options.request_id {
+            Some(key) => key.clone(),
+            None => retry_key()?,
+        };
+        options.request_id = Some(key.clone());
+        eprintln!("To retry this message, use --key {}", plain(&key));
+        if let Some((folder, plan)) = &self.prepare {
+            let Some(copy) = places::prepare(lever, folder, plan, key.clone())? else {
+                return Ok(self.refused());
+            };
+            options.cwd = Some(copy.working.path);
+            options.workspace = Some(LaunchWorkspace::ExistingCopy {
+                id: Some(copy.id),
+                path: None,
+            });
+            self.prepare = None;
+        }
+        if let Some(start) = self.start.as_deref()
+            && !check_choices(lever, options, start, self.access.as_deref())?
+        {
+            return Ok(self.refused());
+        }
+        let request = ClientRequest::Send {
+            conversation: Some(self.id.clone()),
+            request: None,
+            draft_key: Some(key),
+            expected_start: self.start.clone(),
+            project: thread.is_none().then(|| self.id.clone()),
+            thread: thread.clone(),
+            retry: None,
+            text: line,
+            cwd: options.cwd.clone(),
+            workspace: options.workspace.clone(),
+            instance: options.instance.clone(),
+            mode: options.mode.clone(),
+            model: options.model.clone(),
+            effort: options.effort.clone(),
+            switches: options.switches.clone().filter(|s| thread.is_none() || !s.is_empty()),
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            delegate: None,
+        };
+        let reply = deliver(lever, &request)?;
+        let ended = if let Reply::DraftResolved { thread: Some(id), .. } = reply {
+            eprintln!("Lever already accepted this message in {}.", plain(&id));
+            *thread = Some(id.clone());
+            resume(lever, &id, activity)?.map_or(Ended::Failed, |state| state.last)
+        } else {
+            let outcome = after_delivery(lever, thread, reply, activity)?;
+            if !matches!(outcome.selection, NextSelection::Clear) {
+                self.refused();
+                return Ok(outcome.ended);
+            }
+            outcome.ended
+        };
+        self.unsent = None;
+        self.start = None;
+        self.options = LaunchThread::default();
+        Ok(ended)
+    }
+}
+
+pub(crate) fn open(lever: &mut Connection, mut options: LaunchThread) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Projects { watch: false })?;
+    let Reply::Projects { projects, hidden, .. } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    let Some(project) = choose(&projects, &hidden, options.project.as_deref().unwrap_or_default()) else {
+        return Ok(Ended::Failed);
+    };
+    let reply = lever.request(&ClientRequest::List {
+        watch: false,
+        archived: true,
+    })?;
+    let Reply::List { threads } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    let row = project.conversation(&threads);
+    let message = options.message.take();
+    let mut destination = Destination {
+        id: project.id.clone(),
+        options,
+        start: None,
+        prepare: None,
+        unsent: None,
+        interactive: message.is_none(),
+        access: None,
+    };
+    eprintln!("Project conversation  {}  {}", plain(&project.name), plain(&project.id));
+    let access = if let Some(row) = row {
+        if !continuing(lever, &destination.options, row, &project.id)? {
+            return Ok(Ended::Failed);
+        }
+        destination.options.cwd = None;
+        destination.options.workspace = None;
+        destination.options.mode.clone().or_else(|| row.mode.clone())
+    } else {
+        if !destination.place(lever)? {
+            return Ok(Ended::Failed);
+        }
+        let reply = lever.request(&ClientRequest::Instances)?;
+        let Reply::Instances(snapshot) = reply else {
+            refused(&reply);
+            return Ok(Ended::Failed);
+        };
+        let default = snapshot.default_instance();
+        let start = project.start.clone().for_send(default);
+        let selected = destination
+            .options
+            .instance
+            .as_deref()
+            .or(start.instance.as_deref())
+            .or(default);
+        let config = snapshot
+            .instances
+            .iter()
+            .find(|i| Some(i.config.id.as_str()) == selected);
+        let mode = destination
+            .options
+            .mode
+            .as_deref()
+            .or_else(|| start.mode_for(selected?, default))
+            .unwrap_or_else(|| snapshot.new_thread.start_mode(config.map(|i| &i.config)))
+            .to_owned();
+        destination.start = Some(Box::new(start));
+        Some(mode)
+    };
+    if let Some(mode) = access.as_deref() {
+        show_access(mode);
+    }
+    destination.access = access;
+    let mut thread = row.map(|row| row.thread.clone());
+    match message {
+        Some(line) => destination.send(lever, &mut thread, line, &mut ThreadActivity::default()),
+        None => lines(lever, thread.as_deref(), Selection::default(), Some(destination)),
+    }
+}

@@ -564,6 +564,7 @@ pub(crate) struct WaitedTurn {
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub conversation: bool,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
