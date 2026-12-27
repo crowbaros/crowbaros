@@ -1625,12 +1625,12 @@ impl ClaudeHarness {
                 }
                 if let Some(raw_mode) = value.get("permissionMode") {
                     let Some(mode) = raw_mode.as_str().and_then(from_claude_mode) else {
-                        self.revoke_background_request(None);
+                        self.revoke_background_access(None);
                         return;
                     };
                     let changed = self.session_modes.get(&session_id).map(String::as_str) != Some(mode);
                     if changed {
-                        self.revoke_background_request(None);
+                        self.revoke_background_access(None);
                         self.session_modes.insert(session_id, mode.to_string());
                         events.push(HarnessEvent::CatalogUpdated {
                             thread_id,
@@ -1914,6 +1914,13 @@ impl ClaudeHarness {
             });
             self.begin_own_turn(events);
         }
+    }
+
+    pub(super) fn revoke_background_access(&mut self, turn: Option<u64>) {
+        self.pending_prompt
+            .request
+            .take_if(|request| turn.is_none_or(|turn| turn == request.turn));
+        self.caller.revoke_background_request(turn);
     }
 
     pub(super) fn stop_main_run(&mut self, whole_thread: bool) {

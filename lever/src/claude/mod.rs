@@ -852,10 +852,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn revoke_background_request(&mut self, turn: Option<u64>) {
-        self.pending_prompt
-            .request
-            .take_if(|request| turn.is_none_or(|turn| turn == request.turn));
-        self.caller.revoke_background_request(turn);
+        self.revoke_background_access(turn);
     }
 
     fn reporting_request(&self) -> Option<&crate::harness::BackgroundRequest> {

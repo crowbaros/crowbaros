@@ -1074,7 +1074,11 @@ impl Service {
     }
 
     fn own_turn_wait(&self, thread: &str) -> Option<Duration> {
-        let Some(harness) = self.thread_harness(thread).filter(|h| h.starting_own_turn()) else {
+        let Some(harness) = self
+            .harnesses
+            .harness(&HarnessKey::Thread(thread.to_owned()))
+            .filter(|h| h.starting_own_turn())
+        else {
             return Some(Duration::ZERO);
         };
         Some(self.wake_quiet.saturating_sub(harness.own_turn_announced()?.elapsed()))
