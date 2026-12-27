@@ -44,7 +44,7 @@ pub(super) struct Desktop {
 }
 
 fn usable_wallpaper<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<SavedWallpaper>, D::Error> {
-    usable(deserializer, SavedWallpaper::validate)
+    usable(deserializer, SavedWallpaper::validate_own)
 }
 
 impl Default for Desktop {

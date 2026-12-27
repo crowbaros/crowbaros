@@ -356,14 +356,30 @@ fn a_lock_screen_wallpaper_this_build_cannot_read_follows_the_desktop() {
     home.store.apply_theme("nord", None).unwrap();
     home.lock(LockEdit::Personal(&pixels(Origin::Personal, 6)));
     let record: serde_json::Value = serde_json::from_slice(&fs::read(home.store.active_path()).unwrap()).unwrap();
-    let mut unsafe_id = record["desktop"]["lock_wallpaper"].clone();
-    unsafe_id["picture"]["id"] = "../photo".into();
-    for damage in [serde_json::json!(7), serde_json::json!({"scene": "dawn"}), unsafe_id] {
+    let own = &record["desktop"]["lock_wallpaper"];
+    let edited = |at: &str, value: serde_json::Value| {
+        let mut own = own.clone();
+        assert_ne!(own.pointer(at), Some(&value));
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        own.pointer_mut(parent).unwrap()[key] = value;
+        own
+    };
+    for damage in [
+        serde_json::json!(7),
+        serde_json::json!({"scene": "dawn"}),
+        edited("/picture/id", "../photo".into()),
+        edited("/picture/info/revision", "newest".into()),
+        edited("/picture/info/width", 0.into()),
+        edited("/picture/info/height", 100_000.into()),
+        edited("/picture/info/reduced_from", serde_json::json!([1, 0])),
+        edited("/setup/keep", false.into()),
+        edited("/setup/plain", serde_json::json!({"kind": "solid"})),
+    ] {
         let mut record = record.clone();
         record["desktop"]["lock_wallpaper"] = damage;
         fs::write(home.store.active_path(), record.to_string()).unwrap();
         let saved = home.store.saved_appearance().unwrap().unwrap();
-        assert_eq!((saved.theme_id(), saved.lock_wallpaper()), ("nord", None));
+        assert_eq!((saved.theme_id(), saved.lock_wallpaper()), ("nord", None), "{record}");
         assert!(saved.can_undo());
         home.lock(LockEdit::Plain(Plain::Solid));
     }

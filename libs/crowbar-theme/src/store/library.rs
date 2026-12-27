@@ -241,6 +241,9 @@ impl ThemeStore {
     /// published pixels.
     #[cfg(feature = "images")]
     pub fn original_family(&self, id: &str, file: &str, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
+        if info.origin != wallpaper::Origin::Bundled {
+            return None;
+        }
         let theme = self.get_theme(id)?;
         let family = self.collection_family(&theme, file)?;
         let path = self.resolve_background_path(&theme, Some(file))?;

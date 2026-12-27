@@ -202,11 +202,19 @@ impl SavedWallpaper {
             return Err(invalid("The saved background name or revision is invalid."));
         }
         if let Some(picture) = &self.picture
-            && (!files::valid_digest(&picture.id) || !wallpaper::valid_revision(&picture.info.revision))
+            && (!files::valid_digest(&picture.id) || picture.info.validate().is_err())
         {
-            return Err(invalid("Invalid saved wallpaper ID or revision."));
+            return Err(invalid("Invalid saved wallpaper ID, revision or size."));
         }
         Ok(())
+    }
+
+    pub(super) fn validate_own(&self) -> io::Result<()> {
+        let keeps_colors = self.setup.plain.is_none_or(|plain| plain.kept.is_some());
+        if self.background.is_some() || !self.setup.keep || !keeps_colors {
+            return Err(invalid("The saved lock screen wallpaper does not stay by itself."));
+        }
+        self.validate()
     }
 
     pub(super) fn verify(&self, dir: &Path) -> io::Result<()> {
