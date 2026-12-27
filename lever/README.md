@@ -2172,7 +2172,11 @@ ACP today:
     keeps the latest match. A one-time wait keeps the first. Two waits
     of one thread start their turns one after the other.
 
-  **A Stop holds every saved wait.** A `stop` holds the saved waits of the
+  **Stopping a goal holds its own waits.** A wait held for a stopped goal
+  (`"held":"goal"`) stays held across messages, restarts and Resume.
+  End that wait and set a new one for any work you still want.
+
+  **Stopping a thread holds its saved waits.** A `stop` holds the saved waits of the
   thread it stops, whether or not a turn works, and `stop-all` holds every
   thread's. Both end [Claude Code jobs](#claude-code-jobs) in the threads
   they stop.
@@ -2192,7 +2196,7 @@ ACP today:
   thread. Its message lifts no hold and subscribes it to no events.
   Lever refuses a send if the process that connected is gone or its
   identity cannot be checked. See [who can read a thread](#who-can-read-a-thread)
-  for the limits of this check. After a Stop, Lever allows no new waits
+  for the limits of this check. After a thread Stop, Lever allows no new waits
   until the person's next message. Both the hold and the bar on new waits
   survive a restart. An event a wait's record could not take is kept and
   offered again every 5 s.
@@ -8294,8 +8298,11 @@ Messages that wait go one at a time, in the order sent, each as its own
 turn, in the thread's mode, Model, and effort as they are when it goes. One goes when the turn before it ends
 `done` or `failed`, unless [Retry goes first](#sending-a-message-again), and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
-place ahead of those sent after it. Stop drops the messages waiting
-on the thread and keeps them in the record as `dropped`. A message
+place ahead of those sent after it. Stopping a thread drops the messages waiting
+on it and keeps them in the record as `dropped`. Stopping a goal drops only
+its messages. When its turn ends as `stopped`, other messages can go in order.
+Lever drops a queued goal message if its harness instance or access mode
+has changed. Check the goal and access before sending it again. A message
 already on its way to Codex, Antigravity or Claude Code can still be `uncertain`
 if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as

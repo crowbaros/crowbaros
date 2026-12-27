@@ -193,7 +193,7 @@ The files of a project, or of its copy, as they were before one turn, kept so th
 _Avoid_: Snapshot, checkpoint, backup
 
 **Wait**:
-A thread's standing by for something that happens on the machine: a window opens, a process ends, a service starts or fails, a notification comes, a file in its project changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. A Stop holds every wait until the person's next message, and keeps it.
+A thread's standing by for something that happens on the machine: a window opens, a process ends, a service starts or fails, a notification comes, a file in its project changes, or a time comes. It ends a pause in a turn, or starts the thread's next one. A schedule is a wait on the clock. Stopping a thread holds its saved waits until the person's next message. Waits held for a stopped goal stay held even after the person resumes it.
 _Avoid_: Trigger, hook, subscription
 
 **Subagent**:
@@ -389,7 +389,7 @@ To send a message into a thread's turn while it works, for the harness to take i
 _Avoid_: Interject
 
 **Queued message**:
-A message the person sent while a thread works that its harness did not take into the turn. It waits in the thread and goes as its own turn once the turns before it end. A Stop drops it, and the person can take it back before it goes.
+A message the person sent while a thread works that its harness did not take into the turn. It waits in the thread and goes as its own turn once the turns before it end. The person can take it back before it goes. Stopping the thread drops every queued message. Stopping a goal drops only that goal's messages.
 _Avoid_: Draft, pending message
 
 **Draft**:

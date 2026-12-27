@@ -679,12 +679,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   each with its ID, its thread, what it waits on and how it stands. It
   shows holds, events that came and when a schedule comes next. The full
   note, when present, follows on indented lines. `crowbar-agent end-wait W` ends
-  one. A message sent from a terminal lifts the hold a Stop put on its
-  thread's waits, as one sent from the Agent's surface does.
+  one. Your next message in the terminal or drawer lifts the hold
+  from stopping the thread. Waits held for a stopped goal stay held
+  even after Resume. End the old wait and ask for a new one.
   Claude Code jobs in the same thread share one ID. The list shows
   each job's next local time when known and when a repeating job expires.
-  Stop or restart ends all Claude Code jobs in this thread. Ending their
-  group leaves saved waits alone. If other work is using the process,
+  Stopping the thread or restarting Lever ends all Claude Code jobs in
+  this thread. Ending their group leaves saved waits alone. If other work is using the process,
   wait for it to finish or stop the whole thread. Ask the Agent to use
   `set_wait` for reminders that need to survive a restart.
 

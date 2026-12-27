@@ -994,7 +994,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 fn set_wait_definition() -> Value {
     json!({
         "name": TOOL_SET_WAIT,
-        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts the hold. Returns a wait ID.",
+        "description": "Use this for reminders and work that must outlast a restart. Start a future turn on an event or schedule. Its first words are your note. Say what to do, what to work on and what result to report so it makes sense without the conversation. A note is required for time and optional for events. A thread can keep eight waits. Repeating events keep the latest match and start turns at least a minute apart. A 13th turn in an hour holds that wait. Stop holds saved waits. The person's next message lifts a thread Stop. Waits held for a stopped goal stay held even after Resume. Returns a wait ID.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2089,6 +2089,10 @@ mod tests {
         let tools = tool_definitions_with_extra(&thread_action_definitions());
         for (name, phrase) in [
             (TOOL_SET_WAIT, "Stop holds saved waits"),
+            (
+                TOOL_SET_WAIT,
+                "Waits held for a stopped goal stay held even after Resume",
+            ),
             (TOOL_LIST_WAITS, "saved waits and any group of Claude Code jobs"),
             (TOOL_END_WAIT, "Cancel one saved wait"),
             (TOOL_STOP_THREAD, "hold saved waits and end any Claude Code jobs"),

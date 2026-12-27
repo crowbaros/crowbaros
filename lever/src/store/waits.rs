@@ -184,9 +184,10 @@ impl Store {
         self.wait(id)
     }
 
-    /// Lifts the hold on every held wait of a thread. A wait held for coming
-    /// too often forgets when it started turns, and starts afresh; one a Stop
-    /// held keeps them, so a Stop and a message do not reset its bounds.
+    /// Lifts holds for a thread Stop or for coming too often. A wait held
+    /// for coming too often forgets when it started turns. A wait held by
+    /// a thread Stop keeps those times. Passed waits and waits held for a
+    /// stopped goal stay held.
     /// Returns the waits it lifted.
     pub fn lift_waits(&self, thread_id: &str, now: i64) -> Result<Vec<WaitRecord>, String> {
         self.all_or_none("lift waits", || {
