@@ -207,6 +207,14 @@ impl IncomingEvent {
         matches!(&self.tag, serde_json::Value::String(name) if name == "snapshot")
     }
 
+    pub(super) fn changes_lock(&self) -> Option<bool> {
+        match self.parsed {
+            ParsedEvent::Valid(WireEvent::Locked) => Some(true),
+            ParsedEvent::Valid(WireEvent::Unlocked) => Some(false),
+            _ => None,
+        }
+    }
+
     fn into_event(self) -> Option<Event> {
         match self.parsed {
             ParsedEvent::Valid(event) => event.into_event(),
@@ -1148,6 +1156,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn closed(&self) -> bool;
     /// Asks the compositor to lock the session, or to unlock it.
     fn lock(&self, locked: bool) -> Result<()>;
+    fn unlocked_for(&self) -> Option<Duration>;
     fn start_screensaver(&self) -> Result<()>;
     /// Asks the compositor to give the Agent's surface the keyboard, or to
     /// give it back to the window that had it.

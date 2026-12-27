@@ -26,6 +26,7 @@ use crate::agent::AgentViewSnapshot;
 use crate::compositor::{Adapter, CompositorClient};
 use crate::events::{Event, Sender};
 use crate::launcher_client::LauncherClient;
+use crate::quote_intake::is_the_persons;
 
 fn runtime() -> Result<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is required")?)
@@ -100,7 +101,25 @@ fn same_user(stream: &UnixStream) -> bool {
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
+const NO_AGENT_LOCK_AFTER_SIGN_IN: Duration = Duration::from_secs(60);
+
+fn lock(from_person: bool, adapter: &dyn Adapter) -> Result<serde_json::Value> {
+    adapter.pump();
+    let just_signed_in = adapter
+        .unlocked_for()
+        .is_some_and(|since| since < NO_AGENT_LOCK_AFTER_SIGN_IN);
+    if just_signed_in && !from_person {
+        bail!("The person signed in less than a minute ago, so only they can lock the desktop now");
+    }
+    adapter.lock(true)?;
+    Ok(serde_json::json!(Reply::Ok))
+}
+
 fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Value {
+    handle_display_request_from(true, line, adapter)
+}
+
+fn handle_display_request_from(from_person: bool, line: &str, adapter: &dyn Adapter) -> serde_json::Value {
     let request = match Request::read(line) {
         Ok(request) => request,
         Err(refused) => return refusal(&refusal_text(&refused)),
@@ -119,7 +138,7 @@ fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Valu
         | Request::RevertOutput(_) => adapter.configure_output(serde_json::json!(request)),
         Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
         Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
-        Request::Lock => adapter.lock(true).map(|()| serde_json::json!(Reply::Ok)),
+        Request::Lock => lock(from_person, adapter),
         Request::ConfigureWindowDefault(_) => configure(&request, |sent| adapter.configure_window_default(sent)),
         Request::ConfigureWindowApp(_) => configure(&request, |sent| adapter.configure_window_app(sent)),
         Request::ClearWindowPlacement(_) => configure(&request, |sent| adapter.clear_window_placement(sent)),
@@ -280,7 +299,7 @@ pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: Launc
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
             let reply = match read_bounded_line(&stream, 4096) {
                 Ok(line) => match compositor.adapter() {
-                    Ok(adapter) => handle_display_request(&line, adapter.as_ref()),
+                    Ok(adapter) => handle_display_request_from(is_the_persons(&stream), &line, adapter.as_ref()),
                     Err(e) => refusal(&e.to_string()),
                 },
                 Err(_) => refusal("Invalid or oversized display request"),
@@ -653,6 +672,59 @@ mod tests {
                 .collect()
         });
         (patient(ours, None), peer)
+    }
+
+    #[test]
+    fn the_bridge_waits_for_a_lock_that_a_display_showing_nothing_holds_for_a_second() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let held = ours.try_clone().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            read_frame(&mut theirs);
+            std::thread::sleep(Duration::from_secs(1));
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs
+        });
+        let compositor = Compositor::new(ours, None).unwrap();
+        let usual = held.read_timeout().unwrap();
+
+        let reply = handle_display_request(contract!("../shell-control/lock.request"), &compositor);
+
+        assert_eq!(reply, serde_json::json!({"reply": "ok"}));
+        assert_eq!(held.read_timeout().unwrap(), usual);
+        let _peer_end = peer.join().unwrap();
+    }
+
+    #[test]
+    fn only_the_person_can_lock_the_desktop_again_right_after_they_sign_in() {
+        const LOCK: &str = contract!("../shell-control/lock.request");
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let mut events = theirs.try_clone().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            for _ in 0..3 {
+                assert_eq!(read_frame(&mut theirs), r#"{"op":"lock"}"#);
+                theirs
+                    .write_all(&[framed(r#"{"event":"locked"}"#), framed(r#"{"reply":"ok"}"#)].concat())
+                    .unwrap();
+            }
+            theirs
+        });
+        let compositor = patient(ours, None);
+        let ok = serde_json::json!({"reply": "ok"});
+
+        for _ in 0..2 {
+            assert_eq!(handle_display_request_from(false, LOCK, &compositor), ok);
+        }
+        events.write_all(&framed(r#"{"event":"unlocked"}"#)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                handle_display_request_from(false, LOCK, &compositor),
+                refusal("The person signed in less than a minute ago, so only they can lock the desktop now")
+            );
+        }
+        assert_eq!(handle_display_request_from(true, LOCK, &compositor), ok);
+        let _peer_end = peer.join().unwrap();
     }
 
     #[test]

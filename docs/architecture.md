@@ -1270,8 +1270,10 @@ outside service where the machine is, with nobody asking it to.
   shell's word does not unlock the desktop.
 - **The person's programs may lock and never unlock.** `crowbar power lock`
   and **Lock Now** in Studio Settings send `lock` over the settings bridge,
-  which carries no `unlock`. An Agent can lock the desktop too. That costs the
-  person a password and gives the Agent nothing.
+  which carries no `unlock`. An Agent can lock the desktop too, but not in the
+  first minute after the person signs in. A thread that locks it over and over
+  then leaves them time for Super+Escape, which does nothing while the desktop
+  is locked. The shell tells the two apart by the caller's control group.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 

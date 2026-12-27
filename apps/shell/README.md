@@ -2560,7 +2560,8 @@ exercise the choices and verify which prompts reach the harness.
   It also answers `frame_capabilities` from the same negotiation the shell
   uses for window frames. Apps cannot set frames or cursors on this socket.
   `lock` locks the desktop, for `crowbar power lock` and **Lock Now** in Studio
-  Settings. `unlock` is refused there.
+  Settings. `unlock` is refused there, and so is a `lock` from an Agent in the
+  first minute after the person signs in, so that they have time to stop it.
   Before serving requests, it reads saved Input and Power files through the
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never
