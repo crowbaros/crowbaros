@@ -42,6 +42,44 @@ proptest! {
 }
 
 #[test]
+fn version_review_excludes_ignored_output_but_counts_tracked_files_under_ignored_directories() {
+    let fixture = Fixture::repository();
+    put(&fixture.source, ".gitignore", "/target/\n/node_modules/\n");
+    put(&fixture.source, "target/kept/page", "tracked");
+    fixture.commit("with tracked file");
+    let copy = made(&fixture, "ignored");
+    let root = at(&copy);
+    let before = revision(&copy);
+    put(root, "target/debug/deps/app", "compiled");
+    fs::hard_link(root.join("target/debug/deps/app"), root.join("target/debug/app")).unwrap();
+    fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+    symlink(&fixture.source, root.join("node_modules/.bin/check")).unwrap();
+    assert_eq!(revision(&copy), before);
+    put(root, "target/debug/deps/app", "rebuilt");
+    assert_eq!(revision(&copy), before);
+    put(root, "target/kept/page", "revised");
+    assert_ne!(revision(&copy), before);
+    fs::remove_file(root.join("target/kept/page")).unwrap();
+    symlink(fixture.source.join("page"), root.join("target/kept/page")).unwrap();
+    assert!(version::revision(&copy, Instant::now() + TIME_LIMIT, false).is_err());
+    fs::remove_file(root.join("target/kept/page")).unwrap();
+    fs::remove_dir(root.join("target/kept")).unwrap();
+    symlink(&fixture.source, root.join("target/kept")).unwrap();
+    assert!(version::revision(&copy, Instant::now() + TIME_LIMIT, false).is_err());
+}
+
+#[test]
+fn version_review_names_an_expired_check_separately_from_unreadable_source() {
+    let fixture = Fixture::new();
+    let copy = made(&fixture, "one");
+    let expired = version::revision(&copy, Instant::now(), false).unwrap_err();
+    assert!(expired.message().contains("seconds"), "{}", expired.message());
+    symlink(&fixture.source, at(&copy).join("outside")).unwrap();
+    let link = version::revision(&copy, Instant::now() + TIME_LIMIT, false).unwrap_err();
+    assert_ne!(expired.message(), link.message());
+}
+
+#[test]
 fn a_git_start_compares_the_staged_version_even_when_the_working_files_are_the_same() {
     let fixture = Fixture::repository();
     fixture.commit("first");

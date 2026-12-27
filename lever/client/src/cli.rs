@@ -1879,6 +1879,27 @@ mod tests {
     }
 
     #[test]
+    fn version_review_requires_separate_branch_names_for_alternatives() {
+        let options = [
+            "parent",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "example",
+            "--effort",
+            "high",
+            "--copy",
+            "current",
+            "--branch",
+            "ending",
+        ];
+        assert!(read(&[&["delegate"][..], &options, &["Brief"]].concat()).is_ok());
+        let refused = read(&[&["alternatives"][..], &options, &["Brief", "Long"]].concat()).unwrap_err();
+        assert!(refused.contains("--branch"), "{refused}");
+    }
+
+    #[test]
     fn alternatives_give_each_brief_a_fresh_copy_of_the_same_start() {
         let ask = |rest: &[&str]| {
             let mut args = vec![

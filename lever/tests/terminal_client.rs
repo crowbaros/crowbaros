@@ -1581,6 +1581,61 @@ fn project_definitions_keep_only_the_id_and_authored_text_in_git() {
     assert_eq!(blobs, [text.as_bytes()]);
 }
 
+fn endings_reply(saved: bool) -> Value {
+    let versions = [("task-quiet", "t-first"), ("task-practical", "t-second")].map(|(task, thread)| {
+        let mut row = json!({
+            "task":task, "name":task, "assigned":"done", "child":{"thread":thread,"turn":1},
+            "copy":{"copy_id":format!("c-{task}"),"copy_path":format!("/copies/{task}"),"copy_source":"/book"},
+            "alternative":{"project":"book","source_identity":"book","working_identity":thread,"basis":"a".repeat(64),
+                "observed":1,"decision":u8::from(saved)},
+            "latest":{"turn":1,"outcome":"done","reported":["chapter.txt"],"unattributed":[],"comparison":"complete","omitted":0},
+            "revision":"b".repeat(64)
+        });
+        if saved {
+            row["alternative"]["chosen"] = json!({"turn":1,"outcome":"done","revision":row["revision"],"at":2});
+        }
+        row
+    });
+    json!({"reply":"versions","thread":"t-book","group":"g-endings","review":"c".repeat(64),"versions":versions})
+}
+
+#[test]
+fn version_review_never_confirms_a_missing_extra_or_outdated_choice_in_the_terminal() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    for case in ["missing", "empty", "different", "duplicate", "stale", "clear"] {
+        let mut reply = endings_reply(true);
+        let rows = &mut reply["versions"];
+        match case {
+            "missing" => rows[0]["alternative"]["chosen"] = Value::Null,
+            "empty" => *rows = json!([]),
+            "different" => rows[1]["task"] = json!("other"),
+            "duplicate" => rows[1]["task"] = json!("task-quiet"),
+            "stale" => rows[1]["revision"] = json!("d".repeat(64)),
+            _ => {}
+        }
+        let digest = "a".repeat(64);
+        let mut args = vec!["versions", "t-book", "g-endings", "--review", &digest];
+        if case == "clear" {
+            args.push("--clear");
+        } else {
+            args.extend(["--choose", "task-quiet", "--choose", "task-practical"]);
+        }
+        let mut client = Running::start(lab.agent(&args));
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut peer), json!({"version":1}));
+        write_framed(&mut peer, &json!({"version":1}));
+        assert_eq!(read_framed(&mut peer)["op"], "versions");
+        write_framed(&mut peer, &reply);
+        drop(peer);
+        assert_ne!(client.ended(), 0, "{case}");
+        assert!(!client.out.lock().unwrap().contains("Choice"));
+        assert!(client.err.lock().unwrap().contains("Compare"), "{case}");
+    }
+}
+
 fn try_documented_versions(
     lab: &Lab,
     listener: &std::os::unix::net::UnixListener,
@@ -1626,12 +1681,11 @@ fn try_documented_versions(
             let request = read_framed(&mut peer);
             assert_eq!(&request, example);
             ops.insert(request["op"].as_str().unwrap().to_owned());
-            write_framed(
-                &mut peer,
-                &json!({
-                    "reply":"versions","thread":"t-book","group":"g-endings","review":choose["review"],"versions":[]
-                }),
-            );
+            let mut reply = endings_reply(example == &choose);
+            if example == &inspect {
+                reply["review"] = choose["review"].clone();
+            }
+            write_framed(&mut peer, &reply);
         }
         ops
     });

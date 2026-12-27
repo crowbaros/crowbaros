@@ -68,6 +68,80 @@ fn confirm(work: &mut Working, review: &Value) -> Value {
 }
 
 #[test]
+fn version_review_keeps_the_original_owner_after_a_nested_result_advances_the_assignment() {
+    let (mut work, group) = start(false);
+    let first = &group["tasks"][0];
+    let child = first["child"].as_str().unwrap();
+    let (helper, _) = work.child_of(child, "help", &super::asking::assign("fake"));
+    work.finishes(&helper, 1);
+    work.finishes(child, 1);
+    assert!(work.prompt_in(child, 2).is_some());
+    work.done(child, 2);
+    let review = inspect(&mut work, &group);
+    let row = &review["versions"][0];
+    assert_eq!(row["child"]["turn"], 2, "{row}");
+    assert_eq!(row["latest"]["turn"], 2, "{row}");
+    assert_eq!(row["alternative"]["basis"], first["copy"]["alternative"]["basis"]);
+    let saved = by_person(&mut work.pair, &decision(&review, &[0]));
+    assert_eq!(saved["versions"][0]["alternative"]["chosen"]["turn"], 2, "{saved}");
+}
+
+#[test]
+fn version_review_rejects_a_stopped_assignment_until_a_successful_later_revision() {
+    let (mut work, group) = start(false);
+    let child = group["tasks"][0]["child"].as_str().unwrap();
+    let other = group["tasks"][1]["child"].as_str().unwrap();
+    work.done(other, 1);
+    let (helper, _) = work.child_of(child, "help", &super::asking::assign("fake"));
+    let nested = work.row_of(child, &helper);
+    work.finishes(child, 1);
+    let stop = json!({"op":"stop-group","thread":child,"group":nested["group"]});
+    assert_eq!(by_person(&mut work.pair, &stop)["reply"], "ok");
+    work.stops(&helper, 1);
+    work.rows_until(|w| w.task_of(child) == "stopped");
+    let review = inspect(&mut work, &group);
+    let row = &review["versions"][0];
+    assert_eq!(row["assigned"], "stopped", "{row}");
+    assert_eq!(row["latest"]["outcome"], "done", "{row}");
+    assert!(row["blocked"].is_string(), "{row}");
+    assert_eq!(by_person(&mut work.pair, &decision(&review, &[0, 1]))["reply"], "error");
+    assert_eq!(inspect(&mut work, &group), review);
+    let revise = json!({"op":"send","thread":child,"text":"Finish the work yourself."});
+    let sent = person(&mut work.pair, &revise);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(work.prompt_in(child, 2).is_some());
+    work.finishes(child, 2);
+    let revised = inspect(&mut work, &group);
+    assert_eq!(revised["versions"][0]["assigned"], "stopped");
+    let saved = by_person(&mut work.pair, &decision(&revised, &[0, 1]));
+    assert_eq!(saved["versions"][0]["alternative"]["chosen"]["turn"], 2, "{saved}");
+    assert_eq!(saved["versions"][1]["alternative"]["chosen"]["turn"], 1, "{saved}");
+}
+
+#[test]
+fn version_review_chooses_a_built_copy_and_rebuilding_does_not_stale_the_choice() {
+    let (mut work, group) = start(true);
+    let first = &group["tasks"][0];
+    let root = Path::new(first["copy"]["copy_path"].as_str().unwrap());
+    fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+    fs::write(root.join("text"), "edited").unwrap();
+    fs::create_dir_all(root.join("target/debug/deps")).unwrap();
+    fs::write(root.join("target/debug/deps/app"), "build").unwrap();
+    fs::hard_link(root.join("target/debug/deps/app"), root.join("target/debug/app")).unwrap();
+    fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink("../tools/check", root.join("node_modules/.bin/check")).unwrap();
+    work.done(first["child"].as_str().unwrap(), 1);
+    let review = inspect(&mut work, &group);
+    assert!(review["versions"][0]["revision"].is_string(), "{review}");
+    let saved = by_person(&mut work.pair, &decision(&review, &[0]));
+    assert_eq!(saved["reply"], "versions", "{saved}");
+    fs::write(root.join("target/debug/app"), "rebuilt").unwrap();
+    assert_eq!(inspect(&mut work, &group), saved);
+    fs::write(root.join("text"), "later").unwrap();
+    assert_ne!(inspect(&mut work, &group)["review"], saved["review"]);
+}
+
+#[test]
 fn three_alternatives_keep_their_own_edits_and_the_reviewed_choice_through_restart_and_discard() {
     let (mut work, group) = start(false);
     let member = |i: usize| &group["tasks"][i];

@@ -172,6 +172,56 @@ fn comparing_in_a_narrow_drawer_saves_only_the_chosen_versions_and_keeps_the_dra
 }
 
 #[gpui::test]
+fn version_review_never_confirms_an_incomplete_or_stale_choice_in_the_drawer(cx: &mut TestAppContext) {
+    let (view, win, commands) = surface(cx, false);
+    for case in ["extra", "missing", "stale", "partial"] {
+        let key = compare(win, &commands);
+        hear(&view, win, result(key, false));
+        focus_button(win, "Select · Short");
+        win.simulate_keystrokes("enter");
+        focus_button(win, "Save choice");
+        win.simulate_keystrokes("enter");
+        let (key, request) = comparison(&commands);
+        assert_eq!(request.selected, Some(vec!["Short".into()]));
+        let mut reply = result(key, true);
+        let AgentEvent::CopiesChecked {
+            result: Ok(CopyResponse::Versions(review)),
+            ..
+        } = &mut reply
+        else {
+            panic!()
+        };
+        if case != "extra" {
+            review.versions[1].alternative.chosen = None;
+        }
+        match case {
+            "missing" => review.versions[0].alternative.chosen = None,
+            "stale" => review.versions[0].revision = Some("later".into()),
+            "partial" => review.versions.truncate(2),
+            _ => {}
+        }
+        hear(&view, win, reply);
+        assert!(
+            !has(
+                win,
+                Role::Status,
+                "Choice saved. The project and all copies are unchanged."
+            ),
+            "{case}"
+        );
+        assert!(has(win, Role::Button, "Check again"), "{case}");
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Alert)
+        );
+        win.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
 fn a_late_reply_or_lost_connection_cannot_finish_a_new_choice(cx: &mut TestAppContext) {
     let (view, win, commands) = surface(cx, false);
     let first = compare(win, &commands);
