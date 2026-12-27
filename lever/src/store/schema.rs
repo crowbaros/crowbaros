@@ -89,6 +89,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE pending_pictures (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TRIGGER picture_added AFTER INSERT ON main.videos WHEN NEW.is_picture
+         BEGIN
+             INSERT INTO pending_pictures VALUES (NEW.id, NEW.thread_id);
+         END;
+         CREATE TEMP TRIGGER picture_removed AFTER DELETE ON main.videos WHEN OLD.is_picture
+         BEGIN
+             DELETE FROM pending_pictures WHERE id=OLD.id;
+         END;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;

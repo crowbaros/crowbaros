@@ -182,6 +182,22 @@ fn reply_picture(store: &Store, turn: u64) -> String {
 }
 
 #[test]
+fn a_reply_picture_stays_pending_on_resume_only_while_its_job_can_finish() {
+    let store = store_in_temp("reply-picture-pending");
+    let turn = begin_thread(&store, "thread", "Look");
+    reply_picture(&store, turn);
+    let resumed = |store: &Store| {
+        let record = store.get_thread_turns("thread", turn, turn).unwrap().unwrap();
+        record.turns[0].videos[0].picture.clone()
+    };
+    assert_eq!(resumed(&store), Some(ReplyPicture::Pending));
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 15).unwrap();
+    assert_eq!(resumed(&reopened), Some(ReplyPicture::Unavailable));
+}
+
+#[test]
 fn the_reply_keeps_its_copy_when_an_act_replaces_the_same_picture_and_others_fill_the_budget() {
     let store = store_in_temp("reply-picture");
     let turn = begin_thread(&store, "thread", "Look");

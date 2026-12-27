@@ -14,7 +14,8 @@ use std::path::PathBuf;
 const PLACED: &str = "SELECT t.turn_number, m.subagent_id,
         CASE WHEN m.id IS NOT NULL THEN
             (SELECT count(*) FROM subagent_messages p WHERE p.subagent_id=m.subagent_id AND p.seq<m.seq) END,
-        v.id, v.at, v.name, v.is_picture, i.id, i.width, i.height
+        v.id, v.at, v.name, v.is_picture, i.id, i.width, i.height,
+        EXISTS (SELECT 1 FROM pending_pictures WHERE id=v.id)
      FROM videos v JOIN turns t ON t.id=v.turn_id LEFT JOIN subagent_messages m ON m.id=v.message_id
      LEFT JOIN viewed_images i ON i.id=v.image_id AND i.thread_id=v.thread_id";
 
@@ -35,6 +36,7 @@ fn placed(row: &Row<'_>) -> rusqlite::Result<PlacedVideo> {
                     height: row.get(9)?,
                     thumbnail_base64: String::new(),
                 })),
+                None if row.get::<_, bool>(10)? => Some(ReplyPicture::Pending),
                 None => row.get::<_, bool>(6)?.then_some(ReplyPicture::Unavailable),
             },
             still: None,
@@ -272,6 +274,16 @@ impl Store {
         id: &str,
         picture: Option<ViewedPicture>,
     ) -> Result<Option<PlacedVideo>, String> {
+        let finished = self
+            .conn
+            .execute(
+                "DELETE FROM pending_pictures WHERE id=?1 AND thread_id=?2",
+                params![id, thread],
+            )
+            .map_err(unwritten)?;
+        if finished == 0 {
+            return Ok(None);
+        }
         let Some(mut placed) = self.placed_video(thread, id)? else {
             return Ok(None);
         };
