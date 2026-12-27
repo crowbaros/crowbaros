@@ -1,6 +1,12 @@
+mod ordering;
+
 use super::*;
 
 fn preparing(source: Start, mode: bool) -> (Book, String, [Value; 2]) {
+    overlap(source, mode, Some(1))
+}
+
+fn overlap(source: Start, mode: bool, goal: Option<usize>) -> (Book, String, [Value; 2]) {
     let mut book = Book::open();
     let thread = book.idle();
     let goals = book.two_goals(&thread);
@@ -15,7 +21,10 @@ fn preparing(source: Start, mode: bool) -> (Book, String, [Value; 2]) {
     if !mode {
         book.svc.hold_comparisons_for_test(true);
     }
-    let other = book.goal_work(&thread, &goals[1], "other", "Compare endings");
+    let other = match goal {
+        Some(index) => book.goal_work(&thread, &goals[index], "other", "Compare endings"),
+        None => json!({"op":"send","thread":thread,"text":"Compare endings"}),
+    };
     let sent = book.call_as(TERMINAL, &other);
     assert_eq!(sent["turn"], 3, "{sent}");
     book.assert_no_work();
