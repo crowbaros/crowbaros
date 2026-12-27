@@ -3161,6 +3161,7 @@ impl Service {
             || active.unsaved
             || active.stop_asked.is_some()
             || !self.harness_ends_its_own_turns(thread)
+            || self.delegation_settings().is_none()
             || self.recorded().side_parent(thread).ok()?.is_some()
             || self
                 .recorded()
@@ -3175,6 +3176,7 @@ impl Service {
             turn: active.turn,
             mode: active.mode.clone(),
             cwd: active.cwd.clone(),
+            revision: self.project_revision(),
         })
     }
 

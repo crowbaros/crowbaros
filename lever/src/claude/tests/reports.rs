@@ -48,6 +48,7 @@ fn sending() -> (ClaudeHarness, String) {
         turn: 7,
         mode: "ask-first".into(),
         cwd: "/project".into(),
+        revision: 1,
     });
     (h, command)
 }

@@ -178,6 +178,7 @@ impl MainCaller {
                     || parent.mode != request.mode
                     || harness.session_current_mode(session_id) != Some(&request.mode)
                     || service.session_change_pending(thread)
+                    || !service.project_settings_current(request.revision)
                     || !matches!(record.side_parent(thread), Ok(None))
                     || !matches!(
                         record.turn_state(thread, *source),
@@ -219,13 +220,19 @@ impl MainCaller {
 impl Service {
     /// The refusal for a call [`Self::claim_main_call`] did not accept.
     pub(super) fn not_main(&self, thread: &str, otherwise: &str) -> RequestOutcome {
-        if self.turns.harness_turn(thread).is_some()
-            && self
+        if self.turns.harness_turn(thread).is_some() {
+            let Some(request) = self
                 .thread_harness(thread)
                 .and_then(crate::harness::Harness::reporting_request)
-                .is_none()
-        {
-            return error_outcome(ErrorCode::Unauthorized, crate::mcp::UNVERIFIED_REPORT);
+            else {
+                return error_outcome(ErrorCode::Unauthorized, crate::mcp::UNVERIFIED_REPORT);
+            };
+            if !self.project_settings_current(request.revision) {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Lever can’t confirm the settings that applied when this background work started. Check Lever Settings and ask the person to continue if blocked.",
+                );
+            }
         }
         let unknown = self
             .thread_harness(thread)

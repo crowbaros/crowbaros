@@ -722,6 +722,7 @@ pub struct BackgroundRequest {
     pub turn: u64,
     pub mode: String,
     pub cwd: String,
+    pub revision: u64,
 }
 
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's

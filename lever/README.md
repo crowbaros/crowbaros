@@ -5130,7 +5130,8 @@ completion counts once. The report text grants nothing. The main session
 must still prove each call. Lever keeps the person's folder, mode and
 choice of delegate and checks limits and approvals across reports.
 Each further assignment on those reports needs confirmation if the
-person named one target. The link does not survive a restart.
+person named one target. The link ends on a restart or a change to the
+settings that govern project access, harnesses or delegation.
 
 When a harness cannot prove where a turn came from, finish what you can
 and ask the person to continue if blocked. If later work needs these

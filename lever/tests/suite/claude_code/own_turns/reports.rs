@@ -202,6 +202,35 @@ fn only_the_report_main_session_can_use_the_tools_and_subject_to_the_active_limi
 }
 
 #[test]
+fn a_report_cannot_drop_the_confirmation_required_when_the_person_sent_the_message() {
+    let dir = TempDir::new();
+    let mut launch = command("draft", json!([delegation("review")]));
+    let ready = dir.0.join("ready");
+    launch["until"] = json!(ready);
+    let rules = json!([{"contains":"Review later","steps":[launch]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let mut change = |expected: Value, delegation: Value| {
+        let settings = json!({"op":"set-delegation","expected":expected,"delegation":delegation});
+        let saved = call(&mut person, settings);
+        assert_eq!(saved["reply"], "ok", "{saved}");
+    };
+    let ask = json!({"when":"ask-before-delegating"});
+    change(json!({}), ask.clone());
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Review later", &dir.0.join("work"));
+    turn_events(&mut peer, &parent, turn);
+    change(ask, json!({}));
+    std::fs::write(ready, "").unwrap();
+    let own = own_turn(&mut peer);
+    turn_events(&mut peer, &parent, own);
+    assert_eq!(json!(calls(&dir.0)), json!([["review", false]]));
+    assert_eq!(
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"],
+        json!([])
+    );
+}
+
+#[test]
 fn a_side_report_cannot_use_the_parent_tools() {
     let dir = TempDir::new();
     let mut launch = command("draft", json!([targets("side"), delegation("give")]));
