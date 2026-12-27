@@ -8131,8 +8131,9 @@ account alone. It keeps the 32 newest points of each project and up to 1 GiB
 of contents, and drops the oldest first. It keeps no point when that would
 leave less than 512 MiB free, and says so in its log without naming files.
 Deleting a thread deletes its points. The
-paths it reported editing stay, without its name, until the turns that worked
-beside it are deleted too, so that a file both changed is still `shared`. A restored file gets a new inode, so
+paths it reported editing stay, without its name, so that a file it and another
+turn both changed is still `shared`. They go when no turn with a recovery point
+is left from before those edits. A restored file gets a new inode, so
 extended attributes and access lists don't come back. A folder that has to be
 made again gets the permissions it had, or is private when Lever doesn't know
 them or stopped before the restore was done. A folder that the turn made stays,
