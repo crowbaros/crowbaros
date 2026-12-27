@@ -672,6 +672,31 @@ class Changes(unittest.TestCase):
         self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
 
+    def test_the_patched_zbus_requires_the_reviewed_advisory_and_no_others(self):
+        step = 'Check RustSec advisories for the zbus 5 backport'
+        guardrails = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
+        self.assertIn(step, guardrails)
+        self.assertLess(guardrails.index('cargo deny check'), guardrails.index(step))
+        digest = hashlib.sha256(b'reviewed').hexdigest()
+        script = re.sub(r'[0-9a-f]{64}', digest, step_script(step))
+        cargo = self.repo / 'cargo home'
+        package = cargo / 'advisory-dbs/advisory-db-0123456789abcdef/crates/zbus'
+        package.mkdir(parents=True)
+        advisory = package / 'RUSTSEC-2026-0724.md'
+
+        def passes():
+            return subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, capture_output=True,
+                                  env=dict(self.env, CARGO_HOME=str(cargo))).returncode == 0
+
+        self.assertFalse(passes())
+        advisory.write_bytes(b'reviewed')
+        self.assertTrue(passes())
+        advisory.write_bytes(b'revised')
+        self.assertFalse(passes())
+        advisory.write_bytes(b'reviewed')
+        (package / 'RUSTSEC-2099-0001.md').write_bytes(b'new')
+        self.assertFalse(passes())
+
     def test_rust_refreshes_sources_on_full_builds_without_widening_a_focused_run(self):
         full = 'crowbar-fs crowbar-lever xtask'
 
