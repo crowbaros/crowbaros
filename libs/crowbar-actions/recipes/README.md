@@ -1470,9 +1470,12 @@ says what was seen, and what still needs an account to try.
   allowed browsers says. Chromium and Void's Firefox have it. Void's Vivaldi has it
   once root puts the line `vivaldi-bin` in `/etc/1password/custom_allowed_browsers`,
   which CrowbarOS does not.
-- **Unlocking, `op` and SSH keys** each have the person's identity checked on
+- **Unlocking, `op` and SSH keys** each can have the person's identity checked on
   [Fulcrum's card](../../../base/README.md#identity-checks), once they are turned
-  on in 1Password's settings. How long a yes lasts, and for whom, is 1Password's own
+  on in 1Password's settings. For `op` 1Password also asks in a window of its own, and
+  while it was unlocked, **Authorize** there was enough. No thread can press it
+  ([apps only the person uses](../../../compositor/README.md#apps-only-the-person-uses)).
+  That window named the caller only as an unknown application. How long a yes lasts, and for whom, is 1Password's own
   rule. It says that one to `op` covers a
   [terminal session](https://www.1password.dev/cli/app-integration-security/) until `op`
   goes unused for 10 minutes, for 12 hours at most, and that one to an SSH key covers

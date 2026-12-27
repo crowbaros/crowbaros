@@ -1,6 +1,7 @@
 use crate::root_helper::is_beside;
 use crowbar_ipc::frames;
 use crowbar_ipc::identity_check::Action;
+use crowbar_ipc::root_helper::{SYSTEM_FILES_DIR, SystemFilesRule};
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::ffi::OsStr;
@@ -80,8 +81,17 @@ fn file_at(path: &Path) -> io::Result<(u64, u64)> {
     std::fs::metadata(path).map(|file| (file.dev(), file.ino()))
 }
 
+fn program_of(rules: &Path, action: Action) -> Option<PathBuf> {
+    let rule = SystemFilesRule::read(rules, action.system_files()).ok()??;
+    Some(Path::new(&rule.folder).join(action.program()))
+}
+
 fn is_person_only(pid: u32) -> bool {
-    Runs::of(pid).may_be_one_of(Action::ALL.into_iter().map(Action::program))
+    let programs: Vec<PathBuf> = Action::ALL
+        .into_iter()
+        .filter_map(|action| program_of(Path::new(SYSTEM_FILES_DIR), action))
+        .collect();
+    Runs::of(pid).may_be_one_of(programs.iter().map(PathBuf::as_path))
 }
 
 fn tell(compositor: &Path, is_person_only: impl Fn(u32) -> bool) -> Result<Infallible, String> {
@@ -269,6 +279,17 @@ pub(crate) mod tests {
                 expected,
                 "{started:?}"
             );
+        }
+    }
+
+    #[test]
+    fn every_program_that_has_the_person_checked_is_where_its_shipped_rule_puts_it() {
+        let shipped = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../libs/crowbar-actions/system-files"
+        ));
+        for action in Action::ALL {
+            assert_eq!(program_of(shipped, action), Some("/opt/1Password/1password".into()));
         }
     }
 

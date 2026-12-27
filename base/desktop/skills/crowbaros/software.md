@@ -65,10 +65,12 @@ only root can change. Say so before you install it. The ask names each file. Onl
 a recipe that comes with CrowbarOS can do that. While `system.error` is set, a
 null `in_place` does not mean that nothing is there.
 1Password's `op` and its SSH agent reach the person's passwords and keys. When they
-have to approve a call, they get a card that asks for their CrowbarOS password. Tell
-them first which item you need and why, and use no other. 1Password remembers a yes.
+have to approve a call, 1Password asks them in a window of its own, which can name you
+only as an unknown application, or on a card that takes their CrowbarOS password. Only
+they can answer either. So tell them first that the request is yours, which item you
+need and why, and use no other. 1Password remembers a yes.
 One to `op` covers the whole account until `op` goes unused for 10 minutes, and one to
-an SSH key lasts for hours. So a later command of yours can bring no card, also in a
+an SSH key lasts for hours. So a later command of yours can go through unasked, also in a
 later turn or one that a reminder starts: use it only for what the person asked for, and
 leave no command running that goes on using it.
 Pass a secret to a program with `op run` alone, as in
