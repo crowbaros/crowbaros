@@ -374,6 +374,20 @@ pub(crate) fn launch_args(args: &AppsStartArgs, cwd: &Path) -> Result<Vec<String
     Ok(launch_args)
 }
 
+/// Prepares `gio launch` for the person's launcher or a thread. Only Void's
+/// Blender entry needs to skip GNOME's client-side window frame on Wayland.
+pub fn gio_launch(mut command: Command, desktop: &Path, args: &[String]) -> Command {
+    if desktop == Path::new("/usr/share/applications/blender.desktop") {
+        command.env("ORIGINAL_XDG_CURRENT_DESKTOP", "CrowbarOS");
+    }
+    command.arg("launch");
+    if !args.is_empty() {
+        command.arg("--");
+    }
+    command.arg(desktop).args(args).stdin(Stdio::null());
+    command
+}
+
 /// Starts a thread's app: `gio launch` for the entry, with the thread's ID and
 /// its own Wayland socket, in a process group of its own so it outlives this
 /// call, and in this process's control group, which is the thread's. Its
@@ -393,17 +407,10 @@ pub(super) fn launch_for_thread(
         apps_log,
         ..
     } = *launch;
-    let mut command = Command::new(gio);
-    command.arg("launch");
-    if !args.is_empty() {
-        command.arg("--");
-    }
+    let mut command = gio_launch(Command::new(gio), desktop, args);
     command
-        .arg(desktop)
-        .args(args)
         .env(crate::root_helper::ENV_THREAD_ID, thread)
         .env("WAYLAND_DISPLAY", socket)
-        .stdin(Stdio::null())
         .process_group(0);
     if let Some(directory) = directory {
         command.current_dir(directory).env("PWD", directory);

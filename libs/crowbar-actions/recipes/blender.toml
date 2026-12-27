@@ -1,0 +1,17 @@
+description = "3D modeling and animation"
+
+[app]
+name = "Blender"
+group = "create"
+notes = ["Void ships an older version. Its Cycles renderer can use only the CPU."]
+words = ["3d", "modeling", "animation", "rendering", "sculpting"]
+homepage = "https://www.blender.org/"
+
+[void]
+packages = ["blender"]
+entry = "blender.desktop"
+
+[remove]
+keeps = [".cache/blender"]
+holds = "the asset library index"
+work = [".config/blender"]

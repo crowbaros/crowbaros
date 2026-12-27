@@ -20,6 +20,9 @@
 ".gemini/antigravity-cli/presence" = "the app's own"
 ".gemini/antigravity-cli/updater" = "the app's own"
 
+[blender]
+".cache/blender" = "the asset library index"
+
 [brave-browser]
 ".config/BraveSoftware" = "settings, open tabs, bookmarks, history, passwords, cards, addresses, extensions, website data, Brave Wallet and Rewards, playlists, AI chats and memories"
 ".cache/BraveSoftware" = "the app's own"

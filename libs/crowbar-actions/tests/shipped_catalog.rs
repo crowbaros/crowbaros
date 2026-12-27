@@ -79,6 +79,7 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
             "antigravity-cli",
             &[".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"][..],
         ),
+        ("blender", &[".config/blender"]),
         (
             "chatgpt",
             &[
@@ -317,6 +318,31 @@ fn the_web_apps_are_those_people_are_offered_and_no_two_open_alike() {
     for (name, site) in &web {
         let alike: Vec<_> = web.iter().filter(|(_, other)| other.is_at(&site.address)).collect();
         assert_eq!(alike.len(), 1, "{name}: {alike:?}");
+    }
+}
+
+#[test]
+fn only_voids_blender_entry_skips_the_gnome_window_frame() {
+    let apps = shipped();
+    let blender = apps.iter().find(|app| app.found.name == "blender").unwrap();
+    let void = blender.found.entry.void().unwrap();
+    assert_eq!(void.packages, ["blender"]);
+    let entry = void.entry.as_deref().unwrap();
+    let system = Path::new("/usr/share/applications");
+    for (path, expected) in [
+        (system.join(entry), Some("CrowbarOS")),
+        (system.join("other.desktop"), None),
+        (Path::new("/usr/local/share/applications").join(entry), None),
+        (Path::new("/home/alex/.local/share/applications").join(entry), None),
+    ] {
+        let command = crowbar_actions::apps::gio_launch(std::process::Command::new("gio"), &path, &[]);
+        let original = command
+            .get_envs()
+            .find(|(name, _)| *name == "ORIGINAL_XDG_CURRENT_DESKTOP");
+        assert_eq!(
+            original.and_then(|(_, value)| value),
+            expected.map(std::ffi::OsStr::new)
+        );
     }
 }
 

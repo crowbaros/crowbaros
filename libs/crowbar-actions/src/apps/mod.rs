@@ -67,8 +67,8 @@ pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png
 #[cfg(test)]
 pub(crate) use launch::start_with;
 pub use launch::{
-    ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, launch_action_at,
-    launch_desktop_at, start, start_as, wait_for_launch,
+    ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, gio_launch,
+    launch_action_at, launch_desktop_at, start, start_as, wait_for_launch,
 };
 pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
 pub(crate) use terminal::{ADDED, REMOVED, associations, set_defaults};

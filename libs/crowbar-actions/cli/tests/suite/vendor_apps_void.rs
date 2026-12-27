@@ -22,7 +22,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant, SystemTime};
 
 const TAILSCALE: &str = include_str!("../../../recipes/tailscale.toml");
-const FROM_VOID: [(&str, &str); 9] = [
+const FROM_VOID: [(&str, &str); 10] = [
+    ("blender", include_str!("../../../recipes/blender.toml")),
     ("docker", include_str!("../../../recipes/docker.toml")),
     ("firefox", include_str!("../../../recipes/firefox.toml")),
     ("gimp", include_str!("../../../recipes/gimp.toml")),
@@ -601,6 +602,15 @@ fn each_void_app_of_the_catalog_goes_in_with_one_yes_that_runs_no_command_and_le
 fn what_the_person_made_in_a_void_app_stays_when_what_it_keeps_goes_to_the_trash_and_is_named_before_and_after() {
     const OFFICE: &str = ".config/libreoffice/4/user";
     let made_and_its_own = [
+        (
+            "blender",
+            &[
+                ".config/blender/5.0/config/startup.blend",
+                ".config/blender/5.0/scripts/addons/model.py",
+            ][..],
+            &[".cache/blender/asset-library-indices/index.json"][..],
+            &[".config/blender".to_string()][..],
+        ),
         (
             "gimp",
             &[
