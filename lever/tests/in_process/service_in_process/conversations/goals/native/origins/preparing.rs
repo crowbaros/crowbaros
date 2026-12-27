@@ -1,0 +1,115 @@
+use super::*;
+
+fn preparing(source: Start, mode: bool) -> (Book, String, [Value; 2]) {
+    let mut book = Book::open();
+    let thread = book.idle();
+    let goals = book.two_goals(&thread);
+    let first = book.goal_work(&thread, &goals[0], "index", "Check references");
+    assert_eq!(book.call_as(TERMINAL, &first)["turn"], 2);
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, &thread, 2);
+    book.harness.take_calls();
+    if mode {
+        book.harness.set_session_mode("book", "plan");
+    } else {
+        book.svc.hold_comparisons_for_test(true);
+    }
+    let other = book.goal_work(&thread, &goals[1], "other", "Compare endings");
+    let sent = book.call_as(TERMINAL, &other);
+    assert_eq!(sent["turn"], 3, "{sent}");
+    book.assert_no_work();
+    if mode {
+        assert!(book.harness.calls().iter().any(|call| matches!(
+            call, RecordedCall::SetSessionMode {turn: Some(3), mode, ..} if mode == "ask-first"
+        )));
+    }
+    let owner = matches!(source, Start::Report(2)).then_some(&goals[0]);
+    begin(&mut book, &thread, source);
+    book.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: thread.clone(),
+        text: "Report.".into(),
+    });
+    book.svc.on_harness_readable(&mut book.log);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4, "{history}");
+    assert_eq!(history["turns"][2]["answer"], "", "{history}");
+    assert_eq!(history["turns"][3]["answer"], "Report.", "{history}");
+    origin(&book, &thread, 4, owner);
+    if mode {
+        book.harness.set_session_mode("book", "ask-first");
+        book.harness.push_event(HarnessEvent::ModeSet {
+            thread_id: thread.clone(),
+            turn: Some(3),
+        });
+        book.svc.on_harness_readable(&mut book.log);
+    } else {
+        book.svc.hold_comparisons_for_test(false);
+    }
+    book.svc.on_wake(&mut book.log);
+    book.assert_no_work();
+    (book, thread, goals)
+}
+
+fn sent_once(book: &mut Book, thread: &str) {
+    wait_for_project_prompt(&mut book.svc, &book.harness, &mut book.log, thread, 3);
+    let page = book.call(book.goals(thread));
+    assert_eq!(page["goals"][1]["scope"]["turn"], 3, "{page}");
+    let prompts: Vec<_> = book
+        .harness
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((turn, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts, [(3, "Compare endings".to_owned())]);
+    finish_turn(&mut book.svc, &book.harness, &mut book.log, thread, 3);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][2]["answer"], "ok-3", "{history}");
+    assert_eq!(history["turns"][3]["answer"], "Report.", "{history}");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4);
+    book.assert_no_work();
+}
+
+#[test]
+fn goal_preparing_stopping_a_report_releases_a_different_goals_prompt() {
+    let (mut book, thread, [first, _]) = preparing(Start::Report(2), false);
+    stop(&mut book, &thread, &first);
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    finish(&mut book, &thread, "stopped");
+    sent_once(&mut book, &thread);
+}
+
+#[test]
+fn goal_preparing_stopping_the_waiting_prompt_spares_a_report_or_scheduled_run() {
+    for source in [Start::Report(2), Start::Schedule] {
+        let (mut book, thread, [_, second]) = preparing(source, false);
+        stop(&mut book, &thread, &second);
+        assert!(task_cancellations(&book.harness).is_empty());
+        finish(&mut book, &thread, "done");
+        book.svc.on_wake(&mut book.log);
+        let history = book.call(json!({"op":"resume","thread":thread}));
+        assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
+        book.assert_no_work();
+    }
+}
+
+#[test]
+fn goal_preparing_the_mode_reply_does_not_send_the_prompt_into_a_report() {
+    let (mut book, thread, _) = preparing(Start::Report(2), true);
+    finish(&mut book, &thread, "done");
+    sent_once(&mut book, &thread);
+}
+
+#[test]
+fn goal_preparing_a_thread_stop_still_stops_the_report_and_prompt_together() {
+    let (mut book, thread, _) = preparing(Start::Report(2), false);
+    assert_eq!(book.call(json!({"op":"stop","thread":thread}))["reply"], "ok");
+    assert_eq!(task_cancellations(&book.harness), ["book"]);
+    finish(&mut book, &thread, "stopped");
+    book.svc.on_wake(&mut book.log);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][2]["state"], "stopped", "{history}");
+    book.assert_no_work();
+}
