@@ -198,6 +198,73 @@ fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_w
 }
 
 #[test]
+fn the_chosen_limit_covers_each_return_from_the_report_even_after_an_early_read_or_one_wider_grant() {
+    for delivery in ["each", "read", "separate"] {
+        for once in [false, true] {
+            in_parent("report-siblings", |store| {
+                let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
+                store.set_turn_delegate("parent", 1, target).unwrap();
+                let source = begins(store, Some(TurnOrigin::Harness));
+                let mut first = task();
+                first.turn = source;
+                first.report = if delivery == "read" {
+                    TaskReport::Group
+                } else {
+                    TaskReport::Each
+                };
+                let mut second = task();
+                second.turn = source;
+                second.key = "other".into();
+                second.assignments[0].effort = "low".into();
+                let plans = [
+                    if once {
+                        super::limits::ordinary("chosen", "full-access")
+                    } else {
+                        super::limits::limited("chosen", DelegateAccess::FilesOnly)
+                    },
+                    super::limits::ordinary("other", "full-access"),
+                ];
+                let folder = CheckedFolder {
+                    cwd: "/tmp".into(),
+                    identity: "folder".into(),
+                };
+                let separate = delivery == "separate";
+                if !separate {
+                    first.assignments.extend_from_slice(&second.assignments);
+                }
+                let (_, tasks) = store
+                    .begin_group(&first, &folder, &plans[..first.assignments.len()], admission(true, 12))
+                    .unwrap();
+                if separate {
+                    store
+                        .begin_group(&second, &folder, &plans[1..], admission(true, 12))
+                        .unwrap();
+                }
+                let ready = end(store, "chosen", &TurnState::Done);
+                if delivery == "read" {
+                    store
+                        .result_read("parent", &tasks[0].id, source, true, 30)
+                        .unwrap()
+                        .unwrap();
+                } else {
+                    report(store, &ready.unwrap());
+                }
+                let result = report(store, &end(store, "other", &TurnState::Done).unwrap());
+                let limits = store.report_limits("parent", result).unwrap();
+                assert!(
+                    limits
+                        .iter()
+                        .any(|choice| choice.matches_assignment("work", "example", "high")
+                            && choice.access == DelegateAccess::FilesOnly),
+                    "{delivery} {once} {limits:?}"
+                );
+                assert!(!limits.iter().any(|choice| choice.effort == "low"));
+            });
+        }
+    }
+}
+
+#[test]
 fn a_target_the_person_chose_stands_while_its_group_still_reports() {
     for choice in [TaskReport::Each, TaskReport::Group] {
         in_parent("choice-read", |store| {
