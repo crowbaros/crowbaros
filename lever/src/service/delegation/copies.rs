@@ -10,6 +10,7 @@ use super::refusal::{Refusal, UNVERIFIED, denied};
 use super::{FolderFingerprint, ProjectError, Service, ThreadMeta, storage};
 use crate::factory;
 use crate::observation::Observation;
+use crate::project::Folder;
 use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
 use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
@@ -81,14 +82,23 @@ pub(super) fn not_made(reason: &str, lever_chose: bool) -> Refusal {
 }
 
 impl Service {
-    pub(super) fn copied_folder(&self, thread: &str, parent: &ThreadMeta, mode: &str) -> Result<Copied, Refusal> {
+    pub(super) fn copied_folder(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        mode: &str,
+        admitted: Option<(&str, &[Folder])>,
+    ) -> Result<Copied, Refusal> {
         let record = self.recorded();
         let unavailable = |error: ProjectError| match error {
             ProjectError::Storage(error) => Refusal::Request(storage(error)),
             _ => denied(DelegateStatus::ProjectUnavailable.label()),
         };
         let copied = match record.copy_for_thread(thread).map_err(unavailable)? {
-            Some((copy, _)) if record.in_another_project(thread, &copy).map_err(unavailable)? => {
+            Some((copy, _))
+                if admitted.is_some_and(|(owner, _)| owner != copy.project)
+                    || record.in_another_project(thread, &copy).map_err(unavailable)? =>
+            {
                 return Err(denied(ANOTHER_PROJECT));
             }
             Some((copy, _)) => Copied {
@@ -98,7 +108,7 @@ impl Service {
             },
             None => {
                 let (project, source) = record
-                    .project_folder_around(thread, &parent.cwd)
+                    .project_folder_around(thread, &parent.cwd, admitted)
                     .map_err(unavailable)?
                     .ok_or_else(|| denied(NO_PROJECT))?;
                 Copied {
@@ -123,11 +133,12 @@ impl Service {
         thread: &str,
         parent: &ThreadMeta,
         (choice, options): (&Assignment, &LaunchCopy),
+        admitted: Option<(&str, &[Folder])>,
     ) -> Result<Ready<'_>, ProjectError> {
         let changed = || ProjectError::Invalid("The project or its folders changed.".into());
         let mode = self.access_now(thread, &parent.mode);
         let copied = self
-            .copied_folder(thread, parent, &mode)
+            .copied_folder(thread, parent, &mode, admitted)
             .map_err(|refusal| match refusal {
                 Refusal::Access(reason) => ProjectError::Invalid(reason),
                 Refusal::Request(outcome) => {
@@ -173,6 +184,7 @@ impl Service {
         folder: &CheckedFolder,
         chosen: (&Assignment, &LaunchCopy),
         until: Option<Instant>,
+        admitted: Option<(&str, &[Folder])>,
     ) -> Result<Box<CopyOrder>, ProjectError> {
         let Ready {
             copied,
@@ -181,7 +193,7 @@ impl Service {
             state,
             instance,
             acts_freely,
-        } = self.copy_ready(thread, parent, chosen)?;
+        } = self.copy_ready(thread, parent, chosen, admitted)?;
         let kind = factory::describe(instance.kind);
         let task = CopyTask {
             parent: thread.into(),

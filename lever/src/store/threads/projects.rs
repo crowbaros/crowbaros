@@ -392,6 +392,7 @@ impl Store {
         &self,
         thread: &str,
         cwd: &str,
+        admitted: Option<(&str, &[Folder])>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
         let member = Membership::read(&self.conn, thread)?;
         if member.choices.is_some() || matches!(member.state.as_str(), "unavailable" | "opening") {
@@ -400,22 +401,28 @@ impl Store {
         let Some(project) = member.owner else {
             return Ok(None);
         };
+        if admitted.is_some_and(|(owner, _)| owner != project) {
+            return Err(ProjectError::needs_choice());
+        }
         let (removed, available) = self.conn.query_row(
-            "SELECT visibility='removed',visibility='visible' AND archive_id IS NULL FROM projects WHERE id=?1",
-            [&project],
+            "SELECT visibility='removed',(visibility='visible' OR ?2) AND archive_id IS NULL FROM projects WHERE id=?1",
+            params![project, admitted.is_some()],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )?;
-        if removed {
+        if removed && admitted.is_none() {
             return Ok(None);
         }
         let mut folders = self.conn.prepare_cached(
-            "SELECT path,identity FROM project_folders WHERE project=?1 AND NOT missing ORDER BY length(path) DESC",
+            "SELECT path,identity FROM project_folders WHERE project=?1 AND (NOT missing OR ?2) ORDER BY length(path) DESC",
         )?;
-        let mut rows = folders.query([&project])?;
+        let mut rows = folders.query(params![project, admitted.is_some()])?;
         while let Some(row) = rows.next()?.filter(|_| available) {
             let path: String = row.get(0)?;
             if Path::new(cwd).starts_with(&path) {
-                let identity = row.get(1)?;
+                let identity: String = row.get(1)?;
+                if admitted.is_some_and(|(_, checked)| !checked.iter().any(|folder| folder.is(&path, &identity))) {
+                    break;
+                }
                 return Ok(Some((project, CopyFolder { path, identity })));
             }
         }

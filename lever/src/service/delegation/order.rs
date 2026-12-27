@@ -443,7 +443,8 @@ impl Service {
                 ..
             }) = self.start_copy_of(&check.task)
             else {
-                let order = self.copy_order(&waiting.parent, &parent, folder, (choice, options), None);
+                let admitted = waiting.project.as_deref().zip(planning.directory.folders);
+                let order = self.copy_order(&waiting.parent, &parent, folder, (choice, options), None, admitted);
                 return Err(match order {
                     Ok(order) => NoStart::NeedsCopy(order),
                     Err(ProjectError::Storage(err)) => NoStart::Unsaved(err),

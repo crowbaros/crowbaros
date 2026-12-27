@@ -315,8 +315,9 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         cwd: &str,
+        admitted: Option<(&str, &[Folder])>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
-        self.store.project_folder_around(thread, cwd)
+        self.store.project_folder_around(thread, cwd, admitted)
     }
 
     pub(super) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {

@@ -261,7 +261,7 @@ impl Service {
         };
         let writes = given.writes();
         let copied = || {
-            let copied = self.copied_folder(&request.thread, parent, &giving.mode)?;
+            let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;
             Ok(copied.root().to_owned())
         };
         let place = match (earlier, shown) {
@@ -371,7 +371,7 @@ impl Service {
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
                         (Taken::ToMake(options, update), DelegatePlan::Parent { .. }) => {
                             let order = self
-                                .copy_order(&request.thread, parent, folder, (choice, &options), until)
+                                .copy_order(&request.thread, parent, folder, (choice, &options), until, None)
                                 .map(|mut order| {
                                     order.update = update;
                                     order
@@ -411,8 +411,12 @@ impl Service {
         let count = starting(requester, request, &proposed)?;
         self.require_room(&request.thread, Some(request), count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
-        if let Some((original, expected)) = &check.targets {
-            if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
+        if let Some((original, expected)) = &mut check.targets {
+            if original == folder && !targets.is_subset(expected) {
+                expected.extend(targets);
+                return Ok(DelegatePlans::CheckBindings);
+            }
+            if original != folder || !result.bindings_current(self, &targets) {
                 return Err(requester.unavailable(UNVERIFIED));
             }
         } else if !targets.is_empty() {
@@ -436,7 +440,7 @@ impl Service {
         match (place, plan) {
             (Place::Folder, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
-                self.copy_order(thread, parent, folder, (choice, options), None)
+                self.copy_order(thread, parent, folder, (choice, options), None, None)
                     .map_err(|error| not_made(error.message(), why.is_some()))?;
                 Ok(Some(Box::new(ChosenCopy {
                     options: (**options).clone(),
