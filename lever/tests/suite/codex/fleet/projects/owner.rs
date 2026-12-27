@@ -220,18 +220,51 @@ fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selec
     let program = machines.here.0.join("illustrator");
     std::os::unix::fs::symlink(crate::common::built_example("crowbar-stub-image"), &program).unwrap();
     let mut person = handshake(&machines.owner.person);
-    let added = call(
+    let saved = call(
         &mut person,
-        json!({"op":"add-instance","instance":{
-            "id":"illustrator","kind":"antigravity","name":"Illustrator","enabled":true,"program":program,"args":["acp"]
+        json!({"op":"update-instance","instance":{
+            "id":"builtin-antigravity","kind":"antigravity","name":"Illustrator","enabled":true,"program":program,"args":["acp"]
         }}),
     );
-    assert_eq!(added["reply"], "instance", "{added}");
-    let probe = json!({"op":"check-instances","id":"illustrator"});
-    let status = json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}});
+    assert_eq!(saved["reply"], "instance", "{saved}");
+    let probe = json!({"op":"check-instances","id":"builtin-antigravity"});
     call(&mut person, probe.clone());
-    let ready = call(&mut person, status.clone());
-    assert_eq!(ready["resolved"]["instance"], "illustrator", "{ready}");
+    check_withdrawn_images(&machines, &mut person, |person| {
+        std::fs::remove_file(program).unwrap();
+        call(person, probe);
+    });
+}
+
+#[test]
+fn linked_launch_requiring_images_rechecks_the_folder_restriction_after_catalog_selection() {
+    let machines = Machines::new(false);
+    std::fs::write(machines.here.0.join("full"), "").unwrap();
+    let mut person = handshake(&machines.owner.person);
+    let added = call(
+        &mut person,
+        json!({"op":"add-provider","provider":{
+            "id":"local","kind":"openai-images","name":"Local","base_url":"http://127.0.0.1:8080","default_model":"illustrator"
+        }}),
+    );
+    assert_eq!(added["reply"], "capability-status", "{added}");
+    let restricted = machines.here.0.join("restricted");
+    std::fs::create_dir(&restricted).unwrap();
+    let projects = json!([{"folder":restricted,"image_generation":{"mode":"off"}}]);
+    let saved = call(
+        &mut person,
+        json!({"op":"set-project-capabilities","expected":[],"projects":projects}),
+    );
+    assert_eq!(saved["project_capabilities"], projects, "{saved}");
+    check_withdrawn_images(&machines, &mut person, |_| {
+        std::fs::remove_dir(&restricted).unwrap();
+        std::os::unix::fs::symlink(&machines.link.place.folder, &restricted).unwrap();
+    });
+}
+
+fn check_withdrawn_images(machines: &Machines, person: &mut UnixStream, withdraw: impl FnOnce(&mut UnixStream)) {
+    let status = json!({"op":"project-capability-status","scope":{"folder":machines.link.place.folder}});
+    let ready = call(person, status.clone());
+    assert_eq!(ready["state"], "ready", "{ready}");
     let (offer, _) = inspect(&machines.visitor, &machines.link.destination);
     assert_eq!(offer.start.instance.as_deref(), Some("fixture"));
     let (hold, mut visitor) = machines.hold(ProjectVisit::Launch {
@@ -240,9 +273,8 @@ fn linked_launch_requiring_images_rechecks_the_image_harness_after_catalog_selec
         text: "Illustrate this page".into(),
         require_images: true,
     });
-    std::fs::remove_file(program).unwrap();
-    call(&mut person, probe);
-    let unavailable = call(&mut person, status);
+    withdraw(person);
+    let unavailable = call(person, status);
     assert_eq!(unavailable["reply"], "project-capability-status", "{unavailable}");
     assert_ne!(unavailable["state"], "ready", "{unavailable}");
     std::fs::remove_file(hold).unwrap();
