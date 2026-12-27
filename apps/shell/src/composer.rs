@@ -217,7 +217,8 @@ pub(crate) struct Composer {
     label: &'static str,
     pastes: paste::Pastes,
     comment_session: Rc<()>,
-    comment_paste_failed: bool,
+    comment_paste_error: Option<&'static str>,
+    paste_limit_error: Option<&'static str>,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -248,7 +249,8 @@ impl Composer {
             label: "Quote comment",
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
-            comment_paste_failed: false,
+            comment_paste_error: None,
+            paste_limit_error: None,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -336,7 +338,7 @@ impl Composer {
 
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
         self.comment_session = Rc::default();
-        self.comment_paste_failed = false;
+        self.comment_paste_error = None;
         self.writing = Writing::default();
         cx.notify();
         self.state.take_text()
@@ -348,15 +350,26 @@ impl Composer {
     }
 
     fn after_edit(&mut self, cx: &mut Context<Self>) {
-        self.comment_paste_failed = false;
+        self.comment_paste_error = None;
         self.goal_x = None;
         self.manual_scroll = false;
         self.auto_closed_backtick_at = None;
         cx.notify();
     }
 
+    pub(crate) fn require_whole_paste(&mut self, message: &'static str) {
+        self.paste_limit_error = Some(message);
+    }
+
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.state.paste_text(text) {
+        if self.paste_limit_error.is_some() {
+            let point = self.paste_point();
+            self.comment_paste_error = None;
+            if !self.paste_at(point, text, cx) {
+                self.comment_paste_error.get_or_insert("Paste failed. Try again.");
+                cx.notify();
+            }
+        } else if self.state.paste_text(text) {
             self.edited(Input::Finished, cx);
         }
     }
@@ -366,6 +379,12 @@ impl Composer {
     }
 
     pub(crate) fn paste_at(&mut self, point: PastePoint, text: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(message) = self.paste_limit_error
+            && point.exceeds_limit(&self.state, text)
+        {
+            self.comment_paste_error = Some(message);
+            return false;
+        }
         if !self.pastes.insert(point, &mut self.state, text) {
             return false;
         }
@@ -706,6 +725,9 @@ impl Composer {
                 if owned {
                     if let Some(text) = read_text_stream_bounded(reader) {
                         self.paste_text(&text, cx);
+                    } else if self.paste_limit_error.is_some() {
+                        self.comment_paste_error = Some("Paste failed. Try again.");
+                        cx.notify();
                     }
                 } else {
                     let read_task = cx
@@ -729,13 +751,13 @@ impl Composer {
         if self.pasting_comment() {
             Some("Pasting text…")
         } else {
-            self.comment_paste_failed.then_some("Paste failed. Try again.")
+            self.comment_paste_error
         }
     }
 
     pub(crate) fn receive_comment_paste(&mut self, read: Task<Option<String>>, cx: &mut Context<Self>) {
         if !self.pasting_comment() {
-            self.comment_paste_failed = false;
+            self.comment_paste_error = None;
         }
         let session = self.comment_session.clone();
         let point = self.paste_point();
@@ -746,9 +768,11 @@ impl Composer {
             let _ = this.update(cx, |composer, cx| {
                 if Rc::ptr_eq(&session, &composer.comment_session) {
                     drop(session);
-                    let failed = composer.comment_paste_failed;
-                    composer.comment_paste_failed =
-                        !text.is_some_and(|text| composer.paste_at(point, &text, cx)) || failed;
+                    let earlier = composer.comment_paste_error;
+                    let inserted = text.is_some_and(|text| composer.paste_at(point, &text, cx));
+                    composer.comment_paste_error = earlier
+                        .or(composer.comment_paste_error)
+                        .or_else(|| (!inserted).then_some("Paste failed. Try again."));
                     cx.notify();
                 }
             });

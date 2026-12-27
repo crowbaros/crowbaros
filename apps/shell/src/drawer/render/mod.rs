@@ -2153,6 +2153,7 @@ impl Render for AgentSurface {
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
                 |root| root.children(self.quote_card().context_menu(window, cx)),
             )
+            .children(self.goal_menu(window, cx))
             .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))

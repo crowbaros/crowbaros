@@ -170,7 +170,7 @@ fn reading_and_editing_goals_by_keyboard_keeps_the_draft_and_requires_no_model(c
         assert!(has(
             win,
             Role::Alert,
-            "Revision 2 was saved elsewhere. Copy your draft before going back."
+            "Revision 2 was saved elsewhere. Go back to edit it. Your draft stays here."
         ));
         assert_eq!(view.read_with(win, |v, cx| v.goal_form().words(cx).text), "My key");
         assert!(commands.try_recv().is_err());

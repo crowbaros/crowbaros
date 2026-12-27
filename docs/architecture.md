@@ -2272,9 +2272,10 @@ today from the deliveries that establish these guarantees.
   binding and the person's original turn. The source is its opening
   message, even if the person steers the turn later. Check the exact
   source turn when restoring a draft. A later turn cannot establish
-  that an earlier one is still available. Dropping either reference by deletion, a move out of the project or
-  detachment removes the goal, all its revisions and readable receipts
-  together. A rename or a move within the project keeps them.
+  that an earlier one is still available. Dropping either reference by
+  deletion, a move out of the project or detachment removes the goal,
+  all its revisions and readable receipts together. A rename or a move
+  within the project keeps them.
 - **Each accepted change appends one revision.** Record the wording,
   optional completion and stopping conditions, state, action, time and
   originating client at each revision. Take the actor from the socket.
@@ -2285,14 +2286,23 @@ today from the deliveries that establish these guarantees.
   restart. Keep only a digest of a retired key to prevent reuse. A key
   for a goal and a draft receipt have separate lifetimes.
   Tell project watchers which conversation to reread on first acceptance.
+- **The drawer keeps unfinished goals in memory.** Keep the project,
+  conversation and source turn with the wording and both conditions.
+  A correction also names its goal and revision. Keep an unconfirmed
+  save with its exact request and key, even when the drawer closes.
+  Read the owner and source again before showing a returning draft or
+  offering a retry. Keep a stale correction separate from a new edit.
+  Discard only the chosen draft on cancellation. Retire drafts when
+  their conversation loses its binding.
 - **Goal state changes independently of work.** Add starts at revision
   one, open. Edit keeps it open. Only the person can finish an open goal
   or reopen a finished one. Both require the conversation to be idle.
   Check live work and pending requests, waits, sends and unsaved endings
   as for finishing a thread. Include attached Sides and task children
   recursively, stopping at independent threads. Recheck stored work and
-  queued messages for that same branch in the transaction. Stopped and awaiting review remain distinct from
-  finished. These manual changes cannot move a goal out of either state.
+  queued messages for that same branch in the transaction. Stopped
+  and awaiting review remain distinct from finished. These manual
+  changes cannot move a goal out of either state.
   A reply, a thread's finished mark and a Model claim change no goal.
   Reopening alone sends nothing.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,

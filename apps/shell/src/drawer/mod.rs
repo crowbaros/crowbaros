@@ -1886,6 +1886,7 @@ impl AgentSurface {
                 let typed = project.notes().map_or_default(|notes| notes.search.clone());
                 let fields = project
                     .goals()
+                    .filter(|goals| goals.editing())
                     .and_then(|goals| goals.edit.as_ref())
                     .map(|edit| edit.words.clone());
                 self.project_step = if project.goals().is_some() {
@@ -1928,7 +1929,8 @@ impl AgentSurface {
                 self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
-                if self.project_step == ProjectStep::Goals && self.goals_panel(cx).is_none() {
+                if self.project_step == ProjectStep::Goals && self.goals_panel(cx).is_none_or(|panel| !panel.editing())
+                {
                     self.goal_form().clear(cx);
                 }
                 if !self.model.read(cx).agent.project_form_open()
@@ -1944,6 +1946,11 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if let ThreadAction::Goal(GoalAction::Save(words)) = &action
+            && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
+        {
+            return;
+        }
         if self.ends_windows_too_soon(&action, cx) {
             return;
         }

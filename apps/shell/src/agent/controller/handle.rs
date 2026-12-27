@@ -1097,6 +1097,7 @@ impl AgentController {
         let earlier = matches!(event, AgentEvent::EarlierTurns { .. });
         let listing = matches!(event, AgentEvent::Threads { .. } | AgentEvent::ThreadChanges { .. });
         let activity = matches!(event, AgentEvent::Activity { .. } | AgentEvent::Lifecycle { .. });
+        let wait_changed = matches!(event, AgentEvent::WaitChanged { .. });
         if listing && !self.drawer_up {
             self.in_hand.update_results(&self.state, &event);
         }
@@ -1120,12 +1121,12 @@ impl AgentController {
         } else if missing_thread {
             self.state.enter_list_view();
         }
-        if connected || is_disconnected || listing || activity || turn_ended || turn_update || leaving_thread {
-            self.project.check_goals(
-                &self.state,
-                connected || listing || turn_ended || turn_update,
-                &mut effects,
-            );
+        let refresh_goals = connected || listing || activity || wait_changed || turn_ended || turn_update;
+        if refresh_goals || is_disconnected || leaving_thread {
+            self.project.check_goals(&self.state, refresh_goals, &mut effects);
+        }
+        if listing {
+            self.project.retain_goal_owners(&self.state);
         }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);

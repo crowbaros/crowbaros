@@ -1,4 +1,5 @@
 use super::{AgentSurface, ThreadAction};
+use crate::agent::AgentIntent;
 use crate::agent::controller::{GoalAction, GoalTarget, GoalWords, GoalsPanel};
 use crate::composer::Composer;
 use crate::theme::Palette;
@@ -22,12 +23,15 @@ impl GoalForm {
         .map(|(name, hint)| {
             cx.new(|cx| {
                 let mut field = Composer::for_note(name, hint, MAX_GOAL_BYTES, scroll.clone(), cx);
+                field.require_whole_paste("Paste failed. Keep each field within 4 KB.");
                 field.palette = palette;
                 field
             })
         });
         Self {
-            _changed: fields.each_ref().map(|field| cx.observe(field, |_, _, cx| cx.notify())),
+            _changed: fields
+                .each_ref()
+                .map(|field| cx.observe(field, |this, _, cx| this.goal_field_changed(cx))),
             fields,
             placed: Rc::default(),
         }
@@ -47,10 +51,25 @@ impl GoalForm {
 
     pub(super) fn clear(&self, cx: &mut App) {
         for field in &self.fields {
-            if !field.read(cx).text().is_empty() {
-                field.update(cx, |field, cx| field.begin_note(String::new(), cx));
+            let state = field.read(cx);
+            if !state.text().is_empty() || state.comment_paste_status().is_some() || state.has_context_menu() {
+                field.update(cx, Composer::take_comment);
             }
         }
+    }
+
+    pub(super) fn paste_status(&self, cx: &App) -> Option<(&'static str, bool)> {
+        self.fields
+            .iter()
+            .filter_map(|field| {
+                let state = field.read(cx);
+                Some((state.comment_paste_status()?, state.pasting_comment()))
+            })
+            .max_by_key(|(_, pending)| *pending)
+    }
+
+    pub(super) fn can_save(&self, cx: &App) -> bool {
+        self.paste_status(cx).is_none() && !self.fields.iter().any(|f| f.read(cx).is_composing())
     }
 
     pub(super) fn words(&self, cx: &App) -> GoalWords {
@@ -82,6 +101,9 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
     if !panel.can_change() {
         return None;
     }
+    if key == "d" {
+        return Some(GoalAction::Resume);
+    }
     if key == "n" {
         return Some(GoalAction::Add(panel.latest.as_ref()?.turn));
     }
@@ -97,6 +119,22 @@ fn list_key(panel: &GoalsPanel, key: &str) -> Option<GoalAction> {
 }
 
 impl AgentSurface {
+    fn goal_field_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.goals_panel(cx).filter(|panel| panel.editing()) {
+            let words = self.goal_form().words(cx);
+            if panel.edit.as_ref().is_some_and(|edit| edit.words != words) {
+                let update = ThreadAction::Goal(GoalAction::Typed(words));
+                self.update_project_field(AgentIntent::Action(update), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn goal_menu(&self, window: &Window, cx: &App) -> Option<Deferred> {
+        let _ = self.goals_panel(cx).filter(|panel| panel.editing())?;
+        Composer::context_menu_overlay(self.goal_form().focused(window, cx)?, window, cx)
+    }
+
     pub(super) fn goals_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panel) = self.goals_panel(cx) else {
             return false;
@@ -109,10 +147,14 @@ impl AgentSurface {
         }
         let action = if panel.editing() {
             let form = self.goal_form();
-            if key != "enter" || form.fields.iter().any(|f| f.read(cx).is_composing()) {
+            if key == "c" && modifiers == Modifiers::alt() {
+                GoalAction::Cancel
+            } else if key != "enter" || form.fields.iter().any(|f| f.read(cx).is_composing()) {
                 return false;
-            }
-            if modifiers == Modifiers::control() {
+            } else if modifiers == Modifiers::control() {
+                if !form.can_save(cx) {
+                    return true;
+                }
                 GoalAction::Save(form.words(cx))
             } else if plain && let Some(field) = form.focused(window, cx) {
                 if !event.is_held {

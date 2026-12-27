@@ -1598,6 +1598,14 @@ impl AgentSurface {
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
         let shortcuts = (!tight).then(|| {
+            let resume = proj.goals().is_some_and(|goals| {
+                goals.ready && goals.edit.is_none() && goals.history.is_none() && !goals.retry && !goals.saving()
+            }) && proj.has_goal_drafts();
+            let shortcuts = resume
+                .then_some("D resume draft")
+                .into_iter()
+                .chain(shortcuts.iter().copied())
+                .collect::<Vec<_>>();
             div()
                 .id("project-shortcuts")
                 .role(Role::Label)

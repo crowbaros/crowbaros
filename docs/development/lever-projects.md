@@ -43,8 +43,10 @@ record a [goal](https://github.com/crowbaros/crowbaros/issues/2018) from
 one of your messages. Use **Project goals** in the drawer or
 `crowbar-agent project "My book" --status` in the terminal. Try two
 goals from one turn. Correct one in the other client and open its history
-to compare the wording and the source. When the conversation is idle,
-finish one goal, then reopen it. Neither action sends a message.
+to compare the wording and the source. Leave a correction with Escape
+and press D to resume it. Alt+C cancels just that draft. When the
+conversation and its attached work are idle, finish one goal, then
+reopen it. Neither action sends a message.
 The other goal and your draft stay where you left them.
 The [desktop check](../../lab/void/README.md#check-a-desktop-change)
 uses the `project-desktop` route with a scripted harness.
@@ -265,7 +267,7 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list. Enter on a project name opens its conversation |
-| Ctrl+Shift+G | Read the goals in the open project conversation. N records one from your latest message |
+| Ctrl+Shift+G | Read goals in the open project conversation. N starts one from the opening message of the latest turn you started |
 | Tab on a project name | Focus its disclosure. Enter folds or unfolds the list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
 | Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |

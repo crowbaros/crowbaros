@@ -6,7 +6,9 @@ use crate::drawer::render::notes::{field_box, line};
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, GoalRevision, GoalState};
 
 pub(super) fn title(goals: &GoalsPanel, project: &ProjectFormState) -> String {
-    if let Some(edit) = &goals.edit {
+    if goals.ready
+        && let Some(edit) = &goals.edit
+    {
         return if edit.target.is_some() { "Edit goal" } else { "New goal" }.into();
     }
     if goals.history.is_some() {
@@ -23,9 +25,9 @@ pub(super) fn shortcuts(goals: &GoalsPanel) -> &'static [&'static str] {
     } else if goals.retry {
         &["Enter retry", "Esc close"]
     } else if goals.conflict().is_some() {
-        &["Tab next", "Esc back"]
+        &["Tab next", "Alt+C cancel draft", "Esc back"]
     } else if goals.edit.is_some() {
-        &["Tab next", "Ctrl+Enter save", "Esc back"]
+        &["Tab next", "Ctrl+Enter save", "Alt+C cancel draft", "Esc back"]
     } else if goals.history.is_some() {
         &["↑↓ revision", "PgUp/Dn read", "Esc back"]
     } else if goals.latest.is_none() {
@@ -65,7 +67,13 @@ fn status(id: &'static str, text: impl Into<String>, p: Palette) -> Stateful<Div
         .py(px(6.))
 }
 
-fn revision_actions(surface: &AgentSurface, goals: &GoalsPanel, p: Palette, cx: &mut Context<AgentSurface>) -> Div {
+fn revision_actions(
+    surface: &AgentSurface,
+    goals: &GoalsPanel,
+    drafts: bool,
+    p: Palette,
+    cx: &mut Context<AgentSurface>,
+) -> Div {
     let ready = goals.can_change();
     let mut actions = controls();
     if let Some(source) = &goals.latest {
@@ -75,6 +83,21 @@ fn revision_actions(surface: &AgentSurface, goals: &GoalsPanel, p: Palette, cx: 
                 .primary_button("goal-add", "New goal", add, ready, p, cx)
                 .aria_keyshortcuts("N")
                 .aria_description(format!("From your message in turn {}", source.turn)),
+        );
+    }
+    if drafts {
+        actions = actions.child(
+            surface
+                .button(
+                    "goal-resume",
+                    "Resume draft",
+                    ThreadAction::Goal(GoalAction::Resume),
+                    ready,
+                    p,
+                    cx,
+                )
+                .aria_keyshortcuts("D")
+                .aria_description("Return to an unfinished goal in this conversation"),
         );
     }
     if let Some(row) = goals.current() {
@@ -273,9 +296,16 @@ fn editor(
     }
     body = body.child(line("Saving a goal sends no message.", p.muted, p));
     let mut parts = Vec::new();
+    if let Some((message, pending)) = form.paste_status(cx) {
+        parts.push(
+            status("goal-paste", message, p)
+                .when(!pending, |notice| notice.role(Role::Alert))
+                .into_any_element(),
+        );
+    }
     if let Some(changed) = goals.conflict() {
         let notice = format!(
-            "Revision {} was saved elsewhere. Copy your draft before going back.",
+            "Revision {} was saved elsewhere. Go back to edit it. Your draft stays here.",
             changed.revision
         );
         parts.push(
@@ -288,7 +318,8 @@ fn editor(
         body = body.child(line(format!("Current wording  {}", changed.text), p.text, p));
     }
     let words = form.words(cx);
-    let enabled = goals.can_change() && goals.conflict().is_none() && !words.text.trim().is_empty();
+    let enabled =
+        goals.can_change() && form.can_save(cx) && goals.conflict().is_none() && !words.text.trim().is_empty();
     let save = ThreadAction::Goal(GoalAction::Save(words));
     let label = if edit.target.is_some() {
         "Save changes"
@@ -307,14 +338,18 @@ fn editor(
                     .primary_button("goal-save", label, save, enabled, p, cx)
                     .aria_keyshortcuts("Control+Enter"),
             )
-            .child(surface.button(
-                "goal-cancel",
-                "Cancel",
-                ThreadAction::Goal(GoalAction::Back),
-                true,
-                p,
-                cx,
-            ))
+            .child(
+                surface
+                    .button(
+                        "goal-cancel",
+                        "Cancel draft",
+                        ThreadAction::Goal(GoalAction::Cancel),
+                        true,
+                        p,
+                        cx,
+                    )
+                    .aria_keyshortcuts("Alt+C"),
+            )
             .into_any_element(),
     );
     parts
@@ -359,7 +394,7 @@ pub(super) fn panel(
         parts.push(
             status(
                 "goal-unconfirmed",
-                "Lever disconnected before confirming. Retry the same change to check it.",
+                "The save is unconfirmed. Retry the same change to check it.",
                 p,
             )
             .into_any_element(),
@@ -390,7 +425,7 @@ pub(super) fn panel(
             .gap(px(3.));
         if !history {
             if let Some(source) = &goals.latest {
-                let label = format!("Your latest message · {}\n{}", source.turn, source.message);
+                let label = format!("Latest turn you started · {}\n{}", source.turn, source.message);
                 list = list.child(
                     line(label.clone(), p.muted, p)
                         .id("goal-latest")
@@ -411,7 +446,7 @@ pub(super) fn panel(
         }
         if goals.rows.is_empty() {
             let hint = if goals.latest.is_some() {
-                "No goals yet. Choose New goal to record a result from your latest message."
+                "No goals yet. Choose New goal to record a result from this turn."
             } else {
                 "Send a message in this project conversation before recording a goal."
             };
@@ -423,7 +458,8 @@ pub(super) fn panel(
         }
         parts.push(surface.scrolling_form(list, p).into_any_element());
         if !history {
-            parts.push(revision_actions(surface, goals, p, cx).into_any_element());
+            parts
+                .push(revision_actions(surface, goals, controller.project.has_goal_drafts(), p, cx).into_any_element());
         }
     }
     parts

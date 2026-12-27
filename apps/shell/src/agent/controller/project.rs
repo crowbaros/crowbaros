@@ -96,6 +96,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
     pub(crate) goal_sequence: u64,
+    pub(crate) goal_drafts: goals::GoalDrafts,
     pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -142,6 +143,14 @@ impl ProjectFormState {
         }
     }
 
+    pub(crate) fn has_goal_drafts(&self) -> bool {
+        self.goals().is_some_and(|panel| self.goal_drafts.has_for(panel))
+    }
+
+    pub(super) fn retain_goal_owners(&mut self, state: &AgentState) {
+        self.goal_drafts.retain_owners(state);
+    }
+
     pub(super) fn goal_action(
         &mut self,
         action: GoalAction,
@@ -161,8 +170,18 @@ impl ProjectFormState {
             } else {
                 None
             };
+            if self.goals().is_some() {
+                return false;
+            }
             self.goal_sequence = self.goal_sequence.wrapping_add(1);
-            let panel = GoalsPanel::open(project, thread, source, self.goal_sequence, effects);
+            let panel = GoalsPanel::open(
+                project,
+                thread,
+                source,
+                self.goal_sequence,
+                &mut self.goal_drafts,
+                effects,
+            );
             self.open(ProjectPanel::Goals(Box::new(panel)), effects);
             return true;
         }
@@ -172,19 +191,22 @@ impl ProjectFormState {
         if goals.project != project || goals.thread != thread {
             return false;
         }
-        goals.act(action, key, effects)
+        goals.act(action, key, &mut self.goal_drafts, effects)
     }
 
     pub(super) fn goal_request(&self, request: &str) -> bool {
-        request.starts_with("goals-") || self.goals().is_some_and(|panel| panel.waiting_for(request))
+        request.starts_with("goals-")
+            || self.goal_drafts.waiting_for(request)
+            || self.goals().is_some_and(|panel| panel.waiting_for(request))
     }
 
     pub(super) fn hear_goals(&mut self, event: GoalsEvent, state: &AgentState, effects: &mut Vec<AgentEffect>) {
         self.check_goals(state, false, effects);
-        if state.connected()
-            && let ProjectPanel::Goals(panel) = &mut self.panel
-        {
-            panel.hear(event, effects);
+        if state.connected() {
+            self.goal_drafts.hear(&event);
+            if let ProjectPanel::Goals(panel) = &mut self.panel {
+                panel.hear(event, effects);
+            }
         }
     }
 
@@ -443,7 +465,11 @@ impl ProjectFormState {
         self.cancel_clone();
         let was_open = self.is_open();
         self.note_drafts.put_away();
+        if let ProjectPanel::Goals(panel) = &mut self.panel {
+            self.goal_drafts.put_away(panel, true);
+        }
         *self = Self {
+            goal_drafts: std::mem::take(&mut self.goal_drafts),
             note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
