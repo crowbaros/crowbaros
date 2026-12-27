@@ -86,6 +86,16 @@ fn build_with_config(
     discoverer: Option<Box<dyn SessionDiscoverer>>,
     config: HarnessConfig,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_with_stop_timeout(dir, caps, discoverer, config, DEFAULT_STOP_TIMEOUT)
+}
+
+fn build_with_stop_timeout(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    discoverer: Option<Box<dyn SessionDiscoverer>>,
+    config: HarnessConfig,
+    stop_timeout: Duration,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -100,7 +110,7 @@ fn build_with_config(
         None,
         tool_sock,
         DEFAULT_IDLE_TIMEOUT,
-        DEFAULT_STOP_TIMEOUT,
+        stop_timeout,
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
