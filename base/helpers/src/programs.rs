@@ -111,6 +111,7 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
+    use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;
     use std::process::{Child, Command, Stdio};
 
@@ -203,13 +204,19 @@ mod tests {
             loop {
                 match Command::new(program)
                     .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
+                    .stdout(Stdio::piped())
                     .spawn()
                 {
                     Err(error) if error.kind() == ErrorKind::ExecutableFileBusy => std::thread::yield_now(),
-                    started => return Self(started.unwrap()),
+                    started => return Self(started.unwrap()).once_it_answers(),
                 }
             }
+        }
+
+        fn once_it_answers(mut self) -> Self {
+            self.0.stdin.as_mut().unwrap().write_all(b"?").unwrap();
+            self.0.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+            self
         }
     }
 
