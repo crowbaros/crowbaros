@@ -7384,10 +7384,13 @@ The file lists describe the turn. The `revision` identifies the working
 files at comparison time, including later edits.
 
 Only a finished, successful turn in a verified, idle copy can be chosen.
-A `blocked` row explains what needs attention. A failure or interruption
-leaves the work available to inspect or revise. A thread made independent
-keeps its later work private to that thread. A removed copy keeps its
-assignment’s record.
+A `blocked` row explains what needs attention. Check the folder for new
+links, mounted folders, special files or output beyond the
+[copy limits](#what-refuses-a-copy) if Lever cannot verify all the files.
+Wait for writes to finish before checking again. A failure or interruption
+keeps its explanation in `error` and leaves the work available to inspect or
+revise. A thread made independent keeps its later work private to that
+thread. A removed copy keeps its assignment’s record.
 
 Send the returned `review` and the complete list of task IDs to save the
 choice. Use `"selected":[]` to clear it.

@@ -10,8 +10,9 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+pub(crate) const CHECK_TIME: Duration = Duration::from_secs(5);
 pub(crate) const UNVERIFIED: &str =
     "Lever couldn’t check all the files in this version. Check its folder and try again.";
 
@@ -128,6 +129,7 @@ pub(crate) fn revision(copy: &ProjectCopy, until: Instant, starting: bool) -> Re
         bytes: MAX_BYTES,
         entries: BTreeMap::new(),
     };
+    files.check()?;
     let mut digest = Sha256::new();
     let git = copy.git.as_ref();
     let index = || {
@@ -148,5 +150,6 @@ pub(crate) fn revision(copy: &ProjectCopy, until: Instant, starting: bool) -> Re
     }
     unchanged(&root, &before)?;
     verify_launch(copy)?;
+    files.check()?;
     Ok(revision)
 }

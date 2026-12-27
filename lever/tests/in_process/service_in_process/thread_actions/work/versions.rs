@@ -256,6 +256,18 @@ fn a_git_combination_is_bound_to_the_reviewed_files_and_invalidates_an_earlier_r
     let old = by_person(&mut work.pair, &remove);
     let unique = confirm(&mut work, &old);
     assert_eq!(unique["discard"], true, "{unique}");
+    work.pair
+        .db
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF copy ON tasks WHEN NEW.position=1
+         BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let failed = by_person(&mut work.pair, &save);
+    assert_eq!(failed["reply"], "error", "{failed}");
+    assert!(failed["message"].as_str().unwrap().contains("save your choice"));
+    work.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(inspect(&mut work, &group), review);
     let saved = by_person(&mut work.pair, &save);
     assert_eq!(saved["reply"], "versions", "{saved}");
     assert_eq!(confirm(&mut work, &unique)["reply"], "error");

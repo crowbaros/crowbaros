@@ -6,7 +6,7 @@ use crowbar_protocol::lever::{
     VersionReview, VersionsRequest,
 };
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const UNAVAILABLE: &str = "Choose a group of alternatives in this thread.";
 const CHANGED: &str = "The versions or your choice changed. Compare the versions again.";
@@ -144,7 +144,7 @@ impl Review {
         let revisions = self
             .copies
             .iter()
-            .map(|copy| version::revision(copy.as_ref()?, Instant::now() + Duration::from_secs(5), false).ok())
+            .map(|copy| version::revision(copy.as_ref()?, Instant::now() + version::CHECK_TIME, false).ok())
             .collect();
         Comparison {
             request,
