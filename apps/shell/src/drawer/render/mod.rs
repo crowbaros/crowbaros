@@ -2072,6 +2072,7 @@ impl Render for AgentSurface {
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
                 .children(self.thread_menu_layer(&controller, p, window, cx))
+                .children(self.goal_menu(window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
@@ -2153,7 +2154,6 @@ impl Render for AgentSurface {
                 quote_writing_takes_keys(self.has_quote_popover(), self.has_lightbox()),
                 |root| root.children(self.quote_card().context_menu(window, cx)),
             )
-            .children(self.goal_menu(window, cx))
             .children(self.rename_overlay(window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
