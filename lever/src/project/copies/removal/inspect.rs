@@ -14,6 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
 
 const EXAMPLES: usize = 6;
+const LIBGIT2_HOOK_SAMPLE: &str = "d125ec83f4f222dd5c1f0b2b1c96e974825077be";
+const UPDATE: &str = ".git/lever-update";
 const INSPECT: OFlags = OFlags::PATH.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW);
 pub(super) const DEPTH: usize = 128;
 
@@ -105,6 +107,12 @@ impl Walk {
         }
         let current = version(&file)?;
         self.seal.update(current.id.as_bytes());
+        if self.git.is_some()
+            && path == Path::new(".git/hooks/README.sample")
+            && current.id.to_string() == LIBGIT2_HOOK_SAMPLE
+        {
+            return Ok(());
+        }
         let source = source_file(&self.source, path)?;
         let unique = match &mut self.git {
             Some(git) => git.differs(path, Some(current), source),
@@ -131,6 +139,18 @@ impl Walk {
         Ok(names)
     }
 
+    fn needed_by_git(&self, at: &Path) -> bool {
+        if at.ends_with("worktrees") {
+            return at.ends_with(".git/worktrees") || at.ancestors().any(|p| p.ends_with(".git/modules"));
+        }
+        if !at.ends_with(".git/modules") {
+            return false;
+        }
+        !at.ancestors()
+            .skip(2)
+            .any(|p| !p.as_os_str().is_empty() && self.ignores.matched(p, true))
+    }
+
     fn folder(&mut self, dir: &File, at: &Path, hidden: bool) -> Result<()> {
         if at.components().count() > DEPTH || Instant::now() >= self.until {
             return Err(failure(UNCHECKED));
@@ -141,7 +161,7 @@ impl Walk {
             self.ignores.read(dir, at)?;
         }
         let names = self.names(dir)?;
-        if !names.is_empty() && (at.ends_with(".git/worktrees") || at.ends_with(".git/modules")) {
+        if !names.is_empty() && self.needed_by_git(at) {
             return Err(failure(super::OTHER_GIT_WORK));
         }
         for name in names {
@@ -149,7 +169,7 @@ impl Walk {
                 return Err(failure(UNCHECKED));
             }
             let path = at.join(&name);
-            if path == Path::new(".git/lever-update") {
+            if path == Path::new(UPDATE) {
                 return Err(failure(super::REVIEW_BACKUP));
             }
             let stat = statat(dir, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)?;
@@ -157,7 +177,8 @@ impl Walk {
             let kind = FileType::from_raw_mode(stat.st_mode);
             let folder = kind == FileType::Directory;
             let git_meta = self.git.is_some() && path.starts_with(".git");
-            let hook = git_meta && path.starts_with(".git/hooks") && kind == FileType::Symlink;
+            let hook =
+                git_meta && path.starts_with(".git/hooks") && matches!(kind, FileType::RegularFile | FileType::Symlink);
             if git_meta && !hook && !matches!(kind, FileType::RegularFile | FileType::Directory) {
                 return Err(failure(UNCHECKED));
             }
@@ -225,6 +246,11 @@ pub(super) fn measure(
     until: Instant,
     inventory: Inventory,
 ) -> Result<Measured> {
+    match under(dir, Path::new(UPDATE), INSPECT) {
+        Ok(_) => return Err(failure(super::REVIEW_BACKUP)),
+        Err(Errno::NOENT | Errno::NOTDIR) => {}
+        Err(_) => return Err(failure(UNCHECKED)),
+    }
     let source = verify(&copy.source)?;
     let mut ignores = Ignores::default();
     let git = copy
