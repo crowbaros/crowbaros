@@ -4095,7 +4095,8 @@ the programs a crate starts is
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, `xbps-pkgdb`, and `/var/db/xbps`
   (`crowbar-actions` and `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
-  (`crowbar-actions`); `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
+  (`crowbar-actions`); `update-desktop-database` (`crowbar-vendor-apps`);
+  `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, `vkpurge`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
