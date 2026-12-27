@@ -1,3 +1,5 @@
+mod goals;
+
 use super::Store;
 use crate::project::ProjectError;
 use rusqlite::{OptionalExtension, params};

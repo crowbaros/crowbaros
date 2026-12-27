@@ -211,6 +211,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),
         ThreadAction::FinishThread { thread, .. } => format!("finish-thread:{thread}"),
         ThreadAction::RestoreThread(id) => format!("restore-thread:{id}"),
+        ThreadAction::Goal(action) => action.control(),
         ThreadAction::Note(action) => note_control(action),
         ThreadAction::UndoOrganization => "undo-organization".into(),
         ThreadAction::DismissUndo => "dismiss-undo".into(),
@@ -935,6 +936,7 @@ impl AgentSurface {
                     | ThreadAction::CancelClone
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
+                    | ThreadAction::Goal(_)
                     | ThreadAction::InspectProject(_)
                     | ThreadAction::ViewRun(_)
                     | ThreadAction::RecoverDraft(_)

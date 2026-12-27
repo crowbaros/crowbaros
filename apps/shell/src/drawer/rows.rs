@@ -664,6 +664,7 @@ pub(crate) enum MenuItem {
     EditMessage,
     CopyMessage,
     CopyMessageLink,
+    RecordGoal,
     KeepNote,
     OpenLink,
     ShowInFiles,
@@ -696,6 +697,7 @@ impl MenuItem {
             MenuItem::ProjectActions => "project-actions",
             MenuItem::ProjectSettings => "project-settings",
             MenuItem::ProjectNotes => "project-notes",
+            MenuItem::RecordGoal => "record-goal",
             MenuItem::KeepNote => "keep-note",
             MenuItem::PinProject => "pin-project",
             MenuItem::RenameProject => "rename-project",
@@ -908,6 +910,7 @@ pub(crate) struct MessageItems {
     pub(crate) copy: bool,
     pub(crate) link: bool,
     pub(crate) is_reply: bool,
+    pub(crate) goal: Option<bool>,
     pub(crate) note: Option<bool>,
 }
 
@@ -918,6 +921,7 @@ pub(crate) fn message_menu(items: MessageItems) -> Vec<Vec<MenuEntry>> {
         copy,
         link,
         is_reply,
+        goal,
         note,
     } = items;
     let mut primary = vec![entry(MenuItem::Branch, "Branch from here", enabled)];
@@ -926,6 +930,7 @@ pub(crate) fn message_menu(items: MessageItems) -> Vec<Vec<MenuEntry>> {
         primary.push(entry(MenuItem::CopyMessage, "Copy message", copy));
     }
     primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
+    primary.extend(goal.map(|enabled| entry(MenuItem::RecordGoal, "Record goal…", enabled)));
     primary.extend(note.map(|enabled| entry(MenuItem::KeepNote, "Keep as note…", enabled)));
     vec![primary]
 }

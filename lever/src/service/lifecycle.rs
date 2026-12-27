@@ -8,14 +8,16 @@ use super::closing::End;
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, RequestOutcome, ThreadChange, error_outcome, error_reply, store_failed, thread_updated,
+    Broadcast, Effects, PROJECTS_SUBSCRIPTION, RequestOutcome, ThreadChange, error_outcome, error_reply, store_failed,
+    thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
+use crate::project::ProjectError;
 use crate::service::harness_gone::ProcessEnd;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, GeneratedImageLaunchStatus, Reply as WireReply, ViewedImageCopy, ViewedImageLaunch,
-    ViewedImageRequest,
+    ChangeGoal, ErrorCode, Event as WireEvent, GOAL_VERSION, GeneratedImageLaunchStatus, GoalActor, ProjectGoals,
+    Reply as WireReply, ViewedImageCopy, ViewedImageLaunch, ViewedImageRequest,
 };
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -44,39 +46,104 @@ fn limited_cleanup_warning(previous: Option<&str>) -> String {
     }
 }
 
+fn goal_refused(error: ProjectError, log: &mut Log) -> RequestOutcome {
+    if let ProjectError::Storage(why) = &error {
+        store_failed(log, why);
+        error_outcome(error.code(), "Could not read or save goals. Try again.")
+    } else {
+        error_outcome(error.code(), error.message())
+    }
+}
+
 impl Service {
-    pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
+    fn busy_before_finish(&self, id: &str) -> bool {
         let record = self.recorded();
-        let children = match record.attached_children(thread, None) {
-            Ok(children) => children,
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-        };
+        self.has_work_to_stop(id)
+            || self.thread_busy(id)
+            || self.waiting_on_person(id)
+            || self.checking_automatic_start(id)
+            || self.checking_thread_send(id)
+            || self.pending_discovery_send(id)
+            || self.project_action_before_start(id)
+            || self.untracked_project_action(id)
+            || record.holds_work(id)
+            || record.end_unsaved(id)
+            || record.stop_pending(Some(id))
+    }
+
+    fn finish_blocker(&self, thread: &str) -> Result<Option<&'static str>, String> {
+        let children = self.recorded().attached_children(thread, None)?;
         for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
             if self.session_wait(id).is_some() {
-                let message = if id == thread {
+                return Ok(Some(if id == thread {
                     "Stop the Claude Code jobs in this thread or wait for them to end first."
                 } else {
                     "Stop the Claude Code jobs in the attached threads or wait for them to end first."
-                };
-                return error_outcome(ErrorCode::Working, message);
+                }));
             }
-            if self.has_work_to_stop(id)
-                || self.thread_busy(id)
-                || self.waiting_on_person(id)
-                || self.checking_automatic_start(id)
-                || self.checking_thread_send(id)
-                || self.pending_discovery_send(id)
-                || self.project_action_before_start(id)
-                || self.untracked_project_action(id)
-                || record.holds_work(id)
-                || record.end_unsaved(id)
-                || record.stop_pending(Some(id))
-            {
-                return error_outcome(
-                    ErrorCode::Working,
-                    "Wait for this thread and its attached work to finish first.",
-                );
+            if self.busy_before_finish(id) {
+                return Ok(Some("Wait for this thread and its attached work to finish first."));
             }
+        }
+        Ok(None)
+    }
+
+    fn conversation_idle(&self, thread: &str) -> Result<bool, ProjectError> {
+        self.finish_blocker(thread)
+            .map(|reason| reason.is_none())
+            .map_err(ProjectError::Storage)
+    }
+
+    pub(super) fn project_goals(&self, query: ProjectGoals, log: &mut Log) -> RequestOutcome {
+        match self
+            .conversation_idle(&query.thread)
+            .and_then(|idle| self.recorded().project_goals(&query, idle))
+        {
+            Ok(page) => RequestOutcome {
+                reply: Some(WireReply::ProjectGoals(page).into()),
+                ..Default::default()
+            },
+            Err(error) => goal_refused(error, log),
+        }
+    }
+
+    pub(super) fn change_goal(&mut self, request: &ChangeGoal, terminal: bool, log: &mut Log) -> RequestOutcome {
+        let actor = if terminal {
+            GoalActor::Terminal
+        } else {
+            GoalActor::Drawer
+        };
+        let saved = match self
+            .conversation_idle(&request.thread)
+            .and_then(|idle| self.record().change_goal(request, idle, actor))
+        {
+            Ok(saved) => saved,
+            Err(error) => return goal_refused(error, log),
+        };
+        let mut broadcasts = Vec::new();
+        if !saved.replayed {
+            broadcasts.push(Broadcast {
+                thread_id: PROJECTS_SUBSCRIPTION.to_owned(),
+                message: WireEvent::GoalsChanged {
+                    version: GOAL_VERSION,
+                    project: saved.project.clone(),
+                    thread: saved.thread.clone(),
+                }
+                .into(),
+            });
+        }
+        RequestOutcome {
+            reply: Some(WireReply::GoalChanged(Box::new(saved)).into()),
+            broadcasts,
+            subscribe: None,
+        }
+    }
+
+    pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
+        match self.finish_blocker(thread) {
+            Ok(None) => {}
+            Ok(Some(reason)) => return error_outcome(ErrorCode::Working, reason),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         match self.record().finish_thread(thread, turns, finished) {
             Ok(true) => RequestOutcome {

@@ -6,6 +6,7 @@ mod discussion;
 mod fleet;
 mod forks;
 mod generated_images;
+mod goals;
 mod launches;
 mod limits;
 mod nested;

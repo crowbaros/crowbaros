@@ -18,6 +18,14 @@ crowbar-agent projects                 # list project IDs, names and primary fol
 crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
               [--exclude PATH]... [--branch NAME] [--harness ID] [--model M]
               [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]
+crowbar-agent project PROJECT --status
+crowbar-agent project PROJECT --goal-history GOAL
+crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
+              [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
+crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
+              [--done-when TEXT] [--stop-when TEXT] [--key 32HEX]
+crowbar-agent project PROJECT --finish-goal GOAL --expect REV [--key 32HEX]
+crowbar-agent project PROJECT --reopen-goal GOAL --expect REV [--key 32HEX]
 crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                        # print a project's notes as Markdown
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -182,6 +190,38 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `/retry` for an unanswered turn. Deleting the thread or moving it to
   another project leaves the next conversation empty.
   A fresh key starts it on the next send.
+- **Project goals.** Run `crowbar-agent project "My book" --status`.
+  It prints the project and conversation IDs, whether the conversation
+  is idle, the opening message of the latest turn you started and
+  the current goals in creation order. Steering during the turn leaves
+  that opening message unchanged. Each goal includes its ID, revision, source link and who last changed
+  it. Reading starts no work, even if the project has no conversation.
+  Use the ID for projects with the same name.
+
+  Suppose your message in turn 3 asked for two things. Use the thread ID
+  and turn number you read in the status. The IDs here are examples.
+
+  ```sh
+  crowbar-agent project "My book" --add-goal "Check references" --from t-01a2b3c4d5e6 3
+  crowbar-agent project "My book" --add-goal "Compare endings" --from t-01a2b3c4d5e6 3 \
+      --done-when "Two endings to try" --stop-when "Before changing the original"
+  crowbar-agent project "My book" --edit-goal g-01a2b3c4d5e6 --expect 1 "Keep the second ending"
+  crowbar-agent project "My book" --goal-history g-01a2b3c4d5e6
+  ```
+
+  Use the goal ID you received for the result you want to change.
+  `--expect` takes the revision you read. If someone saved another
+  revision, read it before editing. Omit a condition to keep it or
+  pass `""` to clear it. History shows every retained revision in order.
+  You can edit an open goal. When the conversation and its attached work are idle,
+  `--finish-goal` marks it finished and `--reopen-goal` opens it again.
+  Neither sends a message. These commands leave your draft and
+  [project notes](../README.md#project-notes) alone.
+
+  A change prints a retry key on standard error before saving. If the
+  reply is lost, repeat the same change with the same `--key` and
+  project ID. The receipt describes the original save. Use `--status`
+  for the latest wording. Use a fresh key for a different change.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
   [notes](../README.md#project-notes) of a project as Markdown, newest
   first, with each note's ID and revision. `--search` finds notes that have

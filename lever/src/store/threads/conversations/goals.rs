@@ -1,0 +1,298 @@
+use super::super::idle_branch;
+use super::{ConversationTarget, ProjectError, Store};
+use crate::sys;
+use crowbar_protocol::lever::{
+    ChangeGoal, GOAL_VERSION, GoalActor, GoalChange, GoalChangeKind, GoalChanged, GoalPage, GoalRevision, GoalSource,
+    GoalState, MAX_GOAL_BYTES, ProjectGoals, note_hides_text,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+const PAGE: usize = 32;
+const UNAVAILABLE: ProjectError =
+    ProjectError::Changed("The project conversation is unavailable. Reopen the project to check its goals.");
+const STALE: ProjectError = ProjectError::Refused("This goal changed. Check its latest revision before editing it.");
+const KEY_USED: ProjectError = ProjectError::Refused("That key was already used. Check the project’s goals.");
+const SELECT: &str = "SELECT g.id,g.turn,substr(t.message,1,257),r.revision,r.text,r.done_when,r.stop_when,
+               r.state,r.actor,r.action,r.changed,g.sequence
+        FROM project_goals g JOIN goal_revisions r ON r.goal=g.id
+        JOIN turns t ON t.thread_id=g.thread AND t.turn_number=g.turn
+        WHERE g.project=?1 AND g.thread=?2 AND t.from_person=1";
+
+fn excerpt(mut source: String) -> String {
+    if let Some((end, _)) = source.char_indices().nth(256) {
+        source.truncate(end);
+        source.push('…');
+    }
+    source
+}
+
+fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
+    Ok(GoalRevision {
+        goal: row.get(0)?,
+        turn: row.get::<_, i64>(1)? as u64,
+        source: excerpt(row.get(2)?),
+        revision: row.get::<_, i64>(3)? as u64,
+        text: row.get(4)?,
+        done_when: row.get(5)?,
+        stop_when: row.get(6)?,
+        state: GoalState::from(row.get::<_, String>(7)?),
+        actor: GoalActor::from(row.get::<_, String>(8)?),
+        change: GoalChangeKind::from(row.get::<_, String>(9)?),
+        changed: row.get(10)?,
+    })
+}
+
+fn goal_source(conn: &Connection, thread: &str, turn: Option<u64>) -> rusqlite::Result<Option<GoalSource>> {
+    conn.prepare_cached(
+        "SELECT turn_number,substr(message,1,?2) FROM turns
+         WHERE thread_id=?1 AND from_person=1 AND (?3 IS NULL OR turn_number=?3) ORDER BY turn_number DESC LIMIT 1",
+    )?
+    .query_row(
+        params![thread, MAX_GOAL_BYTES as i64 + 1, turn.map(|n| n as i64)],
+        |row| {
+            let mut message: String = row.get(1)?;
+            let shortened = message.len() > MAX_GOAL_BYTES;
+            message.truncate(message.floor_char_boundary(MAX_GOAL_BYTES));
+            Ok(GoalSource {
+                turn: row.get::<_, i64>(0)? as u64,
+                message,
+                shortened,
+            })
+        },
+    )
+    .optional()
+}
+
+fn checked(text: &str) -> Result<&str, ProjectError> {
+    if text.len() > MAX_GOAL_BYTES {
+        return Err(ProjectError::Invalid("Keep each goal field within 4 KB.".into()));
+    }
+    if text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t')) || note_hides_text(text) {
+        return Err(ProjectError::Invalid(
+            "Remove hidden or control characters from the goal.".into(),
+        ));
+    }
+    Ok(text.trim())
+}
+
+fn wording(text: &str) -> Result<String, ProjectError> {
+    let text = checked(text)?;
+    if text.is_empty() {
+        return Err(ProjectError::Invalid("Write what you want to accomplish.".into()));
+    }
+    Ok(text.to_owned())
+}
+
+fn condition(text: Option<&str>, saved: Option<String>) -> Result<Option<String>, ProjectError> {
+    match text {
+        Some(text) => Ok(Some(checked(text)?.to_owned()).filter(|s| !s.is_empty())),
+        None => Ok(saved),
+    }
+}
+
+fn change(
+    conn: &Connection,
+    request: &ChangeGoal,
+    idle: bool,
+    actor: GoalActor,
+    now: i64,
+) -> Result<GoalRevision, ProjectError> {
+    let (goal, expected) =
+        match &request.change {
+            GoalChange::Add {
+                turn,
+                text,
+                done_when,
+                stop_when,
+            } => {
+                let source = conn.query_row(
+                "SELECT substr(message,1,257) FROM turns WHERE thread_id=?1 AND turn_number=?2 AND from_person=1",
+                params![request.thread, *turn as i64],
+                |row| row.get(0),
+            ).optional()?.ok_or_else(|| ProjectError::Invalid(
+                "Choose one of your messages in this project conversation.".into(),
+            ))?;
+                let goal = GoalRevision {
+                    goal: format!("g-{}", sys::random_hex(12)),
+                    turn: *turn,
+                    source: excerpt(source),
+                    revision: 1,
+                    text: wording(text)?,
+                    done_when: condition(done_when.as_deref(), None)?,
+                    stop_when: condition(stop_when.as_deref(), None)?,
+                    state: GoalState::Open,
+                    actor,
+                    change: GoalChangeKind::Add,
+                    changed: now,
+                };
+                conn.execute(
+                    "INSERT INTO project_goals(id,project,thread,turn) VALUES(?1,?2,?3,?4)",
+                    params![goal.goal, request.project, request.thread, *turn as i64],
+                )?;
+                return Ok(goal);
+            }
+            GoalChange::Edit {
+                goal,
+                expected_revision,
+                ..
+            }
+            | GoalChange::Finish {
+                goal,
+                expected_revision,
+            }
+            | GoalChange::Reopen {
+                goal,
+                expected_revision,
+            } => (goal, expected_revision),
+        };
+    let mut current = conn
+        .prepare_cached(&format!("{SELECT} AND g.id=?3 ORDER BY r.revision DESC LIMIT 1"))?
+        .query_row(params![request.project, request.thread, goal], revision)
+        .optional()?
+        .ok_or(UNAVAILABLE)?;
+    if current.revision != *expected {
+        return Err(STALE);
+    }
+    match &request.change {
+        GoalChange::Edit {
+            text,
+            done_when,
+            stop_when,
+            ..
+        } if current.state == GoalState::Open => {
+            current.text = wording(text)?;
+            current.done_when = condition(done_when.as_deref(), current.done_when)?;
+            current.stop_when = condition(stop_when.as_deref(), current.stop_when)?;
+            current.change = GoalChangeKind::Edit;
+        }
+        GoalChange::Finish { .. } | GoalChange::Reopen { .. } if !idle => {
+            return Err(ProjectError::Refused(
+                "Wait for the conversation to be idle before finishing or reopening a goal.",
+            ));
+        }
+        GoalChange::Finish { .. } if current.state == GoalState::Open => {
+            current.state = GoalState::Finished;
+            current.change = GoalChangeKind::Finish;
+        }
+        GoalChange::Reopen { .. } if current.state == GoalState::Finished => {
+            current.state = GoalState::Open;
+            current.change = GoalChangeKind::Reopen;
+        }
+        _ => {
+            return Err(ProjectError::Refused(
+                "Check whether this goal is open or finished first.",
+            ));
+        }
+    }
+    current.revision += 1;
+    current.actor = actor;
+    current.changed = now;
+    Ok(current)
+}
+
+impl Store {
+    fn goal_idle(&self, project: &str, thread: &str, idle: bool) -> Result<bool, ProjectError> {
+        match self.conversation_target(project, None) {
+            Ok(ConversationTarget::Bound(id)) if id == thread => Ok(idle
+                && self
+                    .conn
+                    .prepare_cached(&idle_branch())?
+                    .query_row([thread], |row| row.get(0))?),
+            Err(e @ ProjectError::Storage(_)) => Err(e),
+            _ => Err(UNAVAILABLE),
+        }
+    }
+
+    pub(crate) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let idle = self.goal_idle(&query.project, &query.thread, idle)?;
+        let filter = if query.goal.is_some() {
+            "AND g.id=?4 AND r.revision>?3 ORDER BY r.revision"
+        } else {
+            "AND g.sequence>?3 AND ?4 IS NULL
+             AND r.revision=(SELECT max(revision) FROM goal_revisions WHERE goal=g.id)
+             ORDER BY g.sequence"
+        };
+        let after = query.after.unwrap_or_default() as i64;
+        let mut rows = tx
+            .prepare_cached(&format!("{SELECT} {filter} LIMIT ?5"))?
+            .query_map(
+                params![query.project, query.thread, after, query.goal, PAGE as i64 + 1],
+                |row| {
+                    let cursor = row.get::<_, i64>(if query.goal.is_some() { 3 } else { 11 })? as u64;
+                    Ok((cursor, revision(row)?))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() && query.goal.is_some() && query.after.is_none() {
+            return Err(UNAVAILABLE);
+        }
+        let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].0);
+        rows.truncate(PAGE);
+        let latest = goal_source(&tx, &query.thread, None)?;
+        let source = match query.source_turn {
+            Some(turn) => goal_source(&tx, &query.thread, Some(turn))?,
+            None => None,
+        };
+        tx.commit()?;
+        Ok(GoalPage {
+            version: GOAL_VERSION,
+            project: query.project.clone(),
+            thread: query.thread.clone(),
+            request: query.request.clone(),
+            goal: query.goal.clone(),
+            latest,
+            source,
+            idle,
+            goals: rows.into_iter().map(|(_, goal)| goal).collect(),
+            next,
+        })
+    }
+
+    pub(crate) fn change_goal(
+        &self,
+        request: &ChangeGoal,
+        idle: bool,
+        actor: GoalActor,
+        now: i64,
+    ) -> Result<GoalChanged, ProjectError> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let idle = self.goal_idle(&request.project, &request.thread, idle)?;
+        let key = Sha256::digest(request.key.as_bytes());
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &request.change).map_err(|e| ProjectError::Storage(e.to_string()))?;
+        let digest = hash.finalize();
+        let replayed = tx.execute(
+            "INSERT INTO goal_keys(key_hash) VALUES(?1) ON CONFLICT DO NOTHING",
+            [key.as_slice()],
+        )? == 0;
+        let goal = if replayed {
+            tx.prepare_cached(&format!("{SELECT} AND r.key_hash=?3 AND r.digest=?4"))?
+                .query_row(
+                    params![request.project, request.thread, key.as_slice(), digest.as_slice()],
+                    revision,
+                )
+                .optional()?
+                .ok_or(KEY_USED)?
+        } else {
+            let entry = change(&tx, request, idle, actor, now)?;
+            tx.execute(
+                "INSERT INTO goal_revisions(goal,revision,text,done_when,stop_when,state,actor,action,changed,key_hash,digest)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                params![entry.goal, entry.revision as i64, entry.text, entry.done_when, entry.stop_when, entry.state.as_str(),
+                    entry.actor.as_str(), entry.change.as_str(), entry.changed, key.as_slice(), digest.as_slice()],
+            )?;
+            entry
+        };
+        tx.commit()?;
+        Ok(GoalChanged {
+            version: GOAL_VERSION,
+            project: request.project.clone(),
+            thread: request.thread.clone(),
+            key: request.key.clone(),
+            goal,
+            replayed,
+        })
+    }
+}

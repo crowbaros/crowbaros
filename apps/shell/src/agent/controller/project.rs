@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
-use super::types::{AgentEffect, FocusTarget, NoteAction};
+use super::types::{AgentEffect, FocusTarget, GoalAction, NoteAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, NotesEvent, SavedAction};
+use crate::agent::types::{
+    AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, GoalsEvent, NotesEvent, SavedAction,
+};
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
@@ -9,10 +11,12 @@ use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, 
 use std::sync::Arc;
 
 mod clone;
+mod goals;
 mod moves;
 mod note_drafts;
 mod notes;
 
+pub(crate) use goals::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
 pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
 pub(crate) use notes::NotesPanel;
 
@@ -65,6 +69,7 @@ pub(crate) enum ProjectPanel {
         preview: Option<Box<crowbar_protocol::lever::ProjectArchivePreview>>,
     },
     Clone(CloneStep),
+    Goals(Box<GoalsPanel>),
     Notes(Box<NotesPanel>),
     Inspect(String),
     Action {
@@ -90,6 +95,8 @@ pub(crate) struct ProjectFormState {
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
+    pub(crate) goal_sequence: u64,
+    pub(crate) goal_drafts: goals::GoalDrafts,
     pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -129,6 +136,101 @@ pub(crate) fn notes_project<'a>(state: &'a AgentState, project: &ProjectFormStat
 }
 
 impl ProjectFormState {
+    pub(crate) fn goals(&self) -> Option<&GoalsPanel> {
+        match &self.panel {
+            ProjectPanel::Goals(goals) => Some(goals),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_goal_drafts(&self) -> bool {
+        self.goals().is_some_and(|panel| self.goal_drafts.has_for(panel))
+    }
+
+    pub(super) fn retain_goal_owners(&mut self, state: &AgentState) {
+        self.goal_drafts.retain_owners(state);
+    }
+
+    pub(super) fn goal_action(
+        &mut self,
+        action: GoalAction,
+        state: &AgentState,
+        key: impl FnOnce() -> Option<String>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let Some((project, thread)) = goal_conversation(state, self).filter(|_| state.connected()) else {
+            return false;
+        };
+        if action.opens() {
+            let source = if let GoalAction::Record { thread: source, turn } = action {
+                let Some(message) = goal_message(state, turn).filter(|_| source == thread) else {
+                    return false;
+                };
+                Some(message)
+            } else {
+                None
+            };
+            if self.goals().is_some() {
+                return false;
+            }
+            self.goal_sequence = self.goal_sequence.wrapping_add(1);
+            let panel = GoalsPanel::open(
+                project,
+                thread,
+                source,
+                self.goal_sequence,
+                &mut self.goal_drafts,
+                effects,
+            );
+            self.open(ProjectPanel::Goals(Box::new(panel)), effects);
+            return true;
+        }
+        let ProjectPanel::Goals(goals) = &mut self.panel else {
+            return false;
+        };
+        if goals.project != project || goals.thread != thread {
+            return false;
+        }
+        goals.act(action, key, &mut self.goal_drafts, effects)
+    }
+
+    pub(super) fn goal_save_pending(&self, request: &str) -> bool {
+        self.goal_drafts.waiting_for(request) || self.goals().is_some_and(|panel| panel.waiting_for(request))
+    }
+
+    pub(super) fn hear_goals(&mut self, event: GoalsEvent, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        self.check_goals(state, false, effects);
+        if state.connected() {
+            self.goal_drafts.hear(&event);
+            if let ProjectPanel::Goals(panel) = &mut self.panel {
+                panel.hear(event, effects);
+            }
+        }
+    }
+
+    pub(super) fn check_goals(&mut self, state: &AgentState, refresh: bool, effects: &mut Vec<AgentEffect>) {
+        let owner = goal_conversation(state, self);
+        let ProjectPanel::Goals(panel) = &mut self.panel else {
+            return;
+        };
+        if !state.connected() {
+            panel.disconnect();
+            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        } else if owner != Some((&panel.project, &panel.thread)) {
+            self.close();
+            effects.push(AgentEffect::Focus(if state.list_view() {
+                FocusTarget::Surface
+            } else {
+                FocusTarget::Composer
+            }));
+        } else if refresh {
+            panel.refresh(effects);
+        } else {
+            return;
+        }
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
     pub(crate) fn notes(&self) -> Option<&NotesPanel> {
         match &self.panel {
             ProjectPanel::Notes(notes) => Some(notes),
@@ -361,7 +463,11 @@ impl ProjectFormState {
         self.cancel_clone();
         let was_open = self.is_open();
         self.note_drafts.put_away();
+        if let ProjectPanel::Goals(panel) = &mut self.panel {
+            self.goal_drafts.put_away(panel, true);
+        }
         *self = Self {
+            goal_drafts: std::mem::take(&mut self.goal_drafts),
             note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
@@ -371,6 +477,7 @@ impl ProjectFormState {
             archive_request: self.archive_request.take(),
             waiting_archives: std::mem::take(&mut self.waiting_archives),
             archive_sequence: self.archive_sequence,
+            goal_sequence: self.goal_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
             ..Self::default()

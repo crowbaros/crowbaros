@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
+mod goals;
 mod navigation;
 mod notes;
 
 pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
+pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -21,6 +23,12 @@ use crowbar_protocol::lever::{
     SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, Switches,
 };
 use crowbar_protocol::quote::{MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteFailure {
+    Incomplete,
+    TooLong,
+}
 
 #[derive(Debug)]
 pub(super) struct DiscardedDraft {
@@ -289,6 +297,7 @@ pub(crate) enum ThreadAction {
     RecentProjects,
     RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
+    Goal(GoalAction),
     Note(NoteAction),
     FindDestination {
         new_thread: bool,
