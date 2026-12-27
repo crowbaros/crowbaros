@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 176] = [
+pub(crate) const SCENES: [&str; 177] = [
     "thread",
     "thread-more",
     "generated-image",
