@@ -64,7 +64,10 @@ fn empty(dir: &File, at: &Path, saved: &Saved) -> Result<()> {
             AtFlags::empty()
         };
         let now = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if now.st_ino != before.st_ino || now.st_dev != before.st_dev || now.st_mode != before.st_mode {
+        if now.st_ino != before.st_ino
+            || now.st_dev != before.st_dev
+            || FileType::from_raw_mode(now.st_mode) != FileType::from_raw_mode(before.st_mode)
+        {
             return Err(failure(CHANGED));
         }
         if flags.is_empty() {
