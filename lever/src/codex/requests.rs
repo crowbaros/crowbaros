@@ -255,6 +255,12 @@ impl Codex {
             queue_non_archive(&mut self.process, p, &json!({"id":req.id,"result":result}));
             return;
         }
+        if matches!(req.kind, Kind::Questions) {
+            let end = p.answer_end(sid);
+            if matches!(end, AnswerEnd::Text | AnswerEnd::Line) {
+                *end = AnswerEnd::Question;
+            }
+        }
         let handle = p.next();
         p.events.push(Event::PermissionRequested {
             thread_id: p.thread.clone(),

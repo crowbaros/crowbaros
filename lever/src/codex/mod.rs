@@ -161,6 +161,7 @@ struct Protocol {
     offline: failure::Offline,
     requests: HashMap<u64, Request>,
     children: HashMap<String, String>,
+    answer_end: AnswerEnd,
     streamed: HashSet<(String, String)>,
     items: HashMap<(String, String), Value>,
     commands: commands::Commands,
@@ -175,7 +176,17 @@ struct Protocol {
     instruction_change: Option<String>,
 }
 
+#[derive(Default)]
+enum AnswerEnd {
+    #[default]
+    Paragraph,
+    Line,
+    Text,
+    Question,
+}
+
 struct HelperTurn {
+    answer_end: AnswerEnd,
     id: String,
     parent_turn: Option<u64>,
     stopping: bool,
@@ -196,6 +207,7 @@ fn helper_end(outcome: crate::harness::TurnOutcome) -> HelperEnd {
 impl HelperTurn {
     fn new(id: &str, parent_turn: Option<u64>) -> Self {
         Self {
+            answer_end: AnswerEnd::default(),
             id: id.into(),
             parent_turn,
             stopping: false,
@@ -350,6 +362,13 @@ enum Work {
 }
 
 impl Protocol {
+    fn answer_end(&mut self, sid: &str) -> &mut AnswerEnd {
+        match self.child_turns.get_mut(sid) {
+            Some(helper) => &mut helper.answer_end,
+            None => &mut self.answer_end,
+        }
+    }
+
     fn next(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
@@ -1192,6 +1211,7 @@ impl Harness for Codex {
         p.stopping = false;
         p.offline = failure::Offline::default();
         p.unclaimed_turns.clear();
+        p.answer_end = AnswerEnd::default();
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();

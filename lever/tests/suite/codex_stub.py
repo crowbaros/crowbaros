@@ -383,6 +383,7 @@ for line in sys.stdin:
         elif frame["id"] == "review":
             assert response["answers"] in ({}, {"draft": {"answers": ["Latest"]}, "part": {"answers": ["Recovery"]}})
             if reviewer != sid:
+                emit("item/agentMessage/delta", threadId=reviewer, turnId="work", itemId="after", delta="Checked.")
                 emit("turn/completed", threadId=reviewer, turn={"id": "work", "status": "completed"})
             done("Reviewed." if response["answers"] else "Skipped.")
         elif "answers" in response:
@@ -1001,6 +1002,8 @@ for line in sys.stdin:
                 reviewer = f"worker-{sid}-{turn}"
                 emit("thread/started", thread={"id": reviewer, "parentThreadId": sid, "agentNickname": "Helper"})
                 emit("turn/started", threadId=reviewer, turn={"id": "work"})
+            emit("item/agentMessage/delta", threadId=reviewer, turnId=str(turn) if reviewer == sid else "work",
+                 itemId="before", delta="One detail.")
             send(id="review", method="item/tool/requestUserInput", params={
                 "threadId": reviewer, "turnId": str(turn) if reviewer == sid else "work", "itemId": "ask",
                 "questions": [{"id": "draft", "question": "Which draft?",

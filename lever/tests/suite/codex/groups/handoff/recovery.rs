@@ -717,12 +717,7 @@ fn handoff_after_unsent_repeats(outcome: &str) {
     assert!(snapshot[1].get("partial").is_none() && snapshot[1].get("progress_turn").is_none());
     assert_eq!(snapshot[2]["progress"], "waiting");
     assert!(snapshot[2].get("progress_turn").is_none() && snapshot[2].get("partial").is_none());
-    for private in [
-        "Which change",
-        "Codex has a question",
-        "Private review",
-        "Independent answer",
-    ] {
+    for private in ["Which change", "Question", "Private review", "Independent answer"] {
         assert!(!context.contains(private), "{private}");
     }
     assert!(context.contains("Do not repeat an uncertain action."));

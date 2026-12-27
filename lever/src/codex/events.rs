@@ -821,6 +821,21 @@ impl Protocol {
         if text.is_empty() {
             return;
         }
+        use crowbar_protocol::lever::ANSWER_BREAK;
+        let end = self.answer_end(sid);
+        let separate = matches!(end, AnswerEnd::Question) && !text.starts_with(ANSWER_BREAK);
+        *end = if text.ends_with(ANSWER_BREAK) || (text == "\n" && !matches!(end, AnswerEnd::Text)) {
+            AnswerEnd::Paragraph
+        } else if text.ends_with('\n') {
+            AnswerEnd::Line
+        } else {
+            AnswerEnd::Text
+        };
+        let text = if separate {
+            format!("{ANSWER_BREAK}{text}")
+        } else {
+            text.into()
+        };
         let thread_id = self.thread.clone();
         self.events.push(if child {
             Event::SubagentMessage {
@@ -828,14 +843,11 @@ impl Protocol {
                 harness_subagent_id: sid.into(),
                 title: None,
                 role: "answer".into(),
-                text: text.into(),
+                text,
                 begins: false,
             }
         } else {
-            Event::TextChunk {
-                thread_id,
-                text: text.into(),
-            }
+            Event::TextChunk { thread_id, text }
         });
     }
 

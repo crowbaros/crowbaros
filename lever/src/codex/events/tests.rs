@@ -25,6 +25,17 @@ impl Drop for TempDir {
 }
 
 #[test]
+fn a_paragraph_before_a_question_survives_any_split_between_deltas() {
+    let message = "One detail.\n\n";
+    for split in 0..=message.len() {
+        let mut p = Protocol::default();
+        p.text("main", false, &message[..split]);
+        p.text("main", false, &message[split..]);
+        assert!(matches!(p.answer_end, AnswerEnd::Paragraph), "split at {split}");
+    }
+}
+
+#[test]
 fn replay_and_identical_item_ids_in_two_sessions_do_not_mix() {
     let mut p = Protocol::default();
     let change = |path: &str| json!({"type":"fileChange","id":"x","changes":[{"path":path}]});

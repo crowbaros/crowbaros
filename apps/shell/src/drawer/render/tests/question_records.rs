@@ -375,6 +375,13 @@ fn an_answer_of_no_or_never_reads_as_the_answer_and_a_skipped_question_as_skippe
         &view,
         win,
         json!([
+            question(
+                "r-old-never",
+                &[("When should it run?", None)],
+                "answered",
+                Some("never")
+            ),
+            question("r-old-reply", &[("Which mode?", None)], "answered", Some("reply")),
             answered("r-no", "Should jobs retry?", "no"),
             answered("r-never", "When should it retry?", "never"),
             question("r-skip", &[("Keep finished jobs?", None)], "answered", Some("no")),
@@ -382,6 +389,8 @@ fn an_answer_of_no_or_never_reads_as_the_answer_and_a_skipped_question_as_skippe
     );
     let said = said(win);
     for label in [
+        "Question: When should it run? Answer: never",
+        "Question: Which mode? Answer: reply",
         "Question: Should jobs retry? Answer: no",
         "Question: When should it retry? Answer: never",
         "Question: Keep finished jobs? Skipped",
@@ -559,7 +568,7 @@ fn the_codex_request_from_lever_shows_each_answer_in_the_thread_and_the_subagent
     let (view, win) = open(cx, 420., 13);
     let request: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../lever/tests/shared/codex-question.json"
+        "/../../libs/crowbar-protocol/tests/fixtures/codex-question.json"
     )))
     .unwrap();
     let mut helper = of_helper(request.clone());

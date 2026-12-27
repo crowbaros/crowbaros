@@ -833,6 +833,7 @@ fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
         return vec![format!("{tag} answered: {chosen}")];
     }
     let skipped = matches!(request.answer.as_deref(), Some("no" | "never"))
+        && request.answers.iter().any(|choice| choice.answer == chosen)
         && request.questions.iter().all(|q| q.answer.is_none());
     let mut lines = vec![if skipped {
         format!("{tag} skipped:")
@@ -853,7 +854,9 @@ fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
         }
     }
     if !skipped && request.questions.iter().any(|q| q.answer.is_none()) {
-        lines.push(format!("  Answer: {chosen}"));
+        let mut kept = chosen.lines();
+        lines.push(format!("  Answer: {}", kept.next().unwrap_or_default()));
+        lines.extend(kept.map(|line| format!("    {line}")));
     }
     lines
 }
@@ -1159,7 +1162,10 @@ mod tests {
             title: "Question".into(),
             detail: None,
             path: None,
-            answers: Vec::new(),
+            answers: vec![crowbar_protocol::lever::RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
             questions: questions
                 .iter()
                 .enumerate()
@@ -1221,7 +1227,7 @@ mod tests {
         );
         let old = answered(
             &[(None, "Which one?", None), (None, "Which color?", None)],
-            "Pear, green\u{7}",
+            "Pear,\ngreen\u{7}",
         );
         assert_eq!(
             answered_lines(tag, &old),
@@ -1229,7 +1235,8 @@ mod tests {
                 "[request (Reviewer)] answered:",
                 "  Which one?",
                 "  Which color?",
-                "  Answer: Pear, green\u{2407}"
+                "  Answer: Pear,",
+                "    green\u{2407}"
             ]
         );
         assert_eq!(
@@ -1244,6 +1251,11 @@ mod tests {
         assert_eq!(
             answered_lines("[request]", &skipped),
             ["[request] skipped:", "  Which one?", "  Why?"]
+        );
+        let old = answered(&[(None, "When?", None)], "never");
+        assert_eq!(
+            answered_lines("[request]", &old),
+            ["[request] answered:", "  When?", "  Answer: never"]
         );
         let negative = answered(&[(None, "Keep it?", Some("no"))], "no");
         assert_eq!(

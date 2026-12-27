@@ -686,32 +686,40 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
 }
 
 fn separate_questions_from_acts(turn: &mut TurnWire) {
-    for request in &mut turn.requests {
-        if request.kind != "question" || request.questions.is_empty() {
-            continue;
-        }
-        let Some(id) = request.act.take() else { continue };
-        let acts = match &request.subagent {
-            None => &mut turn.acts,
-            Some(owner) => {
-                let Some(sub) = turn.subagents.iter_mut().find(|s| &s.id == owner) else {
-                    continue;
-                };
-                &mut sub.acts
+    let linked = |r: &RequestWire| r.kind == "question" && !r.questions.is_empty() && r.act.is_some();
+    if !turn.requests.iter().any(linked) {
+        return;
+    }
+    let mut remove_placeholders = |acts: &mut Vec<ActWire>, owner: Option<&str>| {
+        acts.retain(|act| {
+            if act.kind != "question"
+                || act.state != wire::ActState::Pending
+                || act.detail.is_some()
+                || act.generated_image.is_some()
+                || !act.viewed_images.is_empty()
+            {
+                return true;
             }
-        };
-        if let Some(index) = acts.iter().position(|act| {
-            act.id == id
-                && act.kind == "question"
-                && act.state == wire::ActState::Pending
-                && act.title == request.title
-                && act.detail.is_none()
-                && act.generated_image.is_none()
-                && act.viewed_images.is_empty()
-        }) {
-            acts.remove(index);
-            request.title = "Question".into();
-        }
+            let mut keep = true;
+            for request in &mut turn.requests {
+                if linked(request)
+                    && request.subagent.as_deref() == owner
+                    && request.act.as_ref() == Some(&act.id)
+                    && request.title == act.title
+                {
+                    request.title = "Question".into();
+                    keep = false;
+                }
+            }
+            keep
+        });
+    };
+    remove_placeholders(&mut turn.acts, None);
+    for sub in &mut turn.subagents {
+        remove_placeholders(&mut sub.acts, Some(&sub.id));
+    }
+    for request in turn.requests.iter_mut().filter(|r| linked(r)) {
+        request.act = None;
     }
 }
 

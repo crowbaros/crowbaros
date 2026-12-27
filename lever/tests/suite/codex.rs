@@ -200,16 +200,19 @@ fn questions_keep_their_answers_and_subagent_without_creating_an_act() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
-    for text in ["Review questions", "Helper questions"] {
+    for (text, helper_asked) in [("Review questions", false), ("Helper questions", true)] {
         for skip in [false, true] {
             let (thread, turn) = send(&mut peer, None, text);
             let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
             assert_eq!(req["kind"], "question", "{req}");
             assert!(req["act"].is_null(), "{req}");
-            assert_eq!(req["subagent"].is_string(), text == "Helper questions");
-            let mut expected: Value = serde_json::from_str(include_str!("../shared/codex-question.json")).unwrap();
+            assert_eq!(req["subagent"].is_string(), helper_asked);
+            let mut expected: Value = serde_json::from_str(include_str!(
+                "../../../libs/crowbar-protocol/tests/fixtures/codex-question.json"
+            ))
+            .unwrap();
             expected["request"] = req["request"].clone();
-            if text == "Helper questions" {
+            if helper_asked {
                 expected["subagent"] = req["subagent"].clone();
             }
             let choice = if skip { "no" } else { "reply" };
@@ -223,58 +226,82 @@ fn questions_keep_their_answers_and_subagent_without_creating_an_act() {
                 }
             }
             assert_eq!(call(&mut peer, answer)["reply"], "ok");
-            let result = text_of(&turn_events(&mut peer, &thread, turn));
-            assert_eq!(result, if skip { "Skipped." } else { "Reviewed." });
+            let events = turn_events(&mut peer, &thread, turn);
+            let result = if skip { "Skipped." } else { "Reviewed." };
+            let continuation = if helper_asked { "Checked." } else { result };
+            let kind = if helper_asked { "subagent-text" } else { "text" };
+            let live: String = events
+                .iter()
+                .filter(|e| e["event"] == kind)
+                .filter_map(|e| e["text"].as_str())
+                .collect();
+            assert_eq!(live, format!("\n\n{continuation}"));
+            let whole = format!("One detail.\n\n{continuation}");
 
             let saved = resume(&mut peer, &thread);
             let record = &saved["turns"][0];
             assert_eq!(record["acts"], json!([]));
             assert_eq!(record["requests"], json!([expected]));
-            if text == "Helper questions" {
+            assert_eq!(record["answer"], if helper_asked { result } else { &whole });
+            if helper_asked {
                 let helper = &record["subagents"][0];
+                assert_eq!(helper["messages"][0]["text"], whole);
                 assert_eq!(helper["subagent"], req["subagent"]);
                 assert_eq!(helper["acts"], json!([]));
             }
-            let db = rusqlite::Connection::open(lever.database()).unwrap();
-            let insert = if text == "Helper questions" {
-                "INSERT INTO subagent_acts (id,thread_id,subagent_id,harness_call_id,kind,title,state,seq)
-                 SELECT 'act-'||id,thread_id,subagent_id,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
-            } else {
-                "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
-                 SELECT 'act-'||id,thread_id,turn_number,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
-            };
-            db.execute(insert, [&thread]).unwrap();
-            db.execute(
-                "UPDATE requests SET act_id='act-'||id,title='Codex has a question' WHERE thread_id=?1",
-                [&thread],
-            )
-            .unwrap();
-            let older = resume(&mut peer, &thread);
-            let old = &older["turns"][0];
-            assert_eq!(old["acts"], record["acts"]);
-            assert_eq!(old["subagents"], record["subagents"]);
-            assert_eq!(old["requests"], record["requests"]);
-            let table = if text == "Helper questions" {
-                "subagent_acts"
-            } else {
-                "acts"
-            };
-            db.execute(
-                &format!("UPDATE {table} SET kind='other',state='done',title='Read notes' WHERE thread_id=?1"),
-                [&thread],
-            )
-            .unwrap();
-            let with_work = resume(&mut peer, &thread);
-            let turn = &with_work["turns"][0];
-            let owner = if text == "Helper questions" {
-                &turn["subagents"][0]
-            } else {
-                turn
-            };
-            assert_eq!(owner["acts"][0]["title"], "Read notes");
-            assert!(turn["requests"][0]["act"].is_null());
+            check_older_question_links(&lever, &mut peer, &thread, record, helper_asked);
         }
     }
+}
+
+fn check_older_question_links(
+    lever: &RunningLever,
+    peer: &mut UnixStream,
+    thread: &str,
+    record: &Value,
+    helper_asked: bool,
+) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let insert = if helper_asked {
+        "INSERT INTO subagent_acts (id,thread_id,subagent_id,harness_call_id,kind,title,state,seq)
+         SELECT 'act-'||id,thread_id,subagent_id,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
+    } else {
+        "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+         SELECT 'act-'||id,thread_id,turn_number,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
+    };
+    db.execute(insert, [thread]).unwrap();
+    db.execute(
+        "UPDATE requests SET act_id='act-'||id,title='Codex has a question' WHERE thread_id=?1",
+        [thread],
+    )
+    .unwrap();
+    let older = resume(peer, thread);
+    let old = &older["turns"][0];
+    assert_eq!(old["acts"], record["acts"]);
+    assert_eq!(old["subagents"], record["subagents"]);
+    assert_eq!(old["requests"], record["requests"]);
+    db.execute(
+        "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, answers, state, answer, seq, questions)
+         SELECT 'repeat-'||id, thread_id, turn_number, act_id, subagent_id, kind, title, answers, state, 'never', seq+1, ?2
+         FROM requests WHERE thread_id=?1",
+        rusqlite::params![thread, r#"[{"id":"retry","prompt":"When?"}]"#],
+    ).unwrap();
+    let repeat = resume(peer, thread);
+    let second = &repeat["turns"][0]["requests"][1];
+    assert_eq!(second["answer"], "never");
+    assert_eq!(second["title"], "Question");
+    assert!(second["act"].is_null());
+    let table = if helper_asked { "subagent_acts" } else { "acts" };
+    db.execute(
+        &format!("UPDATE {table} SET kind='other',state='done',title='Read notes' WHERE thread_id=?1"),
+        [thread],
+    )
+    .unwrap();
+    let with_work = resume(peer, thread);
+    let turn = &with_work["turns"][0];
+    let owner = if helper_asked { &turn["subagents"][0] } else { turn };
+    assert_eq!(owner["acts"][0]["title"], "Read notes");
+    assert!(turn["requests"][0]["act"].is_null());
 }
 
 #[test]

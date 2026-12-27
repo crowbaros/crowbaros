@@ -101,6 +101,11 @@ impl Request {
         self.state == RequestState::Answered
             && matches!(self.answer.as_deref(), Some("no" | "never"))
             && self.questions.iter().all(|q| q.answer.is_none())
+            && (self.questions.is_empty()
+                || self
+                    .answers
+                    .iter()
+                    .any(|choice| Some(&choice.answer) == self.answer.as_ref()))
     }
 
     /// The name of the answer given, from the answers the request offered.
@@ -132,7 +137,7 @@ impl Request {
             }
             return name;
         }
-        if self.kind == "question" && answer != "reply" {
+        if self.kind == "question" && (answer != "reply" || self.state == RequestState::Answered) {
             return answer.to_string();
         }
         answer_label(answer).to_string()
