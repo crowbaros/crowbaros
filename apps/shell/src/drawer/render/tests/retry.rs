@@ -230,8 +230,9 @@ fn an_interrupted_turn_offers_retry_and_a_stopped_one_does_not(cx: &mut TestAppC
 fn retry_on_a_wait_turn_asks_before_repeating_work(cx: &mut TestAppContext) {
     for state in ["failed", "interrupted"] {
         let mut drawer = Drawer::open(cx, 440.);
+        let message = "Install it.\n\n[A wait you set came: Every hour.]";
         drawer.turn(&json!({
-            "turn":2,"origin":"wait","message":"Install it.\n\n[A wait you set came: Every hour.]",
+            "turn":2,"origin":"wait","message":message,
             "state":state,"error":"It broke","retry":{"ask":RAN}
         }));
         assert!(drawer.offers("Retry"), "{:?}", drawer.labels());
@@ -241,6 +242,14 @@ fn retry_on_a_wait_turn_asks_before_repeating_work(cx: &mut TestAppContext) {
         drawer.click("confirm-retry:2");
         let retry = SendRetry { turn: 2, repeat: true };
         assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+        drawer.hear(&json!({"reply":"sent","thread":"parent","turn":3}));
+        let latest = |m: &Model| {
+            let turn = m.agent.state().turns().last().unwrap();
+            (turn.turn, turn.from_wait)
+        };
+        assert_eq!(drawer.model.read_with(drawer.win, |m, _| latest(m)), (2, true));
+        drawer.hear(&json!({"event":"message","thread":"parent","turn":3,"origin":"wait","text":message}));
+        assert_eq!(drawer.model.read_with(drawer.win, |m, _| latest(m)), (3, true));
     }
 }
 
