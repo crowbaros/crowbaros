@@ -3444,10 +3444,12 @@ link.
 
 A task whose child has [its own copy](#where-a-delegate-works) carries `copy`. It
 has `copy_id`, `copy_path`, `copy_source`, the `copy_branch` of a Git copy, and
-`why` when Lever chose the copy. Until the copy is made it has no path. Both
-clients say where a child that can write works: the project folder, its parent's
-copy or its own copy. Once a task has ended and every change that Lever knows of
-is in its own copy, they add **Its changes are in its own copy, not in the
+`why` when Lever chose the copy. A waiting task has no copy path yet.
+While Lever makes the copy, `copy` includes `"preparing":true` and both clients
+say **Preparing its copy**. The task keeps its `project_limit` if it had to wait
+for a place. At launch both clients say whether the child works in the
+project folder, its parent's copy or its own copy. When a task ends and every
+change Lever knows of is in its own copy, they add **Its changes are in its own copy, not in the
 project.**
 
 For a [collaborating group](#task-messages), the first task carries
@@ -4246,19 +4248,27 @@ Otherwise the delegate shares the folder. So do several delegates whose `files`
 nobody named. Lever doesn't read briefs to find out. It decides once, before a
 card shows, and a thread that begins to edit later changes nothing.
 
-**Making the copies.** Lever makes every copy before it saves a task, so the
-request takes as long as they do. The places of the delegates are taken
-meanwhile, and the same request again gives `working`. Lever then checks the
-folders, limits and settings once more and starts the delegates together. Up to
-three copies for delegates are made at once and the others wait. A note in the
-parent's turn says that they are being made. An Agent's call has about 200
-seconds for all of it, the card included. A copy that isn't ready by then is
-refused.
+**Making the copies.** Lever makes the copies for delegates that can start
+right away before saving the group. The request holds their parent and branch
+places meanwhile. The same request again gives `working`. Lever checks the
+folders, limits and settings again, including any harness that can take work
+because another project place opened. Up to three copies are made at once.
+A note in the parent's turn says that they are being made. An Agent's call has
+about 200 seconds for all of it, the card included. If a copy fails or takes
+too long, Lever refuses that assignment and those that depend on it.
 
-Stop, a lost connection or the end of the turn before that ends the request. No
-task is saved, nothing is sent and the copies are removed. A copy that can't be
-made refuses its own assignment and those that come after it. **Lever never
-starts a delegate in the folder in place of a copy.**
+Stop, a lost connection or the end of the turn before Lever saves the group
+ends the request. No task is saved, nothing is sent and unused copies are
+removed.
+
+For a task that waits for [earlier results](#starting-after-other-tasks) or a
+[project place](#waiting-for-a-project-place), Lever saves the choice of copy
+with the task. It makes the copy when the task can start. A copy of current
+work includes the files in the source folder at that time. You can still
+[withdraw the task](#withdraw-task) while Lever makes its copy. Lever removes
+the unused copy. If the copy can't be made,
+the task and those that depend on it can't start. **Lever never starts a
+delegate in the folder in place of a copy.**
 
 **What the child has.** It starts at the root of the copy and is told which
 folder the parent works in below that. It is also told what the copy was made
@@ -4398,9 +4408,11 @@ thread outside a project still has its parent and branch limits. If the
 folder belongs to several projects, choose one or **No project** in the
 parent before giving work. The folder's delegation rules still apply in
 either case. Removing a project from the list keeps its existing threads,
-limits and waiting work together. A new thread in that folder stays
-outside the removed project. Lowering the project limit leaves work in
-progress alone.
+limits and waiting work together. A copy approved before removal can still
+be made from the same verified folder. A new thread in that folder stays
+outside the removed project. When a missing folder returns, Lever can verify
+it even before the project list refreshes. Lowering the project limit leaves
+work in progress alone.
 
 A delegate waiting only for its own delegates frees its project place so
 they can start. It needs a place again to answer with their results. Lever
@@ -4423,9 +4435,10 @@ order survives restart. Even an older saved order needs a place when
 it comes due. A change of settings or parent access can end a waiting
 task even while the project is full. At launch Lever checks the project,
 folder, parent, delegation rules, access, harness, Model and effort again.
-Lever makes any approved copy when the task can start. If the work no
-longer fits, it ends without sending a prompt and the next task can take
-the place.
+Lever makes any approved copy when the task can start. Just before sending
+the first prompt, even on an automatic retry, Lever checks that the parent
+still belongs to the project that accepted the work. If the work no longer
+fits, it ends without sending a prompt and the next task can take the place.
 
 Use [tasks](#tasks) to read the reason. [Stop the waiting task](#withdraw-task)
 or [stop its group](#stop-group) before it starts. A late check can't launch
@@ -4505,12 +4518,12 @@ It never asks the person at this point. The parent can give the work again.
 
 - a turn of the parent begins, or its Model, mode or session is changing
 - Lever still compares the folder after a task it waited for
-- Lever makes its copy. The clients then say **Preparing its copy**.
 - Lever checks the harnesses or reads the harness's Models or efforts. It reads
   them by itself when a change of settings made it forget them.
 
-Those pass by themselves. In these cases only the person can let it go on, and
-the task [`needs`](#tasks) that:
+While Lever makes the task's copy, both clients say **Preparing its copy**.
+Those waits pass by themselves. In the following cases only the person can
+let the task go on. The [`needs` field](#tasks) says how.
 
 - The parent has a [move to another harness](#moving-a-parent) that is neither
   finished nor cancelled.

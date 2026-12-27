@@ -2831,21 +2831,23 @@ from what [Lever supports today](../lever/README.md#delegate).
   the access and the work it showed and nothing else. The person's choice of
   when the Agent may delegate still applies. Tell the delegate its own limits
   with the brief, so that it doesn't take a blocked network for a broken one.
-- **A copy is ready before the task exists.** A delegate shares the parent's
+- **A copy is ready before its child starts.** A delegate shares the parent's
   folder or works in [its own copy](../lever/README.md#where-a-delegate-works)
   of the project. [One rule](../lever/src/service/delegation/place.rs) decides
   which, once and before the person sees a card. Later checks ask only whether
-  that place is still possible. The card comes first, then a check of the
-  folder, the copies, a second check of folders, limits and settings, and one
-  transaction that saves the task and gives the child its copy. Before that
-  transaction no new child or task has started. A failure, Stop or restart
-  can leave unused new copies to remove. A task that waits for others has its place
-  decided with its request, and takes the other steps when it is due. [One
-  entry](../lever/src/service/instances/projects/preparing.rs) for each request
-  holds its copies and its places until then, and one way of giving it up
-  answers the caller and hands the copies over for removal. The child's folder
-  comes from the copy it was given. No path leads from a chosen copy to the
-  shared folder: one that can't be made or verified refuses its assignment.
+  that place is still possible. For immediate starts, the card comes first,
+  then a check of the folder, the copies, a second check of folders, limits
+  and settings, and one transaction that saves the tasks and gives each
+  starting child its copy. [One entry](../lever/src/service/instances/projects/preparing.rs)
+  for each request holds its copies and places through these checks, including
+  those for any reader that gets a place during preparation. A task waiting
+  for others or for a project place keeps its choice with the saved assignment.
+  Prepare its copy when it is due. Report progress only while making the copy
+  and keep the task withdrawable until it starts. A failure, Stop or restart
+  can leave unused new copies to remove. Giving up a request answers the
+  caller and hands those copies over for removal. The child's folder comes
+  from the copy it was given. If that copy can't be made or verified, refuse
+  the assignment. Never fall back to the shared folder.
 - **Only an explicit revision updates a returning child's copy.** Use the
   same copy worker and folder checks as for new work. Verify the saved branch
   and commit, the index and the working files. Keep ignored output, the
@@ -2888,11 +2890,15 @@ from what [Lever supports today](../lever/README.md#delegate).
   project binding. Work held for a decision, message or unlock reserves no
   project place. [The store](../lever/src/store/threads/project_queue.rs)
   checks the binding and room in the transaction that starts or resumes
-  work. Returning saved results starts no assignment. Withdrawing a pending
-  start ends the task, so no late check can create its child.
-  Removing a project from the list keeps its assignments and limits. An
-  explicit **No project** choice leaves the parent and branch limits in
-  force, along with every applicable folder rule.
+  work. Check the originating parent's project again just before sending
+  the first prompt, including on an automatic retry. Returning saved results
+  starts no assignment. Withdrawing a pending start ends the task, so no late
+  check can create its child. Removing a project from the list keeps its
+  assignments and limits. An admitted copy can use its original unarchived
+  project only after a fresh check of the source folder, even if the list
+  still marks that folder missing. An explicit **No project** choice leaves
+  the parent and branch limits in force, along with every applicable folder
+  rule.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
