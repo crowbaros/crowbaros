@@ -115,7 +115,7 @@ impl Worker {
                 self.trust.revoke(&pair)?;
                 Ok(FleetReply::Revoked { pair })
             }
-            FleetRequest::AcceptTasks { pair, thread, listen } => self.serve_tasks(pair, thread, listen),
+            FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
             FleetRequest::TaskTargets { .. }
             | FleetRequest::Assign { .. }
             | FleetRequest::SyncTask { .. }

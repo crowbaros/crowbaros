@@ -147,6 +147,10 @@ pub(crate) fn fleet_digest(value: &impl serde::Serialize) -> Result<String, Stri
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+pub(super) fn fleet_slot(id: &FleetTaskId) -> Result<String, String> {
+    fleet_digest(&(&id.group, id.position))
+}
+
 #[derive(serde::Serialize)]
 pub(crate) enum FleetGroup {
     Outgoing(Vec<FleetAssignment>),

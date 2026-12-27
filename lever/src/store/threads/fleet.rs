@@ -1,4 +1,4 @@
-use super::{CheckedFolder, FinishedTask, Store, TASK_COLUMNS, fleet_digest, from_json, task_summary};
+use super::{CheckedFolder, FinishedTask, Store, TASK_COLUMNS, fleet_digest, fleet_slot, from_json, task_summary};
 use crowbar_protocol::lever::{
     FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetTaskView, FleetWork, TaskSummary,
 };
@@ -136,12 +136,15 @@ impl Store {
                 child,
                 independent,
                 state,
+                unconfirmed,
                 ..
             } = &saved.summary
             else {
                 return Err("This assignment has no destination.".into());
             };
-            if contact != saved.contact
+            if contact <= 0
+                || contact != saved.contact
+                || !saved.ended && !*unconfirmed
                 || !receipt.matches(&saved.id, &saved.pair)
                 || child.is_some() && child != &receipt.child
                 || *independent && !receipt.independent
@@ -210,8 +213,8 @@ impl Store {
         let Some((binding, hash, outcome, task)) = self
             .conn
             .query_row(
-                "SELECT binding,work_hash,outcome,task FROM fleet_inbox WHERE pairing=?1 AND member=?2",
-                params![id.pairing, id.task],
+                "SELECT binding,work_hash,outcome,task FROM fleet_inbox WHERE pairing=?1 AND (member_hash=?2 OR slot_hash=?3)",
+                params![id.pairing, fleet_digest(&id.task)?,fleet_slot(id)?],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -257,11 +260,12 @@ impl Store {
     pub(crate) fn close_incoming(&self, id: &FleetTaskId, refused: Option<&FleetWork>) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO fleet_inbox(pairing,member,binding,work_hash,outcome) VALUES (?1,?2,?3,?4,?5)
-             ON CONFLICT(pairing,member) DO NOTHING",
+                "INSERT INTO fleet_inbox(pairing,member_hash,slot_hash,binding,work_hash,outcome) VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(pairing,member_hash) DO NOTHING",
                 params![
                     id.pairing,
-                    id.task,
+                    fleet_digest(&id.task)?,
+                    fleet_slot(id)?,
                     fleet_digest(id)?,
                     refused.map(fleet_digest).transpose()?,
                     if refused.is_some() { "refused" } else { "stopped" }

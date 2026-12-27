@@ -12,11 +12,11 @@ use crate::render::{
 use crowbar_protocol::lever::{
     Assignment, BranchCapacity, CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend,
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
-    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
-    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
-    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
-    RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
-    ThreadSummary, WindowsClosing, task_start_status,
+    DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, FleetTaskState, FleetTaskView,
+    GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
+    RecoverTasks, RecoveryAction, RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap,
+    TaskSummary, ThreadState, ThreadSummary, WindowsClosing, task_start_status,
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
@@ -1073,9 +1073,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
                 if task.state.is_active()
-                    && let Some(status) = task.fleet.as_deref().and_then(|fleet| fleet.status())
+                    && let Some(status) = task.fleet.as_deref().and_then(FleetTaskView::status)
                 {
-                    let command = if status == crowbar_protocol::lever::FleetTaskState::Question {
+                    let command = if status == FleetTaskState::Question {
                         "decide"
                     } else {
                         "sync"
@@ -1085,10 +1085,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                         plain(thread),
                         plain(&task.id)
                     );
-                    if !task.independent
-                        && !task.group_stopped
-                        && status != crowbar_protocol::lever::FleetTaskState::Stopping
-                    {
+                    if !task.independent && !task.group_stopped && status != FleetTaskState::Stopping {
                         println!(
                             "    crowbar-agent fleet stop {} {} IP:PORT",
                             plain(thread),
@@ -1106,7 +1103,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                     println!("    crowbar-agent tasks {}", plain(&child.thread));
                 }
                 if let Some(answer) = task.excerpt.as_deref().filter(|_| {
-                    task.recovery.is_some() && task.fleet.as_deref().and_then(|fleet| fleet.status()).is_none()
+                    task.recovery.is_some() && task.fleet.as_deref().and_then(FleetTaskView::status).is_none()
                 }) {
                     println!("    {}", plain(answer));
                 }

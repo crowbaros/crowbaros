@@ -365,3 +365,182 @@ pub enum FleetTaskReport {
     },
     Receipt(Box<FleetTaskReceipt>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lever::{FleetCall, FleetReport};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    fn assignment() -> (FleetPair, FleetTaskId, FleetTaskReceipt) {
+        let machine = |id: &str| FleetMachine {
+            id: MachineId(id.repeat(43)),
+            name: "Desk".into(),
+        };
+        let pair = FleetPair {
+            local: machine("A"),
+            peer: machine("B"),
+            pairing: "p".repeat(43),
+        };
+        let id = FleetTaskId {
+            origin: pair.local.id.clone(),
+            destination: pair.peer.id.clone(),
+            pairing: pair.pairing.clone(),
+            parent: "parent".into(),
+            turn: 7,
+            group: "draft".into(),
+            task: "review".into(),
+            position: 1,
+            thread: "owner".into(),
+        };
+        let receipt = FleetTaskReceipt {
+            id: id.clone(),
+            state: FleetTaskState::Working,
+            child: Some(FleetChild {
+                thread: "parent".into(),
+                turn: 1,
+            }),
+            limits: FleetLimits {
+                status: DelegateStatus::Available,
+                capacity: Some(DelegateCapacity {
+                    active: 1,
+                    limit: 3,
+                    available: 2,
+                    branch: None,
+                    project: None,
+                    depth: None,
+                }),
+            },
+            independent: false,
+            result: None,
+            decision: None,
+            answered: None,
+        };
+        (pair, id, receipt)
+    }
+
+    proptest! {
+        #[test]
+        fn a_receipt_requires_every_field_of_the_original_member(
+            field in 0..9usize, suffix in "[a-zA-Z0-9_-]{1,43}", turn in 1..=i64::MAX as u64, position in 0..3u8
+        ) {
+            let (pair, mut id, mut receipt) = assignment();
+            id.turn = turn;
+            id.position = position;
+            receipt.id = id.clone();
+            prop_assert!(receipt.matches(&id, &pair));
+            prop_assert!(!receipt.matches(&id, &pair.reversed()));
+            let mut next = pair.clone();
+            next.pairing.push_str(&suffix);
+            prop_assert!(!receipt.matches(&id, &next));
+            match field {
+                0 => receipt.id.origin.0.push_str(&suffix),
+                1 => receipt.id.destination.0.push_str(&suffix),
+                2 => receipt.id.pairing.push_str(&suffix),
+                3 => receipt.id.parent.push_str(&suffix),
+                4 => receipt.id.turn += 1,
+                5 => receipt.id.group.push_str(&suffix),
+                6 => receipt.id.task.push_str(&suffix),
+                7 => receipt.id.position = (position + 1) % 3,
+                _ => receipt.id.thread.push_str(&suffix),
+            }
+            prop_assert!(!receipt.matches(&id, &pair));
+            let report = FleetTaskReport::Receipt(Box::new(receipt));
+            for call in [FleetTaskCall::Status { id: id.clone() }, FleetTaskCall::Stop { id }] {
+                prop_assert!(!call.accepts(&pair, &report));
+            }
+        }
+
+        #[test]
+        fn an_answer_is_confirmed_only_for_the_selected_child_ticket_and_limits(
+            change in 0..13usize, route in "[a-z0-9]{1,32}", child in "[a-z0-9]{1,32}",
+            turn in 1..=i64::MAX as u64, subagent in proptest::option::of("[a-z]{1,8}")
+        ) {
+            let (pair, id, mut receipt) = assignment();
+            receipt.child = Some(FleetChild {
+                thread: child.clone(),
+                turn,
+            });
+            let ticket = FleetTicket {
+                origin: pair.peer.id.clone(),
+                destination: pair.local.id.clone(),
+                pairing: pair.pairing.clone(),
+                route,
+                thread: child,
+                turn,
+                request: "request".into(),
+                subagent,
+            };
+            let call = FleetCall::Task(Box::new(FleetTaskCall::Answer {
+                id,
+                ticket: ticket.clone(),
+                answer: FleetAnswer::Decline {},
+                limits: receipt.limits,
+            }));
+            receipt.answered = Some(ticket);
+            let report = FleetReport::Task(Box::new(FleetTaskReport::Receipt(Box::new(receipt.clone()))));
+            prop_assert!(call.is_answer());
+            prop_assert!(call.accepts(&pair, &report));
+            prop_assert_eq!(
+                serde_json::from_slice::<FleetCall>(&serde_json::to_vec(&call).unwrap()).unwrap(),
+                call.clone()
+            );
+            prop_assert_eq!(
+                serde_json::from_slice::<FleetReport>(&serde_json::to_vec(&report).unwrap()).unwrap(),
+                report
+            );
+            let got = receipt.answered.as_mut().unwrap();
+            match change {
+                0 => got.origin.0.push('a'),
+                1 => got.destination.0.push('a'),
+                2 => got.pairing.push('a'),
+                3 => got.route.push('a'),
+                4 => got.thread.push('a'),
+                5 => got.turn += 1,
+                6 => got.request.push('a'),
+                7 => got.subagent.get_or_insert_default().push('a'),
+                8 => receipt.independent = true,
+                9 => receipt.child.as_mut().unwrap().thread.push('a'),
+                10 => receipt.child.as_mut().unwrap().turn += 1,
+                11 => receipt.limits.status = DelegateStatus::DelegationOff,
+                _ => receipt.limits.capacity.as_mut().unwrap().active += 1,
+            }
+            let wrong = FleetReport::Task(Box::new(FleetTaskReport::Receipt(Box::new(receipt))));
+            prop_assert!(!call.accepts(&pair, &wrong));
+        }
+    }
+
+    #[test]
+    fn an_assignment_cannot_convey_local_authority_or_evidence_without_a_child() {
+        let (pair, id, mut receipt) = assignment();
+        receipt.state = FleetTaskState::Stopped;
+        receipt.child = None;
+        assert!(receipt.matches(&id, &pair));
+        receipt.result = Some("Answer".into());
+        assert!(!receipt.matches(&id, &pair));
+        receipt.result = None;
+        receipt.independent = true;
+        assert!(!receipt.matches(&id, &pair));
+        let mut work =
+            json!({"instance":"review","model":"example","effort":"high","access":"commands","brief":"Review"});
+        assert!(serde_json::from_value::<FleetWork>(work.clone()).is_ok());
+        for extra in [
+            "cwd",
+            "project",
+            "share",
+            "allowance",
+            "mode",
+            "approval",
+            "credential",
+            "earlier_turns",
+            "files",
+            "context",
+            "workspace",
+        ] {
+            work[extra] = json!(true);
+            assert!(serde_json::from_value::<FleetWork>(work.clone()).is_err(), "{extra}");
+            work.as_object_mut().unwrap().remove(extra);
+        }
+    }
+}

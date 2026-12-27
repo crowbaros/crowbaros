@@ -3,6 +3,7 @@ mod branches;
 mod catalogs;
 mod copies;
 mod discussion;
+mod fleet;
 mod forks;
 mod generated_images;
 mod launches;

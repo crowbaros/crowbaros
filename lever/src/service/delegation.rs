@@ -29,8 +29,8 @@ use crate::store::{
     TaskEvidence, TaskFiles, TaskResult, TaskReturn, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AskSide, BranchCapacity, DelegateCapacity, DelegateDepth, DelegateStatus, DelegateTarget, ErrorCode, HarnessKind,
-    MAX_ACTIVE_DELEGATES, ProjectDelegation, Reply, SendDelegate, TaskState, TaskSummary, TurnDelegate,
+    AskSide, BranchCapacity, DelegateCapacity, DelegateDepth, DelegateStatus, DelegateTarget, ErrorCode, FleetTaskView,
+    HarnessKind, MAX_ACTIVE_DELEGATES, ProjectDelegation, Reply, SendDelegate, TaskState, TaskSummary, TurnDelegate,
     resolve_delegate_target,
 };
 use std::fmt::Write as _;
@@ -999,10 +999,14 @@ impl Service {
         } else {
             ""
         };
-        let place = if tasks
-            .iter()
-            .any(|task| task.result.task.fleet.as_deref().and_then(|f| f.status()).is_some())
-        {
+        let place = if tasks.iter().any(|task| {
+            task.result
+                .task
+                .fleet
+                .as_deref()
+                .and_then(FleetTaskView::status)
+                .is_some()
+        }) {
             format!(
                 "Local assignments work in the verified folder {folder}{copies}. Paired assignments stay on the machine in fleet. A pending Stop needs confirmation from that machine."
             )
@@ -1070,7 +1074,7 @@ impl Service {
         };
         let source = if results
             .iter()
-            .any(|result| result.task.fleet.as_deref().and_then(|f| f.status()).is_some())
+            .any(|result| result.task.fleet.as_deref().and_then(FleetTaskView::status).is_some())
         {
             "Each result came from the machine in fleet. The remote child stays there. Never substitute a local target."
         } else {

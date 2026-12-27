@@ -810,17 +810,19 @@ WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
 END;
 CREATE TABLE fleet_inbox (
     pairing TEXT NOT NULL,
-    member TEXT NOT NULL,
+    member_hash TEXT NOT NULL,
+    slot_hash TEXT NOT NULL,
     binding TEXT NOT NULL,
     work_hash TEXT,
     outcome TEXT NOT NULL CHECK(outcome IN ('accepted','refused','stopped')),
     task TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,
     summary TEXT,
-    PRIMARY KEY (pairing,member)
+    PRIMARY KEY (pairing,member_hash),
+    UNIQUE (pairing,slot_hash)
 ) WITHOUT ROWID;
 CREATE TRIGGER forget_fleet_source AFTER UPDATE OF task ON fleet_inbox
 WHEN NEW.task IS NULL BEGIN
-    UPDATE fleet_inbox SET summary=NULL WHERE pairing=NEW.pairing AND member=NEW.member;
+    UPDATE fleet_inbox SET summary=NULL WHERE pairing=NEW.pairing AND member_hash=NEW.member_hash;
 END;
 CREATE TABLE waiting_tasks (
     task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

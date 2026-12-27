@@ -2464,7 +2464,7 @@ fn delegates(name: &str) -> Scene {
             state,
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
-        ask.tasks.push(TaskSummary {
+        let mut task = TaskSummary {
             fleet: parent.fleet.clone(),
             access,
             mode: row.mode.clone().unwrap_or_default(),
@@ -2562,11 +2562,13 @@ fn delegates(name: &str) -> Scene {
             after: Vec::new(),
             project_limit: None,
             needs: None,
-        });
+        };
         if matches!(name, "delegates-paired" | "delegates-paired-stop") {
-            paired::assignment(ask.tasks.last_mut().unwrap(), name == "delegates-paired-stop");
+            paired::assignment(&mut task, name == "delegates-paired-stop");
+            ask.tasks.push(task);
             continue;
         }
+        ask.tasks.push(task);
         if failed && status == "failed" {
             let mut work = turn(
                 1,

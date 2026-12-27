@@ -930,6 +930,37 @@ fn an_interrupted_report_turn_says_so_in_every_state_of_its_group() {
 }
 
 #[test]
+fn the_same_local_instance_model_and_effort_do_not_replace_a_chosen_paired_machine() {
+    let dir = TempDir::new();
+    let mut scene = Scene::working(&dir, "group", 1);
+    scene.db.execute(
+        "INSERT INTO tasks(id,effort,at,seq,person_chose,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         VALUES ('remote','high',0,2,1,'group',1,'fake','another','/tmp','read-only','commands','failed',4,5)",[]
+    ).unwrap();
+    let owner = json!({"id":"abcdefgh1234","name":"Desk"});
+    let pair = json!({"local":{"id":"source","name":"Book"},"peer":owner,"pairing":"pair"});
+    let binding = json!({"origin":"source","destination":"abcdefgh1234","pairing":"pair","parent":"parent","turn":1,
+        "group":"group","task":"remote","position":1,"thread":"owner"});
+    let work =
+        json!({"instance":"fake","model":"another","effort":"high","access":"commands","brief":"Check the ending"});
+    let view = json!({"direction":"outgoing","machine":owner,"thread":"owner","state":"refused"});
+    scene
+        .db
+        .execute(
+            "INSERT INTO fleet_outbox(task,pair,binding,work,summary) VALUES ('remote',?1,?2,?3,?4)",
+            [pair, binding, work, view].map(|value| value.to_string()),
+        )
+        .unwrap();
+    let details = scene.asks("local");
+    assert!(
+        details.iter().any(|detail| detail
+            .starts_with("Requested: fake · On Desk · abcdefgh · another · high\nProposed: fake · another · high")),
+        "{details:?}"
+    );
+    scene.close();
+}
+
+#[test]
 fn a_chosen_target_keeps_its_place_until_the_parent_read_what_became_of_it_and_the_person_wrote_since() {
     for way in ["nothing", "notice", "message", "read", "stop"] {
         let dir = TempDir::new();

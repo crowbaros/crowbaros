@@ -1,4 +1,4 @@
-use crate::store::{FleetGroup, Store, fleet_digest};
+use crate::store::{FleetGroup, Store, fleet_digest, fleet_slot};
 use crowbar_protocol::lever::{FleetTaskId, FleetTaskState, FleetTaskView};
 use rusqlite::params;
 
@@ -65,11 +65,12 @@ impl Store {
                 };
                 self.conn
                     .execute(
-                        "INSERT INTO fleet_inbox(pairing,member,binding,work_hash,outcome,task,summary)
-                     VALUES (?1,?2,?3,?4,'accepted',?5,?6)",
+                        "INSERT INTO fleet_inbox(pairing,member_hash,slot_hash,binding,work_hash,outcome,task,summary)
+                     VALUES (?1,?2,?3,?4,?5,'accepted',?6,?7)",
                         params![
                             id.pairing,
-                            id.task,
+                            fleet_digest(&id.task)?,
+                            fleet_slot(id)?,
                             fleet_digest(id)?,
                             fleet_digest(work)?,
                             task,

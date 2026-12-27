@@ -238,20 +238,28 @@ impl Service {
                 tasks: Vec::new(),
             }));
         }
-        let chosen = self.recorded().standing_choices(thread, turn)?;
-        let kept = request
-            .assignments
-            .iter()
-            .all(|choice| chosen.iter().any(|(_, target)| same_target(target, choice)));
+        let record = self.recorded();
+        let mut chosen = record.standing_choices(thread, turn)?;
+        let mut paired = false;
+        for (task, target) in &mut chosen {
+            if let Some(remote) = record.outgoing_task(thread, task)? {
+                target.name = format!("{} · {}", target.instance, remote.summary.location());
+                paired = true;
+            } else if let Some(instance) = self.instance_config(&target.instance) {
+                target.name.clone_from(&instance.name);
+            }
+        }
+        let kept = !paired
+            && request
+                .assignments
+                .iter()
+                .all(|choice| chosen.iter().any(|(_, target)| same_target(target, choice)));
         if chosen.is_empty() || kept {
             return Ok(None);
         }
         let mut requested = Vec::new();
         let mut tasks = Vec::new();
-        for (task, mut target) in chosen {
-            if let Some(instance) = self.instance_config(&target.instance) {
-                target.name.clone_from(&instance.name);
-            }
+        for (task, target) in chosen {
             let label = target.label();
             if !requested.contains(&label) {
                 requested.push(label);
