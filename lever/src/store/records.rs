@@ -530,6 +530,7 @@ impl DelegatePlan {
 pub(crate) struct RunningTasks {
     pub working: usize,
     pub waiting: usize,
+    pub paired: usize,
 }
 
 pub(crate) struct UntoldTask {

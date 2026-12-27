@@ -84,9 +84,10 @@ impl Store {
     pub(crate) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<RunningTasks, String> {
         self.conn
             .query_row(
-                "SELECT count(*) FILTER (WHERE t.id NOT IN (SELECT task FROM waiting_tasks)),
-                        count(*) FILTER (WHERE t.id IN (SELECT task FROM waiting_tasks))
+                "SELECT count(*) FILTER (WHERE w.task IS NULL AND f.task IS NULL),
+                        count(*) FILTER (WHERE w.task IS NOT NULL AND f.task IS NULL), count(f.task)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                 LEFT JOIN waiting_tasks w ON w.task=t.id LEFT JOIN fleet_outbox f ON f.task=t.id
                  WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
                    AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')",
                 params![parent, group],
@@ -94,6 +95,7 @@ impl Store {
                     Ok(RunningTasks {
                         working: row.get::<_, i64>(0)? as usize,
                         waiting: row.get::<_, i64>(1)? as usize,
+                        paired: row.get::<_, i64>(2)? as usize,
                     })
                 },
             )

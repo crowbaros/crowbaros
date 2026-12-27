@@ -739,7 +739,12 @@ impl TaskSummary {
     pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
         let attached = tasks.iter().any(Self::active_and_attached);
         if tasks.iter().any(|task| task.group_stopped) {
-            if attached {
+            if tasks.iter().any(|task| {
+                task.fleet.as_deref().and_then(super::FleetTaskView::status)
+                    == Some(super::FleetTaskState::OutcomeUnknown)
+            }) {
+                Some("Stop unconfirmed")
+            } else if attached {
                 Some("Stopping group")
             } else {
                 Some("Group stopped")

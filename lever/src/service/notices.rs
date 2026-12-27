@@ -63,7 +63,12 @@ pub(super) fn still_running(tasks: RunningTasks) -> String {
         1 => Some("1 task waits to start.".into()),
         n => Some(format!("{n} tasks wait to start.")),
     };
-    let said: Vec<String> = working.into_iter().chain(waiting).collect();
+    let paired = match tasks.paired {
+        0 => None,
+        1 => Some("1 paired task has no final report.".into()),
+        n => Some(format!("{n} paired tasks have no final report.")),
+    };
+    let said: Vec<String> = working.into_iter().chain(waiting).chain(paired).collect();
     if said.is_empty() {
         "No other task is running.".into()
     } else {
@@ -168,9 +173,10 @@ impl Service {
     fn words_of_notice(&self, tasks: &[TaskSummary], running: &str, on_hold: &str) -> (String, String) {
         let mut note = String::from("Lever told the Agent: ");
         for task in tasks {
-            let name = match &task.purpose {
-                Some(purpose) => quoted(purpose),
-                None => format!(
+            let name = match (&task.purpose, task.fleet.as_deref()) {
+                (Some(purpose), _) => quoted(purpose),
+                (None, Some(FleetTaskView::Outgoing { .. })) => format!("The task for {}", task.instance),
+                (None, _) => format!(
                     "The task for {}",
                     self.instance_config(&task.instance)
                         .map_or(task.instance.as_str(), |instance| instance.name.as_str())
@@ -250,14 +256,28 @@ mod tests {
 
     #[test]
     fn the_parent_hears_how_many_tasks_work_and_how_many_wait_to_start() {
-        for (working, waiting, said) in [
-            (0, 0, "No other task is running."),
-            (1, 0, "1 other task is still running."),
-            (2, 0, "2 other tasks are still running."),
-            (0, 1, "1 task waits to start."),
-            (1, 2, "1 other task is still running. 2 tasks wait to start."),
+        for (working, waiting, paired, said) in [
+            (0, 0, 0, "No other task is running."),
+            (1, 0, 0, "1 other task is still running."),
+            (2, 0, 0, "2 other tasks are still running."),
+            (0, 1, 0, "1 task waits to start."),
+            (1, 2, 0, "1 other task is still running. 2 tasks wait to start."),
+            (0, 0, 1, "1 paired task has no final report."),
+            (
+                1,
+                0,
+                2,
+                "1 other task is still running. 2 paired tasks have no final report.",
+            ),
         ] {
-            assert_eq!(still_running(RunningTasks { working, waiting }), said);
+            assert_eq!(
+                still_running(RunningTasks {
+                    working,
+                    waiting,
+                    paired
+                }),
+                said
+            );
         }
     }
 }
