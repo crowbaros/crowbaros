@@ -13,7 +13,13 @@ impl Service {
     }
 
     pub(super) fn project_budget(&self, thread: &str) -> Result<Option<ProjectCapacity>, RequestOutcome> {
-        self.project_load(thread).map_err(storage)
+        let record = self.recorded();
+        record
+            .delegation_project(thread)
+            .map_err(storage)?
+            .map(|id| record.project_capacity(&id, self.assignment_limit(Some(&id))))
+            .transpose()
+            .map_err(storage)
     }
 
     pub(super) fn checked_project_budget(
@@ -35,19 +41,17 @@ impl Service {
         Ok(budget)
     }
 
-    fn project_load(&self, thread: &str) -> Result<Option<ProjectCapacity>, String> {
+    pub(super) fn answer_wait(&self, thread: &str) -> Result<Option<(String, u8)>, String> {
         let record = self.recorded();
-        record
-            .delegation_project(thread)?
-            .map(|id| record.project_capacity(&id, self.assignment_limit(Some(&id))))
-            .transpose()
-    }
-
-    pub(super) fn answer_needs_project_place(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.recorded().waits_for_delegates(thread)
-            && self
-                .project_load(thread)?
-                .is_some_and(|project| project.active >= usize::from(project.limit)))
+        if !record.waits_for_delegates(thread) {
+            return Ok(None);
+        }
+        let Some((task, project)) = record.answering_task(thread)? else {
+            return Ok(None);
+        };
+        let limit = self.assignment_limit(Some(&project));
+        let capacity = record.project_capacity(&project, limit)?;
+        Ok((capacity.active >= usize::from(limit)).then_some((task, limit)))
     }
 
     pub(super) fn queue_needs_check(&mut self, waiting: &WaitingTask) -> Result<bool, String> {

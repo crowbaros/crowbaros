@@ -426,7 +426,24 @@ impl Store {
         let origin = self.lineage(thread)?.origin;
         let failed = |error: ProjectError| error.message().to_owned();
         let current = Membership::read(&self.conn, &origin).map_err(failed)?;
-        Ok(current.owner.is_none() && current.choices.is_none() && self.outside_projects(folders).map_err(failed)?)
+        if current.owner.is_some() || current.choices.is_some() {
+            return Ok(false);
+        }
+        match current.state.as_str() {
+            "chosen" => Ok(true),
+            "matched" | "pending" => match candidates(&self.conn, folders).map_err(failed)?.as_slice() {
+                [] => Ok(true),
+                [only] => self
+                    .conn
+                    .prepare_cached(
+                        "SELECT 1 FROM projects WHERE id=?1 AND visibility='removed' AND archive_id IS NULL",
+                    )
+                    .and_then(|mut query| query.exists([only]))
+                    .map_err(|error| failed(error.into())),
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
     }
 
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {

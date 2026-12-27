@@ -113,6 +113,7 @@ pub(super) struct Below {
     working: u32,
     starting: u32,
     awaited: u8,
+    project_limit: Option<u8>,
     waiting: u8,
 }
 
@@ -126,6 +127,7 @@ impl Below {
             working: self.working,
             starting: self.starting,
             awaited: self.awaited != 0,
+            project_limit: self.project_limit.filter(|_| self.awaited != 0),
         };
         (delegates.working + delegates.starting > 0 || delegates.awaited).then_some(delegates)
     }

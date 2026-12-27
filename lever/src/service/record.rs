@@ -22,14 +22,14 @@ use crate::project::copies::removal::{Approved, Outcome, Plan, Recovery};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, BranchLimits, CheckedFolder,
-    CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
-    NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
-    QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
-    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage,
-    TaskReturn, TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask,
-    VideoSource, ViewedFiles, WaitRecord, WaitingTask,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
+    CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope, DiscussionSeat,
+    FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
+    NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord,
+    RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn,
+    TaskStop, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource,
+    ViewedFiles, WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -1132,6 +1132,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
         self.store.delegation_project(thread)
+    }
+
+    pub(super) fn answering_task(&self, child: &str) -> Result<Option<(String, String)>, String> {
+        self.store.answering_task(child)
     }
 
     pub(super) fn project_capacity(
@@ -2243,6 +2247,10 @@ impl<'a> Recorder<'a> {
         begun
     }
 
+    pub(super) fn set_answer_waits(&self, waits: &BTreeMap<String, u8>) -> Result<(), String> {
+        self.store.set_answer_waits(waits)
+    }
+
     pub(super) fn queue_project_wait(&self, task: &str, project: &str, limit: u8) -> Result<(), String> {
         self.store.queue_project_wait(task, project, limit)
     }
@@ -2365,10 +2373,9 @@ impl<'a> Recorder<'a> {
         request: &crowbar_protocol::lever::RecoverTasks,
         folder: &CheckedFolder,
         plan: &crate::store::RecoveryPlan,
-        limits: BranchLimits,
-        now: i64,
+        admission: Admission,
     ) -> Result<Vec<u64>, String> {
-        let tasks = self.store.recover_assignments(request, folder, plan, limits, now)?;
+        let tasks = self.store.recover_assignments(request, folder, plan, admission)?;
         let mut turns = Vec::new();
         for task in tasks {
             if let Some(child) = task.child.clone()

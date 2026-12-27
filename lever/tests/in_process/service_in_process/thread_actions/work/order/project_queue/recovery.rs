@@ -90,6 +90,24 @@ fn an_interrupted_assignment_cannot_borrow_a_different_projects_place() {
 }
 
 #[test]
+fn a_project_change_while_the_resumed_session_opens_stops_the_prompt() {
+    let (mut working, reader) = interrupted();
+    let top = working.parent.clone();
+    working.sends_again(&top, &reader);
+    let outer = overlap(&mut working);
+    choose(&mut working, &outer);
+    let mode = working.text("SELECT mode FROM threads WHERE id=?1", &reader);
+    open_on(&mut working, &reader, &reader, &mode, FREE);
+    assert!(working.prompt_in(&reader, 2).is_none());
+    let sent = working.pair.harness.calls();
+    assert!(
+        !sent.iter().any(|call| {
+            matches!(call, RecordedCall::SendPrompt { thread_id, turn: 2, .. } if thread_id == &reader)
+        })
+    );
+}
+
+#[test]
 fn a_person_can_choose_no_project_in_an_overlapping_folder_and_still_delegate() {
     let mut working = parent_on(HarnessKind::OpenCode, FULL);
     let top = working.parent.clone();
@@ -98,6 +116,13 @@ fn a_person_can_choose_no_project_in_an_overlapping_folder_and_still_delegate() 
     let ambiguous = by_person(&mut working.pair, &ask);
     assert_eq!(ambiguous["code"], "refused", "{ambiguous}");
     choose(&mut working, &Value::Null);
+    let rule = json!({"op":"set-project-delegation","expected":[],
+        "projects":[{"folder":working.pair.project,"allowed":["fake"]}]});
+    assert_eq!(by_person(&mut working.pair, &rule)["reply"], "ok");
+    let blocked = json!({"op":"delegate","thread":top,"turn":1,"key":"blocked","assignments":[assign("codex")]});
+    let reply = by_person(&mut working.pair, &blocked);
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert_eq!(working.pair.count("tasks"), 0);
     assert!(capacity(&mut working, &top).get("project").is_none());
     let task = give_to(&mut working, &top, "alone");
     working.opens(task["child"].as_str().unwrap(), 1, MODEL);
@@ -162,13 +187,22 @@ fn removing_a_project_keeps_the_interrupted_readers_recovery_available() {
 
 #[test]
 fn the_person_can_return_saved_results_without_a_project_place_or_a_choice() {
-    let (mut working, reader) = interrupted();
-    let top = working.parent.clone();
-    overlap(&mut working);
-    let returned = working.brings_up(&top, &reader);
-    assert_eq!(returned["reply"], "ok", "{returned}");
-    assert_eq!(
-        working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &reader),
-        "1"
-    );
+    for removed in [false, true] {
+        let (mut working, reader) = interrupted();
+        let top = working.parent.clone();
+        let other = working.pair.target.clone();
+        let member = give_to(&mut working, &other, "full");
+        assert!(member["child"].is_string(), "{member}");
+        if removed {
+            remove(&mut working);
+        } else {
+            overlap(&mut working);
+        }
+        let returned = working.brings_up(&top, &reader);
+        assert_eq!(returned["reply"], "ok", "{returned}");
+        assert_eq!(
+            working.text("SELECT count(*)||'' FROM turns WHERE thread_id=?1", &reader),
+            "1"
+        );
+    }
 }

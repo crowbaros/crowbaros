@@ -16,7 +16,15 @@ fn recover(tree: &Tree, giver: &str, task: &str, action: &RecoveryAction) -> Res
         .recovery_plan(&request, &folder())?
         .ok_or("There is no plan.")?;
     tree.store
-        .recover_assignments(&request, &folder(), &plan, tree.limits.get(), 31)
+        .recover_assignments(
+            &request,
+            &folder(),
+            &plan,
+            Admission {
+                limits: tree.limits.get(),
+                ..admission(true, 31)
+            },
+        )
         .map(drop)
 }
 
@@ -1561,6 +1569,7 @@ fn a_row_above_counts_tasks_that_wait_apart_and_shows_when_one_needs_the_person(
             working,
             starting,
             awaited,
+            project_limit: None,
         })
     };
     assert_eq!([below(&top), below(&middle)], [count(2, 1, false), count(1, 1, false)]);

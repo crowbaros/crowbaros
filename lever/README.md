@@ -3484,7 +3484,9 @@ results:
 
 Both clients say **2 delegates working**, or **Waiting for 2 delegates** once the
 child has ended its turn. When only tasks that wait are left, they say **1 task
-waits to start** or **Waiting for 1 task to start**.
+waits to start** or **Waiting for 1 task to start**. When results are ready
+and the child needs a project place to answer, `delegates.project_limit`
+gives the limit. The child has already started and keeps its link.
 
 Each result that comes back starts a turn in the child, and `child.turn` moves on
 to it. It never moves back. The answer of the last such turn is the one that goes
@@ -4393,11 +4395,17 @@ always helps. The last column says what else does.
 Parents in the same registered project share one limit, including children that
 give work from their own copies. A different project has its own places. A
 thread outside a project still has its parent and branch limits. If the
-folder belongs to a project and Lever cannot tell which one to use, check
-the project in the parent before giving work. Lowering the project limit
-leaves work in progress alone. A delegate waiting only for its own delegates
-frees its project place so they can start. It needs a place again when it
-answers with their results.
+folder belongs to several projects, choose one or **No project** in the
+parent before giving work. The folder's delegation rules still apply in
+either case. Removing a project from the list keeps its existing threads,
+limits and waiting work together. A new thread in that folder stays
+outside the removed project. Lowering the project limit leaves work in
+progress alone.
+
+A delegate waiting only for its own delegates frees its project place so
+they can start. It needs a place again to answer with their results. Lever
+considers waiting starts first, then checks that a place is free before
+starting the answer. Both clients show the limit while the delegate waits.
 
 Lever checks the request and gets any required approval before it records
 work. A fresh assignment that fits its parent and branch can wait for a
@@ -4408,13 +4416,16 @@ that child right away.
 
 As places open, Lever considers ready tasks in the order it saved the groups,
 then in request order. An unmet prerequisite or a task that needs the person
-doesn't hold up the next eligible task. The order survives restart. Even an
-older saved order needs a place when it comes due. A change of settings or
-parent access can end a waiting task even while the project is full. At
-launch Lever checks the project, folder, parent, delegation rules, access,
-harness, Model and effort again. A copy is made at that point. If the
-approved work no longer fits, it ends
-without sending a prompt and the next task can take the place.
+doesn't hold up the next eligible task. A task held for a decision leaves
+room to resume the work it depends on. To resume or send an assignment
+again, the parent must still be in the project that accepted it. The
+order survives restart. Even an older saved order needs a place when
+it comes due. A change of settings or parent access can end a waiting
+task even while the project is full. At launch Lever checks the project,
+folder, parent, delegation rules, access, harness, Model and effort again.
+Lever makes any approved copy when the task can start. If the work no
+longer fits, it ends without sending a prompt and the next task can take
+the place.
 
 Use [tasks](#tasks) to read the reason. [Stop the waiting task](#withdraw-task)
 or [stop its group](#stop-group) before it starts. A late check can't launch
@@ -4672,10 +4683,11 @@ delegates count under it. Lever counts when it saves the work, so of two request
 place only the first gets it, and the other is refused with the numbers. Lowering
 a limit stops nothing. New work waits for the count to fall below it. Follow-ups
 and resumed work need a place too, whatever the level. Returning a held group starts
-nothing, so it needs none and frees the places of its tasks that wait. A result that
-comes back needs none either. It wakes the child that waits for it even when other
-work has taken every place, so a count can pass its limit until that turn ends. Until
-then new work and messages to idle children are refused.
+nothing, so it needs none and frees the places of its tasks that wait.
+A result that comes back needs no new parent or branch place. It can wake
+the child even when both limits are full. A delegate that yielded its
+[project place](#waiting-for-a-project-place) needs one again to answer.
+Both clients show when the project limit holds up that turn.
 
 - **Access.** A delegate never has more than any thread above it. If one of them
   gets less, Lever stops the work below that no longer fits and lowers what is
@@ -5555,7 +5567,8 @@ tasks that [wait to start](#starting-after-other-tasks). `level` is 0 for
 an originating thread, and `levels` is the setting. `available` is how many
 tasks the parent can give, the smaller room of the two, or 0 at the last
 level. For a registered project, `project` has its own `limit`, `active`
-delegates and `queued` tasks whose prerequisites are met. A full project
+delegates and `queued` tasks ready for a place. Tasks that need the person
+or an earlier result keep their parent and branch places only. A full project
 can [hold a fresh task](#waiting-for-a-project-place) until a place opens.
 The list reserves no place. Lever checks again on assignment.
 

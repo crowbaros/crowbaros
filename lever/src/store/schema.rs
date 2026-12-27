@@ -103,6 +103,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
          CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
          BEGIN
              DELETE FROM meta WHERE key='task_project:'||OLD.id;

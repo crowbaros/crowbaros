@@ -13,6 +13,7 @@ use crowbar_protocol::lever::RecoverTasks;
 pub(in crate::service) struct CheckedRecovery {
     pub(in crate::service) plan: RecoveryPlan,
     pub(in crate::service) names: Vec<String>,
+    pub(in crate::service) project_limit: u8,
     pub(in crate::service) catalog: Option<FolderFingerprint>,
 }
 
@@ -276,6 +277,15 @@ impl Service {
         Ok(())
     }
 
+    pub(super) fn check_recovery_project(&self, thread: &str, expected: Option<&str>) -> Result<(), RequestOutcome> {
+        if self.recorded().delegation_project(thread).map_err(storage)?.as_deref() != expected {
+            return Err(refused(
+                "The parent’s project changed. Return the saved results or give the work again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::service) fn plan_recovery(
         &self,
         check: &RecoveryCheck,
@@ -298,12 +308,15 @@ impl Service {
         let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
-        self.require_places(&request.thread, plan.turns.len())?;
-        if self
-            .checked_project_budget(&request.thread, directory)?
-            .is_some_and(|budget| budget.available() < plan.turns.len())
-        {
-            return Err(refused("Wait for a place in this project before resuming the group.").into());
+        if !plan.turns.is_empty() {
+            self.require_places(&request.thread, plan.turns.len())?;
+            self.check_recovery_project(&request.thread, plan.project.as_deref())?;
+            if self
+                .checked_project_budget(&request.thread, directory)?
+                .is_some_and(|budget| budget.available() < plan.turns.len())
+            {
+                return Err(refused("Wait for a place in this project before resuming the group.").into());
+            }
         }
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
@@ -339,6 +352,7 @@ impl Service {
             names.push(self.limited_choice(choice, saved.access, directory, &limits)?);
         }
         Ok(CheckedRecovery {
+            project_limit: self.assignment_limit(plan.project.as_deref()),
             plan,
             names,
             catalog: directory.folders.map(FolderFingerprint::checked),

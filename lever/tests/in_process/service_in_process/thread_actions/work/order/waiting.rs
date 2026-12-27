@@ -774,6 +774,9 @@ fn a_locked_order_leaves_the_project_place_available_to_a_group_that_needs_it_no
         .restart(|store, harness, fulcrum, dir, _| serve_two(store, harness, fulcrum, dir, settings(dir), &keyring));
     plan.until("the order needs an unlock", |plan| plan.row(1)["needs"] == "unlock");
     let pair = &mut plan.working.pair;
+    pair.harness.take_calls();
+    pair.harness.send_models_to_the_asker();
+    offer_model(pair, "fake", MODEL);
     let send = json!({"op":"delegate","thread":pair.target,"turn":1,"key":"together","messages":true,
         "assignments":[assign("fake")]});
     let given = by_person(pair, &send);

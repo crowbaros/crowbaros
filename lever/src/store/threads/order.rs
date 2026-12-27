@@ -14,12 +14,20 @@ const STANDING: &str = "CASE WHEN p.state='done' THEN 'met'
            SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.ended_at IS NULL)) THEN 'pending'
     ELSE 'lost' END";
 
-const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
+pub(super) const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
     WHEN g.delivery='held' AND g.needs_decision
          AND EXISTS (SELECT 1 FROM tasks o WHERE o.id=g.within_task AND o.state IN ('interrupted','stopped')) THEN 'broken-off'
     ELSE 'free' END";
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
+
+pub(super) fn ready_to_start() -> String {
+    format!(
+        "{WAITING} AND g.delivery IN ('collecting','held') AND NOT parent.archived
+         AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
+                         WHERE d.task=t.id AND {STANDING}<>'met')"
+    )
+}
 
 pub(in crate::store) const ANY_WAITING: &str =
     "SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1";
@@ -143,6 +151,7 @@ impl Store {
 
     fn due(&self, task: Option<&str>, held_back: &str) -> Result<Vec<WaitingTask>, String> {
         let failed = |e| format!("could not read the tasks that can start: {e}");
+        let ready = ready_to_start();
         let mut due = self
             .conn
             .prepare_cached(&format!(
@@ -150,10 +159,7 @@ impl Store {
                        (SELECT value FROM meta WHERE key='task_project:'||g.id) AS admitted_project
                  FROM tasks t JOIN task_groups g ON g.id=t.group_id JOIN waiting_tasks w ON w.task=t.id
                  JOIN threads parent ON parent.id=g.parent_thread
-                 WHERE {WAITING} AND (?1 IS NULL OR t.id=?1)
-                   AND g.delivery IN ('collecting','held') AND NOT parent.archived AND {HELD_BACK}=?2
-                   AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
-                                   WHERE d.task=t.id AND {STANDING}<>'met')
+                 WHERE {ready} AND (?1 IS NULL OR t.id=?1) AND {HELD_BACK}=?2
                  ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?

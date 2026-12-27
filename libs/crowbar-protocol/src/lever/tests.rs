@@ -3147,6 +3147,23 @@ fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
 }
 
 #[test]
+fn a_delegate_waiting_to_answer_has_already_started() {
+    let mut wire = serde_json::to_value(held_assignment()).unwrap();
+    wire["state"] = json!("working");
+    wire["ended"] = Value::Null;
+    wire["recovery"] = Value::Null;
+    wire["delegates"] = json!({"working":0, "awaited":true, "project_limit":1});
+    let task: TaskSummary = serde_json::from_value(wire).unwrap();
+    assert!(!task.waits_to_start() && !task.unstarted());
+    assert_eq!(task.wait_status(), None);
+    assert_eq!(
+        task.delegates_status().as_deref(),
+        Some("Waiting for a project place to answer. Limit of 1 delegate at once.")
+    );
+    assert_eq!(serde_json::to_value(&task).unwrap()["delegates"]["project_limit"], 1);
+}
+
+#[test]
 fn capacity_says_how_deep_a_thread_is_and_what_the_threads_above_it_leave() {
     let place = json!({"limit":3,"active":1,"available":2});
     let mut whole = place.clone();

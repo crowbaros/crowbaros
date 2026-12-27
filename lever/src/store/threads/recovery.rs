@@ -1,6 +1,6 @@
 use super::returns::Arrival;
 use super::{
-    BranchLimits, CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary,
+    Admission, CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary,
 };
 use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
@@ -222,7 +222,12 @@ impl Store {
                 return Ok(None);
             }
         }
-        Ok(Some(RecoveryPlan { target, turns }))
+        let project = if turns.is_empty() {
+            None
+        } else {
+            self.group_project(&request.group, &request.thread)?
+        };
+        Ok(Some(RecoveryPlan { project, target, turns }))
     }
 
     pub(crate) fn recover_assignments(
@@ -230,21 +235,34 @@ impl Store {
         request: &RecoverTasks,
         folder: &CheckedFolder,
         plan: &RecoveryPlan,
-        limits: BranchLimits,
-        now: i64,
+        Admission {
+            limits,
+            project_limit,
+            now,
+            ..
+        }: Admission,
     ) -> Result<Vec<TaskSummary>, String> {
         let changed = "The group changed. Check the assignments again.";
         self.all_or_none("resume the assignments", || {
-            if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
-                || !plan.turns.is_empty()
-                    && !limits
-                        .places(self.places_taken(&request.thread)?)
-                        .is_ok_and(|places| plan.turns.len() <= places)
-            {
+            if self.recovery_plan(request, folder)?.as_ref() != Some(plan) {
                 return Err(changed.into());
             }
             if plan.turns.is_empty() {
                 self.close_waiting(&request.group, now)?;
+            } else {
+                if self.delegation_project(&request.thread)? != plan.project
+                    || !limits
+                        .places(self.places_taken(&request.thread)?)
+                        .is_ok_and(|places| plan.turns.len() <= places)
+                {
+                    return Err(changed.into());
+                }
+                if let Some(project) = &plan.project {
+                    if self.project_capacity(project, project_limit)?.available() < plan.turns.len() {
+                        return Err(changed.into());
+                    }
+                    self.bind_group_project(&request.group, project)?;
+                }
             }
             let updated = self
                 .conn

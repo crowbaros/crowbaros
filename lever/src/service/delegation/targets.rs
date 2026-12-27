@@ -251,14 +251,18 @@ impl Service {
             },
             _ => None,
         };
+        let capacity = match query.thread.filter(|_| targets.iter().any(takes_work)) {
+            Some(thread) => match self.delegate_capacity(thread, directory) {
+                Ok(capacity) => Some(capacity),
+                Err(outcome) => return outcome,
+            },
+            None => None,
+        };
         reply(Reply::DelegateTargets {
             thread,
             parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
             delegation,
-            capacity: query
-                .thread
-                .filter(|_| targets.iter().any(takes_work))
-                .and_then(|thread| self.delegate_capacity(thread).ok()),
+            capacity,
             copies,
             targets,
         })

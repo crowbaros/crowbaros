@@ -1,6 +1,8 @@
 use super::Store;
+use super::order::{HELD_BACK, ready_to_start};
 use crowbar_protocol::lever::ProjectCapacity;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 
 fn failed(error: rusqlite::Error) -> String {
     format!("could not check the project's assignment queue: {error}")
@@ -12,29 +14,42 @@ impl Store {
         self.conn
             .prepare_cached(
                 "SELECT CASE WHEN t.project_choices IS NULL AND t.project_state IN ('chosen','matched','pending')
-                             AND p.archive_id IS NULL AND p.visibility='visible' THEN t.project_id END
+                             AND p.archive_id IS NULL AND p.visibility IN ('visible','removed') THEN t.project_id END
                  FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?1",
             )
             .and_then(|mut q| q.query_row([origin], |row| row.get(0)))
             .map_err(failed)
     }
 
+    pub(super) fn group_project(&self, group: &str, parent: &str) -> Result<Option<String>, String> {
+        let saved = self
+            .conn
+            .prepare_cached("SELECT value FROM meta WHERE key='task_project:'||?1")
+            .and_then(|mut query| query.query_row([group], |row| row.get(0)).optional())
+            .map_err(failed)?;
+        match saved {
+            Some(project) => Ok(Some(project)),
+            None => self.delegation_project(parent),
+        }
+    }
+
     pub(crate) fn project_capacity(&self, project: &str, limit: u8) -> Result<ProjectCapacity, String> {
+        let ready = ready_to_start();
         let mut query = self
             .conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread, b.value,
                 count(*) FILTER (WHERE t.child_thread IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                   AND NOT EXISTS (SELECT 1 FROM tasks_waiting_for_delegates WHERE task=t.id)),
-                count(*) FILTER (WHERE t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)
-                  AND NOT EXISTS (SELECT 1 FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite
-                                  WHERE d.task=t.id AND p.state<>'done'))
+                count(*) FILTER (WHERE {ready} AND {HELD_BACK}='free'
+                  AND NOT EXISTS (SELECT 1 FROM start_needs n WHERE n.task=t.id))
              FROM tasks t CROSS JOIN task_groups g ON g.id=t.group_id
+             JOIN threads parent ON parent.id=g.parent_thread
              LEFT JOIN meta b ON b.key='task_project:'||g.id
              WHERE t.ended_at IS NULL AND (b.value=?1 OR b.value IS NULL)
-             GROUP BY g.parent_thread,b.value",
-            )
+             GROUP BY g.parent_thread,b.value"
+            ))
             .map_err(failed)?;
         let mut budget = ProjectCapacity {
             limit,
@@ -61,13 +76,59 @@ impl Store {
             return Ok(None);
         };
         let capacity = self.project_capacity(&project, limit)?;
+        self.bind_group_project(group, &project)?;
+        Ok(Some(capacity.available()))
+    }
+
+    pub(super) fn bind_group_project(&self, group: &str, project: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO meta (key,value) VALUES ('task_project:'||?1,?2)",
+                "INSERT OR IGNORE INTO meta (key,value) VALUES ('task_project:'||?1,?2)",
                 params![group, project],
             )
+            .map(drop)
+            .map_err(failed)
+    }
+
+    pub(crate) fn answering_task(&self, child: &str) -> Result<Option<(String, String)>, String> {
+        let result: Option<(String, String)> = self
+            .conn
+            .prepare_cached("SELECT id,group_id FROM tasks WHERE child_thread=?1 AND ended_at IS NULL")
+            .and_then(|mut query| {
+                query
+                    .query_row([child], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .optional()
+            })
             .map_err(failed)?;
-        Ok(Some(capacity.available()))
+        let Some((task, group)) = result else { return Ok(None) };
+        Ok(self.group_project(&group, child)?.map(|project| (task, project)))
+    }
+
+    pub(crate) fn set_answer_waits(&self, waits: &BTreeMap<String, u8>) -> Result<(), String> {
+        let current: BTreeMap<String, u8> = self
+            .conn
+            .prepare_cached("SELECT task,project_limit FROM answer_waits")
+            .and_then(|mut query| query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect())
+            .map_err(failed)?;
+        if current == *waits {
+            return Ok(());
+        }
+        self.all_or_none("note which answers need a project place", || {
+            self.conn.execute("DELETE FROM answer_waits", []).map_err(failed)?;
+            for (task, limit) in waits {
+                self.conn
+                    .execute("INSERT INTO answer_waits VALUES (?1,?2)", params![task, limit])
+                    .map_err(failed)?;
+            }
+            for task in current.keys().chain(waits.keys()) {
+                if current.get(task) != waits.get(task) {
+                    self.conn
+                        .execute("INSERT OR IGNORE INTO changed_waits VALUES (?1)", [task])
+                        .map_err(failed)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn queue_project_wait(&self, task: &str, project: &str, limit: u8) -> Result<(), String> {

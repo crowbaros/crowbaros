@@ -399,6 +399,7 @@ pub(crate) struct GroupStop {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct RecoveryPlan {
+    pub project: Option<String>,
     pub target: TaskReturn,
     pub turns: Vec<RecoveryTurn>,
 }

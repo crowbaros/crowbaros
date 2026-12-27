@@ -85,7 +85,7 @@ fn recover(store: &Store, request: Option<RecoverTasks>, now: i64) -> bool {
         return false;
     };
     store
-        .recover_assignments(&request, &folder(), &plan, BranchLimits::default(), now)
+        .recover_assignments(&request, &folder(), &plan, admission(true, now))
         .unwrap();
     true
 }

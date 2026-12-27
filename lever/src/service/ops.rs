@@ -46,7 +46,7 @@ use crowbar_protocol::lever::{
     ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
     TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const ALLOWS_LESS: &str = "The harness now allows less than the access this work was given. Nothing was sent.";
 const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
@@ -1166,7 +1166,8 @@ impl Service {
         started: &mut HashSet<String>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
-    ) {
+    ) -> BTreeMap<String, u8> {
+        let mut waits = BTreeMap::new();
         for mut target in ready {
             let parent = &target.parent;
             if started.contains(parent)
@@ -1190,6 +1191,11 @@ impl Service {
                             continue;
                         }
                     }
+                }
+                Ok(TaskDelivery::ProjectWait { task, limit }) => {
+                    waits.insert(task, limit);
+                    self.record().keep_return(target, false);
+                    continue;
                 }
                 Ok(TaskDelivery::Wait) => {
                     self.record().keep_return(target, false);
@@ -1233,6 +1239,7 @@ impl Service {
             }
             broadcasts.extend(outcome.broadcasts);
         }
+        waits
     }
 
     pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
@@ -1245,7 +1252,7 @@ impl Service {
                     Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
                 )
         });
-        self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
+        let mut waits = self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
@@ -1265,7 +1272,10 @@ impl Service {
                 started_threads.insert(thread_id);
             }
         }
-        self.return_results(after, checked, &mut started_threads, &mut broadcasts, log);
+        waits.extend(self.return_results(after, checked, &mut started_threads, &mut broadcasts, log));
+        if let Err(err) = self.record().set_answer_waits(&waits) {
+            store_failed(log, &err);
+        }
         self.tell_working_parents(log);
         broadcasts
     }
@@ -4476,6 +4486,7 @@ impl Service {
             let target = SendTarget {
                 recovery: Some(Box::new(RecoveryBinding {
                     thread: request.thread.clone(),
+                    project: plan.project.clone(),
                     saved: (*parent).clone(),
                     child_key: saved.continuation_key.clone(),
                 })),
@@ -4493,8 +4504,13 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let limits = self.branch_limits();
-        let turns = match self.record().begin_recovery(&request, folder, &plan, limits, now) {
+        let admission = Admission {
+            by_person: true,
+            limits: self.branch_limits(),
+            project_limit: checked.project_limit,
+            now,
+        };
+        let turns = match self.record().begin_recovery(&request, folder, &plan, admission) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

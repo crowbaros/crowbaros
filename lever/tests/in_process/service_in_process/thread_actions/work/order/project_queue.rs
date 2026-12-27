@@ -440,6 +440,8 @@ fn an_unresolved_project_cannot_turn_a_full_queue_into_unlimited_starts() {
             [&first],
         )
         .unwrap();
+    let targets = by_person(pair, &json!({"op":"delegate-targets","thread":first}));
+    assert_eq!(targets["code"], "refused", "{targets}");
     let give = json!({"op":"delegate","thread":first,"turn":1,"key":"check","assignments":[assign("fake")]});
     let denied = by_person(pair, &give);
     assert_eq!(denied["code"], "refused", "{denied}");

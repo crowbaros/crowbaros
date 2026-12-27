@@ -261,6 +261,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                         WHERE b.id<>t.id AND b.state='starting'),
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
+                            'project_limit',(SELECT a.project_limit FROM answer_waits a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
                                            CROSS JOIN tasks b ON b.group_id=o.id CROSS JOIN task_arrivals a ON a.task=b.id
                                          WHERE o.delivery='held' AND a.arrival='on-hold' AND b.read_turn IS NULL

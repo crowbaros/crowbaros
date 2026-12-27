@@ -1,5 +1,6 @@
 use super::*;
 use crowbar_protocol::lever::ProjectCapacity;
+use std::collections::BTreeMap;
 
 fn projects() -> Store {
     let store = store_for("projects");
@@ -220,5 +221,114 @@ fn a_saved_order_needs_a_project_place_when_it_is_due_even_without_a_group_tag()
             .unwrap()
             .is_some()
     );
+    discard(store);
+}
+
+#[test]
+fn a_delegate_answers_in_the_project_that_still_counts_its_assignment() {
+    let store = projects();
+    let middle = give(&store, &one("main", "middle"), PARENT).unwrap().1.remove(0);
+    let thread = &middle.child.as_ref().unwrap().thread;
+    let bottom = give(&store, &one(thread, "bottom"), LIMITED).unwrap().1.remove(0);
+    assert!(end(&store, &middle, &TurnState::Done, 18).is_none());
+    end(&store, &bottom, &TurnState::Done, 20).unwrap();
+    store
+        .conn
+        .execute("UPDATE threads SET project_id='art' WHERE id='main'", [])
+        .unwrap();
+    assert_eq!(store.delegation_project(thread).unwrap().as_deref(), Some("art"));
+    assert_eq!(
+        store.answering_task(thread).unwrap(),
+        Some((middle.id.clone(), "book".into()))
+    );
+    let waits = BTreeMap::from([(middle.id.clone(), 1)]);
+    store.take_changed_waits().unwrap();
+    store.set_answer_waits(&waits).unwrap();
+    let changes = store.take_changed_waits().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].1.id, middle.id);
+    assert_eq!(changes[0].1.delegates.unwrap().project_limit, Some(1));
+    store.set_answer_waits(&waits).unwrap();
+    assert!(store.take_changed_waits().unwrap().is_empty());
+    store.set_answer_waits(&BTreeMap::new()).unwrap();
+    let changes = store.take_changed_waits().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].1.delegates.unwrap().project_limit, None);
+    assert!(changes[0].1.child.is_some());
+    discard(store);
+}
+
+#[test]
+fn every_wait_that_needs_the_person_keeps_its_parent_place_but_releases_its_project_place() {
+    let store = projects();
+    let first = give(&store, &one("main", "first"), LIMITED).unwrap().1.remove(0);
+    let waiting = queue(&store, &one("chapter", "next"));
+    end(&store, &first, &TurnState::Done, 20).unwrap();
+    let available = || store.project_capacity("book", 1).unwrap().available();
+    assert_eq!(available(), 0);
+    for need in StartNeed::KNOWN {
+        store
+            .set_start_needs(&BTreeMap::from([(waiting.id.clone(), need.clone())]))
+            .unwrap();
+        assert_eq!(available(), 1);
+        assert_eq!(store.places_taken("chapter").unwrap().parent, 1);
+    }
+    store.set_start_needs(&BTreeMap::new()).unwrap();
+    assert_eq!(available(), 0);
+    store.set_waits_stopped(Some("chapter"), true).unwrap();
+    assert_eq!(available(), 1);
+    store.set_waits_stopped(Some("chapter"), false).unwrap();
+    assert_eq!(available(), 0);
+    discard(store);
+}
+
+#[test]
+fn recovery_rechecks_both_the_original_project_and_the_last_place_in_its_transaction() {
+    let store = projects();
+    store.finish_turn("main", 1, &TurnState::Done, None, 11).unwrap();
+    let first = give(&store, &one("main", "first"), LIMITED).unwrap().1.remove(0);
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET session_instance=harness_instance,harness_session_id=id",
+            [],
+        )
+        .unwrap();
+    end(&store, &first, &TurnState::Interrupted, 20).unwrap();
+    let held = store.group_tasks("main", &first.group).unwrap();
+    let resume = RecoveryAction::for_task(&held[0])
+        .unwrap()
+        .request("main", &held)
+        .unwrap();
+    let plan = store.recovery_plan(&resume, &folder()).unwrap().unwrap();
+    let recover = || {
+        store.recover_assignments(
+            &resume,
+            &folder(),
+            &plan,
+            Admission {
+                project_limit: 1,
+                ..admission(true, 24)
+            },
+        )
+    };
+    store
+        .conn
+        .execute("UPDATE threads SET project_id='art' WHERE id='main'", [])
+        .unwrap();
+    assert!(recover().is_err());
+    assert_eq!(store.group_tasks("main", &first.group).unwrap(), held);
+    store
+        .conn
+        .execute("UPDATE threads SET project_id='book' WHERE id='main'", [])
+        .unwrap();
+    let other = give(&store, &one("chapter", "other"), LIMITED).unwrap().1.remove(0);
+    assert!(recover().is_err());
+    assert_eq!(store.group_tasks("main", &first.group).unwrap(), held);
+    end(&store, &other, &TurnState::Done, 23).unwrap();
+    let resumed = recover().unwrap();
+    assert_eq!(resumed[0].child.as_ref().unwrap().turn, 2);
+    assert_eq!(store.project_capacity("book", 1).unwrap().active, 1);
+    assert!(recover().is_err());
     discard(store);
 }

@@ -1856,6 +1856,19 @@ mod tests {
                 row(1, "working", json!({"working":0,"starting":1,"awaited":true}), false),
                 line("working", 1, " · Waiting for 1 task to start"),
             ),
+            (
+                row(
+                    1,
+                    "working",
+                    json!({"working":0,"awaited":true,"project_limit":1}),
+                    false,
+                ),
+                line(
+                    "working",
+                    1,
+                    " · Waiting for a project place to answer. Limit of 1 delegate at once.",
+                ),
+            ),
             (row(2, "working", json!(null), false), line("working", 2, "")),
             (row(2, "done", json!(null), false), line("done", 2, "")),
         ] {

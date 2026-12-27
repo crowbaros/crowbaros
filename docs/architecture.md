@@ -2885,9 +2885,14 @@ from what [Lever supports today](../lever/README.md#delegate).
   message can turn into an assignment. Consider eligible tasks in saved
   group and member order within each project. Recheck the project, policy
   and approved access at launch, including for orders saved without a
-  project binding. [The store](../lever/src/store/threads/project_queue.rs)
-  checks room again in the transaction that creates the child. Withdrawing
-  a pending start ends the task, so no late check can create its child.
+  project binding. Work held for a decision, message or unlock reserves no
+  project place. [The store](../lever/src/store/threads/project_queue.rs)
+  checks the binding and room in the transaction that starts or resumes
+  work. Returning saved results starts no assignment. Withdrawing a pending
+  start ends the task, so no late check can create its child.
+  Removing a project from the list keeps its assignments and limits. An
+  explicit **No project** choice leaves the parent and branch limits in
+  force, along with every applicable folder rule.
 - **An order is part of the assignment.** A task can come after others of the
   same request, which are listed before it, so [no order](../lever/README.md#starting-after-other-tasks)
   runs in a circle. The person approves the order with the work. Lever saves the
@@ -2963,8 +2968,11 @@ from what [Lever supports today](../lever/README.md#delegate).
   result for the assignment, since the answer of any other turn stays in the
   child. An interrupted result keeps the task open until the assigned turn has read
   it. In a group that reports together it holds the other results until then too.
-  A result that comes back starts its turn whatever the limits on delegates,
-  so it is never stuck behind new work. A target the person chose
+  A result coming back needs no new parent or branch place. A delegate
+  that yielded its project place needs one again to answer. Lever
+  considers waiting starts first and checks that a place is free before
+  starting the answer. The task shows the project limit while it waits.
+  A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin
