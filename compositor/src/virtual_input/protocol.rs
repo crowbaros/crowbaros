@@ -427,6 +427,7 @@ impl State {
                         gliding: false,
                         pointer_lost: false,
                         timer: None,
+                        asks_about: None,
                     },
                 );
                 id

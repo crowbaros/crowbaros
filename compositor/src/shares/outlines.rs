@@ -90,8 +90,12 @@ impl State {
         }
     }
 
-    /// Authorizes Agent use of `surface` for `thread`.
+    /// Authorizes Agent use of `surface` for `thread`. Nothing authorizes it
+    /// where only the person may use the window's app.
     pub(crate) fn authorize_window_use(&self, thread: &str, surface: SurfaceId) -> UseAuthorization {
+        if self.only_the_person_uses(surface) {
+            return UseAuthorization::Denied;
+        }
         if self.thread_owns_window(thread, surface) {
             return UseAuthorization::Owned;
         }

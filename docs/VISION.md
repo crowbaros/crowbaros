@@ -296,7 +296,8 @@ asked. Suggestions start on. With them off no lookup is made.
    machine, YOLO mode, to let acts as root through without an ask and `sudo`
    take no password, for a time or until turned off; only a yes turns either
    on. Neither lets the Agent record the person's microphone: that takes a yes
-   each time.
+   each time. Nothing lets the Agent click or type in the windows of an app
+   that keeps the person's secrets, such as 1Password.
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one.
 7. **Hands of its own.** The Agent can use any app, as a person does. A

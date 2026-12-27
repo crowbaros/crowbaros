@@ -136,14 +136,16 @@ impl State {
             {
                 return false;
             }
-            matches!(
-                self.authorize_window_use(&p.target.thread, p.target.surface),
-                UseAuthorization::Denied
-            )
+            !p.awaits_program()
+                && matches!(
+                    self.authorize_window_use(&p.target.thread, p.target.surface),
+                    UseAuthorization::Denied
+                )
         });
         for id in unauthorized_paced {
             if let Some(pending) = self.agent_input.take_paced(id) {
-                self.abort_paced_op(pending, Some(("not_shared", message)));
+                let why = self.why_denied(pending.target.surface, message);
+                self.abort_paced_op(pending, Some(why));
             }
         }
     }
@@ -164,7 +166,8 @@ impl State {
             if let Some(pending) = self.agent_input.take_wait(id) {
                 self.cancel_timer(pending.timer);
                 self.deactivate_offscreen_window_if_inactive(pending.surface);
-                self.finish_agent_op(pending.reply, Err(("not_shared", message)));
+                let why = self.why_denied(pending.surface, message);
+                self.finish_agent_op(pending.reply, Err(why));
             }
         }
     }

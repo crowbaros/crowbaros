@@ -13,6 +13,8 @@ use crate::{
     },
 };
 
+const NO_LONGER_SHARED: &str = "window is no longer shared for use with this thread";
+
 impl State {
     /// Finishes an input op: either returns immediately or defers the reply
     /// until `surface` commits a frame (or `wait_ms` expires).
@@ -79,10 +81,8 @@ impl State {
             return Err(("not_visible", "window has no visible area".into()));
         }
         if matches!(self.authorize_window_use(thread, surface), UseAuthorization::Denied) {
-            return Err((
-                "not_shared",
-                "window is no longer shared for use with this thread".into(),
-            ));
+            let (code, message) = self.why_denied(surface, NO_LONGER_SHARED);
+            return Err((code, message.into()));
         }
         Ok(drawn)
     }
@@ -296,7 +296,7 @@ impl State {
         }
         let auth = self.authorize_window_use(&paced.thread, paced.surface);
         if auth == UseAuthorization::Denied {
-            return Err(("not_shared", "window is no longer shared for use with this thread"));
+            return Err(self.why_denied(paced.surface, NO_LONGER_SHARED));
         }
         let Some(client_id) = self.surface(paced.surface).map(|s| s.client) else {
             return Err(("not_found", "window client is gone"));
@@ -478,12 +478,16 @@ impl State {
         let Some(mut pending) = self.agent_input.take_paced(pace_id) else {
             return;
         };
+        if pending.awaits_program() {
+            self.finish_agent_op(pending.target.reply, Err(PROGRAM_NOT_TOLD));
+            return;
+        }
         let (target, auth) = match self.revalidate_paced_target(&pending.target) {
             Ok(ok) => ok,
             Err((code, msg)) => {
                 let surface = pending.target.surface;
                 self.abort_paced_op(pending, Some((code, msg)));
-                if code == "not_shared" {
+                if code == "not_shared" || code == PERSON_ONLY.0 {
                     self.release_window_ownership(surface);
                 }
                 return;
@@ -497,6 +501,7 @@ impl State {
             )
         };
         match &mut pending.action {
+            PacedAction::AwaitProgram(_) => self.finish_agent_op(pending.target.reply, Err(PROGRAM_NOT_TOLD)),
             PacedAction::PointerGlide { points, index, .. } => {
                 if !still_paced {
                     // Finish immediately if the window was covered or hidden mid-glide.

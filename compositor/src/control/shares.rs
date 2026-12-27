@@ -316,6 +316,9 @@ impl State {
                     if !exists {
                         return Err("no such shareable window".into());
                     }
+                    if kind == "use_window" && self.only_the_person_uses(surface) {
+                        return Err("only you can use that app's windows".into());
+                    }
                 }
                 if kind == "use_window" {
                     Ok(ShareTarget::UseWindow(surface))

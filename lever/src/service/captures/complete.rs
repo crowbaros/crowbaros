@@ -521,6 +521,7 @@ impl Service {
             Err(
                 FulcrumError::NotFound(msg)
                 | FulcrumError::NotVisible(msg)
+                | FulcrumError::PersonOnly(msg)
                 | FulcrumError::InUse(msg)
                 | FulcrumError::SteppedIn(msg)
                 | FulcrumError::Stopped(msg)
@@ -782,7 +783,8 @@ fn send_attach_capture_error(share_kind: &str, err: FulcrumError) -> RequestOutc
                 format!("That window cannot be captured right now: {msg}")
             },
         ),
-        FulcrumError::InUse(msg)
+        FulcrumError::PersonOnly(msg)
+        | FulcrumError::InUse(msg)
         | FulcrumError::SteppedIn(msg)
         | FulcrumError::Stopped(msg)
         | FulcrumError::InvalidRequest(msg)

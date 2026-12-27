@@ -947,8 +947,9 @@ the ask down and gives that reason. A window's title in the ask is cut to 80 cha
 Where `--unlock-socket` is given, the unlock authority has a socket of its
 own, which takes `--unlock-uid` alone. It speaks the same framing and the
 same version, and is served by the same code. The authority may send `lock`
-and `unlock`, with no other field, and the three requests of an
-[identity check](#identity-checks), and nothing else. It is sent no events.
+and `unlock`, with no other field, the three requests of an
+[identity check](#identity-checks), and the two that tell [which programs only
+the person uses](#apps-only-the-person-uses), and nothing else. It is sent no events.
 Every message is in
 [`tests/fixtures/unlock-authority/`](tests/fixtures/unlock-authority/README.md).
 Base's `crowbar-unlock` is its one peer.
@@ -983,6 +984,40 @@ ask, and no ask can pass for it:
   seconds whatever is typed. At forty words a minute that is time for some thirty more
   characters of a password, and no app can hold the keyboard by leaving. A check
   that was left before a display showed it is dropped, and never shows.
+
+### Apps only the person uses
+
+An app that keeps the person's secrets asks in windows of its own, and one click there
+can hand them out. So no thread's pointer, keyboard, drag or clipboard reaches a window of
+such an app: not under a use share, an allowance or YOLO mode, and not in a window the
+thread opened. The person uses it as any other. What a thread may see of it, close or
+arrange is unchanged. Today 1Password is the one such app.
+
+- **The program that runs decides**, never a title, an app ID or a process's name. Fulcrum
+  runs as an account of its own and cannot read which program a process of the person's
+  runs, so the unlock authority reads it, against the list its identity checks have
+  (`crowbar_ipc::identity_check`).
+- The authority keeps one connection open for it and sends `tell_programs`. The reply waits
+  until Fulcrum has a client to ask about, and gives its process: the one that connected, as
+  the kernel reports it. `program` answers with `person_only`, and its reply is the next
+  process. One question is out at a time, so a program that opens many connections fills
+  neither end.
+- Fulcrum asks when a client connects to the apps' socket or a thread's, and again, ahead of
+  the others, each time a thread begins to use a window. So a process that became the program
+  since then is caught. A client once told of as `person_only` stays so until it goes.
+- Until the answer comes, the thread's input waits and nothing reaches the window. After 3
+  seconds an op is refused `unavailable` and a virtual event is dropped. A use that has begun
+  goes on, so a restart of the authority holds up only what begins during it.
+- `person_only` comes before `not_shared`, so that no thread is led to ask for a share.
+  `grant_share` and `grant_shares` refuse `use_window` for such a window. A `use_display`
+  share leaves the window out.
+- When a client turns out to be one while a thread uses its window, the use ends there. The app
+  hears the pointer and the keyboard leave, and not the release of a button or key, which could
+  finish a click.
+
+Where no unlock authority listens, as in a nested Fulcrum, nothing tells the programs and no
+window is held back. This is no wall against a program of the person's that is made to get
+around it ([what is not separated](../docs/architecture.md#what-is-not-separated)).
 
 ### The root helper's ask socket
 
@@ -1192,8 +1227,10 @@ is offered the first three, without the shares), Fulcrum offers:
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,
     `key`, `text`, `wait`): each creates a `crowbar_agent_op_v1` object that
     completes with `done(drawn)` or `refused(reason, message)` using fixed
-    machine reasons (`not_shared`, `stepped_in`, `in_use`, `locked`, `stopped`,
-    `not_found`, `not_visible`, `invalid_request`, `unavailable`, `busy`).
+    machine reasons (`not_shared`, `person_only`, `stepped_in`, `in_use`, `locked`,
+    `stopped`, `not_found`, `not_visible`, `invalid_request`, `unavailable`, `busy`).
+    `person_only` is a window of [an app that keeps the person's
+    secrets](#apps-only-the-person-uses), and no share changes it.
     Drives a shared app window with the Agent's own pointer, keyboard, drag
     state, and clipboard/primary selection in window-local logical coordinates
     without moving the person's pointer, keyboard focus, or clipboard, and
@@ -1295,7 +1332,9 @@ is offered the first three, without the shares), Fulcrum offers:
     `unavailable` (no bridge, the bridge's reason, or no tree in time),
     `invalid_request`, or `busy` (16 live reads a client, or more than
     768 KiB waiting for it). Nothing in this protocol gives an act to an app:
-    a tree carries the acts each control takes, for Milestone 4 (#548).
+    a tree carries the acts each control takes, for Milestone 4 (#548). A
+    request that gives one has to refuse the windows [only the person
+    uses](#apps-only-the-person-uses), as the input ops do.
   - **The Agent's keyboard** (`give_keyboard`, version 2, #541): gives a
     window this thread's Agent's keyboard, by the ID its lists give, without
     moving the person's. A thread's virtual keyboards type there, and a

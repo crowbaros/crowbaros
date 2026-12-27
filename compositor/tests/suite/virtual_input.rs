@@ -70,7 +70,7 @@ fn ask_reply(control: &mut Control, request: &str) -> String {
 
 /// The shell with the Agent's drawer open on the right, which the person
 /// talks to before a share is granted.
-fn open_drawer(compositor: &Compositor, control: &mut Control) -> Client {
+pub(super) fn open_drawer(compositor: &Compositor, control: &mut Control) -> Client {
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
     shell.listen_to_pointer().unwrap();
@@ -122,7 +122,7 @@ fn window(lever: &mut LeverWayland, title: &str) -> ContextWindow {
 /// A program a thread runs that was not written for CrowbarOS: it speaks
 /// the standard virtual keyboard and virtual pointer on the thread's socket.
 pub(super) struct Hands {
-    client: Client,
+    pub(super) client: Client,
     seat: u32,
     keyboards: u32,
     pointers: u32,
@@ -199,7 +199,7 @@ impl Hands {
         self.client.roundtrip().unwrap();
     }
 
-    fn pointer(&mut self, output: Option<u32>) -> u32 {
+    pub(super) fn pointer(&mut self, output: Option<u32>) -> u32 {
         let id = self.client.new_id(zwlr_virtual_pointer_v1::NAME);
         self.client
             .request(
@@ -215,7 +215,7 @@ impl Hands {
         id.0
     }
 
-    fn move_to(&mut self, pointer: u32, (x, y): (u32, u32), (x_extent, y_extent): (u32, u32)) {
+    pub(super) fn move_to(&mut self, pointer: u32, (x, y): (u32, u32), (x_extent, y_extent): (u32, u32)) {
         self.client
             .request(
                 pointer,
@@ -234,7 +234,7 @@ impl Hands {
         self.client.roundtrip().unwrap();
     }
 
-    fn click(&mut self, pointer: u32) {
+    pub(super) fn click(&mut self, pointer: u32) {
         for state in [1, 0] {
             self.client
                 .request(
@@ -255,7 +255,7 @@ impl Hands {
 
     /// Asks to give a window the thread's Agent's keyboard and does not wait:
     /// the op's object.
-    fn give_keyboard_later(&mut self, window: &str) -> u32 {
+    pub(super) fn give_keyboard_later(&mut self, window: &str) -> u32 {
         let id = self.client.new_id(crowbar_agent_op_v1::NAME);
         self.client
             .request(
@@ -269,7 +269,7 @@ impl Hands {
         id.0
     }
 
-    fn button(&mut self, pointer: u32, pressed: bool) {
+    pub(super) fn button(&mut self, pointer: u32, pressed: bool) {
         self.button_code(pointer, BTN_LEFT, pressed);
     }
 
@@ -1918,7 +1918,7 @@ fn a_refused_release_ends_the_drag_and_drop_the_app_made_of_the_press() {
         .expect("the drag-and-drop was left going");
 }
 
-fn drained(compositor: &Compositor) {
+pub(super) fn drained(compositor: &Compositor) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while compositor.with(|state| state.virtual_events_waiting()) > 0 {
         assert!(Instant::now() < deadline, "the queue did not drain");

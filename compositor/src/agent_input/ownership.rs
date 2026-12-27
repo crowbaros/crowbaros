@@ -40,6 +40,12 @@ impl State {
         else {
             return Err(("not_found", "no such window".into()));
         };
+        if self.only_the_person_uses(surface) {
+            return Err((PERSON_ONLY.0, PERSON_ONLY.1.into()));
+        }
+        if self.must_ask_its_program(thread, surface) {
+            return Err((PROGRAM_NOT_TOLD.0, PROGRAM_NOT_TOLD.1.into()));
+        }
         let rect = self.window_rect(&self.windows[window_idx]);
         if rect.width <= 0 || rect.height <= 0 {
             return Err(("not_visible", "window has no visible area".into()));
@@ -73,6 +79,22 @@ impl State {
             client_id,
             rect,
         })
+    }
+
+    pub(crate) fn window_to_ask_about(&self, thread: &str, window: SurfaceId) -> Option<SurfaceId> {
+        let ask = self.windows.iter().any(|known| known.surface == window)
+            && !self.agent_input.is_stopped()
+            && !self.locked_for(thread, window)
+            && self.must_ask_its_program(thread, window);
+        ask.then_some(window)
+    }
+
+    pub(super) fn why_denied<'a>(&self, window: SurfaceId, otherwise: &'a str) -> (&'static str, &'a str) {
+        if self.only_the_person_uses(window) {
+            PERSON_ONLY
+        } else {
+            ("not_shared", otherwise)
+        }
     }
 
     /// Releases any pointer buttons currently held down by `thread` (from

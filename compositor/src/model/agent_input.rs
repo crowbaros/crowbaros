@@ -89,8 +89,37 @@ pub(crate) enum GlideFinish {
     },
 }
 
+pub(crate) enum WindowOp {
+    PointerMove {
+        at: (i32, i32),
+    },
+    PointerButton {
+        button: u32,
+        pressed: bool,
+    },
+    Click {
+        at: (i32, i32),
+        button: u32,
+        count: u32,
+    },
+    Drag {
+        from: (i32, i32),
+        to: (i32, i32),
+        button: u32,
+    },
+    Scroll {
+        at: (i32, i32),
+        dx: i32,
+        dy: i32,
+    },
+    Key(String),
+    Text(String),
+    Wait,
+}
+
 /// In-flight paced step sequence for one visible Agent input op.
 pub(crate) enum PacedAction {
+    AwaitProgram(WindowOp),
     PointerGlide {
         points: Vec<(i32, i32)>,
         index: usize,
@@ -129,11 +158,18 @@ pub(crate) struct PacedTarget {
     pub(crate) wait_ms: u64,
 }
 
-/// An in-flight paced Agent input op running on a visible workspace.
+/// An in-flight paced Agent input op running on a visible workspace, or one
+/// that waits to hear which program its window belongs to.
 pub(crate) struct PendingPacedOp {
     pub(crate) target: PacedTarget,
     pub(crate) timer: TimerId,
     pub(crate) action: PacedAction,
+}
+
+impl PendingPacedOp {
+    pub(crate) fn awaits_program(&self) -> bool {
+        matches!(self.action, PacedAction::AwaitProgram(_))
+    }
 }
 
 /// An Agent input op waiting for the target window to commit a new frame (or
@@ -523,7 +559,9 @@ impl AgentInput {
 
     /// Whether `thread` currently has an in-flight paced input op.
     pub(crate) fn has_pending_paced_for_thread(&self, thread: &str) -> bool {
-        self.pending_paced.values().any(|p| p.target.thread == thread)
+        self.pending_paced
+            .values()
+            .any(|p| p.target.thread == thread && !p.awaits_program())
     }
 
     /// Count of pending Wayland ops (paced + waits) belonging to `client_id`.

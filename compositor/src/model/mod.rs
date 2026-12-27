@@ -30,6 +30,7 @@ pub(crate) mod lock;
 pub(crate) mod modes;
 pub(crate) mod output;
 pub(crate) mod primary_selection;
+pub(crate) mod programs;
 pub(crate) mod redraw;
 pub(crate) mod render;
 pub(crate) mod scene;

@@ -2,12 +2,94 @@ use super::*;
 use crate::{
     State,
     model::{
-        agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey},
+        agent_input::{FocusHolder, GlideFinish, PacedAction, PacedTarget, VirtualKey, WindowOp},
         agent_ops::AgentOpReplyTarget,
+        ids::{parse_window_id, window_id},
     },
 };
 
 impl State {
+    pub(crate) fn agent_window_op(
+        &mut self,
+        reply: AgentOpReplyTarget,
+        thread: &str,
+        window_id: &str,
+        wait_ms: u64,
+        op: WindowOp,
+    ) {
+        match parse_window_id(window_id).and_then(|window| self.window_to_ask_about(thread, window)) {
+            Some(surface) => {
+                let target = PacedTarget {
+                    reply,
+                    thread: thread.to_string(),
+                    surface,
+                    wait_ms,
+                };
+                self.schedule_paced_op(target, PROGRAM_WAIT, PacedAction::AwaitProgram(op));
+                self.ask_program_first(surface);
+            }
+            None => self.run_window_op(reply, thread, window_id, wait_ms, op),
+        }
+    }
+
+    fn run_window_op(&mut self, reply: AgentOpReplyTarget, thread: &str, window_id: &str, wait_ms: u64, op: WindowOp) {
+        let on_window = AgentWindowOp {
+            reply,
+            thread,
+            window_id,
+            wait_ms,
+        };
+        let result = match op {
+            WindowOp::PointerMove { at: (x, y) } => {
+                self.agent_input_pointer_move_op(reply, thread, window_id, x, y, wait_ms)
+            }
+            WindowOp::PointerButton { button, pressed } => {
+                self.agent_input_pointer_button_op(reply, thread, window_id, button, pressed, wait_ms)
+            }
+            WindowOp::Click { at, button, count } => self.agent_input_click_op(on_window, at, button, count),
+            WindowOp::Drag { from, to, button } => self.agent_input_drag_op(on_window, from, to, button),
+            WindowOp::Scroll { at, dx, dy } => self.agent_input_scroll_op(on_window, at, dx, dy),
+            WindowOp::Key(key) => self.agent_input_key_op(reply, thread, window_id, &key, wait_ms),
+            WindowOp::Text(text) => self.agent_input_text_op(reply, thread, window_id, &text, wait_ms),
+            WindowOp::Wait => self.agent_input_wait_op(reply, thread, window_id, wait_ms),
+        };
+        if let Some(result) = result {
+            self.finish_agent_op(reply, result.as_ref().copied().map_err(|(c, m)| (*c, m.as_str())));
+        }
+    }
+
+    pub(crate) fn agent_input_program_told(&mut self, client: ClientId) {
+        let mut told = self.agent_input.paced_ids_where(|p| {
+            p.awaits_program()
+                && self
+                    .surface(p.target.surface)
+                    .is_some_and(|surface| surface.client == client)
+        });
+        told.sort_unstable();
+        for id in told {
+            let Some(pending) = self.agent_input.take_paced(id) else {
+                continue;
+            };
+            self.cancel_timer(pending.timer);
+            let PacedAction::AwaitProgram(op) = pending.action else {
+                continue;
+            };
+            let PacedTarget {
+                reply,
+                thread,
+                surface,
+                wait_ms,
+            } = pending.target;
+            if !matches!(op, WindowOp::Wait) && self.agent_input.has_pending_paced_for_thread(&thread) {
+                self.finish_agent_op(reply, Err(BUSY));
+                continue;
+            }
+            self.while_just_told(&thread, surface, |state| {
+                state.run_window_op(reply, &thread, &window_id(surface), wait_ms, op);
+            });
+        }
+    }
+
     pub(crate) fn agent_input_pointer_move_op(
         &mut self,
         reply: AgentOpReplyTarget,

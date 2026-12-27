@@ -12,6 +12,7 @@ mod identity_check;
 mod keyring;
 mod log_limit;
 mod password;
+mod programs;
 mod restart;
 mod root_helper;
 mod root_password;

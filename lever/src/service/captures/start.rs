@@ -234,6 +234,7 @@ impl Service {
             FulcrumError::Unavailable(m) => share_unavailable_message(kind, &m),
             FulcrumError::NotFound(m)
             | FulcrumError::NotVisible(m)
+            | FulcrumError::PersonOnly(m)
             | FulcrumError::InUse(m)
             | FulcrumError::SteppedIn(m)
             | FulcrumError::Stopped(m)

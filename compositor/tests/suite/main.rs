@@ -53,6 +53,7 @@ mod minimize;
 mod modes;
 mod nested;
 mod outputs;
+mod person_only;
 mod pointer_gestures;
 mod presentation;
 mod primary_selection;

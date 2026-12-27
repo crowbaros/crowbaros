@@ -113,6 +113,9 @@ pub enum FulcrumError {
     NotFound(String),
     /// Target window has no visible area and cannot be captured or used right now.
     NotVisible(String),
+    /// The target window's app keeps the person's secrets, so no share, no
+    /// allowance and no YOLO mode lets a thread use it.
+    PersonOnly(String),
     /// Another thread currently has its hands in the target window.
     InUse(String),
     /// The person pressed a key or clicked in the target window (or another window of its app process).

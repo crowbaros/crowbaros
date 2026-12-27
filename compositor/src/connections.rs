@@ -264,6 +264,9 @@ impl State {
         }
         log::debug!("client {id} connected as {:?}", client.identity);
         self.clients.insert(id, client);
+        if matches!(identity, Identity::App | Identity::Thread(_)) {
+            self.ask_program_of_new_client(id);
+        }
     }
 
     pub(crate) fn disconnect(&mut self, id: ClientId) {
@@ -273,6 +276,7 @@ impl State {
         self.forget_client_agent_ops(id);
         self.forget_client_captures(id);
         self.forget_client_trees(id);
+        self.forget_program(id);
         if let Some(client) = self.clients.remove(&id) {
             let identity = client.identity;
             self.unwatch(client.conn.stream().as_fd());

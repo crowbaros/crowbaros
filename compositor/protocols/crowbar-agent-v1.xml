@@ -596,6 +596,7 @@
       <entry name="invalid_request" value="7"/>
       <entry name="unavailable" value="8"/>
       <entry name="busy" value="9"/>
+      <entry name="person_only" value="10" summary="only the person can use this app's windows, whatever is shared"/>
     </enum>
 
     <event name="done">
