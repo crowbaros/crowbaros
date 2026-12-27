@@ -1,3 +1,5 @@
+mod reports;
+
 use super::format::crowbar_mcp_tool_name;
 use crate::mcp;
 use crowbar_protocol::lever::MCP_TOOL_PREFIX;
@@ -5,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
-pub(super) const DENIED: &str = "Only the main session on the current turn can use this tool.";
+pub(super) const DENIED: &str = "Only the main session can make this call on its current turn. A native helper should return its findings to the main session.";
 pub(super) const PROMPT: &str = "lever-prompt";
 pub(super) const SCHEDULE: &str = "lever-schedule";
 pub(super) const SCHEDULE_STOP: &str = "lever-schedule-stop";
@@ -30,6 +32,8 @@ enum Prompt {
     Sent(String),
     Started,
     Active(String),
+    Submitted(String),
+    Reporting(String),
 }
 
 enum Call {
@@ -47,14 +51,20 @@ pub(super) struct ParentCalls {
     turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
     request_calls: HashMap<String, (String, Value)>,
+    reports: Option<reports::Reports>,
 }
 
 pub(super) fn main_only(value: &Value) -> bool {
+    unowned(value) && value.get("subagent_type").is_none()
+}
+
+fn unowned(value: &Value) -> bool {
     [
         "agent_id",
         "agentId",
         "agent_type",
-        "subagent_type",
+        "owned_by_subagent",
+        "parent_task_id",
         "parentToolUseId",
         "isReplay",
         "is_replay",
@@ -118,36 +128,54 @@ impl ParentCalls {
             };
             self.finish(id);
             let fresh = seen.insert(id.into());
-            let Some(tool) = block["name"]
-                .as_str()
-                .and_then(crowbar_mcp_tool_name)
-                .filter(|t| mcp::is_main_tool(t))
-            else {
-                continue;
-            };
             if fresh
-                && matches!(self.prompt, Prompt::Active(_))
+                && matches!(self.prompt, Prompt::Active(_) | Prompt::Reporting(_))
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
-                && main_only(value)
+                && reports::main_event(value)
+                && main_only(message)
+                && main_only(block)
                 && message["role"] == "assistant"
                 && block["input"].is_object()
             {
-                self.calls
-                    .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
+                if let Some(tool) = block["name"]
+                    .as_str()
+                    .and_then(crowbar_mcp_tool_name)
+                    .filter(|t| mcp::is_main_tool(t))
+                {
+                    self.calls
+                        .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
+                } else if let Some(reports) = &mut self.reports {
+                    reports.launch(id, block);
+                }
             }
         }
     }
 
-    fn submit_prompt(&mut self, id: &str) -> Option<String> {
+    fn submit_prompt(&mut self, id: &str, input: &Value) -> Option<String> {
         let reference = format!("{:x}", Sha256::digest(id.as_bytes()));
         let fresh = self
             .seen_prompts
             .as_mut()
             .is_some_and(|seen| seen.insert(reference.clone()));
         match &self.prompt {
-            Prompt::Started if fresh => self.prompt = Prompt::Active(id.into()),
+            Prompt::Started if fresh => {
+                if self
+                    .reports
+                    .as_ref()
+                    .is_some_and(|reports| !reports.mode_matches(&input["permission_mode"]))
+                {
+                    self.reports = None;
+                }
+                self.prompt = Prompt::Active(id.into());
+            }
             Prompt::Active(current) if current == id => {}
+            Prompt::Idle if fresh && self.reports.as_mut().is_some_and(|reports| reports.submitted(input)) => {
+                self.turn_digests.clear();
+                self.prompt = Prompt::Submitted(id.into());
+            }
+            Prompt::Submitted(current) | Prompt::Reporting(current)
+                if current == id && self.reports.as_mut().is_some_and(|reports| reports.submitted(input)) => {}
             _ => self.end(),
         }
         if !fresh {
@@ -160,17 +188,17 @@ impl ParentCalls {
     pub(super) fn callback(&mut self, req: &Value) -> (Value, Option<String>) {
         let input = &req["input"];
         let main = self.ready()
-            && main_only(req)
+            && reports::main_event(req)
             && req.get("parent_tool_use_id").is_none()
             && self.session.as_deref() == input["session_id"].as_str()
-            && main_only(input)
+            && reports::main_event(input)
             && input.get("parent_tool_use_id").is_none();
         if req["callback_id"] == PROMPT {
             if main
                 && input["hook_event_name"] == "UserPromptSubmit"
                 && let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty())
             {
-                return (json!({}), self.submit_prompt(id));
+                return (json!({}), self.submit_prompt(id, input));
             }
             self.end();
             return (json!({}), None);
@@ -186,7 +214,17 @@ impl ParentCalls {
             && main
             && req["callback_id"] == CALL
             && input["hook_event_name"] == "PreToolUse"
-            && matches!(&self.prompt, Prompt::Active(prompt) if input["prompt_id"] == *prompt)
+            && match &self.prompt {
+                Prompt::Active(prompt) => input["prompt_id"] == *prompt,
+                Prompt::Reporting(prompt) => {
+                    input["prompt_id"] == *prompt
+                        && self
+                            .reports
+                            .as_ref()
+                            .is_some_and(|reports| reports.mode_matches(&input["permission_mode"]))
+                }
+                _ => false,
+            }
             && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
             && input["mcp_server"]["source"] == "dynamic"
             && input["tool_use_id"] == id
@@ -196,9 +234,14 @@ impl ParentCalls {
             self.calls.insert(id.into(), Call::Verified(tool, arguments));
             return (json!({}), None);
         }
+        let reason = if main && matches!(self.prompt, Prompt::Idle | Prompt::Submitted(_)) {
+            mcp::UNVERIFIED_REPORT
+        } else {
+            DENIED
+        };
         (
             json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
-            "permissionDecisionReason":DENIED}}),
+            "permissionDecisionReason":reason}}),
             None,
         )
     }
@@ -287,6 +330,9 @@ impl ParentCalls {
     }
 
     pub(super) fn finish(&mut self, id: &str) {
+        if let Some(reports) = &mut self.reports {
+            reports.finish_call(id);
+        }
         self.calls.remove(id);
         self.request_calls.remove(id);
     }
@@ -298,6 +344,7 @@ impl ParentCalls {
 
     pub(super) fn end(&mut self) {
         self.end_prompt();
+        self.reports = None;
         self.request_calls.clear();
     }
 }
@@ -428,16 +475,16 @@ mod tests {
     fn a_late_prompt_cannot_replace_an_earlier_prompt_in_the_turn_record() {
         let mut calls = parent();
         calls.end();
-        let reference = calls.submit_prompt("late").unwrap();
+        let reference = calls.submit_prompt("late", &Value::Null).unwrap();
         assert!(matches!(calls.prompt, Prompt::Idle));
-        assert!(calls.submit_prompt("late").is_none());
+        assert!(calls.submit_prompt("late", &Value::Null).is_none());
         for replay in ["prompt", "late"] {
             let mut resumed = ParentCalls::default();
             resumed.restore(Some(vec![reference.clone()]));
             resumed.initialize("owner", true, Some("2.1.345"));
             resumed.begin("next");
             resumed.started("next", Some("owner"), false);
-            assert!(resumed.submit_prompt(replay).is_none());
+            assert!(resumed.submit_prompt(replay, &Value::Null).is_none());
             assert!(matches!(resumed.prompt, Prompt::Idle));
         }
     }

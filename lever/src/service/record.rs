@@ -1711,7 +1711,8 @@ impl<'a> Recorded<'a> {
         thread_id: &str,
         turn_number: u64,
     ) -> Result<Option<crowbar_protocol::lever::TurnDelegate>, String> {
-        self.store.turn_delegate(thread_id, turn_number)
+        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
+        self.store.turn_delegate(thread_id, source)
     }
 
     pub(super) fn standing_choices(
@@ -1726,7 +1727,8 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
-        self.store.turn_has_other_group(thread_id, turn_number, key)
+        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
+        self.store.turn_has_other_group(thread_id, source, turn_number, key)
     }
 
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
@@ -2084,9 +2086,12 @@ impl<'a> Recorder<'a> {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        admission: Admission,
+        mut admission: Admission,
         log: &mut Log,
     ) -> Result<RecordedGroup, String> {
+        if let Some(source) = self.turns.report_from(&request.thread, request.turn) {
+            admission.by_person |= self.store.turn_delegate(&request.thread, source)?.is_some();
+        }
         let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, admission)?;
         let turns = tasks
             .iter()

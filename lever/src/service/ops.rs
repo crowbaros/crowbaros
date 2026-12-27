@@ -3763,6 +3763,11 @@ impl Service {
         };
         match written {
             Ok(turn) => {
+                if prepared.origin.is_person_message()
+                    && let Some(harness) = self.thread_harness_mut(&target.thread_id)
+                {
+                    harness.revoke_background_request(None);
+                }
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }

@@ -684,7 +684,11 @@ fn a_main_session_id_alone_cannot_authorize_a_turn_the_harness_began() {
             request["session"] = json!(token);
             let refusal = svc.handle_request(2, false, true, &request, &mut log).reply.unwrap();
             assert_eq!(refusal["ok"], false, "{kind:?} {refusal}");
-            assert!(refusal["text"].as_str().unwrap().contains("turn"), "{kind:?} {refusal}");
+            let reason = refusal["text"].as_str().unwrap();
+            assert!(
+                reason.contains("background work") && reason.contains("ask the person"),
+                "{kind:?} {refusal}"
+            );
         }
         assert_eq!(
             db.query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))

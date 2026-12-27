@@ -313,11 +313,12 @@ impl Store {
         Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
     }
 
-    pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
+    pub(crate) fn turn_has_other_group(&self, thread: &str, first: u64, turn: u64, key: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key!=?3)",
-                params![thread, turn as i64, key],
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn BETWEEN ?2 AND ?3
+                 AND (parent_turn!=?3 OR caller_key!=?4))",
+                params![thread, first as i64, turn as i64, key],
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))

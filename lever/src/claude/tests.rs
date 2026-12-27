@@ -1,6 +1,7 @@
 //! Unit tests for Claude Code protocol builders, formatters, permission
 //! filtering, and private `0600` MCP configuration handling.
 
+mod reports;
 mod schedule;
 use super::events::usable_task_title;
 use super::format::{

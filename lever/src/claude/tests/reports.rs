@@ -1,0 +1,381 @@
+use super::{heard, idle_claude, lifecycle, send};
+use crate::claude::ClaudeHarness;
+use crate::harness::{BackgroundRequest, Harness, HarnessEvent};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+fn hook(callback: &str, event: &str, prompt: &str) -> Value {
+    json!({"type":"control_request","request_id":event,"request":{
+        "subtype":"hook_callback","callback_id":callback,"input":{
+            "hook_event_name":event,"session_id":"s","prompt_id":prompt,"permission_mode":"default"
+        }
+    }})
+}
+
+fn init() -> Value {
+    json!({"type":"system","subtype":"init","session_id":"s","permissionMode":"default"})
+}
+
+fn assistant(id: &str, tool: &str, input: Value) -> Value {
+    json!({"type":"assistant","session_id":"s","parent_tool_use_id":null,"message":{
+        "role":"assistant","content":[{"type":"tool_use","id":id,"name":tool,"input":input}]
+    }})
+}
+
+fn calling(id: &str, prompt: &str) -> [Value; 2] {
+    let name = "mcp__crowbar__delegate_targets";
+    let mut callback = hook("lever-delegation", "PreToolUse", prompt);
+    callback["request"]["tool_use_id"] = json!(id);
+    let input = &mut callback["request"]["input"];
+    input["tool_use_id"] = json!(id);
+    input["tool_name"] = json!(name);
+    input["tool_input"] = json!({});
+    input["mcp_server"] = json!({"name":"crowbar","source":"dynamic"});
+    [assistant(id, name, json!({})), callback]
+}
+
+fn claim(h: &mut ClaudeHarness, id: &str) -> bool {
+    h.claim_task_call(id, "delegate_targets", &json!({}), true) && h.task_call_current("s", id)
+}
+
+fn person() -> (ClaudeHarness, String) {
+    let mut h = idle_claude();
+    h.session_initialized = true;
+    h.caller.restore(Some(Vec::new()));
+    h.caller.initialize("s", true, Some("2.1.358"));
+    let command = send(&mut h, 7);
+    h.begin_background_request(BackgroundRequest {
+        turn: 7,
+        mode: "ask-first".into(),
+        cwd: "/project".into(),
+    });
+    heard(&mut h, lifecycle(&command, "started"));
+    heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "first"));
+    let mut begin = init();
+    begin["user_message_uuids"] = json!([command]);
+    heard(&mut h, begin);
+    (h, command)
+}
+
+fn launch(agent: bool, task: &str, run: &str, call: &str) -> [Value; 2] {
+    let mut start = json!({"type":"system","subtype":"task_started","session_id":"s","task_id":task,
+        "tool_use_id":call,"run_id":run,"is_backgrounded":true,"task_type":"local_bash"});
+    if agent {
+        start["task_type"] = json!("local_agent");
+        start["subagent_type"] = json!("general-purpose");
+        start["spawn_depth"] = json!(1);
+    }
+    [
+        assistant(
+            call,
+            if agent { "Agent" } else { "Bash" },
+            json!({"run_in_background":true}),
+        ),
+        start,
+    ]
+}
+
+fn finish(command: &str, tasks: Value) -> [Value; 2] {
+    let mut stop = hook("lever-schedule-stop", "Stop", "first");
+    stop["request"]["input"]["background_tasks"] = tasks;
+    let result = json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+        "user_message_uuid":command});
+    [stop, result]
+}
+
+fn report(task: &str, run: &str, call: &str, prompt: &str) -> [Value; 3] {
+    let notification = json!({"type":"system","subtype":"task_notification","session_id":"s","task_id":task,
+        "tool_use_id":call,"run_id":run,"output_file":"/tmp/example.output","status":"completed"});
+    let mut submitted = hook("lever-prompt", "UserPromptSubmit", prompt);
+    submitted["request"]["input"]["prompt"] = json!(format!(
+        "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>/tmp/example.output</output-file>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>"
+    ));
+    [notification, submitted, init()]
+}
+
+fn waiting() -> ClaudeHarness {
+    let (mut h, command) = person();
+    let tasks = json!([{"id":"draft","type":"shell","status":"running"}]);
+    for event in launch(false, "draft", "run", "bash")
+        .into_iter()
+        .chain(finish(&command, tasks))
+    {
+        heard(&mut h, event);
+    }
+    h
+}
+
+fn try_report(h: &mut ClaudeHarness) -> bool {
+    for event in report("draft", "run", "bash", "next")
+        .into_iter()
+        .chain(calling("read", "next"))
+    {
+        heard(h, event);
+    }
+    claim(h, "read")
+}
+
+proptest! {
+    #[test]
+    fn only_the_same_live_task_run_call_and_report_prompt_can_authorize_a_call(
+        agent in any::<bool>(),
+        task in "[a-z][a-z0-9]{1,25}",
+        run in "[a-z0-9_-]{2,24}",
+        call in "toolu_[a-zA-Z0-9]{3,25}",
+        prompt in "prompt-[a-z0-9]{1,25}",
+        change in prop_oneof![3 => Just("none"), 8 => prop::sample::select(vec![
+            "launch","task","run","call","header","file","prompt","status","mode","session","id","input"
+        ])],
+    ) {
+        let (mut h, command) = person();
+        let [mut tool, start] = launch(agent, &task, &run, &call);
+        let kind = if agent {"subagent"} else {"shell"};
+        let [stop, result] = finish(&command, json!([{"id":task,"type":kind,"status":"running"}]));
+        let [mut notification, mut submit, begin] = report(&task, &run, &call, &prompt);
+        let [message, mut callback] = calling("read", &prompt);
+        match change {
+            "launch" => tool["message"]["content"][0]["id"] = json!("different"),
+            "task" => notification["task_id"] = json!(format!("{task}2")),
+            "run" => notification["run_id"] = json!(format!("{run}2")),
+            "call" => notification["tool_use_id"] = json!(format!("{call}2")),
+            "header" => submit["request"]["input"]["prompt"] = report(&task,&run,"unrelated",&prompt)[1]["request"]["input"]["prompt"].clone(),
+            "file" => notification["output_file"] = json!("/tmp/other.output"),
+            "prompt" => callback["request"]["input"]["prompt_id"] = json!("first"),
+            "status" => notification["status"] = json!("stopped"),
+            "mode" => callback["request"]["input"]["permission_mode"] = json!("bypassPermissions"),
+            "session" => callback["request"]["input"]["session_id"] = json!("another"),
+            "id" => callback["request"]["tool_use_id"] = json!("different"),
+            "input" => callback["request"]["input"]["tool_input"] = json!({"instance":"other"}),
+            _ => {}
+        }
+        for event in [tool,start,stop,result,notification,submit,begin,message,callback] {
+            heard(&mut h,event);
+        }
+        prop_assert_eq!(claim(&mut h,"read"),change=="none");
+        prop_assert!(!claim(&mut h,"read"));
+    }
+}
+
+#[test]
+fn a_report_needs_each_link_from_the_main_launch_to_the_new_call() {
+    for index in 0..9 {
+        for fault in ["missing", "helper", "replay", "session"] {
+            let (mut h, command) = person();
+            let tasks = json!([{"id":"draft","type":"subagent","status":"running"}]);
+            let events = launch(true, "draft", "run", "agent")
+                .into_iter()
+                .chain(finish(&command, tasks))
+                .chain(report("draft", "run", "agent", "next"))
+                .chain(calling("read", "next"));
+            for (i, mut event) in events.enumerate() {
+                if i == index {
+                    match fault {
+                        "missing" => continue,
+                        "helper" => event["parent_tool_use_id"] = json!("helper"),
+                        "replay" => event["isReplay"] = json!(true),
+                        _ => event["session_id"] = json!("another"),
+                    }
+                }
+                heard(&mut h, event);
+            }
+            assert!(!claim(&mut h, "read"), "{index} {fault}");
+        }
+    }
+}
+
+#[test]
+fn moving_a_foreground_command_needs_the_same_live_run() {
+    for change in [
+        "none", "missing", "session", "run", "task", "replay", "helper", "stopped",
+    ] {
+        let (mut h, command) = person();
+        let [tool, mut start] = launch(false, "draft", "run", "bash");
+        start["is_backgrounded"] = json!(false);
+        heard(&mut h, tool);
+        heard(&mut h, start);
+        let mut update = json!({"type":"system","subtype":"task_updated","session_id":"s",
+            "task_id":"draft","run_id":"run","patch":{"is_backgrounded":true}});
+        match change {
+            "session" => update["session_id"] = json!("other"),
+            "run" => update["run_id"] = json!("other"),
+            "task" => update["task_id"] = json!("other"),
+            "replay" => update["isReplay"] = json!(true),
+            "helper" => update["parent_tool_use_id"] = json!("other"),
+            "stopped" => update["patch"]["status"] = json!("stopped"),
+            _ => {}
+        }
+        if change != "missing" {
+            heard(&mut h, update);
+        }
+        for event in finish(&command, json!([{"id":"draft","type":"shell","status":"running"}])) {
+            heard(&mut h, event);
+        }
+        assert_eq!(try_report(&mut h), change == "none", "{change}");
+    }
+}
+
+#[test]
+fn a_stop_of_the_original_turn_retires_pending_and_claimed_reports() {
+    for stopped in [6, 7] {
+        for active in [false, true] {
+            let mut h = waiting();
+            if active {
+                assert!(try_report(&mut h));
+            }
+            h.revoke_background_request(Some(stopped));
+            let allowed = if active {
+                h.task_call_current("s", "read")
+            } else {
+                try_report(&mut h)
+            };
+            assert_eq!(allowed, stopped != 7);
+        }
+    }
+}
+
+#[test]
+fn a_notification_cannot_give_a_scheduled_job_or_a_newer_request_the_old_turn() {
+    for cause in [
+        "job",
+        "wakeup",
+        "stop",
+        "stop-task",
+        "new",
+        "queued",
+        "other-mode",
+        "reopen",
+    ] {
+        let mut h = waiting();
+        match cause {
+            "job" | "wakeup" => {
+                let mut job = lifecycle("scheduled", "started");
+                job["wakeup_source"] = json!(if cause == "job" {
+                    "schedule_wakeup"
+                } else {
+                    "loop_wakeup"
+                });
+                heard(&mut h, job);
+            }
+            "stop" => h.cancel_session("s"),
+            "stop-task" => h.stop_task("draft"),
+            "new" => {
+                let command = send(&mut h, 8);
+                heard(&mut h, lifecycle(&command, "started"));
+                heard(&mut h, hook("lever-prompt", "UserPromptSubmit", "new"));
+                heard(&mut h, finish(&command, json!([]))[1].clone());
+            }
+            "queued" => h.revoke_background_request(None),
+            "other-mode" => {
+                heard(
+                    &mut h,
+                    json!({"type":"system","subtype":"status","session_id":"s","permissionMode":"bypassPermissions"}),
+                );
+            }
+            _ => h.caller.initialize("s", true, Some("2.1.358")),
+        }
+        assert!(!try_report(&mut h), "{cause}");
+    }
+}
+
+#[test]
+fn reports_are_separate_one_use_prompts_even_when_a_second_task_finishes_during_the_first() {
+    let (mut h, command) = person();
+    for event in launch(false, "one", "run1", "bash")
+        .into_iter()
+        .chain(launch(true, "two", "run2", "agent"))
+    {
+        heard(&mut h, event);
+    }
+    let tasks =
+        json!([{"id":"one","type":"shell","status":"running"},{"id":"two","type":"subagent","status":"running"}]);
+    for event in finish(&command, tasks) {
+        heard(&mut h, event);
+    }
+    let [notice, submit, begin] = report("one", "run1", "bash", "next");
+    heard(&mut h, notice);
+    heard(&mut h, submit);
+    let events = heard(&mut h, begin);
+    let [
+        HarnessEvent::OwnTurnBegan {
+            report: Some((7, reference)),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}")
+    };
+    for event in calling("read", "next") {
+        heard(&mut h, event);
+    }
+    assert!(claim(&mut h, "read"));
+    let [notice, submit, begin] = report("two", "run2", "agent", "last");
+    heard(&mut h, notice);
+    let result = |run: &str| {
+        json!({"type":"result","session_id":"s","subtype":"success","is_error":false,
+        "origin":{"kind":"task-notification","producer":"session-task","runId":run}})
+    };
+    heard(&mut h, result("run1"));
+    assert!(!h.task_call_current("s", "read"));
+    heard(&mut h, submit);
+    let events = heard(&mut h, begin);
+    assert!(matches!(events.as_slice(),[HarnessEvent::OwnTurnBegan{report:Some((7, other)),..}] if other!=reference));
+    for event in calling("another", "last") {
+        heard(&mut h, event);
+    }
+    assert!(claim(&mut h, "another"));
+    heard(&mut h, result("run2"));
+    for event in report("one", "run1", "bash", "again")
+        .into_iter()
+        .chain(calling("replayed", "again"))
+    {
+        heard(&mut h, event);
+    }
+    assert!(!claim(&mut h, "replayed"));
+}
+
+#[test]
+fn another_submission_on_a_live_report_requires_a_distinct_verified_completion() {
+    for cause in ["joined", "replayed", "unrelated", "different-prompt"] {
+        let (mut h, command) = person();
+        let tasks = json!([{"id":"one","type":"subagent","status":"running"},{"id":"two","type":"subagent","status":"running"}]);
+        for event in launch(true, "one", "run1", "first-agent")
+            .into_iter()
+            .chain(launch(true, "two", "run2", "second-agent"))
+            .chain(finish(&command, tasks))
+        {
+            heard(&mut h, event);
+        }
+        let [first, original, begin] = report("one", "run1", "first-agent", "next");
+        let [second, mut submit, _] = report("two", "run2", "second-agent", "next");
+        heard(&mut h, first);
+        heard(&mut h, original.clone());
+        heard(&mut h, second);
+        heard(&mut h, begin);
+        match cause {
+            "replayed" => submit = original,
+            "unrelated" => submit["request"]["input"]["prompt"] = json!("Other work"),
+            "different-prompt" => submit["request"]["input"]["prompt_id"] = json!("other"),
+            _ => {}
+        }
+        heard(&mut h, submit);
+        for event in calling("read", "next") {
+            heard(&mut h, event);
+        }
+        assert_eq!(claim(&mut h, "read"), cause == "joined", "{cause}");
+    }
+}
+
+#[test]
+fn ending_or_superseding_a_report_retires_even_a_claimed_call() {
+    for stop in [true, false] {
+        let mut h = waiting();
+        assert!(try_report(&mut h));
+        if stop {
+            h.cancel_session("s");
+        } else {
+            send(&mut h, 8);
+        }
+        assert!(!h.task_call_current("s", "read"));
+        assert!(h.reporting_request().is_none());
+    }
+}

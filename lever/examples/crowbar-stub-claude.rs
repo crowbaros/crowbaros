@@ -137,6 +137,8 @@ enum Step {
     #[serde(rename = "background")]
     Background {
         task_id: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
         after_ms: u64,
         steps: Vec<Step>,
         /// A message sent while the command still runs, after the turn ends.
@@ -513,6 +515,7 @@ struct SteerMsg {
 
 struct BackgroundWork {
     task_id: String,
+    tool_use_id: Option<String>,
     after_ms: u64,
     steps: Vec<Step>,
     meanwhile: Option<Value>,
@@ -775,6 +778,7 @@ fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
     input["hook_event_name"] = json!(event);
     input["session_id"] = json!(guard.session_id);
     input["prompt_id"] = json!(guard.prompt_id());
+    input["permission_mode"] = json!(guard.permission_mode);
     drop(guard);
     send_control(
         ctx,
@@ -1160,8 +1164,13 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         | "stop_thread"
                         | "update_project"
                         | "run_project_script"
-                ) {
-                    callback(ctx, "PreToolUse", input);
+                ) && let Some(response) = callback(ctx, "PreToolUse", input)
+                    && let Some(reason) = response["hookSpecificOutput"]["permissionDecisionReason"].as_str()
+                {
+                    append_log(
+                        lock.lock().unwrap().log_path.as_deref(),
+                        &json!({"event":"refusal","id":id,"reason":reason}),
+                    );
                 }
 
                 let allowed = if *ask {
@@ -1291,15 +1300,25 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             },
             Step::Background {
                 task_id,
+                tool_use_id,
                 after_ms,
                 steps,
                 meanwhile,
                 until,
                 begins_ms,
             } => {
+                if let Some(id) = tool_use_id {
+                    let session = lock.lock().unwrap().session_id.clone();
+                    message(
+                        &json!({"type":"assistant","session_id":session,"parent_tool_use_id":parent_tool_use_id,
+                        "message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Bash",
+                            "input":{"command":"cat draft.txt","run_in_background":true}}]}}),
+                    );
+                }
                 let mut guard = lock.lock().unwrap();
                 guard.background.push_back(BackgroundWork {
                     task_id: task_id.clone(),
+                    tool_use_id: tool_use_id.clone(),
                     after_ms: *after_ms,
                     steps: steps.clone(),
                     meanwhile: meanwhile.clone(),
@@ -1309,7 +1328,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 emit(out, &guard.background_tasks());
                 emit(
                     out,
-                    &json!({"type":"system","subtype":"task_started","task_id":task_id,
+                    &json!({"type":"system","subtype":"task_started","session_id":guard.session_id,
+                        "task_id":task_id,"tool_use_id":tool_use_id,"run_id":format!("run-{task_id}"),
                         "task_type":"local_bash","is_backgrounded":true}),
                 );
             }
@@ -1606,14 +1626,30 @@ fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
         let Some(work) = guard.background.pop_front() else {
             return;
         };
+        let id = &work.task_id;
+        let run = format!("run-{id}");
+        let file = format!("/tmp/{id}.output");
         emit(
             ctx.out,
-            &json!({"type":"system","subtype":"task_notification","task_id":work.task_id,"status":"completed"}),
+            &json!({"type":"system","subtype":"task_notification","session_id":guard.session_id,
+            "task_id":id,"run_id":run,"tool_use_id":work.tool_use_id,"output_file":file,"status":"completed"}),
         );
         emit(ctx.out, &guard.background_tasks());
+        guard.prompts += 1;
         drop(guard);
         thread::sleep(Duration::from_millis(work.begins_ms));
-        run_unprompted(ctx, init, &work.steps, &json!({"kind":"task-notification"}));
+        if let Some(call) = &work.tool_use_id {
+            let prompt = format!(
+                "<task-notification>\n<task-id>{id}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>{file}</output-file>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>"
+            );
+            callback(ctx, "UserPromptSubmit", json!({"prompt":prompt}));
+        }
+        run_unprompted(
+            ctx,
+            init,
+            &work.steps,
+            &json!({"kind":"task-notification","producer":"session-task","runId":run}),
+        );
         let mut guard = lock.lock().unwrap();
         while let Some(message) = guard.steers.pop_front() {
             let steps = select_steps(&guard.script, &message.text, guard.prompts);
@@ -2411,9 +2447,6 @@ fn main() -> ExitCode {
                 let out_w = Arc::clone(&out);
                 let req_id_w = Arc::clone(&next_req_id);
                 thread::spawn(move || {
-                    if !limited {
-                        emit(&out_w, &init);
-                    }
                     let ctx = StubCtx {
                         shared: &shared_w,
                         out: &out_w,
@@ -2435,8 +2468,24 @@ fn main() -> ExitCode {
                         drop(guard);
                         callback(&ctx, "UserPromptSubmit", json!({}));
                     }
+                    if !limited {
+                        let mut prompted = init.clone();
+                        prompted["user_message_uuids"] = json!([uuid]);
+                        emit(&out_w, &prompted);
+                    }
                     execute_steps(&ctx, &steps, None, None);
                     let (lock, cv) = &*shared_w;
+                    let running = lock
+                        .lock()
+                        .unwrap()
+                        .background
+                        .iter()
+                        .filter(|work| work.tool_use_id.is_some())
+                        .map(|work| json!({"id":work.task_id,"type":"shell","status":"running"}))
+                        .collect::<Vec<_>>();
+                    if !running.is_empty() {
+                        callback(&ctx, "Stop", json!({"background_tasks":running}));
+                    }
                     let mut guard = lock.lock().unwrap();
                     guard.turn_running = false;
                     let interrupted = std::mem::take(&mut guard.interrupted);
@@ -2455,6 +2504,7 @@ fn main() -> ExitCode {
                     cv.notify_all();
                     result["type"] = json!("result");
                     result["session_id"] = json!(sid_now);
+                    result["user_message_uuid"] = json!(uuid);
                     let result = guard.with_fast_state(result);
                     drop(guard);
                     emit(&out_w, &result);
