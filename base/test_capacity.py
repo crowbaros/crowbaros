@@ -113,6 +113,60 @@ class Readings(unittest.TestCase):
         (self.leaf / 'memory.stat').write_text(f'anon 1\ninactive_file {GIB}\n')
         self.assertEqual(self.read(), Limits(4, 5 * GIB, 2.5))
 
+    def test_an_idle_lever_group_can_reclaim_its_active_file_cache(self):
+        (self.proc / 'meminfo').write_text(f'MemAvailable: {11 << 20} kB\n')
+        outside = capacity.read_limits(self.proc, self.cgroup, affinity=12)
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.max').write_text('max\n')
+        (self.leaf.parent / 'memory.high').write_text(str(12 * GIB))
+        (self.leaf.parent / 'memory.max').write_text(str(16 * GIB - GIB // 2))
+        (self.leaf.parent / 'memory.current').write_text(str(6 * GIB))
+        (self.leaf.parent / 'memory.stat').write_text(
+            f'anon {GIB}\nfile {5 * GIB}\nactive_file {4 * GIB}\ninactive_file {GIB}\n')
+        inside = capacity.read_limits(self.proc, self.cgroup, affinity=12)
+        self.assertEqual(inside, outside)
+        self.assertEqual(inside.memory_free, 11 * GIB)
+
+    def test_only_clean_file_pages_on_the_file_lists_count_as_available(self):
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.high').write_text(str(12 * GIB))
+        (self.leaf / 'memory.current').write_text(str(13 * GIB))
+        (self.leaf / 'memory.stat').write_text(
+            f'file {10 * GIB}\nshmem {5 * GIB}\ninactive_file {2 * GIB}\nactive_file {2 * GIB}\n'
+            f'file_dirty {GIB}\nfile_writeback {GIB // 2}\nunevictable {GIB}\n')
+        self.assertEqual(self.read().memory_free, GIB + GIB // 2)
+        (self.leaf / 'memory.stat').write_text(f'file {10 * GIB}\nshmem {9 * GIB}\nactive_file {9 * GIB}\n')
+        self.assertEqual(self.read().memory_free, 0)
+        (self.leaf / 'memory.stat').write_text(
+            f'anon {9 * GIB}\nkernel {GIB}\nfile {10 * GIB}\nactive_file {9 * GIB}\n')
+        self.assertEqual(self.read().memory_free, 2 * GIB)
+
+    def test_cache_cannot_raise_free_memory_above_the_machine_or_either_group_limit(self):
+        choose = random.Random(2035)
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        for _ in range(100):
+            host, high, hard, used, active, inactive = (choose.randrange(1 << 24) for _ in range(6))
+            (self.proc / 'meminfo').write_text(f'MemAvailable: {host} kB\n')
+            (self.leaf / 'memory.high').write_text(str(high << 10))
+            (self.leaf / 'memory.max').write_text(str(hard << 10))
+            (self.leaf / 'memory.current').write_text(str(used << 10))
+            (self.leaf / 'memory.stat').write_text(f'active_file {active << 10}\ninactive_file {inactive << 10}\n')
+            charged = max(0, used - active - inactive)
+            self.assertEqual(self.read().memory_free, min(host, max(0, min(high, hard) - charged)) << 10)
+
+    def test_a_bad_cache_counter_leaves_the_other_readings_intact(self):
+        (self.proc / 'self/cgroup').write_text('0::/user/work\n')
+        (self.leaf / 'memory.high').write_text(str(8 * GIB))
+        (self.leaf / 'memory.current').write_text(str(5 * GIB))
+        (self.leaf / 'memory.stat').write_text(f'inactive_file bad\nfile_dirty -1\nactive_file {GIB}\n')
+        self.assertEqual(self.read().memory_free, 4 * GIB)
+        (self.leaf / 'memory.stat').write_text('inactive_file \nactive_file -20\n')
+        self.assertEqual(self.read().memory_free, 3 * GIB)
+        (self.leaf / 'memory.current').write_text('-1')
+        self.assertIsNone(self.read().memory_free)
+        (self.leaf / 'memory.current').unlink()
+        self.assertIsNone(self.read().memory_free)
+
     def test_missing_and_malformed_readings_are_unknown(self):
         self.assertEqual(self.read(), Limits(16, None, None))
         (self.proc / 'meminfo').write_text('MemAvailable:\n')

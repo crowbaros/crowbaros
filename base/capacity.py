@@ -78,9 +78,9 @@ class GaveUp(Exception):
 
 def _number(path):
     try:
-        text = path.read_text().split()[0]
-        return int(text) if text != "max" else None
-    except (OSError, ValueError, IndexError):
+        text = path.read_text().strip()
+        return int(text) if text.isdecimal() else None
+    except (OSError, ValueError):
         return None
 
 
@@ -100,18 +100,26 @@ def _cgroups(proc, cgroup):
         folder = folder.parent
 
 
+def _reclaimable_file(folder, used):
+    stats = {}
+    with contextlib.suppress(OSError, ValueError):
+        for line in (folder / "memory.stat").read_text().splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[1].isdecimal():
+                stats[fields[0]] = int(fields[1])
+    listed = stats.get("active_file", 0) + stats.get("inactive_file", 0)
+    non_file = stats.get("anon", 0) + stats.get("kernel", 0)
+    file = min(used - non_file, stats.get("file", used)) - stats.get("shmem", 0)
+    return max(0, min(listed, file) - stats.get("file_dirty", 0) - stats.get("file_writeback", 0))
+
+
 def _cgroup_memory_free(folder):
     limits = [value for name in ("memory.max", "memory.high")
               if (value := _number(folder / name)) is not None]
     used = _number(folder / "memory.current")
     if not limits or used is None:
         return None
-    reclaimable = 0
-    with contextlib.suppress(OSError, ValueError):
-        for line in (folder / "memory.stat").read_text().splitlines():
-            if line.startswith("inactive_file "):
-                reclaimable = int(line.split()[1])
-    return max(0, min(limits) - used + reclaimable)
+    return max(0, min(limits) - used + _reclaimable_file(folder, used))
 
 
 def _cgroup_cpus(folder):
