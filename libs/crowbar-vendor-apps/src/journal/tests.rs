@@ -85,6 +85,27 @@ fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
 }
 
 #[test]
+fn an_update_that_drops_the_launcher_unregisters_its_links() {
+    let dir = TempDir::new().unwrap();
+    let home = Home::at(dir.path());
+    let lock = home.lock().unwrap();
+    let out = Output::Discard;
+    let entry = "[Desktop Entry]\nType=Application\nName=Codex\nExec=codex %u\nMimeType=x-scheme-handler/codex;\n";
+    let files = crate::launcher::files(&home, "codex", entry.into(), vec![]);
+    crate::launcher::write(&home, &files, &out).unwrap();
+    let registered = || {
+        fs::read_to_string(home.applications().join("mimeinfo.cache"))
+            .unwrap()
+            .contains("codex.desktop")
+    };
+    assert!(registered());
+    let mut journal = install(&home, &lock, "2", &out);
+    journal.take(".local/share/applications/codex.desktop").unwrap();
+    journal.commit(&mut record("2")).unwrap();
+    assert!(!registered());
+}
+
+#[test]
 fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
