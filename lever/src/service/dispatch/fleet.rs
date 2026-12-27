@@ -133,9 +133,7 @@ impl Service {
         match self.peers.fleet.submit(peer, state, request, job) {
             Ok(stopped) => {
                 for (peer, reason) in stopped {
-                    if self.peers.linked.remove(peer) {
-                        self.cancel_peer_work(peer, "Project sharing ended.");
-                    }
+                    self.withdraw_project_route(peer);
                     self.peers.keep_reply(reply(peer, Err(reason)));
                 }
                 wire::RequestOutcome::default()
@@ -144,6 +142,14 @@ impl Service {
                 let (code, text) = reason.explanation();
                 wire::error_outcome(code, text)
             }
+        }
+    }
+
+    fn withdraw_project_route(&mut self, peer: u64) {
+        if self.peers.linked.remove(peer) {
+            self.forget_project_check(peer);
+            self.withdraw_linked_launch(peer);
+            self.cancel_peer_work(peer, "Project sharing ended.");
         }
     }
 

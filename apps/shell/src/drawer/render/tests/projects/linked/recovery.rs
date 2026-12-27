@@ -201,7 +201,7 @@ fn a_revoked_pairing_keeps_an_unconfirmed_reply_local_and_discard_needs_confirma
     click_drawer_control(&view, win, "linked-discard-draft");
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, cx| {
-        assert_eq!(v.model.read(cx).agent.project().linked.drafts, [reply])
+        assert_eq!(v.model.read(cx).agent.project().linked.drafts, [reply]);
     });
     click_drawer_control(&view, win, "linked-discard-draft");
     click_drawer_control(&view, win, "linked-confirm-discard");

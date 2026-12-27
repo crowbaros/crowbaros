@@ -775,6 +775,18 @@ impl Service {
             .any(|launch| launch.destination.project_id() == Some(project))
     }
 
+    pub(in crate::service) fn withdraw_linked_launch(&mut self, peer: u64) {
+        if self
+            .mcp
+            .launches
+            .get(&peer)
+            .is_some_and(|launch| launch.linked.is_some())
+        {
+            self.mcp.launches.remove(&peer);
+            self.cancel_catalog_lookup(peer);
+        }
+    }
+
     pub(in super::super) fn cancel_launches(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let cancelled: Vec<_> = self
             .mcp

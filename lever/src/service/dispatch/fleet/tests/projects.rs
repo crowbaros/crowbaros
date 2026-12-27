@@ -236,3 +236,22 @@ fn stop_all_does_not_reply_to_the_owners_wait_in_place_of_the_linked_visitor() {
     owner.settled(4, "held", &launch);
     owner.release();
 }
+
+#[test]
+fn ending_a_route_forgets_its_folder_and_image_checks_without_stopping_other_routes() {
+    let mut owner = Owner::new();
+    let reply = owner.reply(1, "t-first");
+    let images = owner.launch(2, true);
+    let launch = owner.launch(3, false);
+    let other = owner.reply(4, "t-other");
+    assert!(owner.service.launching_in_project(&owner.place.project));
+    for (peer, answer) in [(1, reply), (2, images), (3, launch)] {
+        owner.service.withdraw_project_route(peer);
+        assert_eq!(answer.try_recv().unwrap_err(), TryRecvError::Disconnected);
+        assert_eq!(other.try_recv().unwrap_err(), TryRecvError::Empty);
+    }
+    assert!(!owner.service.launching_in_project(&owner.place.project));
+    owner.stop_all();
+    owner.settled(4, "t-other", &other);
+    owner.release();
+}
