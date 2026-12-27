@@ -929,8 +929,9 @@ fn xbps_itself_changes_nothing_that_is_there_for_an_install() {
         ],
     );
     runs("/usr/bin/xbps-install", &["-r", at, "-y", "lib", "old"]);
-    let new: [(&str, &str, &[&str]); 7] = [
+    let new: [(&str, &str, &[&str]); 8] = [
         ("lib-2.0_1", "usr/lib/lib.so.2", &[]),
+        ("clash", "usr/bin/clash", &["-D", "lib>=2.0_1", "--conflicts", "lib>=2.0_1"]),
         ("modern", "usr/bin/modern", &["--conflicts", "lib<2.0_1"]),
         ("needy", "usr/bin/needy", &["-D", "lib>=2.0_1"]),
         ("newold", "usr/bin/newold", &["--replaces", "old>=0"]),
@@ -973,6 +974,11 @@ fn xbps_itself_changes_nothing_that_is_there_for_an_install() {
             "{refused}"
         );
     }
+    let refused = install("clash").unwrap_err().1;
+    assert_eq!(
+        refused.lines().next().unwrap(),
+        "lib is already installed. The version this would bring conflicts with clash. Try again later."
+    );
     let refused = install("modern").unwrap_err().1;
     let words = refused.lines().next().unwrap();
     assert!(

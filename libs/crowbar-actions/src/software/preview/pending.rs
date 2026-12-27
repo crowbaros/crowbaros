@@ -74,15 +74,22 @@ pub fn plan_install(root_helper_socket: &Path, packages: &[String]) -> Result<Ve
             if error.kind != ErrorKind::Unavailable || !error.message.contains(NO_ANSWER) {
                 return Err(error);
             }
-            plan(false).map_err(|cached| {
-                if cached.kind == ErrorKind::Conflict {
-                    cached
-                } else {
-                    error
-                }
-            })
+            match plan(false) {
+                Err(cached) if cached.kind == ErrorKind::Conflict => Err(cached),
+                Ok(rows) if only_missing_repository(&error.message) => Ok(rows),
+                _ => Err(error),
+            }
         })
         .map_err(|error| restart_comes_first(root_helper_socket, error))
+}
+
+fn only_missing_repository(message: &str) -> bool {
+    let errors = message.split_once("): ").map_or(message, |(_, errors)| errors);
+    errors.lines().all(|line| {
+        line.starts_with(NO_ANSWER)
+            || (line.starts_with("ERROR: Package ") && line.ends_with(" not found in repository pool."))
+            || !has_xbps_stderr_error(line)
+    })
 }
 
 fn restart_comes_first(root_helper_socket: &Path, error: ActionError) -> ActionError {

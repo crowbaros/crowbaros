@@ -521,9 +521,9 @@ package to remove first.
 
 An install that XBPS ends with success is done when every package it was asked for
 and every dependency the ask named is installed and set up, even if another
-repository could not be read. That is then
-in the output. When one is not, the act fails and names it. An update that
-did not see a repository fails.
+repository could not be read. That is then in the output. When a package is
+still unfinished, the act fails and names it. An update that did not see a
+repository fails.
 
 ### What an update cleans up
 

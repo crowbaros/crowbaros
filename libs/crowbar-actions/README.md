@@ -1582,9 +1582,11 @@ go with the new packages, or conflicts with one of them. One function,
 `refusal_of_an_install` in `crowbar-ipc`, gives the words for the look before the
 ask and for the root helper: what to do, and after it what XBPS printed. A
 conflict with old versions alone of an installed package (`lib<2.0_1`) waits for an
-update, and any other says to remove that package. An install that needs an
-update tells Software to check again, whether the install began at a terminal
-or ran as a job. A package that XBPS holds back stays as it is. While the system
+update. A package in the way is named for removal. When only the version the
+install would bring conflicts, the refusal names the package already there and
+leaves it alone. An install that needs an update tells Software to check again,
+whether the install began at a terminal or ran as a job. A package that XBPS
+holds back stays as it is. While the system
 waits to go back to a snapshot, an install that would stop here gives that as
 the reason: the restart comes before an update.
 

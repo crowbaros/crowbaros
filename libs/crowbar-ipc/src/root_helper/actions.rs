@@ -362,8 +362,6 @@ fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<S
             too_old.insert(conflict.with);
         } else if conflict.is_with_an_installed_one || is_installed(conflict.with) {
             in_the_way.insert(conflict.with);
-        } else if is_installed(conflict.package) {
-            in_the_way.insert(conflict.package);
         }
     }
     too_old.retain(|name| !in_the_way.contains(name));
@@ -380,6 +378,11 @@ fn stopped_by_xbps(error: &str, is_installed: impl Fn(&str) -> bool) -> Option<S
         ));
     }
     if names.is_empty() {
+        if let Some(Conflict { package, with, .. }) = conflicts.iter().find(|item| is_installed(item.package)) {
+            return Some(format!(
+                "{package} is already installed. The version this would bring conflicts with {with}. Try again later."
+            ));
+        }
         let Conflict { package, with, .. } = conflicts.first()?;
         return Some(format!(
             "{package} and {with} can't be installed together, so it was stopped."
@@ -684,8 +687,8 @@ mod tests {
                 remove,
             ),
             (
-                "CONFLICT: new-1.0_1 with old-lib-2.0_1 in transaction (matched by old-lib>=0)",
-                remove,
+                "CONFLICT: new-1.0_1 with old-lib-2.0_1 in transaction (matched by old-lib>=2.0_1)",
+                "old-lib is already installed. The version this would bring conflicts with new. Try again later.",
             ),
             (
                 "CONFLICT: newer-1.0_1 with new-1.0_1 in transaction (matched by new>=0)",

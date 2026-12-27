@@ -341,6 +341,7 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
     let update_first_with_its_words = "The system has to be updated first: this does not go with the packages that are installed. Void's packages are updated together, never one alone. If no update waits, try again later.\n/usr/bin/xbps-install (exit status: 8): ERROR: Transaction aborted due to unresolved shlibs.";
     let conflict_with_its_words = "It conflicts with mesa, so it was stopped. Remove mesa first, then try again.\n/usr/bin/xbps-install (exit status: 11): CONFLICT: ";
     let broken = "ERROR: needed-1_1: broken.";
+    let and_missing = format!("{no_answer}\nERROR: Package 'needed' not found in repository pool.");
     let and_broken = format!("{no_answer}\n{broken}");
     let and_conflict = format!("{no_answer}\n{conflict}");
     let and_unresolved = format!("{no_answer}\n{unresolved}");
@@ -351,6 +352,8 @@ fn an_install_adds_packages_by_voids_list_of_now_and_stops_before_the_ask_where_
         (new, no_answer, 0, &*update, None),
         (&*update, no_answer, 0, new, Some(update_first)),
         (new, &*and_broken, 0, &*update, Some(update_first)),
+        (new, &*and_broken, 0, new, Some(broken)),
+        ("", &*and_missing, 2, new, None),
         (new, broken, 0, new, Some(broken)),
         ("", &*and_conflict, 11, new, Some("It conflicts with mesa")),
         ("", &*and_unresolved, 8, new, Some("The system has to be updated first")),

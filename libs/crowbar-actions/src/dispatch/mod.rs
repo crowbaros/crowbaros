@@ -1104,7 +1104,7 @@ pub fn run_json_streaming_in(
             let parsed: SoftwareInstallArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software install: {e}")))?;
             let result = software::install_at(ctx.root_helper_socket, ctx.vendor_apps, &parsed.packages, on_output)
-                .inspect_err(updates::note_install_refusal)?;
+                .map_err(updates::note_install_refusal)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::SoftwareRemove => {
@@ -1281,7 +1281,7 @@ pub fn run_json_streaming_in(
             let result = ctx
                 .vendor_apps
                 .install(ctx.root_helper_socket, &parsed, &text_alone(on_output))
-                .inspect_err(updates::note_install_refusal)?;
+                .map_err(updates::note_install_refusal)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsAddWebsite => {
@@ -1320,7 +1320,7 @@ pub fn run_json_streaming_in(
                     }
                     tell(progress);
                 })
-                .inspect_err(updates::note_install_refusal)?;
+                .map_err(updates::note_install_refusal)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsCheck => {

@@ -570,12 +570,13 @@ pub fn updated_since(jobs: &Jobs, id: Option<&str>, app: &VendorAppUpdateItem) -
     settled.and(id.map_or(Ok(()), |id| no_longer_left(jobs, id, &app.name, updated_to)))
 }
 
-pub(crate) fn note_install_refusal(error: &ActionError) {
+pub(crate) fn note_install_refusal(mut error: ActionError) -> ActionError {
     if root_helper::waits_for_an_update(&error.message)
         && let Err(why) = Jobs::for_user().and_then(|jobs| ReadyUpdates::note_behind(&jobs, now()))
     {
-        eprintln!("crowbar: {why}");
+        error.message.push_str(&format!("\nSoftware couldn't be told to check for updates. {why}"));
     }
+    error
 }
 
 pub(crate) fn waits_no_more(jobs: &Jobs, app: &str, updated_to: Option<&str>) -> Result<(), ActionError> {
