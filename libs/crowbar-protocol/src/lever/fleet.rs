@@ -42,8 +42,8 @@ pub struct FleetDestination {
     pub address: SocketAddr,
 }
 
-/// A request stays on the machine and turn that raised it. A fresh route or
-/// a new pairing between the same machines invalidates its old tickets.
+/// A request stays on the machine and turn that raised it. Each open route
+/// has its own tickets. Closing that route or replacing the pairing ends them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FleetTicket {

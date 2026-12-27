@@ -65,7 +65,10 @@ A receipt confirms that the owner accepted that request. If an answer
 might have gone out and its receipt is missing, check the original
 thread before trying again. A second delivery cannot settle it twice.
 To reconnect, use the same ID and the address of the current route.
-Opening a new route requires reading the question again.
+Opening a new route requires reading the question again. Other open
+routes keep their own tickets until the question ends or the pairing
+changes. When a peer answers, a terminal on the owner discards any
+unfinished answer before showing the next prompt.
 
 Ctrl+C on the owner closes its listener. `crowbar-agent fleet remove ID`
 asks for confirmation, closes that pairing's routes here and removes

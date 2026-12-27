@@ -149,7 +149,8 @@ fn a_peer_answer_never_moves_the_owners_unfinished_input_to_chat() {
     write_framed(&mut person, &json!({"event":"done","thread":"t-1","turn":2}));
     shown.clear();
     screen_until(&mut keys, &mut shown, "> ");
-    keys.write_all(&[4]).unwrap();
+    keys.write_all(b"unfinished message\x04\x04").unwrap();
+    assert_eq!(std::io::Read::read(&mut person, &mut [0]).unwrap(), 0);
     assert!(child.wait().unwrap().success());
 }
 
