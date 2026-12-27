@@ -1849,14 +1849,19 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mut request = request;
+        let checked_folders = match &result.destination {
+            Some(Ok(found)) => Some(found.as_slice()),
+            Some(Err(error)) => {
+                if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
+                    return outcome;
+                }
+                return error_outcome(error.code(), error.message());
+            }
+            None => None,
+        };
         let limits = match self.copy_for_message(client, &mut request, result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
-        };
-        let checked_folders = match &result.destination {
-            Some(Ok(found)) => Some(found.as_slice()),
-            Some(Err(error)) => return error_outcome(error.code(), error.message()),
-            None => None,
         };
         let request = match checked_folders.filter(|_| !models_read && result.checked_copy.is_some()) {
             Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy) {
