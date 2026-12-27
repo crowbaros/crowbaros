@@ -101,6 +101,7 @@ fn place(name: &str, place: &ProjectPlace) {
         place.project.escape_debug()
     );
     println!("Folder        {}", place.folder.escape_debug());
+    println!("Folder ID     {}", place.identity.escape_debug());
 }
 
 fn choices(start: &ProjectStart) {
@@ -112,6 +113,10 @@ fn choices(start: &ProjectStart) {
         label(&start.effort),
         label(&start.mode)
     );
+    for (name, enabled) in &start.switches {
+        let state = if *enabled { "on" } else { "off" };
+        println!("Switch        {}  {state}", name.escape_debug());
+    }
 }
 
 fn summary(thread: &LinkedThread) {
@@ -259,6 +264,15 @@ pub(super) fn execute(lever: &mut Connection, action: &Action) -> io::Result<End
         if offer.place.project != *project {
             eprintln!("The machine shared a different project. Check its ID before linking.");
             return Ok(Ended::Refused);
+        }
+        let question = format!(
+            "Link local project {} to {} on {}?",
+            local.escape_debug(),
+            offer.place.folder.escape_debug(),
+            destination.pair.peer.name.escape_debug()
+        );
+        if let Some(ended) = super::confirm(lever, &question, None)? {
+            return Ok(ended);
         }
         let action = Request::Link {
             local: local.clone(),

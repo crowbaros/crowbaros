@@ -30,8 +30,12 @@ ID. `LOCAL` is the visitor's project. `PROJECT` is the owner's project.
    refer to an unrelated checkout. Confirm **Link folders** only after
    checking the destination. Ordinary folders use the same review.
 4. To do this from a terminal on the visitor, run
-   `crowbar-agent fleet inspect ID IP:PORT`, check the project ID and
-   folder, then run `crowbar-agent fleet link LOCAL ID IP:PORT PROJECT`.
+   `crowbar-agent fleet inspect ID IP:PORT`, then
+   `crowbar-agent fleet link LOCAL ID IP:PORT PROJECT`. The link command
+   checks the owner again. Compare the full machine ID, project ID, folder
+   path and folder ID with the inspection before typing `yes`. A replacement
+   folder can have the same path and project ID. If the folder ID changed,
+   cancel and check the new folder on the owner.
 
 Use **Check address** or repeat the link command to update a changed
 address for the same pairing and folder. One project here has at most
@@ -54,6 +58,12 @@ to read progress and **Earlier turns** for older text. Answer requests for
 access, credentials, Shares or a decision on the owner. Escape goes back
 one step. Closing the project menu returns to the original local draft.
 
+Send plain text up to 16 KiB. A message can start with a path such as
+`/etc/hosts`. Use harness slash commands on the owning machine. Remove
+control characters other than tabs and line breaks, and remove text
+direction marks. Wait for the current turn to finish before replying.
+If it needs a decision, answer the request on the owner first.
+
 The terminal takes the same owner and project on each visit. Quote
 messages and queries containing spaces. Keep private text out of shell
 history. A key identifies **one** submission for these machines and
@@ -72,8 +82,11 @@ or underscores for each new message.
 
 A launch never binds a second project conversation or creates a task
 group. The receipt includes the owner's ID, project, folder, thread,
-turn and starting choices. The terminal prints a return command. A local
-thread with the same ID is a different record.
+turn and starting choices, including the switches the harness uses. The
+terminal prints a return command. A local thread with the same ID is a
+different record. On the owner, Stop all also cancels pending launches
+and replies while Lever checks a folder, image capability or harness.
+The route stays open.
 
 ### When a connection closes
 

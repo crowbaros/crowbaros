@@ -852,7 +852,9 @@ that stay on their own machine.
 For [linked projects](../linked-projects.md), the owner opens
 `crowbar-agent fleet share-project ID PROJECT IP:PORT`. On the visitor,
 use `fleet inspect ID IP:PORT` to check the folder, then
-`fleet link LOCAL ID IP:PORT PROJECT`. Use `fleet threads LOCAL ID`
+`fleet link LOCAL ID IP:PORT PROJECT`. Compare the machine ID, project
+ID, folder path and folder ID again. Type `yes` only if they match the
+folder you reviewed. Use `fleet threads LOCAL ID`
 to see shared threads and `fleet launch LOCAL ID KEY MESSAGE` to start
 another. The receipt gives the command to reopen it on the owner.
 Use `fleet resolve LOCAL ID KEY` if the connection drops. A project
