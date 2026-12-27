@@ -214,6 +214,16 @@ jobs:
           set -o pipefail
           cargo test --locked -p xtask --all-features 2>&1 | python3 -u .github/workflows/suite_times.py "Guardrails"
 
+      - name: Check RustSec advisories for the zbus 5 backport
+        run: |
+          cd "${CARGO_HOME:-$HOME/.cargo}"/advisory-dbs/advisory-db-*/crates/zbus
+          reviewed=e8ad6ff76c2637020aab6a2526ca3abc66d64e3ddd3eff1762083a9e1fa5e6bc
+          if [[ $(printf '%s\n' *.md) != RUSTSEC-2026-0724.md ]] ||
+             ! echo "$reviewed  RUSTSEC-2026-0724.md" | sha256sum -c -; then
+            echo "Review the zbus advisories against the 5.x backport in third_party/gpui/patches."
+            exit 1
+          fi
+
       - name: Save the guardrail build
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

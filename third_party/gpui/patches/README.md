@@ -375,12 +375,15 @@ the primary header keeps the raw flag byte. The zbus 5 getter exposes
 only the bits its `BitFlags` type can represent.
 
 [Cargo-deny matches advisories by source](https://github.com/EmbarkStudios/cargo-deny/blob/0.22.3/src/advisories/helpers/db.rs#L203-L211).
-It skips local path crates, so review [zbus advisories](https://rustsec.org/packages/zbus.html)
-against the pinned 5.19.0 source and the patch while we carry it.
+It skips local path crates. Guardrails also checks the zbus files in
+cargo-deny's copy of the RustSec database against the name and SHA-256
+of the advisory this backport covers. A missing, changed or new entry
+stops CI. Review [zbus advisories](https://rustsec.org/packages/zbus.html)
+against the pinned source and patch before updating the check.
 
 The [notification service tests](../../../base/notify/tests/zbus_headers.rs)
 adapt upstream's header and flag tests to the workspace dependency. Run
 `cargo test --locked -p crowbar-notify --test zbus_headers`. When a fixed
 5.x release is available or the last user moves to 6, remove the path
-override, archive pin and patch together, update the lockfile and run
+override, archive pin, patch and extra advisory check together. Update the lockfile and run
 the tests and `cargo deny check` against the published release.
