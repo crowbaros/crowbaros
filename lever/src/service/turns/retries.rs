@@ -256,7 +256,7 @@ impl Service {
 
     /// Drops the folder as an earlier start saw it, so that the next one looks
     /// again.
-    fn forget_changes(&mut self, thread: &str, turn: u64, log: &mut Log) {
+    pub(super) fn forget_changes(&mut self, thread: &str, turn: u64, log: &mut Log) {
         if let Some(target) = self.turns.changes.forget(thread, turn)
             && let Err(error) = self.record().forget_changes(&target)
         {

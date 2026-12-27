@@ -1110,8 +1110,8 @@ impl Service {
         if let Some(t) = turn {
             let still_waiting = self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
+                .working_prompt(thread_id, t)
+                .is_some_and(|active| matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
                 if self.revert_stopped_model_switch(thread_id, t, model, log) {
                     effects.broadcasts.extend(self.mirror_switches(thread_id, false, log));
@@ -1150,11 +1150,11 @@ impl Service {
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
+                .working_prompt(thread_id, t)
+                .is_some_and(|active| matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
                 effects.broadcasts.extend(self.mirror_choices(thread_id, log));
-                effects.broadcasts.extend(self.continue_turn(thread_id, log));
+                effects.broadcasts.extend(self.continue_after_setting(thread_id, log));
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
             self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
@@ -1218,11 +1218,7 @@ impl Service {
     fn on_model_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         if let Some(t) = turn {
-            if self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.turn == t)
-            {
+            if self.turns.working_prompt(thread_id, t).is_some() {
                 effects
                     .broadcasts
                     .extend(self.fail_turn(thread_id, t, message.to_owned(), log));
@@ -1393,14 +1389,14 @@ impl Service {
     }
 
     fn on_mode_set(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Effects {
-        if turn.is_some()
+        if let Some(turn) = turn
             && self
                 .turns
-                .working_turn(thread_id)
-                .is_some_and(|a| Some(a.turn) == turn && matches!(a.dispatch, TurnDispatch::WaitingForMode))
+                .working_prompt(thread_id, turn)
+                .is_some_and(|a| matches!(a.dispatch, TurnDispatch::WaitingForMode))
         {
             return Effects {
-                broadcasts: self.continue_turn(thread_id, log),
+                broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),
             };
         }
@@ -1424,15 +1420,14 @@ impl Service {
 
     fn on_choice_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
-        if self.turns.working_turn(thread_id).is_some_and(|a| {
-            a.turn == turn
-                && matches!(
-                    a.dispatch,
-                    TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
-                )
+        if self.turns.working_prompt(thread_id, turn).is_some_and(|a| {
+            matches!(
+                a.dispatch,
+                TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
+            )
         }) {
             return Effects {
-                broadcasts: self.continue_turn(thread_id, log),
+                broadcasts: self.continue_after_setting(thread_id, log),
                 replies: Vec::new(),
             };
         }

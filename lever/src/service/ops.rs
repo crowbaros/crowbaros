@@ -3940,6 +3940,9 @@ impl Service {
                 let TurnDispatch::WaitingForAuthorization { session, tasks } = &active.dispatch else {
                     return None;
                 };
+                if self.starting_own_turn(thread) {
+                    return None;
+                }
                 Some((thread.clone(), active.turn, session.clone(), tasks.clone()))
             })
             .collect();
