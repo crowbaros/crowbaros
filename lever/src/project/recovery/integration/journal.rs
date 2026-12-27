@@ -300,7 +300,7 @@ impl Job {
             folders: BTreeMap::new(),
             wanted: std::mem::take(&mut selection.wanted),
         };
-        let result = restore.run_checked(book, &places, |path, clear, _| {
+        let result = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit()
                 && self.reports_current()
@@ -455,7 +455,7 @@ impl Job {
         };
         if recovery.digest.as_ref() != Some(preview)
             || !permit()
-            || !remaining.same_targets(&places, None)
+            || !remaining.same_targets(&places)
             || !unchanged(&expected, &places)
             || compare::head(&receipt.destination)? != head
         {
@@ -470,14 +470,13 @@ impl Job {
             folders: remaining.targets.values().flat_map(restore::Target::modes).collect(),
             wanted,
         };
-        let done = restore.run_checked(book, &places, |path, clear, made| {
+        let places = places.reviewed(std::mem::take(&mut remaining.targets));
+        let done = restore.run_checked(book, &places, |path, clear| {
             clear
                 && permit()
                 && compare::head(&receipt.destination).is_ok_and(|current| current == head)
-                && remaining.same_targets(&places, Some(made))
                 && unchanged(&expected, &places)
                 && advance_expected(&mut expected, &restore, &places, path)
-                && remaining.targets.remove(path).is_some()
         })?;
         if done.restored.is_empty() {
             return Err(lost(

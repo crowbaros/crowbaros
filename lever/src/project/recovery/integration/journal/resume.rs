@@ -49,10 +49,10 @@ impl Remaining {
         Ok(())
     }
 
-    pub(super) fn same_targets(&self, places: &Places<'_>, staged: Option<&[restore::Made]>) -> bool {
+    pub(super) fn same_targets(&self, places: &Places<'_>) -> bool {
         self.targets
             .iter()
-            .all(|(path, target)| target.matches(places, path, staged))
+            .all(|(path, target)| target.matches(places, path, None))
     }
 
     fn hold_related_rules(&mut self) {

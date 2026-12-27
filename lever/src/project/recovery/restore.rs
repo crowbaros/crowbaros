@@ -98,6 +98,7 @@ pub(super) struct Places<'a> {
     scope: &'a Scope,
     others: BTreeSet<&'a str>,
     integration: bool,
+    reviewed: Option<BTreeMap<String, Target>>,
 }
 
 pub(super) struct Place {
@@ -255,6 +256,7 @@ impl<'a> Places<'a> {
             roots,
             scope,
             integration: false,
+            reviewed: None,
             others: scope
                 .excluded_identities
                 .iter()
@@ -267,6 +269,19 @@ impl<'a> Places<'a> {
 
     fn root(&self, full: &Path) -> Option<&(PathBuf, CopyFolder, File)> {
         self.roots.iter().find(|(root, ..)| full.starts_with(root))
+    }
+
+    pub(super) fn reviewed(mut self, targets: BTreeMap<String, Target>) -> Self {
+        self.reviewed = Some(targets);
+        self
+    }
+
+    fn ready(&self, restored: &[String], made: &[Made]) -> bool {
+        self.reviewed.as_ref().is_none_or(|targets| {
+            targets
+                .iter()
+                .all(|(path, target)| restored.contains(path) || target.matches(self, path, Some(made)))
+        })
     }
 
     /// Whether the path still leads to the folder found for it before.
@@ -314,11 +329,23 @@ impl<'a> Places<'a> {
         visit("", &folder)?;
         for part in parts {
             at.push(part);
+            let relative = at
+                .strip_prefix(self.base)
+                .unwrap_or(&at)
+                .to_str()
+                .ok_or_else(unsafe_place)?;
             let next = match openat(&folder, part, FOLDER, Mode::empty()) {
                 Err(Errno::NOENT) => {
                     let Some(made) = &mut made else {
                         return Ok(None);
                     };
+                    if let Some(reviewed) = &self.reviewed
+                        && !reviewed
+                            .get(path)
+                            .is_some_and(|target| target.can_create(relative, &folder, made))
+                    {
+                        return Err(unsafe_place());
+                    }
                     if self.integration
                         && matches!(part.as_encoded_bytes(), b"objects" | b"refs")
                         && git_metadata_after(Some(&folder), |name, kind| kind == FileType::Directory && part == name)?
@@ -331,7 +358,7 @@ impl<'a> Places<'a> {
                         folder: new.try_clone()?,
                         parent: folder.try_clone()?,
                         name: part.to_owned(),
-                        path: at.strip_prefix(self.base).unwrap_or(&at).to_string_lossy().into_owned(),
+                        path: relative.into(),
                     });
                     new
                 }
@@ -345,12 +372,7 @@ impl<'a> Places<'a> {
             {
                 return Err(unsafe_place());
             }
-            let name = at
-                .strip_prefix(self.base)
-                .unwrap_or(&at)
-                .to_str()
-                .ok_or_else(unsafe_place)?;
-            visit(name, &folder)?;
+            visit(relative, &folder)?;
         }
         Ok(Some(Place {
             folder,
@@ -620,6 +642,15 @@ impl Restore<'_> {
             }
             let mut place = access::stage(book, places, self, file, made)?
                 .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
+            if let Some(reviewed) = &places.reviewed
+                && (!reviewed
+                    .get(&file.path)
+                    .is_some_and(|target| target.matches(places, &file.path, Some(made)))
+                    || !places.still_holds(&place, &file.path)
+                    || !place.read(&place.name).matches_file(file.now.as_ref()))
+            {
+                return Err(lost("The file or its folder changed. Review the saved result again.").into());
+            }
             place.progress.original = progress::at(&place, &place.name)?;
             let expected_group = file.group();
             if expected_group.is_some() && expected_group != place.inherited_group() {
@@ -706,14 +737,14 @@ impl Restore<'_> {
     /// Writes every file beside its place first, so that running out of space
     /// changes nothing, then swaps each in.
     pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
-        self.run_checked(book, places, |_, _, _| true)
+        self.run_checked(book, places, |_, _| true)
     }
 
     pub(super) fn run_checked(
         &self,
         book: &mut Book,
         places: &Places<'_>,
-        mut current: impl FnMut(&str, bool, &[Made]) -> bool,
+        mut current: impl FnMut(&str, bool) -> bool,
     ) -> Result<Done, ProjectError> {
         self.record(book).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
@@ -745,7 +776,9 @@ impl Restore<'_> {
         let (mut done, mut beside_kept) = (Done::default(), Vec::new());
         for (index, place) in staged.iter().enumerate() {
             let path = self.wanted[index].path.clone();
-            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty(), &made) {
+            let swapped = if current(&path, done.left.is_empty() && beside_kept.is_empty())
+                && places.ready(&done.restored, &made)
+            {
                 self.swap(book, places, index, place)
             } else {
                 let temporary = self.temporary(index);

@@ -139,6 +139,20 @@ impl Target {
         self.create.iter().map(|(path, (mode, _))| (path.clone(), *mode))
     }
 
+    fn accepts(&self, name: &str, folder: &Folder, made: &[Made]) -> bool {
+        if let Some(saved) = self.parents.get(name) {
+            return folder == saved;
+        }
+        folder.made_here(name, made) && self.create.get(name).is_none_or(|(_, group)| *group == folder.group)
+    }
+
+    pub(super) fn can_create(&self, name: &str, dir: &File, made: &[Made]) -> bool {
+        let Some(parent) = Path::new(name).parent().and_then(Path::to_str) else {
+            return false;
+        };
+        self.create.contains_key(name) && Folder::read(dir).is_ok_and(|folder| self.accepts(parent, &folder, made))
+    }
+
     pub(in crate::project::recovery) fn matches(
         &self,
         places: &Places<'_>,
@@ -161,10 +175,9 @@ impl Target {
             return now.parents.len() == self.parents.len() && (!self.recreated || place.as_ref().is_some_and(empty));
         };
         self.create.keys().all(|name| now.parents.contains_key(name))
-            && now.parents.iter().all(|(name, folder)| {
-                self.parents.contains_key(name)
-                    || folder.made_here(name, made)
-                        && self.create.get(name).is_none_or(|(_, group)| *group == folder.group)
-            })
+            && now
+                .parents
+                .iter()
+                .all(|(name, folder)| self.accepts(name, folder, made))
     }
 }
