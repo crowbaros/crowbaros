@@ -982,6 +982,9 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "list",
                 "list-projects",
                 "update-project",
+                "projects",
+                "project-goals",
+                "change-goal",
                 "project-notes",
                 "keep-note",
                 "forget-note",
@@ -1064,6 +1067,9 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-list",
                 "project-script",
                 "project-updated",
+                "projects",
+                "project-goals",
+                "goal-changed",
                 "project-notes",
                 "note-kept",
                 "note-changed",
@@ -1111,6 +1117,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "note",
                 "note-gone",
+                "goals-changed",
                 "notes-changed",
                 "prompt-suggestion",
                 "project-script",
@@ -1479,7 +1486,14 @@ fn lever_speaks_every_message_documented_in_readme() {
     let edition = TempDir::new();
     let mut person = handshake(&lever.person);
     let project = ask_lever(&mut person, json!({"op":"open-project","path":edition.0}))["project"].clone();
-    let folders = ask_lever(&mut person, json!({"op":"projects"}));
+    let folders = record(
+        ask_lever(
+            &mut person,
+            blocks.iter().find(|b| b["op"] == "projects").unwrap().clone(),
+        ),
+        &mut seen_replies,
+        &mut seen_events,
+    );
     let identity = &folders["projects"][0]["folder_identities"][edition.0.to_str().unwrap()];
     let threads = ask_lever(&mut person, json!({"op":"list"}));
     let source = threads["threads"]
@@ -1887,12 +1901,31 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     let sent = ask_lever(
         &mut person,
-        json!({"op":"send","project":opened["project"],"cwd":book.0,"text":"Correct the ending"}),
+        json!({"op":"send","project":opened["project"],"conversation":opened["project"],
+            "draft_key":"ending","cwd":book.0,"text":"Correct the ending"}),
     );
     let source = sent["thread"].as_str().unwrap();
     turn_events(&mut person, source, 1);
     let edited = read_until(&mut watcher, |v| v["event"] == "files-edited");
     record(edited, &mut seen_replies, &mut seen_events);
+    let mut change = example("change-goal");
+    change["project"] = opened["project"].clone();
+    change["thread"] = json!(source);
+    let saved = ask_lever(&mut person, change);
+    assert_eq!(saved["reply"], "goal-changed", "{saved}");
+    assert_eq!(saved["goal"]["actor"], "terminal");
+    assert_eq!(saved["goal"]["source"], "Correct the ending");
+    let mut status = example("project-goals");
+    status["thread"] = json!(source);
+    status["project"] = opened["project"].clone();
+    let goals = ask_lever(&mut person, status);
+    assert_eq!(goals["goals"], json!([saved["goal"]]), "{goals}");
+    let changed = read_until(&mut watcher, |v| v["event"] == "goals-changed");
+    assert_eq!(changed["project"], opened["project"]);
+    assert_eq!(changed["thread"], source);
+    for frame in [saved, goals, changed] {
+        record(frame, &mut seen_replies, &mut seen_events);
+    }
     let mut fork = example("fork-thread");
     fork["thread"] = json!(source);
     fork["point"]["turn"] = json!(1);

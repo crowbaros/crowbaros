@@ -1,3 +1,4 @@
+use super::goals::GoalForm;
 use super::notes::NoteForm;
 use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
 use crate::theme::Palette;
@@ -12,6 +13,7 @@ pub(super) struct ProjectFolderInput {
     pub(super) branches: FocusHandle,
     pub(super) work_place: FocusHandle,
     pub(super) work_place_focused: bool,
+    pub(super) goals: GoalForm,
     pub(super) note: NoteForm,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
@@ -52,6 +54,7 @@ impl ProjectFolderInput {
         Self {
             remote,
             parent,
+            goals: GoalForm::new(palette, review_scroll.clone(), cx),
             note: NoteForm::new(palette, review_scroll.clone(), AgentSurface::note_typed, cx),
             review_scroll,
             branches: cx.focus_handle().tab_stop(true),
@@ -66,6 +69,7 @@ impl ProjectFolderInput {
         for input in [&self.remote, &self.parent] {
             input.update(cx, |input, _| input.set_palette(palette.to_ui_palette()));
         }
+        self.goals.set_palette(palette, cx);
         self.note.set_palette(palette, cx);
     }
 

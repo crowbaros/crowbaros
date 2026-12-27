@@ -474,6 +474,8 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    ProjectGoals(super::ProjectGoals),
+    ChangeGoal(Box<super::ChangeGoal>),
     ProjectNotes(super::FindNotes),
     KeepNote(super::KeepNote),
     ForgetNote(super::ForgetNote),
@@ -924,6 +926,8 @@ pub enum Reply {
         project: String,
         revision: String,
     },
+    ProjectGoals(super::GoalPage),
+    GoalChanged(Box<super::GoalChanged>),
     ProjectNotes(super::FoundNotes),
     NoteKept {
         project: String,
@@ -1193,6 +1197,11 @@ pub enum Event {
         waiting: Vec<String>,
     },
     ProjectScript(Box<super::ProjectScriptRun>),
+    GoalsChanged {
+        version: u8,
+        project: String,
+        thread: String,
+    },
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {
         project: String,

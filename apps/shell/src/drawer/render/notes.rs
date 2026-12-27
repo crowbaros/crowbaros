@@ -44,7 +44,7 @@ pub(super) fn chip(id: String, label: &'static str, on: bool, fill: u32, p: Pale
         .child(label)
 }
 
-fn field_box(focused: bool, p: Palette) -> Div {
+pub(super) fn field_box(focused: bool, p: Palette) -> Div {
     div()
         .relative()
         .w_full()

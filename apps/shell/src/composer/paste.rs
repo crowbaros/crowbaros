@@ -6,6 +6,18 @@ use std::rc::{Rc, Weak};
 
 pub(crate) struct PastePoint(Rc<RefCell<Position>>);
 
+impl PastePoint {
+    pub(super) fn exceeds_limit(&self, state: &TextBuffer, words: &str) -> bool {
+        let point = self.0.borrow();
+        let Some((range, _)) = point.insertion(state.text(), state.selected_range(), state.marked_range()) else {
+            return false;
+        };
+        let remaining = state.text().len() - range.len();
+        let bytes = words.len() - words.matches("\r\n").count();
+        bytes > state.max_len().saturating_sub(remaining)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pastes {
     pending: Vec<Weak<RefCell<Position>>>,

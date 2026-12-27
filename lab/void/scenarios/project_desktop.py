@@ -493,10 +493,157 @@ def conversation(stub, projects, atlas, beacon):
                   view['state']['turns'][-1]['message'] == prompt and len(turns(stub)) == before + 1
                   and bound_conversations(records(), bindings))
     capture(session, '21-terminal-return')
+    project_goals(stub, projects, atlas, count + 1, prompt)
     session.key('ctrl', 'l')
     click(stub, 'project-heading:' + projects[BEACON])
     opened(BEACON, beacon, note)
     session.check('the other project kept its draft', len(turns(stub)) == before + 1)
+
+
+def goals_match(page, project, thread, turn, source, expected):
+    rows = page.get('goals', [])
+    if (page.get('reply') != 'project-goals' or page.get('version') != 1 or page.get('next') is not None
+            or page.get('project') != project or page.get('thread') != thread or not page.get('idle')
+            or page.get('latest') != dict(turn=turn, message=source, shortened=False)
+            or len(rows) != len(expected)):
+        return False
+    return all(row.get('turn') == turn and row.get('source') == source and row.get('goal')
+               and all(row.get(field) == value for field, value in want.items())
+               for row, want in zip(rows, expected))
+
+
+def start_goal_check(stub, draft):
+    session = stub.session
+    send = session.wait('the conversation message box is ready', lambda: stub.control(session.agent_view(), 'send'))
+    session.click(send['x'] - 224, send['y'] - 52)
+    session.type(draft)
+
+
+def project_goals(stub, projects, thread, turn, source):
+    session = stub.session
+    project = projects[ATLAS]
+    before = len(turns(stub))
+    draft = 'Keep this map draft'
+    query = dict(op='project-goals', version=1, project=project, thread=thread)
+
+    def shown(control):
+        session.wait('goals show ' + control, lambda: stub.control(session.agent_view(), control))
+
+    def selected(goal):
+        shown(f'goal-source:{goal["goal"]}:{goal["revision"]}')
+
+    def read(expected, **fields):
+        def matches():
+            page = stub.lever_surface({**query, **fields})
+            return goals_match(page, project, thread, turn, source, expected) and page
+        return session.wait('Lever keeps the exact goals in order and the original message', matches)['goals']
+
+    def terminal(step, *args):
+        out = ROOT + '/goals-' + step
+        command = shlex.join(['crowbar-agent', 'project', 'Atlas', *args])
+        session.as_app(shlex.join(['sh', '-c', command + ' && echo GOALS-OK']), out)
+
+        def complete():
+            text = session.guest.ssh('cat ' + out, check=False).stdout
+            return text.endswith('GOALS-OK\n') and text
+        return session.wait('the terminal confirms ' + step, complete)
+
+    start_goal_check(stub, draft)
+    session.wait('the project conversation has an unsent draft', lambda: session.agent_view()['draft'] == draft)
+    shown('project-goals')
+    session.key('ctrl', 'shift', 'g')
+    shown('goal-add')
+    read([])
+    capture(session, '22-goals')
+    first = dict(text='Check map labels', done_when='All maps checked', stop_when='Before printing',
+                 state='open', revision=1, actor='drawer', change='add')
+    second = dict(text='Prepare the map key', done_when=None, stop_when=None,
+                  state='open', revision=1, actor='drawer', change='add')
+    for goal in [first, second]:
+        session.key('n')
+        shown('goal-text')
+        session.key('ctrl', 'a')
+        session.type(goal['text'])
+        if goal is first:
+            for field in ['done_when', 'stop_when']:
+                session.key('tab')
+                session.type(goal[field])
+            capture(session, '23-new-goal')
+            click(stub, 'project-close')
+            shown('project-goals')
+            session.key('ctrl', 'shift', 'g')
+            shown('goal-text')
+            session.key('esc')
+            shown('goal-resume')
+            read([])
+            capture(session, '23a-held-draft')
+            session.key('d')
+            shown('goal-text')
+            capture(session, '23b-restored-goal')
+            session.key('ctrl', 'a')
+            session.key('shift', 'f10')
+            capture(session, '23c-edit-menu')
+            session.key('esc')
+            shown('goal-text')
+        session.key('ctrl', 'ret')
+        saved = read([first] if goal is first else [first, second])
+        goal['goal'] = saved[-1]['goal']
+        selected(goal)
+    session.check('one message has two distinct goals', first['goal'] != second['goal'])
+    capture(session, '24-two-goals')
+    session.key('ret')
+    shown('goal-text')
+    session.key('ctrl', 'a')
+    session.type('Keep the old key')
+    edit = dict(second, text='Use the south key', actor='terminal', change='edit', revision=2)
+    terminal('correction', '--edit-goal', second['goal'], '--expect', '1', edit['text'])
+    shown('goal-conflict')
+    session.key('ctrl', 'ret')
+    shown('goal-conflict')
+    capture(session, '25-other-edit')
+    read([first, edit])
+    session.key('esc')
+    selected(edit)
+    shown('goal-resume')
+    session.key('d')
+    shown('goal-conflict')
+    session.key('alt', 'c')
+    selected(edit)
+    session.check('cancel removes only the unsaved correction', not stub.control(session.agent_view(), 'goal-resume'))
+    session.key('h')
+    selected(second)
+    read([second, edit], goal=second['goal'])
+    capture(session, '26-history')
+    session.key('esc')
+    selected(edit)
+    session.key('up')
+    selected(first)
+    session.key('f')
+    finished = dict(first, state='finished', revision=2, change='finish')
+    selected(finished)
+    shown('goal-reopen')
+    read([finished, edit])
+    capture(session, '27-finished')
+    session.key('r')
+    reopened = dict(first, revision=3, change='reopen')
+    selected(reopened)
+    read([reopened, edit])
+    status = terminal('status', '--status')
+    session.check('the terminal shows both current goals and neither unsent draft',
+                  all(value in status for value in [project, thread, first['goal'], first['text'], first['done_when'],
+                                                   first['stop_when'], edit['goal'], edit['text'], source,
+                                                   'Revision 3', 'Revision 2', 'You in the drawer', 'You in the terminal'])
+                  and not any(value in status for value in [second['text'], draft, 'Keep the old key'])
+                  and status.index(first['goal']) < status.index(edit['goal']))
+    capture(session, '28-reopened')
+    session.key('esc')
+    shown('project-goals')
+    session.type(' here')
+    session.wait('Escape returns typing to the original conversation draft',
+                 lambda: (v := session.agent_view()) and v['draft'] == draft + ' here'
+                 and v['state']['thread'] == thread and completed(v, thread, turn))
+    capture(session, '29-draft')
+    session.check('reading, correcting and reopening goals started no work', len(turns(stub)) == before)
 
 
 def open_matching_folder(stub):

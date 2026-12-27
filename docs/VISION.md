@@ -393,6 +393,13 @@ there. Until then the person can write a draft or stage a selection from
 an app. Opening a project or reading its history starts no Model.
 The person sees the folder or copy and the Agent's access before sending.
 
+One message can hold several goals. A person can record “Check the
+references” and “Give me two endings” separately, then change just the
+second. The drawer and terminal show what the person wants, where they
+asked and how the wording changed. A reply can end while both goals stay
+open. The person can finish or reopen a goal when the conversation is
+idle. Keeping track of goals starts no work and grants no access.
+
 The arrow beside the name shows the list. **+** and **New thread** start
 fresh, even while other threads work. Summoning the drawer brings back
 the place and draft the person left. A link, request or search result

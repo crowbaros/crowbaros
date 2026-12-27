@@ -34,9 +34,9 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch,
-    ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
-    ReviewCopies, SetProjectStart,
+    ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, LaunchThread, LaunchWorkspace,
+    ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -442,6 +442,22 @@ impl<'a> Recorded<'a> {
         receipt: Option<(&str, &[u8; 32])>,
     ) -> Result<crate::store::ConversationTarget, ProjectError> {
         self.store.conversation_target(project, receipt)
+    }
+
+    fn check_goal_owner(&self, project: &str, thread: &str) -> Result<(), ProjectError> {
+        if !self.being_deleted(thread)
+            && !self.holds_old_session(thread)
+            && let Some(meta) = self.meta(thread).map_err(ProjectError::Storage)?
+            && self.stored_project(thread, &meta.cwd)?.as_deref() == Some(project)
+        {
+            return Ok(());
+        }
+        Err(ProjectError::Changed("Reopen the project to check its conversation."))
+    }
+
+    pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store.project_goals(query, idle)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -1904,6 +1920,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn change_goal(
+        &self,
+        request: &ChangeGoal,
+        idle: bool,
+        actor: GoalActor,
+    ) -> Result<GoalChanged, ProjectError> {
+        Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
+        self.store.change_goal(request, idle, actor, unix_now())
+    }
+
     pub(super) fn save_session_instructions(
         &self,
         thread: &str,

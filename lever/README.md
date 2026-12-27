@@ -2901,6 +2901,22 @@ thread you mean.
 the thread exists. It adds that the main session can ask with
 `request_thread`.
 
+#### Project goals
+
+You can keep several results in view in the same project conversation.
+In the drawer, open **Project goals** with `Ctrl+Shift+G`. In the
+[terminal](client/README.md), run `crowbar-agent project PROJECT --status`.
+Both show the current wording and original message. Use **History** or
+`--goal-history GOAL` for earlier revisions. Only you can record or
+correct a goal. A plain request is enough. You can also say when the
+work is done and where to stop.
+
+Each goal stays open across replies. When the conversation is idle,
+you can mark it finished or reopen it. [Goal operations](#project-goals-and-change-goal)
+send no prompts, run no actions and leave project notes alone. Archiving
+keeps the goals for when you restore the conversation. Deleting it or
+moving it out of the project removes the goals and their history.
+
 #### Project notes
 
 A project keeps the decisions, facts, questions and references you want
@@ -6811,6 +6827,88 @@ at the same path needs its own review. For a Git copy, Lever verifies its
 recorded branch before listing the destination, accepting trust or
 running an action. Saving trust runs nothing. See
 [setup during launch](#setup-during-launch) for the review and retry steps.
+
+#### `project-goals` and `change-goal`
+
+The person can read and change goals on either client socket. Use the
+saved project ID and the thread marked `conversation` in [the
+list](#list). The terminal resolves an exact name or ID using a single
+read of the project list, including hidden namesakes.
+
+```json
+{"op":"projects"}
+```
+
+```json
+{"reply":"projects","home":"/home/crowbar","projects":[{"id":"p-book","name":"Book","primary":"/work/Book"}]}
+```
+
+The goal operations carry their own `version` inside the version 1
+connection. A read starts no work and needs no harness. With no
+conversation, there are no goals. Do not send to create a conversation
+for a read.
+
+```json
+{"op":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
+```
+
+```json
+{"reply":"project-goals","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","idle":true,"latest":{"turn":1,"message":"Check the references and compare two endings.","shortened":false},"goals":[{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}]}
+```
+
+Omit `goal` for current revisions in creation order. To inspect earlier
+wording, include a goal ID in `goal` for that goal's revisions, oldest
+first. When `next` is present, repeat the same query with its value as
+`after` for the next page. The optional `request` identifies the read
+in the reply or refusal. `latest` shows the opening message of the
+latest turn the person started. Steering during that turn leaves its
+opening message unchanged. To check an older draft, pass its turn
+number as `source_turn`. The reply includes a `source` preview with
+the same fields as `latest` only if that turn still exists and the
+person started it. A shortened preview cannot stand for the whole message.
+Each goal's `turn` and `source` identify the original message and show
+its first 256 characters. Use a message link such as
+`crowbar-thread://t-01a2b3c4d5e6#turn-1` to read it in full. `changed` is the time of the change in Unix seconds.
+
+```json
+{"op":"change-goal","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000001","change":{"kind":"add","turn":1,"text":"Check references"}}
+```
+
+```json
+{"reply":"goal-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6","key":"00000000000000000000000000000001","replayed":false,"goal":{"goal":"g-01a2b3c4d5e6","turn":1,"source":"Check the references and compare two endings.","text":"Check references","revision":1,"state":"open","actor":"terminal","change":"add","changed":1790000000}}
+```
+
+- `add` takes a turn begun by the person and nonempty `text`. A second
+  goal can name the same turn. Use a new key for each deliberate change.
+- `edit` takes `goal`, `expected_revision` and replacement `text`. Both
+  `add` and `edit` accept `done_when` and `stop_when`. On edit omit a
+  condition to keep it or pass an empty string to clear it. Each text
+  field can hold up to 4,096 UTF-8 bytes.
+- `finish` and `reopen` take `goal` and `expected_revision`. Lever
+  checks that the conversation and its attached work are idle when it
+  commits either change. An independent Side can keep working.
+  Finish takes an open goal to `finished`. Reopen takes a finished goal
+  to `open`. Only an open goal can be edited. `stopped` and
+  `awaiting-review` are separate states. None of these operations
+  sends a message, grants access, changes a note or starts work.
+
+Use 32 random hexadecimal digits for `key`. A refusal names the key in
+`request`. If the reply was lost, repeat the exact change with the
+same key. A replay returns the original revision and actor (`terminal`
+or `drawer`) with `replayed` true, even after a restart or a later
+edit. Read again for the current revision. A different change with that
+key or a stale revision has no effect. Archive or hiding the project
+makes goals and receipts unavailable until restored. A `project-changed`
+or `storage-error` reply can mean Lever could not check the receipt.
+Keep the request and its key. Check the conversation and source before
+retrying. A `refused` or `invalid-request` reply rejects the change.
+Check the current wording before submitting a correction. Deleting the
+conversation or changing its project removes the goals and retires
+their keys. Project watchers receive one notice per accepted change.
+
+```json
+{"event":"goals-changed","version":1,"project":"p-book","thread":"t-01a2b3c4d5e6"}
+```
 
 #### `project-notes`, `keep-note` and `forget-note`
 

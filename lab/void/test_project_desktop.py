@@ -277,6 +277,34 @@ class ProjectDesktop(unittest.TestCase):
             with self.subTest(rows=rows):
                 self.assertFalse(projects.bound_conversations(rows, bindings))
 
+    def test_starting_the_goal_check_focuses_the_empty_message_box_before_typing(self):
+        self.stub.control.side_effect = projects.StubModelSession.control
+        self.session.agent_view.return_value = dict(controls=[dict(id='send', x=1224, y=910, w=28, h=28)])
+        projects.start_goal_check(self.stub, 'Keep this map draft')
+        self.session.assert_has_calls([call.click(1000, 858), call.type('Keep this map draft')])
+
+    def test_goal_check_rejects_another_owner_turn_revision_order_or_draft(self):
+        first = dict(goal='first', text='Check labels', done_when='All checked', stop_when='Before printing',
+                     state='open', revision=3, change='reopen', actor='drawer')
+        second = dict(goal='second', text='Use the south key', done_when=None, stop_when=None,
+                      state='open', revision=2, change='edit', actor='terminal')
+        expected = [first, second]
+        rows = [dict(goal, turn=7, source='Check the maps') for goal in expected]
+        page = dict(reply='project-goals', version=1, project='atlas', thread='maps', idle=True,
+                    latest=dict(turn=7, message='Check the maps', shortened=False), goals=rows)
+
+        def matches(**changes):
+            return projects.goals_match({**page, **changes}, 'atlas', 'maps', 7, 'Check the maps', expected)
+
+        self.assertTrue(matches())
+        for change in [dict(thread='draft'), dict(project='beacon'), dict(idle=False), dict(goals=rows[::-1]),
+                       dict(goals=rows + [rows[1]]), dict(next=3), dict(latest=None), dict(version=2)]:
+            self.assertFalse(matches(**change))
+        for field, value in [('goal', 'other'), ('revision', 1), ('text', 'Unsent draft'), ('turn', 1),
+                             ('source', 'Elsewhere'), ('state', 'finished'), ('actor', 'drawer'),
+                             ('stop_when', 'Unexpected'), ('change', 'add')]:
+            self.assertFalse(matches(goals=[rows[0], {**rows[1], field: value}]), field)
+
     def test_returning_to_the_draft_reveals_its_project_only_if_folded(self):
         for folded in [True, False]:
             with self.subTest(folded=folded):

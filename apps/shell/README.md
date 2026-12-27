@@ -1973,6 +1973,44 @@ exercise the choices and verify which prompts reach the harness.
   waiting request or search result still opens its own target.
   Returning from **Focus on project** with `Alt+Left` keeps the same
   project and conversation. Reading it starts no harness.
+- Choose **Project goals** or press `Ctrl+Shift+G` in that conversation.
+  Read the current goals in creation order. Up and Down select one.
+  Its source link opens your original message. Press `H` for the goal's
+  history, then Up or Down to read each revision and who saved it.
+  Escape returns to the list. Reading needs no Model.
+- Press `N` for **New goal** from the opening message of the latest turn
+  you started. Steering leaves that source unchanged. To use an earlier
+  turn, open the **…** menu on its opening message and choose **Record
+  goal…**. Keep the wording or write the result you want. Tab reaches
+  **Done when** and **Stop when**. Both are optional. Press
+  `Ctrl+Enter` to save. Repeat for another goal from the same message.
+  `Shift+F10` opens the editing menu. Wait for pastes to finish.
+  If the clipboard cannot be read or the text would put a field over
+  4 KB, the field keeps its old wording. The drawer names the field
+  to edit or paste into again before saving. The same warning appears
+  when you return after leaving a paste unfinished or losing the
+  connection to Lever.
+- Escape keeps an unfinished goal in the running drawer. Press `D` for
+  **Resume draft**. Starting again from the same turn or editing the
+  same revision also brings back your draft. Closing the panel or
+  switching projects keeps it for your return. The drawer checks the
+  conversation and the source with Lever before showing it again.
+  To discard just the draft you're editing, press `Alt+C` for
+  **Cancel draft**.
+- Enter edits the selected open goal. If someone saved a correction in
+  the [terminal](../../lever/client/README.md), the drawer shows the
+  current wording and keeps your text available to copy. Go back with
+  Escape and open the latest revision to edit it. If the reply is lost
+  or Lever cannot read the receipt, choose **Retry save** after the
+  drawer checks the conversation again. The drawer shows your wording
+  for review. Each retry uses the original change and key, even if
+  you closed the drawer or archived and restored the conversation.
+  If Lever refuses the wording, edit it and save again.
+- When the conversation and its attached work are idle, `F` finishes the
+  selected open goal and `R` reopens a finished one. A reply ending
+  leaves goals open.
+  Saving a goal sends no message and leaves project notes alone.
+  Escape from the list returns you to your conversation draft.
 - The conversation keeps its identity through a rename, folder recovery,
   archive and restore. Restore starts no work. Deleting its thread or
   moving it into a different project leaves the name ready for a new

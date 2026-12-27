@@ -78,6 +78,31 @@ macro_rules! wire_word {
 }
 
 wire_word! {
+    GoalState {
+        Open => "open",
+        Finished => "finished",
+        Stopped => "stopped",
+        AwaitingReview => "awaiting-review",
+    }
+}
+
+wire_word! {
+    GoalActor {
+        Drawer => "drawer",
+        Terminal => "terminal",
+    }
+}
+
+wire_word! {
+    GoalChangeKind {
+        Add => "add",
+        Edit => "edit",
+        Finish => "finish",
+        Reopen => "reopen",
+    }
+}
+
+wire_word! {
     #[derive(Default)]
     ProjectIcon {
         #[default]

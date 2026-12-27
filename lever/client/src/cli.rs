@@ -16,6 +16,14 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]...
                      [--mode MODE] [--key KEY] [MESSAGE]
                                               talk in the project conversation by name or ID
+       crowbar-agent project PROJECT --status
+       crowbar-agent project PROJECT --goal-history GOAL
+       crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
+       crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
+                     [--done-when TEXT] [--stop-when TEXT]    optional on add or edit
+       crowbar-agent project PROJECT --finish-goal GOAL --expect REV
+       crowbar-agent project PROJECT --reopen-goal GOAL --expect REV
+                     [--key 32HEX]            retry a goal change with the same key
        crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                               print a project's notes as Markdown
        crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -213,6 +221,7 @@ pub(crate) enum Command {
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
     Project(LaunchThread),
+    Goals(crate::talk::project::goals::GoalCommand),
     Copies(CheckWorkFolder),
     RemoveCopy(ReviewCopies),
     Versions(VersionsRequest),
@@ -650,6 +659,9 @@ fn parse_launch(args: &[String], conversation: bool) -> Result<Command, String> 
         "--no-project" if !conversation => launch.plain_talk = true,
         name if valid(name) => launch.project = Some(name.to_owned()),
         _ => return Err(usage.into()),
+    }
+    if conversation && let Some(goals) = crate::talk::project::goals::parse(destination, rest)? {
+        return Ok(Command::Goals(goals));
     }
     while let [flag, value, tail @ ..] = rest {
         if flag == "--" {
@@ -2271,6 +2283,58 @@ mod tests {
         ] {
             assert!(read(args).is_err());
         }
+    }
+
+    #[test]
+    fn project_goal_controls_never_turn_into_a_launch_or_send() {
+        for args in [
+            &["--status"][..],
+            &["--goal-history", "g-1"],
+            &["--add-goal", "Review", "--from", "t-1", "1"],
+            &["--edit-goal", "g-1", "--expect", "2", "Edit", "--stop-when", ""],
+            &[
+                "--finish-goal",
+                "g-1",
+                "--expect",
+                "2",
+                "--key",
+                "00000000000000000000000000000001",
+            ],
+            &["--reopen-goal", "g-1", "--expect", "3"],
+        ] {
+            assert!(matches!(
+                read(&[&["project", "Book"][..], args].concat()),
+                Ok(Command::Goals(_))
+            ));
+            assert!(read(&[&["launch", "Book"][..], args].concat()).is_err());
+        }
+        for args in [
+            &["--status", "Send"][..],
+            &["--model", "writer", "--status"],
+            &["--goal-history"],
+            &["--add-goal", "Review"],
+            &["--add-goal", "Review", "--from", "t-1", "0"],
+            &["--edit-goal", "g-1", "Review"],
+            &[
+                "--edit-goal",
+                "g-1",
+                "--expect",
+                "1",
+                "Review",
+                "--done-when",
+                "",
+                "--done-when",
+                "",
+            ],
+            &["--finish-goal", "g-1", "--expect", "2", "--key", "short"],
+            &["--finish-goal", "g-1", "--expect", "2", "--stop-when", "Later"],
+            &["--reopen-goal", "g-1", "--expect", "18446744073709551615"],
+        ] {
+            assert!(read(&[&["project", "Book"][..], args].concat()).is_err(), "{args:?}");
+        }
+        assert!(
+            matches!(read(&["project","Book","--","--status"]), Ok(Command::Project(command)) if command.message.as_deref() == Some("--status"))
+        );
     }
 
     #[test]
