@@ -195,6 +195,8 @@ fn goal_review_a_late_background_acknowledgement_cannot_cancel_another_command()
         crate::claude::PendingControl::MoveToBackground {
             call_id: "mine".into(),
             task_id: "current".into(),
+            turn: Some(7),
+            stop: false,
         },
     );
     h.stop_requested = true;

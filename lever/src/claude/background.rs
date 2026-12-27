@@ -98,15 +98,14 @@ impl StepWork {
     }
 
     pub(super) fn moved(&mut self, call_id: String, task_id: String) {
-        let stop_asked = false;
-        self.moved.insert(
-            call_id,
-            Moved {
+        self.moved
+            .entry(call_id)
+            .and_modify(|moved| moved.reason = RUNS_ON)
+            .or_insert(Moved {
                 task_id,
-                stop_asked,
+                stop_asked: false,
                 reason: RUNS_ON,
-            },
-        );
+            });
     }
 
     pub(super) fn reason(&self, call_id: &str) -> Option<&'static str> {

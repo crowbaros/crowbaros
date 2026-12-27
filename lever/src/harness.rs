@@ -1489,6 +1489,10 @@ pub trait Harness {
     /// Asks the harness to end the command of a call that
     /// [`Self::hurry_message`] moved.
     fn stop_moved_command(&mut self, _harness_call_id: &str) {}
+    /// Interrupts this prompt while leaving separately managed background work alone.
+    fn cancel_prompt(&mut self, session_id: &str) {
+        self.cancel_session(session_id);
+    }
     /// Requests cancellation of an active turn or subagent session.
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.

@@ -776,11 +776,13 @@ impl ClaudeHarness {
                 }
                 self.flush_deferred_turn_finish(events);
             }
-            PendingControl::MoveToBackground { call_id, task_id } => {
+            PendingControl::MoveToBackground {
+                call_id, task_id, stop, ..
+            } => {
                 if ok && body["backgrounded"] == true {
-                    self.step_work.moved(call_id, task_id);
-                    if self.stop_requested {
-                        self.stop_moved_tasks(None);
+                    self.step_work.moved(call_id.clone(), task_id);
+                    if stop {
+                        self.stop_moved_tasks(Some(&call_id));
                     }
                 }
             }
@@ -1903,6 +1905,13 @@ impl ClaudeHarness {
     }
 
     pub(super) fn stop_moved_tasks(&mut self, only: Option<&str>) {
+        for control in self.pending_controls.values_mut() {
+            if let PendingControl::MoveToBackground { call_id, stop, .. } = control
+                && only.is_none_or(|id| id == call_id)
+            {
+                *stop = true;
+            }
+        }
         for task_id in self.step_work.take_to_stop(only) {
             self.stop_task(&task_id);
         }
@@ -1920,8 +1929,15 @@ impl ClaudeHarness {
         for (call_id, task_id) in self.step_work.take_waited_on() {
             let req_id = transport.next_request_id();
             transport.send_json(&background_task_request(&req_id, &call_id));
-            self.pending_controls
-                .insert(req_id, PendingControl::MoveToBackground { call_id, task_id });
+            self.pending_controls.insert(
+                req_id,
+                PendingControl::MoveToBackground {
+                    call_id,
+                    task_id,
+                    turn: self.active_turn.as_ref().map(|(turn, _)| *turn),
+                    stop: false,
+                },
+            );
         }
     }
 

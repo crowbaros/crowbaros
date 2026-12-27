@@ -268,6 +268,8 @@ enum PendingControl {
     MoveToBackground {
         call_id: String,
         task_id: String,
+        turn: Option<u64>,
+        stop: bool,
     },
 }
 
@@ -1141,10 +1143,23 @@ impl Harness for ClaudeHarness {
         self.send_json(&line);
     }
 
+    fn cancel_prompt(&mut self, _session_id: &str) {
+        self.stop_requested = true;
+        self.interrupt();
+        if let Some((active, _)) = self.active_turn {
+            for control in self.pending_controls.values_mut() {
+                if let PendingControl::MoveToBackground { turn, stop, .. } = control
+                    && *turn == Some(active)
+                {
+                    *stop = true;
+                }
+            }
+        }
+    }
+
     fn cancel_session(&mut self, session_id: &str) {
         if !self.task_to_thread.contains_key(session_id) {
-            self.stop_requested = true;
-            self.interrupt();
+            self.cancel_prompt(session_id);
             self.stop_moved_tasks(None);
             return;
         }

@@ -2372,7 +2372,7 @@ impl Service {
             .collect();
         let mut broadcasts = Vec::new();
         for (parent, turn) in unprompted {
-            broadcasts.extend(self.stop_working_turn(&parent, Some(turn), log));
+            broadcasts.extend(self.stop_working_turn(&parent, Some(turn), false, log));
             self.turns.want_drain(parent);
         }
         broadcasts
@@ -2434,12 +2434,12 @@ impl Service {
                 && !has_working_turn
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
-                harness.cancel_session(&parent_sid);
+                cancel_running_prompt(harness.as_mut(), &parent_sid, current);
             }
         }
 
         self.abandon_run_behind_message(thread_id, requested_turn);
-        broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
+        broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, current, log));
         for call_id in commands_to_stop {
             self.stop_command(thread_id, &call_id);
         }
@@ -2506,7 +2506,13 @@ impl Service {
         }
     }
 
-    fn stop_working_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+    fn stop_working_turn(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        whole_thread: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let Some(active) = self
             .turns
             .working_turn_mut(thread_id)
@@ -2517,14 +2523,13 @@ impl Service {
 
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
         match &active.dispatch {
-            // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
                 if active.stop_asked.is_none() {
                     active.stop_asked = Some(Instant::now());
                 }
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
-                    harness.cancel_session(&sid);
+                    cancel_running_prompt(harness.as_mut(), &sid, whole_thread);
                 }
                 Vec::new()
             }
@@ -3722,8 +3727,8 @@ impl Service {
             }
             OwnTurnSource::Callback | OwnTurnSource::Report { .. } => (meta.latest_turn, None),
         };
-        let held =
-            self.turns.stop_held(thread_id) || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
+        let thread_stopped = self.turns.stop_held(thread_id);
+        let held = thread_stopped || origin.is_some_and(|turn| self.recorded().goal_closed(thread_id, turn));
         let Ok(turn) = self
             .record()
             .harness_turn_opened(thread_id, held || separate, message, origin, unix_now(), log)
@@ -3743,7 +3748,7 @@ impl Service {
             *slot = Some(turn);
         }
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
-            harness.cancel_session(&session_id);
+            cancel_running_prompt(harness.as_mut(), &session_id, thread_stopped);
         }
         let report_from = if let Some((source, reference)) = report
             && source < turn
@@ -3892,6 +3897,14 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|m| m.latest_turn)
+    }
+}
+
+fn cancel_running_prompt(harness: &mut dyn Harness, session: &str, whole_thread: bool) {
+    if whole_thread {
+        harness.cancel_session(session);
+    } else {
+        harness.cancel_prompt(session);
     }
 }
 
