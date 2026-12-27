@@ -1800,7 +1800,7 @@ impl Service {
     }
 
     fn copy_for_message(
-        &self,
+        &mut self,
         client: SendClient,
         request: &mut ClientRequest,
         result: &ProjectResult,

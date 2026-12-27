@@ -94,7 +94,7 @@ impl Service {
     }
 
     pub(super) fn route_conversation(
-        &self,
+        &mut self,
         request: &mut ClientRequest,
         from_surface: bool,
     ) -> Result<Option<ConversationSend>, RequestOutcome> {
@@ -209,6 +209,7 @@ impl Service {
             {
                 return Err(changed());
             }
+            self.keep_thread(&bound);
             *thread = Some(bound);
             *project = None;
             *expected_start = None;
