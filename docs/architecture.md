@@ -2353,12 +2353,18 @@ today from the deliveries that establish these guarantees.
   Each return takes its origin from that group's giving turn. Later
   groups and attached descendants follow that origin, even after the
   conversation moves on. Deliver notices and count results as read only
-  within the same open goal or between two turns without a goal.
+  within the same open goal or between two turns without a goal. Apply
+  that same rule to the running and waiting task counts in each notice.
   Keep the origin of a verified harness report in the session separately
   from permission to act for the original request. A new message or Stop
   can revoke that permission while the report still belongs to the turn
-  that started its work. Jobs scheduled in a harness session belong
-  to that session. A late callback with no verified source still
+  that started its work. Carry the same origin through work the report
+  starts. Jobs scheduled in a harness session and the work they start
+  belong to that session. Bound the wait for an announced report without
+  expiring its origin. Keep a verified report separate from a goal's
+  message during preparation and until the harness acknowledges that
+  message. Preserve the original message, its turn and its own access
+  checks. A late callback with no verified source still
   observes the preceding turn's Stop. Keep the original turn on a
   wait or parked answer. A correction sent to a working child follows
   its assignment even when queued. Promotion releases the independent
