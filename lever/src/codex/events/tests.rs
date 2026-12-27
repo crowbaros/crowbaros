@@ -2397,9 +2397,9 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
         let launch = codex.protocol.events.iter().find_map(|event| match event {
             Event::SubagentUpdated {
                 state: Some(state),
-                from_launcher,
+                launch,
                 ..
-            } if state == "working" => Some(*from_launcher),
+            } if state == "working" => Some(launch.is_some()),
             _ => None,
         });
         assert_eq!(launch, Some(starts), "{tool} {status}");
@@ -2418,13 +2418,11 @@ fn goal_shutdown_only_an_explicit_codex_launch_assigns_a_new_run() {
         codex.protocol.events.clear();
         codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"three"}}));
         assert!(
-            !codex.protocol.events.iter().any(|event| matches!(
-                event,
-                Event::SubagentUpdated {
-                    from_launcher: true,
-                    ..
-                }
-            )),
+            !codex
+                .protocol
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::SubagentUpdated { launch: Some(_), .. })),
             "{tool} {status}"
         );
     }

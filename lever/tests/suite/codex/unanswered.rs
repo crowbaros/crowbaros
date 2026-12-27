@@ -145,15 +145,85 @@ fn a_helper_that_lost_the_network_stays_failed_when_its_parent_waits_for_it_or_c
 }
 
 #[test]
+fn goal_shutdown_an_earlier_wake_never_cancels_the_next_helper_turn_in_the_same_read() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    std::fs::create_dir(&book).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = call(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    let first = call(
+        &mut peer,
+        json!({"op":"send","project":project,"conversation":project,"cwd":book,"instance":"fixture","mode":"unrestricted","text":"Plan this book","draft_key":"first"}),
+    );
+    let thread = first["thread"].as_str().unwrap();
+    turn_events(&mut peer, thread, 1);
+    let change = |peer: &mut UnixStream, key: u64, request: Value| {
+        let result = call(
+            peer,
+            json!({"op":"change-goal","project":project,"thread":thread,"version":1,"key":format!("{key:032x}"),"change":request}),
+        );
+        assert_eq!(result["reply"], "goal-changed", "{result}");
+        result["goal"]["goal"].clone()
+    };
+    let a = change(&mut peer, 1, json!({"kind":"add","turn":1,"text":"Review the index"}));
+    let b = change(&mut peer, 2, json!({"kind":"add","turn":1,"text":"Check names"}));
+    let ask = |peer: &mut UnixStream, goal: &Value, turn: u64, text: &str| {
+        let r = call(
+            peer,
+            json!({"op":"send","thread":thread,"conversation":project,"draft_key":format!("draft-{turn}"),"expected_mode":"unrestricted",
+            "workspace":{"type":"root","folder":book},"text":text,"goal":{"goal":goal,"expected_revision":1}}),
+        );
+        assert_eq!(r["turn"], turn, "{r}");
+        turn_events(peer, thread, turn);
+    };
+    ask(&mut peer, &a, 2, "network: helper starts, helper ends, parent ends");
+    change(&mut peer, 3, json!({"kind":"stop","goal":a,"expected_revision":1}));
+    ask(&mut peer, &b, 3, "network: helper changes, parent ends");
+    ask(&mut peer, &b, 4, "network: helper ends, parent ends");
+    let turns = resume(&mut peer, thread)["turns"].clone();
+    let interrupted = std::fs::read_to_string(dir.0.join("interrupted-helpers")).unwrap_or_default();
+    assert!(!interrupted.lines().any(|id| id == "fresh"), "{interrupted}: {turns}");
+    assert_eq!(turns[2]["subagents"][0]["state"], "done", "{turns}");
+}
+
+#[test]
+fn goal_shutdown_two_codex_runs_in_one_read_keep_their_own_launch_turns() {
+    let (_dir, _lever, mut peer, thread) = helped(&[
+        "helper starts, helper ends, parent ends",
+        "parent follows, parent ends",
+        "helper changes, parent ends",
+        "helper ends, parent ends",
+    ]);
+    let rec = resume(&mut peer, &thread);
+    for index in 0..3 {
+        assert_eq!(rec["turns"][index]["subagents"][0]["state"], "done", "{rec}");
+    }
+    assert!(rec["turns"][3]["subagents"][0].is_null(), "{rec}");
+}
+
+#[test]
 fn goal_shutdown_codex_follows_the_turn_that_gave_a_helper_new_work() {
-    for delay in [false, true] {
-        let mut steps = vec!["helper starts, helper ends, parent ends"];
+    for (delay, restart) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut steps = Vec::new();
         if delay {
             steps.extend(["parent follows, parent ends", "helper continues, parent ends"]);
         } else {
             steps.push("parent follows, helper continues, parent ends");
         }
-        let (_dir, _lever, mut peer, thread) = helped(&steps);
+        let (dir, mut lever, mut peer, thread) = helped(&["helper starts, helper ends, parent ends"]);
+        if restart {
+            lever.kill_and_wait();
+            lever = start(&dir.0);
+            peer = handshake(&lever.person);
+            call(&mut peer, json!({"op":"instances"}));
+            call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        }
+        for step in steps {
+            let (_, turn) = send(&mut peer, Some(&thread), &format!("network: {step}"));
+            turn_events(&mut peer, &thread, turn);
+        }
         let rec = resume(&mut peer, &thread);
         assert_eq!(rec["turns"][0]["subagents"][0]["state"], "done", "{rec}");
         assert_eq!(rec["turns"][1]["subagents"][0]["state"], "working", "{rec}");

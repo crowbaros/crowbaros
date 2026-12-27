@@ -1476,7 +1476,7 @@ impl ClaudeHarness {
                     title: None,
                     state: Some(state.into()),
                     error: None,
-                    from_launcher: false,
+                    launch: None,
                 });
             }
         }
@@ -1834,7 +1834,7 @@ impl ClaudeHarness {
                     title: Some(title.clone()),
                     state: Some("working".to_string()),
                     error: None,
-                    from_launcher: false,
+                    launch: None,
                 });
 
                 if let Some(prompt_text) = prompt {
@@ -1884,7 +1884,7 @@ impl ClaudeHarness {
                         title: Some(t),
                         state: None,
                         error: None,
-                        from_launcher: false,
+                        launch: None,
                     });
                 }
             }
@@ -1922,7 +1922,7 @@ impl ClaudeHarness {
                     title: None,
                     state: Some(state.to_string()),
                     error,
-                    from_launcher: false,
+                    launch: None,
                 });
             }
             _ => {}

@@ -600,12 +600,17 @@ impl Codex {
             && let Some(id) = params["turn"]["id"].as_str()
         {
             if let Some(helper) = p.children.get_mut(sid) {
-                let mut from_launcher = false;
-                if let Some(input) = helper.input.as_mut().filter(|input| !input.consumed) {
+                let mut launch = None;
+                if !p.child_turns.contains_key(sid)
+                    && let Some(input) = helper.input.as_mut().filter(|input| !input.consumed)
+                {
                     helper.parent.clone_from(&input.sender);
                     helper.turn = Some(input.turn);
                     input.consumed = true;
-                    from_launcher = true;
+                    launch = Some(crate::harness::SubagentLaunch {
+                        turn: helper.turn,
+                        unfollowed: false,
+                    });
                 }
                 p.child_turns.insert(sid.into(), HelperTurn::new(id, helper.turn));
                 p.ended_helpers.remove(sid);
@@ -615,7 +620,7 @@ impl Codex {
                     title: None,
                     state: Some("working".into()),
                     error: None,
-                    from_launcher,
+                    launch,
                 });
             } else {
                 p.unclaimed_turns.insert(sid.into(), HelperTurn::new(id, p.turn));
@@ -910,13 +915,22 @@ impl Protocol {
             if same {
                 helper.input = None;
             }
-        } else if !same && matches!(item["status"].as_str(), Some("inProgress" | "completed")) {
-            helper.input = Some(HelperInput {
-                sender: sender.into(),
-                turn,
-                call: call.into(),
-                consumed: !self.ended_helpers.contains(receiver),
-            });
+        } else if matches!(item["status"].as_str(), Some("inProgress" | "completed")) {
+            let running = self.child_turns.contains_key(receiver);
+            if !same {
+                helper.input = Some(HelperInput {
+                    sender: sender.into(),
+                    turn,
+                    call: call.into(),
+                    consumed: false,
+                });
+            }
+            if running
+                && item["status"] == "completed"
+                && let Some(input) = helper.input.as_mut()
+            {
+                input.consumed = true;
+            }
         }
     }
 
@@ -965,7 +979,7 @@ impl Protocol {
             title: title.map(str::to_owned),
             state: state.map(str::to_owned),
             error,
-            from_launcher: false,
+            launch: None,
         });
     }
 
@@ -1027,9 +1041,9 @@ impl Protocol {
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    self.helper_input(sid, receiver, id, item);
                     let state = self.helper_state(receiver, item["agentsStates"][receiver]["status"].as_str());
                     self.child(receiver, sid, None, state, None);
+                    self.helper_input(sid, receiver, id, item);
                 }
                 ("other", "Work with subagents".into(), None)
             }

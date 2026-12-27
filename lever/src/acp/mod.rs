@@ -277,6 +277,7 @@ struct ChildLauncher {
     parent: Option<String>,
     turn: Option<u64>,
     status: ChildStatus,
+    started_through: u64,
     ended_through: u64,
 }
 
@@ -991,13 +992,6 @@ impl Harness for AcpHarness {
         ids.extend(self.history_loads.keys().cloned());
         ids.extend(self.child_to_thread.keys().cloned());
         ids
-    }
-
-    fn unfollowed_subagent(&self, session: &str) -> bool {
-        self.child_launchers
-            .sessions
-            .get(session)
-            .is_some_and(|launch| launch.status == ChildStatus::Unfollowed)
     }
 
     fn launcher_of(&self, child_session_id: &str) -> Option<&str> {

@@ -744,7 +744,7 @@ pub struct Service {
     stop_timeout: Duration,
     wake_quiet: Duration,
     /// Lever is applying a batch of what a harness sent.
-    in_harness_batch: bool,
+    in_harness_batch: Option<BTreeSet<String>>,
     turns: TurnTracker,
     discovery: DiscoveryCoordinator,
     catalog: CatalogState,
@@ -874,7 +874,7 @@ impl Service {
             idle_timeout,
             stop_timeout,
             wake_quiet,
-            in_harness_batch: false,
+            in_harness_batch: None,
             turns: TurnTracker::default(),
             discovery,
             catalog,

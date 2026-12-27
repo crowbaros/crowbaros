@@ -12,7 +12,7 @@ use super::{
     PromptFrom, QuestionCall,
 };
 use crate::format::redact_ids;
-use crate::harness::{Failure, HarnessEvent};
+use crate::harness::{Failure, HarnessEvent, SubagentLaunch};
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelRequestNotification, CreateElicitationRequest,
@@ -249,7 +249,7 @@ impl AcpHarness {
                 title: Some(worker.title.clone()),
                 state: Some("working".into()),
                 error: None,
-                from_launcher: true,
+                launch: Some(Default::default()),
             });
             let text = self.redact_for_thread(Some(thread), &crate::fulcrum::strip_share_fences(&worker.prompt));
             if !text.trim().is_empty() {
@@ -300,7 +300,7 @@ impl AcpHarness {
                 title: None,
                 state: Some(state.into()),
                 error,
-                from_launcher: false,
+                launch: None,
             });
         }
     }
@@ -696,6 +696,7 @@ impl AcpHarness {
             call.child_session_id = new_child_sid;
         }
         let named_child = call.child_session_id.clone();
+        let launch_turn = call.turn;
         let failed = tcu.fields.status == Some(ToolCallStatus::Failed);
         let error = failed.then(|| {
             tool_detail(
@@ -724,6 +725,16 @@ impl AcpHarness {
             self.pending_subagent_calls.remove(&key);
             if failed && !child_known {
                 let detail = error.flatten();
+                if let Some(turn) = launch_turn {
+                    events.push(HarnessEvent::LauncherRefused {
+                        thread_id: thread_id.to_owned(),
+                        turn,
+                        parent: launched_by.map(str::to_owned),
+                        harness_call_id: call_id,
+                        detail,
+                    });
+                    return true;
+                }
                 match launched_by {
                     None => events.push(HarnessEvent::Act {
                         thread_id: thread_id.to_string(),
@@ -790,6 +801,15 @@ impl AcpHarness {
             return;
         }
         launch.turn = turn;
+        launch.started_through = self.child_launchers.last_call;
+    }
+
+    fn child_launch(&self, session: &str) -> SubagentLaunch {
+        let launch = self.child_launchers.sessions.get(session);
+        SubagentLaunch {
+            turn: launch.and_then(|l| l.turn),
+            unfollowed: launch.is_some_and(|l| l.status == ChildStatus::Unfollowed),
+        }
     }
 
     fn bind_launcher(
@@ -834,14 +854,32 @@ impl AcpHarness {
         if had_child && !resolved {
             return true;
         }
+        if already_ended {
+            if let Some(turn) = turn {
+                if let Some(text) = prompt
+                    && self.child_prompt_begins(&cid, PromptFrom::Launcher, None).is_some()
+                {
+                    if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+                        call.prompt_given = true;
+                    }
+                    events.push(HarnessEvent::LaunchedPrompt {
+                        thread_id: thread_id.to_owned(),
+                        turn,
+                        harness_subagent_id: cid,
+                        text,
+                    });
+                }
+                return true;
+            }
+            if end.is_some() {
+                return true;
+            }
+        }
         if had_child
             && end.is_some()
-            && (already_ended || prior.is_none_or(|launch| launch.status == ChildStatus::Active))
+            && prior.is_none_or(|launch| launch.status == ChildStatus::Active && number > launch.started_through)
         {
             return false;
-        }
-        if already_ended && prior.is_some_and(|launch| launch.status == ChildStatus::Active) {
-            return true;
         }
         let title_changed = title.is_some() && self.child_titles.get(&cid) != title.as_ref();
         if !self.register_child(thread_id, &cid, title.as_deref()) {
@@ -858,13 +896,18 @@ impl AcpHarness {
         if launch.status != ChildStatus::Unfollowed {
             if end.is_some() {
                 launch.status = ChildStatus::Ended;
-                launch.ended_through = self.child_launchers.last_call;
+                launch.ended_through = launch.ended_through.max(number);
             } else if starts {
                 launch.status = ChildStatus::Active;
             }
         }
         if starts {
             self.set_launcher(thread_id, &cid, session_id, turn);
+            self.child_launchers
+                .sessions
+                .entry(cid.clone())
+                .or_default()
+                .started_through = number;
         }
         let state = end
             .map(str::to_string)
@@ -876,7 +919,7 @@ impl AcpHarness {
                 title: title.clone(),
                 state,
                 error,
-                from_launcher: true,
+                launch: Some(self.child_launch(&cid)),
             });
         }
         if let Some(text) = prompt
@@ -975,7 +1018,7 @@ impl AcpHarness {
                 } else if state.is_some() {
                     let launch = self.child_launchers.sessions.entry(child_sid.into()).or_default();
                     launch.status = ChildStatus::Ended;
-                    launch.ended_through = self.child_launchers.last_call;
+                    launch.ended_through = launch.ended_through.max(launch.started_through);
                 }
                 let error = if state.as_deref() == Some("failed") {
                     error
@@ -990,7 +1033,7 @@ impl AcpHarness {
                     title: effective_title.clone(),
                     state,
                     error,
-                    from_launcher: launched,
+                    launch: launched.then(|| self.child_launch(child_sid)),
                 });
             }
             ChildUpdateBody::Update(raw_update) => {
@@ -1149,7 +1192,7 @@ impl AcpHarness {
                             title: Some(clean),
                             state: None,
                             error: None,
-                            from_launcher: false,
+                            launch: None,
                         });
                     }
                 }
@@ -1466,7 +1509,7 @@ impl AcpHarness {
                     title,
                     state,
                     error,
-                    from_launcher: false,
+                    launch: None,
                 });
             }
             Ok(SessionUpdate::SessionMessage(msg)) => {

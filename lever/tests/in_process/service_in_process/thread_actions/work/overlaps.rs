@@ -191,7 +191,7 @@ fn a_file_changed_when_background_work_reports_back_belongs_to_the_task() {
         title: Some("Count the pages".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     working.pair.harness.push_event(helper("working"));
     working.pair.service.on_harness_readable(&mut working.pair.log);

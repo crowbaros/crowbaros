@@ -2450,6 +2450,81 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
 }
 
 #[test]
+fn goal_shutdown_a_late_refusal_belongs_to_the_parent_call() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"First","steps":[
+                {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                {"kind":"text","text":"Waiting."}
+            ]},
+            {"match":"Next","steps":[{"kind":"act_update","id":"held","status":"failed","content":"Refused"},{"kind":"text","text":"Next."}]}
+        ]}),
+    );
+    let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first) = send(&mut peer, None, "First");
+    turn_events(&mut peer, &thread, first);
+    let (_, next) = send(&mut peer, Some(&thread), "Next");
+    turn_events(&mut peer, &thread, next);
+    let rec = resume(&mut peer, &thread);
+    assert_eq!(rec["turns"][0]["subagents"][0]["state"], "working", "{rec}");
+    assert_eq!(rec["turns"][0]["acts"][0]["state"], "failed", "{rec}");
+    assert!(rec["turns"][1]["acts"][0].is_null(), "{rec}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn goal_shutdown_a_late_prompt_belongs_to_its_run_even_after_reuse() {
+    for finished in [true, false] {
+        let dir = TempDir::new();
+        let mut steps = vec![
+            json!({"kind":"subagent_start","id":"ses_check","title":"Names","prompt":"Check names","call":"next"}),
+        ];
+        if finished {
+            steps.push(json!({"kind":"subagent_end","subagent":"ses_check","status":"completed"}));
+        }
+        steps.extend([
+            json!({"kind":"act_update","id":"held","status":"completed","content":"ok"}),
+            json!({"kind":"text","text":"Next."}),
+        ]);
+        let script = write_script(
+            &dir.0,
+            &json!({"turns":[
+                {"match":"First","steps":[
+                    {"kind":"subagent_start","id":"ses_check","title":"Reader","prompt":"Read"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"subagent_start","id":"ses_check","title":"Dates","prompt":"Check dates","call":"held","hold_launcher":true},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"running"},
+                    {"kind":"subagent_end","subagent":"ses_check","status":"completed"},
+                    {"kind":"text","text":"Waiting."}
+                ]},
+                {"match":"Next","steps":steps}
+            ]}),
+        );
+        let mut lever = Stub::new(&script).start(&dir.0, my_uid());
+        let mut peer = handshake(&lever.person);
+        let (thread, first) = send(&mut peer, None, "First");
+        turn_events(&mut peer, &thread, first);
+        let (_, next) = send(&mut peer, Some(&thread), "Next");
+        turn_events(&mut peer, &thread, next);
+        let rec = resume(&mut peer, &thread);
+        let old = &rec["turns"][0]["subagents"][0];
+        let new = &rec["turns"][1]["subagents"][0];
+        assert_eq!(old["state"], "done", "{rec}");
+        assert_eq!(old["messages"][1]["text"], "Check dates", "{rec}");
+        assert_eq!(new["messages"].as_array().unwrap().len(), 1, "{rec}");
+        assert_eq!(new["title"], "Names", "{rec}");
+        assert_eq!(new["state"], if finished { "done" } else { "working" }, "{rec}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
 fn goal_shutdown_a_late_launch_stays_with_the_turn_that_asked() {
     for late in [
         json!({"kind":"subagent_end","subagent":"ses_check","status":"running"}),

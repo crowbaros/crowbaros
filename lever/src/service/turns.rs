@@ -2282,7 +2282,7 @@ impl Service {
             self.record()
                 .settle_thread_compactions(tid, &CompactionState::Cancelled, log),
         );
-        self.settle_captures(tid, None, self.in_harness_batch);
+        self.settle_captures(tid, None, self.in_harness_batch.is_some());
         broadcasts
     }
 
@@ -3077,7 +3077,7 @@ impl Service {
         }
         let holds_prompt = self.holds_prompt_during_subagent_request(thread_id);
         let has_subagent_wait = self.turns.has_waiting_subagent_request(thread_id);
-        let in_batch = self.in_harness_batch;
+        let in_batch = self.in_harness_batch.is_some();
         let Some(session_id) = self
             .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
@@ -3718,7 +3718,7 @@ impl Service {
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.look_at_reported_pictures(thread_id);
         self.pending_actions.viewed().turn_ended(thread_id);
-        self.settle_captures(thread_id, Some(turn), self.in_harness_batch);
+        self.settle_captures(thread_id, Some(turn), self.in_harness_batch.is_some());
         self.turns.shares_mut().turn_ended(thread_id, turn);
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = self.queue_can_follow(thread_id, turn, &state);

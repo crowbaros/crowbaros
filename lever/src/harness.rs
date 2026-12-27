@@ -733,6 +733,13 @@ pub enum OwnTurnSource {
     Report { turn: u64, reference: String },
 }
 
+/// Ownership captured when a harness reports a launch or explicit resumption.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubagentLaunch {
+    pub turn: Option<u64>,
+    pub unfollowed: bool,
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
@@ -910,8 +917,20 @@ pub enum HarnessEvent {
         title: Option<String>,
         state: Option<String>,
         error: Option<String>,
-        /// Whether this update came from a launch or explicit resumption.
-        from_launcher: bool,
+        launch: Option<SubagentLaunch>,
+    },
+    LaunchedPrompt {
+        thread_id: String,
+        turn: u64,
+        harness_subagent_id: String,
+        text: String,
+    },
+    LauncherRefused {
+        thread_id: String,
+        turn: u64,
+        parent: Option<String>,
+        harness_call_id: String,
+        detail: Option<String>,
     },
     /// A piece of a subagent's prompt or answer message.
     SubagentMessage {
@@ -1190,10 +1209,6 @@ pub trait Harness {
     fn is_subagent_session(&self, session_id: &str) -> bool;
     /// Session IDs currently owned by this harness (active threads + probes).
     fn own_session_ids(&self) -> Vec<String>;
-    /// Whether this session was restored and has only been named by its launcher.
-    fn unfollowed_subagent(&self, _session: &str) -> bool {
-        false
-    }
     /// The Lever turn known to have launched this run, even if its parent has since taken on new work.
     fn launch_turn_of(&self, _session: &str) -> Option<u64> {
         None

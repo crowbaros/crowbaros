@@ -12,7 +12,7 @@ pub(super) struct SubagentUpdate<'a> {
     pub(super) title: Option<&'a str>,
     pub(super) state: Option<SubagentState>,
     pub(super) error: Option<&'a str>,
-    pub(super) from_launcher: bool,
+    pub(super) launch: Option<crate::harness::SubagentLaunch>,
 }
 
 impl Service {
@@ -35,11 +35,8 @@ impl Service {
                 .then(|| self.stop_for_new_subagent(thread_id, harness_subagent_id, recorded_turn))
                 .flatten()
         });
-        if is_new
-            && stop_asked.is_some()
-            && let Some(harness) = self.thread_harness_mut(thread_id)
-        {
-            harness.cancel_session(harness_subagent_id);
+        if is_new && stop_asked.is_some() {
+            self.cancel_late_subagent(thread_id, &record.id, harness_subagent_id);
         }
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
         self.record().subagent_works(WorkingSubagent {
@@ -142,8 +139,9 @@ impl Service {
             title,
             state,
             error,
-            from_launcher,
+            launch,
         } = update;
+        let from_launcher = launch.is_some();
         if self.recorded().being_deleted(thread_id)
             || self.subagent_owned_by_other_in_instance(thread_id, harness_subagent_id)
         {
@@ -169,19 +167,19 @@ impl Service {
             SubagentOrigin::Update
         };
         self.record().heard_of_subagent_session(thread_id, harness_subagent_id);
-        let (state, error) = if from_launcher
+        let (state, error) = if launch.is_some_and(|launch| launch.unfollowed)
             && before.is_some()
             && state == Some(SubagentState::Working)
-            && self
-                .thread_harness(thread_id)
-                .is_some_and(|h| h.unfollowed_subagent(harness_subagent_id))
         {
             self.record().thread_had_subagent(thread_id);
             (Some(SubagentState::Failed), Some(UNFOLLOWED_MESSAGE))
         } else {
             (state, error)
         };
-        let Some(turn) = self.turn_for_subagent(thread_id, harness_subagent_id) else {
+        let Some(turn) = launch
+            .and_then(|launch| launch.turn)
+            .or_else(|| self.turn_for_subagent(thread_id, harness_subagent_id))
+        else {
             return Effects::default();
         };
         let existing_id = self

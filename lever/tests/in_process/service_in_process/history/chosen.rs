@@ -599,7 +599,7 @@ fn only_the_main_session_of_a_turn_the_person_started_can_ask() {
         title: Some("Inspector".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     h.svc.on_harness_readable(&mut h.log);
     let helper = json!({"op":"mcp-call","auth":h.auth,"session":h.token,"meta_session":"native-helper",

@@ -43,8 +43,8 @@ fn goal_native_work_a_helper_waking_without_a_new_launch_keeps_its_own_stop() {
     stop(&mut book, &thread, &first);
     assert!(task_cancellations(&book.harness).is_empty());
     let mut woke = task_helper(&thread, "working");
-    if let HarnessEvent::SubagentUpdated { from_launcher, .. } = &mut woke {
-        *from_launcher = false;
+    if let HarnessEvent::SubagentUpdated { launch, .. } = &mut woke {
+        *launch = None;
     }
     book.harness.push_event(woke);
     book.svc.on_harness_readable(&mut book.log);
@@ -65,7 +65,7 @@ fn goal_native_work_a_waking_nested_helper_keeps_its_turn_when_the_parent_is_reu
             title: Some("Read".into()),
             state: Some(state.into()),
             error: None,
-            from_launcher: launch,
+            launch: launch.then(Default::default),
         };
         book.harness.push_events([
             task_helper(&thread, "working"),

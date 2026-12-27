@@ -1037,7 +1037,7 @@ impl<'a> Recorded<'a> {
             return launcher.stop_asked;
         }
         let original = self.subagent_turn(thread_id, session).ok().flatten();
-        if self.turns.may_resume_subagent(thread_id, child) || original.is_some_and(|parent| parent != turn) {
+        if self.turns.may_resume_subagent(thread_id, child) || original.is_some_and(|parent| parent > turn) {
             return self.stop_over_new_subagent(thread_id, turn);
         }
         if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
@@ -1055,6 +1055,10 @@ impl<'a> Recorded<'a> {
                 .then(Instant::now);
         }
         self.stop_over_new_subagent(thread_id, turn)
+    }
+
+    pub(super) fn subagent_at_turn(&self, thread: &str, session: &str, turn: u64) -> Option<String> {
+        self.store.subagent_at_turn(thread, session, turn).ok().flatten()
     }
 
     pub(super) fn subagent_summary(&self, thread_id: &str, session: &str) -> Result<Option<SubagentSummary>, String> {

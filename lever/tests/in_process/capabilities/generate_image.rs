@@ -550,7 +550,7 @@ fn a_subagent_ending_cancels_its_generation_with_the_parent_still_working() {
         title: Some("Worker".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     caller.harness.push_event(update("working"));
     let done = update("done");

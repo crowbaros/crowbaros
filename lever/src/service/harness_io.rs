@@ -127,6 +127,14 @@ impl Service {
         wire::Effects::default()
     }
 
+    pub(super) fn cancel_late_subagent(&mut self, thread: &str, id: &str, session: &str) {
+        if let Some(stops) = self.in_harness_batch.as_mut() {
+            stops.insert(id.to_owned());
+        } else if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.cancel_session(session);
+        }
+    }
+
     fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         let before = self.harnesses.session_wait(key);
         let previous = self
@@ -180,7 +188,7 @@ impl Service {
                 effects.broadcasts.push(self.session_wait_event(&new, "waiting"));
             }
         }
-        self.in_harness_batch = true;
+        self.in_harness_batch = Some(Default::default());
         let mut only_words = true;
         for ev in events {
             only_words &= matches!(
@@ -203,7 +211,18 @@ impl Service {
                 break;
             }
         }
-        self.in_harness_batch = false;
+        let stops = self.in_harness_batch.take().unwrap_or_default();
+        if self.harnesses.is_generation(key, batch_gen) {
+            for id in stops {
+                if let Some(child) = self.recorded().working_subagent(&id)
+                    && child.stop_asked.is_some()
+                {
+                    let thread = child.thread_id.clone();
+                    let session = child.harness_session_id.clone();
+                    self.cancel_late_subagent(&thread, &id, &session);
+                }
+            }
+        }
         if let Some(thread) = key.thread_id() {
             self.look_at_reported_pictures(thread);
             self.settle_captures(thread, None, false);

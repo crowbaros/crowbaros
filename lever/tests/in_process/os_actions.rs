@@ -106,7 +106,7 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     svc.on_harness_readable(&mut log);
 

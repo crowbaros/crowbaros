@@ -586,6 +586,8 @@ impl FakeHarness {
             | HarnessEvent::SwitchesChanged { thread_id, .. }
             | HarnessEvent::PermissionRequested { thread_id, .. }
             | HarnessEvent::SubagentUpdated { thread_id, .. }
+            | HarnessEvent::LaunchedPrompt { thread_id, .. }
+            | HarnessEvent::LauncherRefused { thread_id, .. }
             | HarnessEvent::SubagentMessage { thread_id, .. }
             | HarnessEvent::SubagentAct { thread_id, .. }
             | HarnessEvent::TextChunk { thread_id, .. }

@@ -97,6 +97,13 @@ impl Store {
             .map_err(|e| format!("could not query subagent: {e}"))
     }
 
+    pub(crate) fn subagent_at_turn(&self, thread: &str, session: &str, turn: u64) -> Result<Option<String>, String> {
+        self.conn.query_row(
+            "SELECT id FROM subagents WHERE thread_id=?1 AND harness_session_id=?2 AND turn_number=?3 ORDER BY seq DESC LIMIT 1",
+            params![thread,session,turn as i64],|row|row.get(0),
+        ).optional().map_err(|e|format!("could not find subagent on turn: {e}"))
+    }
+
     /// Returns the turn number a recorded subagent belongs to, if known.
     pub fn subagent_turn(&self, thread_id: &str, harness_session_id: &str) -> Result<Option<u64>, String> {
         self.conn

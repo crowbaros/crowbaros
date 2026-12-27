@@ -429,7 +429,7 @@ fn only_threads_that_may_read_the_project_find_notes_and_only_the_persons_own_tu
         title: Some("Inspector".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     h.svc.on_harness_readable(&mut h.log);
     let mut helper = json!({"op":"mcp-call","auth":h.auth,"session":h.token,"meta_session":"native-helper",

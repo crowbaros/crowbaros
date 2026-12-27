@@ -224,7 +224,7 @@ fn a_stop_of_one_turn_leaves_a_command_of_another_running() {
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
     rig.ask(&json!({"op":"send","thread":thread,"text":"go on"}));
@@ -369,7 +369,7 @@ impl Rig {
                 title: Some("Helper".into()),
                 state: Some("working".into()),
                 error: None,
-                from_launcher: false,
+                launch: None,
             }),
             Work::MovedCommand => {
                 rig.act("working");

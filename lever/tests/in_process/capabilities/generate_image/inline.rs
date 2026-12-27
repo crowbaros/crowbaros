@@ -87,7 +87,7 @@ fn surface_receives_one_preview_on_the_right_act_and_restores_it_without_the_ori
             title: Some("Illustrator".into()),
             state: Some(state.into()),
             error: None,
-            from_launcher: false,
+            launch: None,
         };
         if subagent {
             caller.harness.register_subagent("helper", None);

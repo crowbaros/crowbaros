@@ -566,7 +566,7 @@ fn queued_input_and_outliving_helpers_go_before_a_delegate() {
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: state == "working",
+        launch: (state == "working").then(Default::default),
     };
     handle.push_event(helper("working"));
     svc.on_harness_readable(&mut log);

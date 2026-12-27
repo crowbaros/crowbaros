@@ -414,7 +414,7 @@ fn a_live_subagent_can_discover_choices_and_two_callers_share_one_probe() {
         title: Some("Helper".into()),
         state: Some("working".into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     });
     svc.on_harness_readable(&mut log);
     let mut request = caller.call(json!({}));

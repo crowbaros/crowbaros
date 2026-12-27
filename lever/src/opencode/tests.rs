@@ -3371,6 +3371,79 @@ fn launch(call: &str, prompt: &str, child: Option<&str>, end: &str) -> Vec<Value
 }
 
 #[test]
+fn goal_shutdown_a_pending_follow_up_can_start_after_the_previous_run_ends() {
+    for next in [None, Some("running"), Some("created")] {
+        let mut launches = Launches::new();
+        launches.told(launch("first", "Plan", None, "completed"));
+        let mut follow = launch("again", "Check", Some("kid"), "completed");
+        let end = follow.pop().unwrap();
+        launches.told(follow);
+        let mut events = Vec::new();
+        let h = &mut launches.harness;
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        h.handle_child_update_notification(Some(&status("completed")), &mut events);
+        events.clear();
+        if let Some(state) = next {
+            h.handle_child_update_notification(Some(&status(state)), &mut events);
+        }
+        handle_message(
+            h,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":end}}),
+            &mut events,
+        );
+        if next.is_none() {
+            h.handle_child_update_notification(Some(&status("running")), &mut events);
+        }
+        let launched = events.iter().position(
+            |event| matches!(event,HarnessEvent::SubagentUpdated{state:Some(s),launch:Some(_),..} if s=="working"),
+        );
+        let prompt = events.iter().position(
+            |event| matches!(event,HarnessEvent::SubagentMessage{role,text,..} if role=="prompt" && text=="Check"),
+        );
+        assert!(
+            matches!((launched,prompt),(Some(first),Some(second)) if first<second),
+            "{next:?}: {events:?}"
+        );
+        launches.end();
+    }
+}
+
+#[test]
+fn goal_shutdown_only_the_failed_launcher_ends_its_own_helper() {
+    for child_ended in [false, true] {
+        let mut launches = Launches::new();
+        let mut call = launch("first", "Plan", None, "failed");
+        let fail = call.pop().unwrap();
+        launches.told(call);
+        let mut events = Vec::new();
+        let h = &mut launches.harness;
+        let status = |state: &str| json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":state});
+        h.handle_child_update_notification(Some(&status("created")), &mut events);
+        if child_ended {
+            h.handle_child_update_notification(Some(&status("failed")), &mut events);
+        }
+        handle_message(
+            h,
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":fail}}),
+            &mut events,
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event,HarnessEvent::SubagentUpdated{state:Some(s),..} if s=="failed")),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event,HarnessEvent::Act{state:Some(s),..} if s=="failed")),
+            "{events:?}"
+        );
+        launches.end();
+    }
+}
+
+#[test]
 fn goal_shutdown_a_late_launcher_never_restarts_an_ended_child() {
     for resumed in [false, true] {
         for end in ["failed", "completed"] {
@@ -3430,9 +3503,23 @@ fn goal_shutdown_a_restored_child_waits_for_confirmation() {
         "{events:?}"
     );
     h.handle_child_update_notification(Some(&json!({"childSessionId":"kid","rootSessionId":"root","parentSessionId":"root","type":"status","status":"running"})),&mut events);
-    assert!(!h.unfollowed_subagent("kid"));
+    assert!(
+        events.iter().any(
+            |event| matches!(event, HarnessEvent::SubagentUpdated { launch: Some(launch), .. } if !launch.unfollowed)
+        ),
+        "{events:?}"
+    );
     handle_message(h, message(complete), &mut events);
-    assert_eq!(events.iter().filter(|event|matches!(event,HarnessEvent::SubagentUpdated{state:Some(s),from_launcher:true,..} if s=="working")).count(),1,"{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| matches!(event,HarnessEvent::SubagentUpdated{state:Some(s),launch:Some(_),..} if s=="working")
+            )
+            .count(),
+        1,
+        "{events:?}"
+    );
     launches.end();
 }
 
@@ -3455,7 +3542,7 @@ fn goal_shutdown_a_root_relaunch_owns_the_prompt_even_before_status() {
         );
     }
     let launched = events.iter().position(
-        |event| matches!(event, HarnessEvent::SubagentUpdated {state:Some(s),from_launcher:true,..} if s=="working"),
+        |event| matches!(event, HarnessEvent::SubagentUpdated {state:Some(s),launch:Some(_),..} if s=="working"),
     );
     let prompt = events
         .iter()

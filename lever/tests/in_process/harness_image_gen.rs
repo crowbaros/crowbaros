@@ -836,7 +836,7 @@ fn permissions_unexpected_tools_subagents_and_harness_errors_fail_closed_without
                 title: Some("image-generator".into()),
                 state: Some("running".into()),
                 error: None,
-                from_launcher: true,
+                launch: Some(Default::default()),
             }],
         ),
     ] {

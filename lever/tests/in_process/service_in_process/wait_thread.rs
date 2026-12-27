@@ -399,7 +399,7 @@ fn wait_thread_authenticates_the_subagent_until_the_reply() {
         title: Some("Inspector".into()),
         state: Some(state.into()),
         error: None,
-        from_launcher: false,
+        launch: None,
     };
     assert!(w.events([event("working")]).is_empty());
     assert!(w.call(2, args.clone(), Some(session)).is_none());

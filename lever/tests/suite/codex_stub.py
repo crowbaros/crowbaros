@@ -1102,6 +1102,18 @@ for line in sys.stdin:
                     emit("item/completed", turnId=str(turn), item={
                         "type": "collabAgentToolCall", "id": "spawn", "receiverThreadIds": ["worker"],
                         "agentsStates": {"worker": {"status": "pendingInit"}}})
+                elif step == "helper changes":
+                    helper_turn = "fresh"
+                    act = {"type": "collabAgentToolCall", "id": f"follow-{turn}", "tool": "sendInput",
+                           "senderThreadId": sid, "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    frames = [
+                        ("turn/started", {"threadId": "worker", "turn": {"id": "wake"}}),
+                        ("turn/completed", {"threadId": "worker", "turn": {"id": "wake", "status": "completed"}}),
+                        ("item/started", {"threadId": sid, "turnId": str(turn), "item": {**act, "status": "inProgress"}}),
+                        ("turn/started", {"threadId": "worker", "turn": {"id": helper_turn}}),
+                        ("item/completed", {"threadId": sid, "turnId": str(turn), "item": {**act, "status": "completed"}}),
+                    ]
+                    print("\n".join(json.dumps({"method": name, "params": body}) for name, body in frames), flush=True)
                 elif step == "parent follows":
                     act = {"type": "collabAgentToolCall", "id": f"follow-{turn}", "tool": "sendInput",
                            "senderThreadId": sid, "receiverThreadIds": ["worker"], "agentsStates": {}}
@@ -1251,6 +1263,8 @@ for line in sys.stdin:
         while (home / "hold-interrupt").exists():
             time.sleep(.01)
         if params["threadId"] == "worker":
+            with (home / "interrupted-helpers").open("a") as ids:
+                print(params["turnId"], file=ids)
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
         else:
             assert params["turnId"] == str(turn)
