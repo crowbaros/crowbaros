@@ -100,6 +100,60 @@ fn pairing_in_a_terminal_hides_the_code_and_reviews_both_public_ids() {
 }
 
 #[test]
+fn a_peer_answer_never_moves_the_owners_unfinished_input_to_chat() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = UnixListener::bind(socket.join("person")).unwrap();
+    let (mut keys, screen) = terminal();
+    let mut child = lab
+        .agent(&["--resume", "t-1"])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut person, _) = listener.accept().unwrap();
+    person.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(read_framed(&mut person), json!({"version":1}));
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person), json!({"op":"resume","thread":"t-1"}));
+    let mut question = json!({"request":"r-1","kind":"question","title":"Question","state":"waiting",
+        "answers":[{"answer":"reply"}],"questions":[{"id":"draft","prompt":"Which draft?"}]});
+    write_framed(
+        &mut person,
+        &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+            {"turn":1,"state":"working","message":"Review","answer":"","requests":[question]}
+        ]}),
+    );
+    let mut shown = Vec::new();
+    screen_until(&mut keys, &mut shown, "Answer Q1/1 [custom]: ");
+    keys.write_all(b"unfinished").unwrap();
+    screen_until(&mut keys, &mut shown, "unfinished");
+    question["event"] = json!("request");
+    question["thread"] = json!("t-1");
+    question["turn"] = json!(1);
+    question["state"] = json!("answered");
+    question["answer"] = json!("reply");
+    question["questions"][0]["answer"] = json!("Latest");
+    write_framed(&mut person, &question);
+    write_framed(&mut person, &json!({"event":"done","thread":"t-1","turn":1}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    assert!(String::from_utf8_lossy(&shown).contains("Latest"));
+    keys.write_all(b"next message\n").unwrap();
+    let next = read_framed(&mut person);
+    assert_eq!(next["op"], "send");
+    assert_eq!(next["text"], "next message");
+    write_framed(&mut person, &json!({"reply":"sent","thread":"t-1","turn":2}));
+    write_framed(&mut person, &json!({"event":"done","thread":"t-1","turn":2}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    keys.write_all(&[4]).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn a_remote_question_displays_the_origin_and_returns_only_its_original_ticket() {
     remote_question(b"2\n");
 }
