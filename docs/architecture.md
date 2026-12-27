@@ -55,6 +55,7 @@ in `PROGRAMS`.
 | The recorder, `crowbar-recorder` | runit, in the launcher's environment for apps ([`recorder-run`](../base/desktop/recorder-run)) | The person's account |
 | The update check, `crowbar-vendor-updates` | runit, in the launcher's environment for apps ([`vendor-updates-run`](../base/desktop/vendor-updates-run)). It runs the `crowbar` command's `software check` every 6 hours, and takes out of what is ready each update another program made | The person's account |
 | The zone suggestions, `crowbar-zone-suggestions` | runit, in the launcher's environment for apps ([`zone-suggestions-run`](../base/desktop/zone-suggestions-run)). It looks up the time zone of each new network once and offers it in a notification | The person's account |
+| Remote access, [`crowbar-remote`](../lever/remote/README.md) | runit, only when enabled ([`remote-run`](../base/desktop/remote-run)) | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
 | The `crowbar` command | The person at a terminal, Lever for a thread's action, or the update check | The person's account |
@@ -570,9 +571,10 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
-| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
+| `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, `crowbar-remote`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
+| `127.0.0.1`, on the configured TCP port | `crowbar-remote`, disabled by default | Paired clients through the person's HTTPS proxy | HTTP/1.1 and WebSocket with key-bound authorization, [remote v1](../libs/crowbar-protocol/fixtures/remote/v1/README.md) |
 | `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process and a program one of the person's buses started, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
@@ -1749,7 +1751,7 @@ keep the display's physical pixels and Wayland's logical destination.
 CrowbarOS organizes its Rust crates into two Cargo workspaces:
 
 1. **Root workspace** ([`Cargo.toml`](../Cargo.toml)): shared libraries (`libs/`),
-   Base services (`base/`), Lever and its client (`lever/`), desktop apps
+   Base services (`base/`), Lever, its client and the remote bridge (`lever/`), desktop apps
    (`apps/`), and workspace tooling (`xtask/`).
 2. **Compositor workspace** ([`compositor/Cargo.toml`](../compositor/Cargo.toml)):
    Fulcrum (`crowbar-compositor`), its protocol code generator (`fulcrum-codegen`),
@@ -1760,8 +1762,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ### Root workspace layers
 
 ```text
-  Layer 4 (leaf binaries — no crate may depend on these)
-    apps/*                 base/*                  lever/, lever/client
+  Layer 4 (leaf packages — no crate may depend on these)
+    apps/*                 base/*                  lever/, lever/client, lever/remote
     libs/crowbar-actions/cli (the crowbar command: no UI crates)
       │                      │                       │
       │                      ├──► base/person        │
@@ -1794,7 +1796,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
 | **Base** | `crowbar-helpers`, `crowbar-identity`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, `crowbar-zone-suggestions`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, how many updates are ready, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the check's answer and for what is ready, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps`. `crowbar-zone-suggestions` uses `crowbar-actions` for its setting, the lookup, the time format and `time-zone set` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers`, `crowbar-identity` and `crowbar-launcher` may depend on `crowbar-person` |
-| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
+| **Lever** | `crowbar-lever`, `crowbar-agent`, `crowbar-remote` | Foundation crates. `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, edges between Lever packages except `crowbar-lever -> crowbar-agent` in tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
 ### Compositor workspace layers
@@ -3500,10 +3502,10 @@ proposed work from what Lever supports today.
 
 ### Remote access
 
-Design for [remote access](VISION.md#remote-access). The
-[remote access plan](development/remote-access.md) and
-[delivery checks](development/remote-access-issues.md) separate the proposed
-work from what CrowbarOS ships today.
+The [remote access plan](development/remote-access.md) and
+[delivery checks](development/remote-access-issues.md) describe the
+[host service](../lever/remote/README.md) and the work that follows it.
+The local command, Serve setup and mobile client are separate deliveries.
 
 - **Dedicated companion service.** Remote access runs as a separate service,
   `crowbar-remote`, under the person's account rather than adding HTTP,
@@ -3516,12 +3518,23 @@ work from what CrowbarOS ships today.
   `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
   collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
   fallback and no cloud relay sits between the phone and the machine.
+- **Wire types in Foundation.** [`crowbar_protocol::remote`](../libs/crowbar-protocol/src/remote.rs)
+  defines the v1 routes, identity, scope rules, authentication payloads and
+  stream envelopes. Its Lever allowlist is separate from the local socket
+  messages. The bridge translates between the two and owns authentication,
+  durable machine identity and replay state. The shared crate has no listener
+  or session store. The mobile client can check its codecs against the same
+  [JSON fixtures](../libs/crowbar-protocol/fixtures/remote/v1/README.md).
 - **Versioned remote contract and replay.** `crowbar-remote` serves a narrow,
   versioned HTTP and WebSocket surface (`/api/v1/auth/*`, `/api/v1/lever/*`,
   `/ws/v1`, reserving `/api/v1/system/*` for v2 OS controls) with explicit
   capability negotiation, an allowlist of v1 Lever operations and an in-memory
   monotonic-sequence ring buffer that replays brief disconnects by cursor and
-  falls back to an authoritative snapshot on gaps or Lever restarts.
+  falls back to an authoritative snapshot on gaps or Lever restarts. One
+  worker owns the persistent person connection and updates the snapshot
+  and ring together. Model discovery uses up to two separate connections
+  so a harness probe cannot block Stop. Each WebSocket reads from its
+  own cursor. Requests never enter the replay buffer.
 - **Key-bound device sessions and scopes.** Tailscale supplies the encrypted
   network route, never device authorization. Single-use, 5-minute pairing
   grants (hashed at rest) exchange for P-256 DPoP key-bound sessions
@@ -3530,10 +3543,19 @@ work from what CrowbarOS ships today.
   `lever:secrets`, `remote:manage`, reserving `os:read` / `os:operate`).
   WebSocket upgrades use short-lived, single-use, proof-key-bound tickets
   minted over HTTP so long-lived tokens never appear in socket URLs.
-- **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
-  Unix control socket checks `SO_PEERCRED` and refuses any caller inside
-  Lever's control group or the buses' (matching `crowbar-recorder`), and
-  `crowbar remote` actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+- **Host authorization.** [`crowbar-remote`](../lever/remote/README.md)
+  checks the public HTTPS origin, proofs and scopes before handing the
+  bridge a typed operation. One writer commits grant consumption, session
+  changes and replay records together in private state. Tickets and live
+  connections stay in memory. Revoking a device closes its connections
+  without disturbing another device or waiting for its next request.
+- **Agent isolation and desktop trust boundary.** Lever's person-only
+  `remote-status` read identifies pending harness prompts, secret requests
+  and the threads waiting on Fulcrum or a share. A desktop wait carries
+  no answer ID. The planned local Unix control socket must check
+  `SO_PEERCRED` and refuse any caller inside Lever's control group or
+  the buses' (matching `crowbar-recorder`).
+  `crowbar remote` actions must be marked `person_only` in `crowbar-actions` so Lever never exposes
   them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
   v1: root asks display read-only as *"Waiting on desktop"*, desktop window
   shares stay desktop-only, and remote access continues working while the

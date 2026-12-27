@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, VERSION_1, read_frame, state_version, write_frame};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    os::unix::net::{UnixListener, UnixStream},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+
+pub(super) const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==";
+
+fn turn() -> Value {
+    json!({
+        "turn":1,"state":"working","message":"Inspect","answer":"A",
+        "changes":{"files":1,"incomplete":false,"with_others":1},
+        "images":[{"id":"img-a","mime_type":"image/png","width":1,"height":1}],
+        "acts":[{"act":"a","title":"Draw","detail":"Start","generated_image":{
+            "id":"image-b","mime_type":"image/png","width":1,"height":1,
+            "source":{"harness":"demo"},"model":"m","thumbnail_base64":PNG
+        }}],
+        "subagents":[{"subagent":"sub","title":"Check"}]
+    })
+}
+
+pub(super) struct Person {
+    writer: Arc<Mutex<UnixStream>>,
+    actions: mpsc::Receiver<Value>,
+}
+
+impl Person {
+    pub(super) fn accept(listener: &UnixListener, title: &'static str) -> Self {
+        let mut reader = connect(listener);
+        let writer = Arc::new(Mutex::new(reader.try_clone().unwrap()));
+        let (tx, actions) = mpsc::channel();
+        let output = Arc::clone(&writer);
+        thread::spawn(move || {
+            while let Ok(request) = read_frame::<Value>(&mut reader, DEFAULT_MAX_FRAME) {
+                let op = request["op"].as_str().unwrap();
+                let reply = match op {
+                    "projects" => {
+                        assert_eq!(request["watch"], true);
+                        json!({"reply":"projects","projects":[{"id":"p","name":"Project","primary":"/project"}]})
+                    }
+                    "list" => {
+                        assert_eq!(request["watch"], true);
+                        assert_eq!(request["archived"], true);
+                        json!({"reply":"list","threads":[
+                            {"thread":"t","project":"p","cwd":"/project","working":true,"waiting":true,"title":title,"unread":true},
+                            {"thread":"old","archived":true}
+                        ]})
+                    }
+                    "remote-status" => json!({"reply":"remote-status","roots":["t"],"shares":["t"],"prompts":{
+                        "t":[{"request":"allow","answers":[{"answer":"once"}]},
+                             {"request":"private","secret":{"reason":"Sign in","fields":[{"name":"code","label":"Code"}],"ttl_seconds":300,"expires_at":2000000000}}]
+                    }}),
+                    "resume" => json!({"reply":"resumed","thread":"t","working":true,"turns":[turn()]}),
+                    "read-turns" => json!({"reply":"turns","thread":"t","turns":[turn()]}),
+                    "read-text" => {
+                        assert_eq!(request["text"], "act");
+                        assert_eq!(request["act"], "a");
+                        json!({"reply":"text","thread":"t","turn":1,"text":"act","act":"a","offset":5,"slice":"é","bytes":8})
+                    }
+                    "read-changes" => json!({"reply":"changes","thread":"t","turn":1,
+                        "files":[{"path":"file.txt","kind":"added","detail":"text"}]}),
+                    "read-attachment" => {
+                        assert_eq!(request["id"], "img-a");
+                        json!({"reply":"attachment","id":"img-a","mime_type":"image/png","width":1,"height":1,"data_base64":PNG})
+                    }
+                    _ => {
+                        tx.send(request.clone()).unwrap();
+                        match op {
+                            "send" if request["text"] == "lose reply" => {
+                                reader.shutdown(std::net::Shutdown::Both).unwrap();
+                                return;
+                            }
+                            "send" if request["thread"] == "t" => {
+                                json!({"reply":"queued","thread":"t","turn":1,"queued":"q","state":"steering"})
+                            }
+                            "send" => json!({"reply":"sent","thread":"new","turn":1}),
+                            "archive" => json!({"reply":"archived","thread":"t","archived":true}),
+                            "set-model" => json!({"reply":"model-set","thread":"t","instance":"h","model":"m"}),
+                            "set-effort" => json!({"reply":"effort-set","thread":"t","effort":"high"}),
+                            "set-mode" => json!({"reply":"mode-set","thread":"t","mode":"ask"}),
+                            "seen" | "mark-unread" => {
+                                let change = json!({"event":"thread-updated","thread":"t","unread":op=="mark-unread"});
+                                write_frame(&mut *output.lock().unwrap(), &change).unwrap();
+                                json!({"reply":"ok"})
+                            }
+                            _ => json!({"reply":"ok"}),
+                        }
+                    }
+                };
+                if write_frame(&mut *output.lock().unwrap(), &reply).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { writer, actions }
+    }
+
+    pub(super) fn event(&self, event: Value) {
+        write_frame(&mut *self.writer.lock().unwrap(), &event).unwrap();
+    }
+
+    pub(super) fn action(&self, op: &str) -> Value {
+        let action = self.actions.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(action["op"], op);
+        action
+    }
+
+    pub(super) fn quiet(&self) {
+        assert!(self.actions.try_recv().is_err());
+    }
+}
+
+fn connect(listener: &UnixListener) -> UnixStream {
+    let mut ready = [PollFd::new(listener, PollFlags::IN)];
+    let timeout = Timespec::try_from(TIMEOUT).unwrap();
+    assert_eq!(poll(&mut ready, Some(&timeout)).unwrap(), 1);
+    let (mut reader, _) = listener.accept().unwrap();
+    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
+    state_version(&mut reader, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+
+    reader
+}
+
+pub(super) fn hold_models(listener: &UnixListener) -> UnixStream {
+    let mut peer = connect(listener);
+    assert_eq!(
+        read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap()["op"],
+        "status"
+    );
+    write_frame(
+        &mut peer,
+        &json!({"reply":"status","version":"1","harnesses":[{"id":"h","name":"Demo"}]}),
+    )
+    .unwrap();
+    let models = read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(models["op"], "models");
+    assert_eq!(models["cwd"], "/project");
+    peer
+}
+
+pub(super) fn finish_models(mut peer: UnixStream) {
+    write_frame(
+        &mut peer,
+        &json!({"reply":"models","instance":"h","models":[{"id":"m"}],"modes":[{"id":"ask"}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        read_frame::<Value>(&mut peer, DEFAULT_MAX_FRAME).unwrap()["op"],
+        "efforts"
+    );
+    write_frame(
+        &mut peer,
+        &json!({"reply":"efforts","instance":"h","model":"m","efforts":[{"id":"high"}]}),
+    )
+    .unwrap();
+}

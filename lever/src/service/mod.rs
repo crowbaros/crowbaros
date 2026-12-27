@@ -932,6 +932,35 @@ impl Service {
             .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
     }
 
+    fn remote_status(&self) -> crowbar_protocol::lever::RemoteStatus {
+        let mut status = crowbar_protocol::lever::RemoteStatus {
+            roots: self.fulcrum.asking_threads(),
+            shares: self
+                .turns
+                .shares()
+                .waiting_shares()
+                .filter(|share| !share.resolving)
+                .map(|share| share.thread_id.clone())
+                .collect(),
+            prompts: Default::default(),
+        };
+        status.shares.sort_unstable();
+        status.shares.dedup();
+        for waiting in self.turns.waiting_requests() {
+            if matches!(waiting.target, turns::RequestTarget::Harness(_)) || waiting.record.secret.is_some() {
+                status
+                    .prompts
+                    .entry(waiting.thread_id.clone())
+                    .or_default()
+                    .push(wire::request_wire(&waiting.record));
+            }
+        }
+        for prompts in status.prompts.values_mut() {
+            prompts.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        }
+        status
+    }
+
     fn waiting_on_person(&self, thread: &str) -> bool {
         self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
     }

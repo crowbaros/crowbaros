@@ -294,6 +294,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProjectCapabilities { .. }
         | ClientRequest::SetNewThread { .. } => true,
         ClientRequest::Status
+        | ClientRequest::RemoteStatus
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
@@ -768,6 +769,7 @@ fn expected_provider(value: &Value) -> Decoded<Option<Box<crowbar_protocol::leve
 fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
+        "remote-status" => ClientRequest::RemoteStatus,
         "watch" => ClientRequest::Watch,
         "stop" | "stop-all" if value.get("task").is_some() => {
             return refused("Use withdraw-task to stop a waiting task.");
@@ -2208,6 +2210,7 @@ mod tests {
         };
         let mut requests = vec![
             ClientRequest::Status,
+            ClientRequest::RemoteStatus,
             ClientRequest::Watch,
             ClientRequest::List {
                 watch: true,

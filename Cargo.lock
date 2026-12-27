@@ -534,6 +534,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-tungstenite"
+version = "0.35.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6ab5b7664abf9ccae07576888c72bc93750c7090c1ff4ffee9317cc05d11618"
+dependencies = [
+ "atomic-waker",
+ "futures-core",
+ "futures-io",
+ "futures-task",
+ "log",
+ "pin-project-lite",
+ "tungstenite",
+]
+
+[[package]]
 name = "atomic"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1737,6 +1752,7 @@ name = "crowbar-protocol"
 version = "0.1.0"
 dependencies = [
  "crowbar-ipc",
+ "getrandom 0.4.4",
  "proptest",
  "rustix",
  "serde",
@@ -1759,6 +1775,30 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "crowbar-remote"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-tungstenite",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-protocol",
+ "getrandom 0.4.4",
+ "httparse",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "sha2 0.10.9",
+ "smol",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -8800,6 +8840,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
+]
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "log",
+ "rand 0.10.4",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

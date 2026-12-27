@@ -85,6 +85,14 @@ impl FulcrumLink {
         self.manager.as_mut().is_some_and(FulcrumWaylandManager::wants_write)
     }
 
+    pub(super) fn asking_threads(&self) -> Vec<String> {
+        self.manager
+            .iter()
+            .flat_map(FulcrumWaylandManager::asking_threads)
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(super) fn waiting_on_person(&self, thread: &str) -> bool {
         self.manager.as_ref().is_some_and(|mgr| mgr.waiting_on_person(thread))
     }

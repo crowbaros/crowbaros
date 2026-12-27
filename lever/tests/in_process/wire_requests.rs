@@ -133,6 +133,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AgentHome(_)
         | ClientRequest::Fleet(_)
+        | ClientRequest::RemoteStatus
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -189,6 +190,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
     let thread = || NO_SUCH_THREAD.to_string();
     vec![
         ClientRequest::Status,
+        ClientRequest::RemoteStatus,
         ClientRequest::Watch,
         ClientRequest::List {
             watch: false,

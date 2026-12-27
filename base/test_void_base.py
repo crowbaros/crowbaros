@@ -701,7 +701,8 @@ class Desktop(BuildFixture):
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
-            'crowbar-launcher', 'crowbar-identity', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
+            'crowbar-launcher', 'crowbar-identity', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent',
+            'crowbar-remote', 'crowbar-portal',
             'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-recorder',
             'crowbar-vendor-updates', 'crowbar-zone-suggestions'])
         self.assertEqual(args[1::2], image.workspace_programs())

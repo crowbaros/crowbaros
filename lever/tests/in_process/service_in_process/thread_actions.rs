@@ -1823,6 +1823,13 @@ fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_threa
         .find(|b| b.message["event"] == "request")
         .unwrap()
         .message;
+    let status = json!({"op":"remote-status"});
+    let pending = pair
+        .service
+        .handle_request(8, true, false, &status, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(pending["prompts"][&pair.caller][0]["request"], event["request"]);
     assert!(!event["answers"].to_string().contains("always"));
     assert_eq!(pair.answer(&event, "always")["code"], "invalid-answer");
     let forged = json!({"op":"answer","thread":pair.caller,"request":event["request"],"answer":"once"});
@@ -1834,6 +1841,12 @@ fn native_permission_for_a_thread_action_cannot_be_granted_forever_or_by_a_threa
     assert_eq!(refused["code"], "unauthorized", "{refused}");
     assert_eq!(pair.answer(&event, "once")["reply"], "ok");
     let card = pair.request(&pair.send("queue"));
+    let pending = pair
+        .service
+        .handle_request(8, true, false, &status, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(pending["prompts"], json!({}));
     assert_eq!(pair.answer(&card, "no")["reply"], "ok");
     assert_eq!(pair.next()["ok"], false);
     pair.assert_no_delivery();
@@ -1891,6 +1904,29 @@ fn allowance_replies_preserve_the_confirmed_root_asks_seen_by_wait_thread() {
         }
         assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
         assert_eq!(result(&pair.response(&wait))["waiting_on_person"], waiting);
+        let status = json!({"op":"remote-status"});
+        let reply = pair
+            .service
+            .handle_request(15, true, false, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        let roots = if waiting { json!([pair.target]) } else { json!([]) };
+        assert_eq!(
+            reply,
+            json!({"reply":"remote-status","roots":roots,"shares":[],"prompts":{}})
+        );
+        let refused = pair
+            .service
+            .handle_thread_request(16, true, &pair.caller, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["code"], "unauthorized");
+        let surface = pair
+            .service
+            .handle_request(17, false, false, &status, &mut pair.log)
+            .reply
+            .unwrap();
+        assert_eq!(surface["code"], "unsupported");
     }
 }
 
@@ -4185,4 +4221,36 @@ fn a_send_behind_messages_that_wait_for_the_person_says_so() {
             "{delivery}: {refused}"
         );
     }
+}
+
+#[test]
+fn the_person_can_follow_and_reply_to_a_thread_while_fulcrum_is_locked() {
+    let mut pair = Pair::new("full-access");
+    pair.fulcrum.set_locked(true);
+    let clipboard = json!({"op":"mcp-call","auth":pair.auth,"session":pair.token,"meta_session":"main",
+        "tool":"read_clipboard","arguments":{}});
+    let refused = pair.response(&clipboard);
+    assert!(
+        refused["text"].as_str().is_some_and(|text| text.contains("locked")),
+        "{refused}"
+    );
+    let mut person = |request| {
+        pair.service
+            .handle_request(15, true, false, &request, &mut pair.log)
+            .reply
+            .unwrap()
+    };
+    let list = person(json!({"op":"list","watch":true,"archived":true}));
+    assert!(
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["thread"] == pair.target && t["working"] == true)
+    );
+    assert_eq!(person(json!({"op":"remote-status"}))["reply"], "remote-status");
+    let reply = person(json!({"op":"send","thread":pair.target,"text":"Check the last paragraph."}));
+    assert_eq!(reply["reply"], "queued", "{reply}");
+    let history = person(json!({"op":"resume","thread":pair.target}));
+    assert_eq!(history["turns"][0]["queued"][0]["text"], "Check the last paragraph.");
 }
