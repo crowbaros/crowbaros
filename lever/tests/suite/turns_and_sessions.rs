@@ -902,16 +902,26 @@ fn compare_documented_versions(blocks: &[Value], mut endings: Value) {
         request["thread"] = json!(parent);
         request["group"] = receipt["group"].clone();
     }
-    let mut page = Value::Null;
+    let assigned = receipt["tasks"].as_array().unwrap();
+    assert_eq!(assigned.len(), 2, "{receipt}");
     wait_until("two finished versions", || {
-        page = ask_lever(&mut peer, inspect.clone());
-        assert_eq!(page["reply"], "versions", "{page}");
-        let rows = page["versions"].as_array().unwrap();
-        rows.len() == 2
-            && rows
+        let history = ask_lever(&mut peer, json!({"op":"tasks","thread":parent}));
+        assert_eq!(history["reply"], "tasks", "{history}");
+        let tasks = history["tasks"].as_array().unwrap();
+        assigned.iter().all(|member| {
+            tasks
                 .iter()
-                .all(|row| row["latest"]["outcome"] == "done" && row.get("blocked").is_none())
+                .any(|task| task["id"] == member["task"] && task["state"] == "done")
+        })
     });
+    let page = ask_lever(&mut peer, inspect);
+    assert_eq!(page["reply"], "versions", "{page}");
+    let rows = page["versions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{page}");
+    for row in rows {
+        assert_eq!(row["latest"]["outcome"], "done", "{row}");
+        assert!(row.get("blocked").is_none(), "{row}");
+    }
     choose["review"] = page["review"].clone();
     for (i, task) in choose["selected"].as_array_mut().unwrap().iter_mut().enumerate() {
         *task = receipt["tasks"][i]["task"].clone();
