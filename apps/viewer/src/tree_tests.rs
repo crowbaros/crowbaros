@@ -2,6 +2,7 @@
 use super::*;
 
 mod menu;
+mod messages;
 mod wallpaper;
 
 use crowbar_ui::assert_window_tree;

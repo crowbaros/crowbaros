@@ -89,7 +89,7 @@ impl Viewer {
                         s.focus.focus(w, cx);
                         s.fill.selected = None;
                         s.fill.anchor = Some((page, x, y));
-                        s.status = format!("Page {} · S Signature · T Text · D Date", page + 1);
+                        s.report(format!("Page {} · S Signature · T Text · D Date", page + 1), cx);
                         cx.notify();
                     });
                     cx.stop_propagation();

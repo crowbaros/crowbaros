@@ -224,8 +224,25 @@ impl Render for Viewer {
         } else {
             w.set_window_title("Viewer");
         }
+        let chrome = self.layers().chrome_shown();
+        let footer_status = if !self.status.is_empty() {
+            self.status.clone()
+        } else if let Some(citation) = &self.citation {
+            citation.label.clone()
+        } else if self.is_current_page_scanned() {
+            "Scanned page · No selectable text".into()
+        } else {
+            String::new()
+        };
+        let updated = self.previous.is_some() && self.can_change_file();
+        let mut message = self
+            .hud
+            .text()
+            .filter(|text| !chrome || *text == footer_status)
+            .map(|text| hud_toast(text.to_owned(), updated, !chrome, p));
+        let has_message = message.is_some();
         let content: AnyElement = if let Some(Document::Media(media)) = &self.document {
-            media_view::surface(self, media, w, cx)
+            media_view::surface(self, media, message.take(), w, cx)
         } else if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
             let (width, height) = self.pdf_layout();
@@ -723,7 +740,7 @@ impl Render for Viewer {
             }
             let active_placement = self.pdf_page_placement(self.page);
             let max_scroll_x = active_placement.max_scroll_x;
-            let mut page_column = div().flex_1().min_w_0().h_full().flex().flex_col().child(
+            let mut page_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(
                 div()
                     .id("page-scroll")
                     .on_mouse_down(
@@ -844,7 +861,7 @@ impl Render for Viewer {
                         ),
                 );
             }
-            row = row.child(page_column);
+            row = row.child(page_column.children(message.take()));
             if self.text && chrome {
                 row = row.child(
                     div()
@@ -1012,7 +1029,6 @@ impl Render for Viewer {
                 )
                 .into_any_element()
         };
-        let chrome = self.layers().chrome_shown();
         let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
@@ -1026,10 +1042,12 @@ impl Render for Viewer {
                 .track_focus(&self.focus)
                 .role(Role::Group)
                 .aria_label(if has { "Picture or page" } else { "No file open" })
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(content),
+                .child(content)
+                .children(message),
         );
         if self.inspector
             && chrome
@@ -1096,7 +1114,7 @@ impl Render for Viewer {
                     })),
             );
         }
-        if self.previous.is_some() && self.can_change_file() {
+        if updated {
             body = body.child(self.update_pill(w));
         }
         let weak = cx.weak_entity();
@@ -1387,31 +1405,8 @@ impl Render for Viewer {
                     .child(self.button("cancel", "Cancel", Dismiss, true, w)),
             );
         }
-        let footer_status = if !self.status.is_empty() {
-            self.status.clone()
-        } else if let Some(citation) = &self.citation {
-            citation.label.clone()
-        } else if self.is_current_page_scanned() {
-            "Scanned page · No selectable text".into()
-        } else {
-            String::new()
-        };
         let has_room_for_source = footer_status.is_empty() || self.has_roomy_footer();
-        let hud = self
-            .hud
-            .text()
-            .filter(|text| !chrome || *text == footer_status)
-            .map(|text| {
-                let bars = if !chrome {
-                    px(0.)
-                } else if playing_media {
-                    p.grow(FOOTER_HEIGHT) + p.grow(media_view::CONTROLS_HEIGHT) + px(media_view::TIMELINE_HEIGHT)
-                } else {
-                    p.grow(FOOTER_HEIGHT)
-                };
-                hud_toast(text.to_owned(), bars, p)
-            });
-        let shown_status = if chrome && hud.is_some() {
+        let shown_status = if chrome && has_message {
             String::new()
         } else {
             footer_status.clone()
@@ -1609,17 +1604,17 @@ impl Render for Viewer {
             .when(
                 !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
                 |root| root.child(self.quiet_controls(w)),
-            )
-            .children(hud);
+            );
         let menu = self.menu.as_ref().map(|menu| menu.overlay(&cx.entity(), p, w));
         surface.child(content).children(sheet).children(menu).into_any_element()
     }
 }
 
-fn hud_toast(text: String, bars: Pixels, p: UiPalette) -> impl IntoElement {
+fn hud_toast(text: String, above_update: bool, announced: bool, p: UiPalette) -> gpui::Div {
+    let update = if above_update { p.grow(32.) } else { px(0.) };
     div()
         .absolute()
-        .bottom(bars + px(24.))
+        .bottom(update + px(24.))
         .px(px(16.))
         .left_0()
         .right_0()
@@ -1628,10 +1623,9 @@ fn hud_toast(text: String, bars: Pixels, p: UiPalette) -> impl IntoElement {
         .child(
             div()
                 .id("hud")
+                .debug_selector(|| "Message".into())
                 .min_w_0()
-                .when(bars == px(0.), |toast| {
-                    toast.role(Role::Status).aria_label(text.clone())
-                })
+                .when(announced, |toast| toast.role(Role::Status).aria_label(text.clone()))
                 .px(px(12.))
                 .py(px(6.))
                 .rounded(px(8.))

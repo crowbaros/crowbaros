@@ -1266,9 +1266,9 @@ impl Viewer {
                 edit,
                 value,
             ) {
-                Ok(message) => self.status = message,
+                Ok(message) => self.report(message, cx),
                 Err(error) => {
-                    self.status = error;
+                    self.report(error, cx);
                     self.prompt = Some(prompt);
                     self.field.update(cx, |f, cx| f.focus(w, cx));
                 }

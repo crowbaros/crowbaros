@@ -115,14 +115,15 @@ impl Viewer {
     pub(crate) fn end_fill_drag(&mut self) {
         self.fill.drag = None;
     }
-    fn place(&mut self, mark: Mark, page: usize) -> Result<(), String> {
-        self.status = self.fill.place(
+    fn place(&mut self, mark: Mark, page: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        let message = self.fill.place(
             self.page_sizes.get(&page),
             self.visible_page_rect(page),
             mark,
             page,
             None,
         )?;
+        self.report(message, cx);
         Ok(())
     }
     pub(crate) fn toggle_fill(&mut self, _: &FillSign, w: &mut Window, cx: &mut Context<Self>) {
@@ -135,7 +136,7 @@ impl Viewer {
         if self.fill.active {
             self.dismiss_fill(cx);
         } else if pdf.encrypted {
-            self.status = "Choose an unencrypted PDF for Fill & Sign.".into();
+            self.report("Choose an unencrypted PDF for Fill & Sign.", cx);
         } else {
             self.fill.active = true;
             self.fill.directory = ink::directory().ok();
@@ -144,7 +145,7 @@ impl Viewer {
             self.text_focus_pending = false;
             self.clamp_pdf_scroll_x();
             self.fetch_pages(cx);
-            self.status = "Click a spot or drag an item. Arrows move · Shift+arrows resize".into();
+            self.report("Click a spot or drag an item. Arrows move · Shift+arrows resize", cx);
         }
         self.focus.focus(w, cx);
         cx.notify();
@@ -169,11 +170,12 @@ impl Viewer {
             self.fetch_tiles(cx);
             self.fill.selected = None;
             self.fill.anchor = None;
-            self.status = if self.fill.items.is_empty() {
-                String::new()
+            let message = if self.fill.items.is_empty() {
+                ""
             } else {
-                "Reopen Fill & Sign to edit or save a copy.".into()
+                "Reopen Fill & Sign to edit or save a copy."
             };
+            self.report(message, cx);
         }
         cx.notify();
         true
@@ -209,13 +211,13 @@ impl Viewer {
         let result = match cmd {
             Command::Signature => {
                 if let Some(ink) = self.fill.signature.clone() {
-                    self.place(Mark::Ink(ink), page)
+                    self.place(Mark::Ink(ink), page, cx)
                 } else {
                     self.read_library(None, true, cx);
                     Ok(())
                 }
             }
-            Command::Date => self.place(Mark::Date(today()), page),
+            Command::Date => self.place(Mark::Date(today()), page, cx),
             Command::Text => {
                 self.ask(Prompt::FillText(page, None), w, cx);
                 Ok(())
@@ -241,7 +243,7 @@ impl Viewer {
                     {
                         self.retired.push(ink.preview.clone());
                     }
-                    self.status = "Item removed.".into();
+                    self.report("Item removed.", cx);
                 }
                 Ok(())
             }
@@ -312,7 +314,7 @@ impl Viewer {
             }
         };
         if let Err(e) = result {
-            self.status = e;
+            self.report(e, cx);
         }
         cx.notify();
     }
@@ -409,11 +411,11 @@ impl Viewer {
                 match result {
                     Ok(ink) => {
                         s.set_candidate(Some(ink));
-                        s.status = "Keep this signature for reuse on this account.".into();
+                        s.report("Keep this signature for reuse on this account.", cx);
                     }
                     Err(e) => {
                         s.set_candidate(None);
-                        s.status = e;
+                        s.report(e, cx);
                     }
                 }
                 cx.notify();
@@ -445,7 +447,7 @@ impl Viewer {
                         s.threshold(t, cx);
                     }
                     Ok(None) => (),
-                    Err(e) => s.status = e,
+                    Err(e) => s.report(e, cx),
                 }
                 cx.notify();
             });
@@ -480,18 +482,18 @@ impl Viewer {
                         match image {
                             Ok(Some(image)) => {
                                 s.fill.signature = Some(image.clone());
-                                s.status = "Use this signature or import another.".into();
-                                if place && let Err(e) = s.place(Mark::Ink(image), s.target_page()) {
-                                    s.status = e;
+                                s.report("Use this signature or import another.", cx);
+                                if place && let Err(e) = s.place(Mark::Ink(image), s.target_page(), cx) {
+                                    s.report(e, cx);
                                 }
                             }
                             Ok(None) => {
-                                s.status = "Import a transparent PNG or a photo of dark ink on white paper.".into();
+                                s.report("Import a transparent PNG or a photo of dark ink on white paper.", cx);
                             }
-                            Err(e) => s.status = e,
+                            Err(e) => s.report(e, cx),
                         }
                     }
-                    Err(e) => s.status = e,
+                    Err(e) => s.report(e, cx),
                 }
                 cx.notify();
             });
@@ -529,7 +531,7 @@ impl Viewer {
                         s.set_candidate(None);
                         s.read_library(path, keep, cx);
                     }
-                    Err(e) => s.status = e,
+                    Err(e) => s.report(e, cx),
                 }
                 cx.notify();
             });
@@ -542,7 +544,7 @@ impl Viewer {
             return;
         };
         if self.fill.items.is_empty() {
-            self.status = "Add text, a date or a signature first.".into();
+            self.report("Add text, a date or a signature first.", cx);
             return;
         }
         let source = source.clone();
@@ -553,7 +555,7 @@ impl Viewer {
             Some(&format!("{stem}-signed.pdf")),
         );
         self.busy = true;
-        self.status = "Choose a new PDF filename.".into();
+        self.report("Choose a new PDF filename.", cx);
         let items = self.fill.items.clone();
         let revision = self.fill.draft.revision();
         cx.spawn_in(w, async move |this, cx| {
@@ -573,7 +575,7 @@ impl Viewer {
             let _ = this.update_in(cx, |s, w, cx| {
                 s.focus.focus(w, cx);
                 s.busy = false;
-                s.status = match result {
+                let message = match result {
                     Ok(Some(dest)) => {
                         s.fill.draft.saved(revision);
                         format!("Saved {}", dest.display())
@@ -581,6 +583,7 @@ impl Viewer {
                     Ok(None) => "Save canceled. Your items are still here.".into(),
                     Err(e) => e,
                 };
+                s.report(message, cx);
                 cx.notify();
             });
         })

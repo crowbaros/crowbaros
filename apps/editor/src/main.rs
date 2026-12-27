@@ -193,7 +193,7 @@ impl Editor {
         }
         let quote = self.quote(cx);
         self.focus_buffer(window, cx);
-        crowbar_ui::quote::open(quote, cx, |editor, error| editor.message = error);
+        crowbar_ui::quote::open(quote, cx, |editor, error, _| editor.message = error);
     }
 
     fn open_menu(&mut self, _: &OpenMenu, w: &mut Window, cx: &mut Context<Self>) {

@@ -534,8 +534,10 @@ alone. Both work for a still image, the animation frame on screen and, in
 Media tools, the current video frame.
 
 The footer shows the saved source of the desktop's wallpaper. In a window
-under 900px wide, each new message also appears in full above the footer for
-as long as it takes to read. The footer then keeps it in place of the source.
+under 900px wide, or a wider one with larger text, each result, instruction
+and error also appears in full over the picture for as long as it takes to
+read, clear of any open panel. The footer then keeps it in place of the
+source.
 **Follow theme wallpaper** under **Desktop** releases that pin and returns to
 the current design's last picture. If the selected artwork is missing or
 invalid, the picture stays pinned. **Follow desktop wallpaper** under **Lock

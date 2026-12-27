@@ -13,9 +13,6 @@ use crowbar_actions::{
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
-pub(crate) const CONTROLS_HEIGHT: f32 = 44.;
-pub(crate) const TIMELINE_HEIGHT: f32 = 12.;
-
 pub(crate) struct Media {
     activity: MediaActivity,
     playback: Playback,
@@ -968,7 +965,13 @@ fn timeline_fraction(at: u64, duration: u64) -> f32 {
     at.min(duration) as f32 / duration.max(1) as f32
 }
 
-pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context<Viewer>) -> AnyElement {
+pub(crate) fn surface(
+    view: &Viewer,
+    media: &Media,
+    message: Option<gpui::Div>,
+    w: &Window,
+    cx: &mut Context<Viewer>,
+) -> AnyElement {
     let p = view.palette;
     let info = &media.latest.source.info;
     let state = media.latest.state;
@@ -977,6 +980,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         let _ = write!(position, " / {}", clock(duration));
     }
     let center = div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
@@ -1004,7 +1008,8 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .text_size(p.interface.px(20.))
                 .child("Audio")
                 .into_any_element()
-        });
+        })
+        .children(message);
     let duration = info.duration().unwrap_or_default();
     let progress = timeline_fraction(media.position(), duration);
     let preview = view.scrub_at.and_then(|at| {
@@ -1042,7 +1047,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
     .aria_label("Playback position")
     .aria_keyshortcuts("F6 ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight")
     .aria_value(clock(media.position()))
-    .h(px(if timeline_hover { 32. } else { TIMELINE_HEIGHT }))
+    .h(px(if timeline_hover { 32. } else { 12. }))
     .w_full()
     .bg(rgb(p.line))
     .child(
@@ -1136,7 +1141,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
         .justify_center()
         .gap(px(8.))
         .w_full()
-        .h(p.grow(CONTROLS_HEIGHT))
+        .h(p.grow(44.))
         .flex_shrink_0()
         .child(
             view.button("back-five", "Back 5 s", Previous, true, w)
