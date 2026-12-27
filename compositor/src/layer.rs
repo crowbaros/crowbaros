@@ -273,7 +273,9 @@ impl State {
         let moving_cards = pins && layer.mapped && has_buffer && layer.current == placement;
         let focus_changed = layer.mapped != has_buffer
             || (has_buffer && (layer.current.keyboard != placement.keyboard || layer.current.layer != placement.layer));
+        let asked_before = layer.mapped && layer.asks_for_every_key();
         layer.current = placement;
+        let asks_for_every_key = !asked_before && layer.asks_for_every_key();
         if !layer.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {
@@ -338,6 +340,9 @@ impl State {
         } else if focus_changed {
             if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
                 self.forget_desktop_keyboard_focus();
+            }
+            if asks_for_every_key && self.is_lock_screen(surface) {
+                self.set_keyboard_focus(Some(surface));
             }
             self.refresh_keyboard_focus();
         }

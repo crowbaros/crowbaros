@@ -5,15 +5,25 @@
 //! While it is locked, the lock screen hears the person's keys at once, so
 //! that they type their password with nothing first.
 //!
-//! While it is locked, the shell's lock screen, its layer surface whose
-//! namespace is [`LOCK_NAMESPACE`], is the only thing drawn, on the displays
-//! it is on; every other display is blank. Input goes to the lock screen
-//! alone: nothing else can be under the pointer or have the keyboard, and no
-//! chord of the compositor's acts. The person's recorder is told, and each of
-//! its sessions stops, before `lock` returns. The recorder lets go of the
-//! microphone and then ends those sessions, and the displays stay blank until
-//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps
-//! nobody from the lock screen. Else one that shows says that nothing listens.
+//! While it is locked, the shell's lock screen, its layer surfaces whose
+//! namespace is [`LOCK_NAMESPACE`], one for each display, is the only thing
+//! drawn; a display without one is blank, as one just plugged in is. Input
+//! goes to the lock screen alone: nothing else can be under the pointer or
+//! have the keyboard, and no chord of the compositor's acts.
+//!
+//! The pointer reaches the lock surface under it. The keyboard goes to one
+//! that asks for exclusive keyboard interactivity, and to nobody while none
+//! does, so a click on one that does not ask only tells the shell. The shell
+//! moves the keyboard by asking on the new surface and no longer on the old
+//! one, in either order. Where several ask, the one that asked or was clicked
+//! last has it, and keeps it. When that one goes or stops asking, the last
+//! mapped of the others that ask has it at once.
+//!
+//! The person's recorder is told, and each of its sessions stops, before `lock`
+//! returns. The recorder lets go of the microphone and then ends those
+//! sessions, and the displays stay blank until it has, or for
+//! [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps nobody from the
+//! lock screen. Else one that shows says that nothing listens.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock

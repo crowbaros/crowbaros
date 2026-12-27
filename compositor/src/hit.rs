@@ -77,11 +77,11 @@ impl State {
         let point = (x.floor() as i32, y.floor() as i32);
         // While locked, restrict pointer hit-testing to the lock screen layer.
         if self.locked() {
-            let hit = self.layers.iter().rev().find_map(|surface| {
-                (surface.mapped && self.is_lock_screen(surface.surface))
-                    .then(|| self.layer_hit(surface, (x, y)))
-                    .flatten()
-            })?;
+            let hit = self
+                .mapped_layers()
+                .filter(|layer| self.is_lock_screen(layer.surface))
+                .filter_map(|layer| self.layer_hit(layer, (x, y)))
+                .last()?;
             return Some(hit.into());
         }
         let layers = |kinds: [u32; 2]| {
