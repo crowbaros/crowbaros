@@ -1,13 +1,13 @@
 use super::super::ProjectError;
 use super::super::history::{Contents, Large, Scope, Snapshot, changed_paths, common_base};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_POINTS: i64 = 32;
 const MAX_KEPT: i64 = 1 << 30;
@@ -240,27 +240,49 @@ fn has_contents(conn: &Connection, digest: &Digest) -> rusqlite::Result<bool> {
         .query_row([digest], |row| row.get(0))
 }
 
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let until = Instant::now() + BUSY_TIME;
+    loop {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(until.saturating_duration_since(Instant::now()))?;
+        match conn.execute_batch(
+            "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+             PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
+        ) {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) && Instant::now() < until =>
+            {
+                drop(conn);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => {
+                result?;
+                conn.busy_timeout(BUSY_TIME)?;
+                conn.execute_batch(SCHEMA)?;
+                return Ok(conn);
+            }
+        }
+    }
+}
+
 impl Book {
     pub(super) fn open(path: &Path) -> Result<Self, ProjectError> {
-        std::fs::OpenOptions::new()
-            .create(true)
+        if let Err(error) = std::fs::OpenOptions::new()
+            .create_new(true)
             .write(true)
-            .truncate(false)
             .mode(0o600)
             .open(path)
-            .map_err(|error| ProjectError::Storage(format!("Could not open the saved recovery points: {error}")))?;
-        let open = || {
-            let conn = Connection::open(path)?;
-            conn.busy_timeout(BUSY_TIME)?;
-            conn.execute_batch(
-                "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
-                 PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
-            )?;
-            conn.execute_batch(SCHEMA)?;
-            Ok(conn)
-        };
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(ProjectError::Storage(format!(
+                "Could not open the saved recovery points: {error}"
+            )));
+        }
         Ok(Self {
-            conn: open().map_err(|error| storage(&error))?,
+            conn: connect(path).map_err(|error| storage(&error))?,
             free: free_space,
             folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
         })

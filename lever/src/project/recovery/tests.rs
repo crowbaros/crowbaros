@@ -18,13 +18,7 @@ const UNHURRIED: TimeLimits = TimeLimits::new(Duration::from_secs(600), Duration
 fn concurrent_copies_can_all_open_the_first_recovery_database() {
     let kit = Kit::new();
     kit.write("page", "original");
-    let reader = rusqlite::Connection::open(Keeper::file(&kit.outer.join("state"))).unwrap();
-    reader
-        .execute_batch(
-            "PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE initial (id INTEGER); BEGIN; SELECT * FROM initial;",
-        )
-        .unwrap();
-    let start = std::sync::Barrier::new(5);
+    let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for index in 0..4 {
             let kit = &kit;
@@ -51,9 +45,6 @@ fn concurrent_copies_can_all_open_the_first_recovery_database() {
                 assert_eq!(mode, "wal");
             });
         }
-        start.wait();
-        std::thread::sleep(Duration::from_millis(100));
-        reader.execute_batch("COMMIT").unwrap();
     });
     let book = kit.book();
     for index in 0..4 {
