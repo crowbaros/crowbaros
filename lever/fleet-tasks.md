@@ -41,6 +41,11 @@ command approval, Share, root allowance, credential or executable trust.
 Keep private information out of free text, including briefs and answers.
 The result is text from the assigned turn, limited to 16 KiB plus a notice
 for longer answers. Read the complete record on its own machine.
+If the answer cannot be shared, you’ll see “The answer is available only
+on the assigned machine.” Later contacts keep that choice. If the owner
+deletes the finished child, the next contact returns its identity and
+final state with a deletion notice. This replaces the result excerpt.
+Reports already delivered to the parent stay in its conversation.
 
 The machine is part of your choice. If the work fails and the Agent
 proposes a local replacement, Lever asks even when the instance, Model
@@ -68,11 +73,20 @@ answer has no receipt, check the request again before trying to answer.
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
 Stop a whole group in the drawer or with
 `crowbar-agent stop-group PARENT GROUP`. Stopping the parent also suppresses
-the automatic report. After a group or parent Stop, run `fleet sync` for
-each attached member to send its Stop and check the outcome. Lever
+the automatic report. Stop ends any unsent members in scope locally, even
+if the pairing is gone. After a group or parent Stop, run `fleet sync` for
+each remaining attached member to send its Stop and check the outcome. Lever
 keeps the request until the destination confirms what happened. A result
 may have arrived first. A child made independent on its own machine
 keeps working. Control that thread there.
+
+If the pairing is gone, the destination thread was deleted or the machine
+is unreachable, check the task on that machine if you can. To give up
+waiting for an unconfirmed member, run `crowbar-agent fleet close PARENT TASK`
+on the parent machine. **This only ends the local wait.** It sends no Stop.
+Work may still be running on the assigned machine. The parent records
+“Outcome unknown” and frees the place. Closing is final. Lever cannot
+start, sync, answer or stop that member again from the parent.
 
 ## A group across machines
 
@@ -81,7 +95,8 @@ single `fleet assign`. Each set names its own destination and thread. The
 parent saves the complete ordered group before sending briefs. To collect
 results, run `fleet sync` for each task when its owner is reachable. You can
 see a partial result while another member is offline. The original parent
-can receive one automatic report when all results are in. Reading a result
+can receive one automatic report when all members have ended. It includes
+the available results and identifies any unknown outcomes. Reading a result
 or repeating a contact cannot schedule a second copy. The usual recovery
 rules hold reports after an interruption. Check the parent before releasing
 a held report. A stopped group never restarts itself.
@@ -131,6 +146,25 @@ complete offered ticket and limits. Only a receipt with the matching
 
 ```json
 {"op":"fleet","action":"answer-task","thread":"t-a","task":"task-1","address":"127.0.0.1:4200","ticket":{"origin":"b","destination":"a","pairing":"p","route":"open","thread":"t-child","turn":1,"request":"r-1"},"answer":{"choice":"reply","answers":["Second"]},"limits":{"status":"available","capacity":{"limit":3,"active":1,"available":2}}}
+```
+
+A receipt with `notice` set to `withheld` or `deleted` carries the fixed
+notice in `result`. For a member stopped before its first contact, the
+origin replies locally with `StoppedBeforeSending`.
+
+```json
+{"reply":"fleet","result":"stopped-before-sending","pair":{"local":{"id":"a","name":"Book"},"peer":{"id":"b","name":"Desk"},"pairing":"p"},"receipt":{"id":{"origin":"a","destination":"b","pairing":"p","parent":"t-a","turn":1,"group":"group-1","task":"task-1","position":0,"thread":"t-b"},"state":"stopped","limits":{"status":"unverified"},"independent":false}}
+```
+
+Only the origin handles `CloseTask`. It requires a member whose outcome
+is unconfirmed. Repeating it after closure returns the same reply.
+
+```json
+{"op":"fleet","action":"close-task","thread":"t-a","task":"task-1"}
+```
+
+```json
+{"reply":"fleet","result":"closed-task","thread":"t-a","task":"task-1"}
 ```
 
 The service constructs typed network operations from the saved assignment.

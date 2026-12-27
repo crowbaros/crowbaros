@@ -2242,9 +2242,15 @@ Lever to inspect or settle a request on its service loop.
   fixed group before sending. The destination checks its own folder,
   delegation policy, capacity and exact target. It records the original
   member and its local child in one transaction. Duplicate starts recover
-  that child. A prior Stop or refusal also survives a retry. A deleted
-  record leaves only the binding needed to prevent another start.
-- An outstanding Stop stays unconfirmed until the destination responds.
+  that child. A prior Stop or refusal also survives a retry. The owner
+  remembers when it withheld an answer. Deleting a finished child leaves
+  its thread ID, turn, attachment and outcome so the owner can return a
+  deletion notice. Deleting the destination leaves only the binding
+  needed to prevent another start.
+- Stop ends unsent members locally. Once contacted, a member's Stop stays
+  unconfirmed until the destination responds. The person can close an
+  unconfirmed member locally with an unknown outcome. This releases its
+  place and ends further contacts without claiming the work has stopped.
   Each assignment question belongs to its child and requires the current
   destination limits and a live ticket. Only the origin collects the
   group's attributed results for the usual single parent report. A

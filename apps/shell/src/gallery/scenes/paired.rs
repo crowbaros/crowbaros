@@ -36,6 +36,7 @@ pub(super) fn assignment(task: &mut TaskSummary, stopped: bool) {
         machine: machine("Desk", if task.id == "restart" { "A" } else { "B" }),
         thread: "review".into(),
         state,
+        notice: None,
         unconfirmed: task.id == "restart" || state == FleetTaskState::Stopping,
         child: Some(FleetChild {
             thread: if task.id == "limit" { "timeouts" } else { "parent" }.into(),

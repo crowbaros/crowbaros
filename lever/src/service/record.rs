@@ -24,17 +24,17 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
     CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
-    DiscussionSeat, FinishedTask, GroupStop, IncomingAssignment, LeftAct, NewNotice, NewQueuedTurn, NewRequest,
-    NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate, PlacesTaken, PostResult,
-    PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said,
-    SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch, SubagentPatch,
+    DiscussionSeat, FinishedTask, GroupStop, IncomingAssignment, IncomingResult, LeftAct, NewNotice, NewQueuedTurn,
+    NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, OutgoingTask, PendingMoveUpdate, PlacesTaken,
+    PostResult, PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ResultRead, RunningTasks,
+    Said, SameSessionTarget, SavedAccess, SideLink, Speaker, StandingChoice, Store, SubagentActPatch, SubagentPatch,
     SubagentRecord, TaskEnding, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, TaskStop, ThreadMeta,
     ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles,
     WaitRecord, WaitingTask,
 };
 use crowbar_protocol::lever::{
-    ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetWork, RECORDING_ACT, StartNeed,
-    TOOL_GENERATE_IMAGE,
+    ActState, Assignment, ErrorCode, FleetPair, FleetTaskId, FleetTaskReceipt, FleetTaskState, FleetWork,
+    RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE,
 };
 use crowbar_protocol::lever::{
     ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch,
@@ -1224,7 +1224,7 @@ impl<'a> Recorded<'a> {
         self.store.incoming_assignment(id, work)
     }
 
-    pub(super) fn fleet_result(&self, task: &str) -> Result<Option<String>, String> {
+    pub(super) fn fleet_result(&self, task: &str) -> Result<IncomingResult, String> {
         self.store.fleet_result(task)
     }
 
@@ -2351,6 +2351,19 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn close_incoming(&self, id: &FleetTaskId, refused: Option<&FleetWork>) -> Result<(), String> {
         self.store.close_incoming(id, refused)
+    }
+
+    pub(super) fn withhold_fleet_result(&self, task: &str) -> Result<(), String> {
+        self.store.withhold_fleet_result(task)
+    }
+
+    pub(super) fn end_fleet_wait(
+        &mut self,
+        outgoing: &OutgoingTask,
+        state: FleetTaskState,
+    ) -> Result<Broadcast, String> {
+        let finished = self.store.end_fleet_wait(outgoing, state, unix_now())?;
+        Ok(self.task_ended(finished))
     }
 
     pub(super) fn fleet_revoked(&mut self, pair: &FleetPair) -> Result<Vec<Broadcast>, String> {

@@ -1979,12 +1979,13 @@ mod tests {
             ("question", false, "Waiting for you"),
             ("question", true, "Awaiting confirmation"),
             ("stopping", true, "Stop requested"),
+            ("outcome-unknown", false, "Outcome unknown"),
             ("stopped", false, "Stopped"),
             ("done", false, "Done"),
         ] {
             let member: TaskSummary = serde_json::from_value(json!({
                 "id":"member","group":"first","turn":1,"position":0,"access":"commands","started":2,
-                "state":if matches!(state,"stopped"|"done") {state} else {"working"},
+                "state":if matches!(state,"stopped"|"done") {state} else if state=="outcome-unknown" {"failed"} else {"working"},
                 "instance":"work","model":"example","mode":"read-only+never",
                 "excerpt":(state=="done").then_some("Checked the draft."),
                 "fleet":{"direction":"outgoing","machine":{"id":"abcdefgh1234","name":"Desk"},

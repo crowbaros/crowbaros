@@ -19,6 +19,7 @@ pub(crate) enum Command {
     Assign(String, u64, String, Vec<Member>),
     Sync(String, String, SocketAddr),
     Stop(String, String, SocketAddr),
+    Close(String, String),
     Decide(String, String, SocketAddr),
 }
 
@@ -59,6 +60,7 @@ pub(super) fn parse(words: &[&str]) -> Result<Command, String> {
         }
         ["sync", thread, task, at] => Ok(Command::Sync((*thread).into(), (*task).into(), address(at)?)),
         ["stop", thread, task, at] => Ok(Command::Stop((*thread).into(), (*task).into(), address(at)?)),
+        ["close", thread, task] => Ok(Command::Close((*thread).into(), (*task).into())),
         ["decide", thread, task, at] => Ok(Command::Decide((*thread).into(), (*task).into(), address(at)?)),
         _ => Err("Check the assignment arguments with crowbar-agent fleet --help.".into()),
     }
@@ -179,6 +181,20 @@ pub(super) fn targets(lever: &mut Connection, selected: FleetDestination) -> io:
 pub(super) fn execute(lever: &mut Connection, command: &Command) -> io::Result<Ended> {
     match command {
         Command::Assign(thread, turn, key, members) => assign(lever, thread, *turn, key, members),
+        Command::Close(thread, task) => {
+            let action = FleetRequest::CloseTask {
+                thread: thread.clone(),
+                task: task.clone(),
+            };
+            if matches!(request(lever, action)?, Some(FleetReply::ClosedTask { thread: parent, task: member })
+                if &parent == thread && &member == task)
+            {
+                println!("{} · Outcome unknown", task.escape_debug());
+                eprintln!("The local wait ended. No Stop was sent. Work may still be running on the assigned machine.");
+                return Ok(Ended::Done);
+            }
+            Ok(Ended::Refused)
+        }
         Command::Sync(thread, task, address)
         | Command::Stop(thread, task, address)
         | Command::Decide(thread, task, address) => sync(
@@ -273,14 +289,27 @@ fn sync(
         address,
         stop,
     };
+    let reply = request(lever, action)?;
+    if let Some(FleetReply::StoppedBeforeSending { pair, receipt }) = &reply {
+        if receipt.id.parent != thread
+            || receipt.id.task != task
+            || !receipt.matches(&receipt.id, pair)
+            || receipt.state != FleetTaskState::Stopped
+            || receipt.child.is_some()
+        {
+            return Ok(Ended::Failed);
+        }
+        println!("{} · Stopped before sending", task.escape_debug());
+        return Ok(Ended::Done);
+    }
     let Some(FleetReply::Received {
         destination,
         response: FleetReport::Task(report),
-    }) = request(lever, action)?
+    }) = reply
     else {
         let action = if stop { "Stop" } else { "Assignment" };
         eprintln!(
-            "{action} unconfirmed. Use fleet sync {} {} IP:PORT with the same machine.",
+            "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",
             thread.escape_debug(),
             task.escape_debug()
         );

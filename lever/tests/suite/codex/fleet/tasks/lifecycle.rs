@@ -235,6 +235,8 @@ fn an_unreachable_deleted_destination_can_be_closed_without_guessing_what_happen
     drop(route);
     let assigned = owner.tasks();
     let child = assigned[0]["child"]["thread"].as_str().unwrap();
+    let attached = call(&mut owner.person, json!({"op":"delete","thread":owner.thread}));
+    assert_eq!(attached["code"], "working", "{attached}");
     delete(&mut owner, child);
     let destination = owner.thread.clone();
     delete(&mut owner, &destination);
@@ -246,4 +248,13 @@ fn an_unreachable_deleted_destination_can_be_closed_without_guessing_what_happen
     assert_eq!(closed["result"], "closed-task", "{closed}");
     assert_eq!(origin.tasks()[0]["fleet"]["state"], "outcome-unknown");
     assert_eq!(active(&mut origin), 0);
+    origin.restart();
+    assert_eq!(close(&mut origin, &tasks[0]), closed);
+    let listener = TcpListener::bind(loopback()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    for stop in [false, true] {
+        rejected(&mut origin.person, sync(&origin.thread, &tasks[0], address, stop));
+    }
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
 }

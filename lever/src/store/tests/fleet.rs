@@ -1,7 +1,7 @@
 use super::*;
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateStatus, FleetAssignment, FleetChild, FleetLimits, FleetMachine, FleetPair, FleetTaskId,
-    FleetTaskReceipt, FleetTaskState as State, FleetTaskView, FleetWork, MachineId,
+    DelegateAccess, DelegateStatus, FleetAssignment, FleetChild, FleetLimits, FleetMachine, FleetPair,
+    FleetResultNotice, FleetTaskId, FleetTaskReceipt, FleetTaskState as State, FleetTaskView, FleetWork, MachineId,
 };
 
 fn pair(peer: &str) -> FleetPair {
@@ -87,6 +87,7 @@ fn assign_on_turn(store: &Store, turn: u64, peers: &[(&str, DelegateAccess)]) ->
                 },
                 independent: false,
                 result: None,
+                notice: None,
                 decision: None,
                 answered: None,
             }
@@ -178,6 +179,88 @@ fn only_the_current_contact_can_confirm_a_child_and_an_ended_result_cannot_be_re
     let conditions = result.conditions.unwrap();
     assert_eq!(conditions.done_when, work().done_when);
     assert_eq!(conditions.stop_when, work().stop_when);
+    receipt.result = result.answer;
+    let mut previous = update.assignment.1;
+    for notice in [FleetResultNotice::Withheld, FleetResultNotice::Deleted] {
+        let old = receipt.clone();
+        receipt.notice = Some(notice);
+        receipt.result = Some(notice.text().into());
+        let generation = contact(&store, &receipt);
+        let update = store.reconcile_fleet(generation, &receipt, 21).unwrap().unwrap();
+        assert!(update.ready.is_none());
+        let current = update.assignment.1;
+        assert_eq!(current.excerpt, receipt.result);
+        assert!(current.supersedes(&previous));
+        previous.group_stopped = true;
+        assert!(!previous.supersedes(&current));
+        previous = current;
+        let next = contact(&store, &receipt);
+        assert!(store.reconcile_fleet(next, &receipt, 22).unwrap().is_none());
+        assert!(store.reconcile_fleet(next, &old, 23).is_err());
+        assert_eq!(store.group_results(&report).unwrap()[0].answer, receipt.result);
+    }
+}
+
+#[test]
+fn closing_an_unconfirmed_member_is_final_and_releases_its_parent_branch_and_project_places() {
+    let store = store_in_temp("paired-closed");
+    begin_thread(&store, "parent", "Draft");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('book','Book');
+         UPDATE threads SET project_state='chosen',project_id='book' WHERE id='parent';",
+        )
+        .unwrap();
+    let mut receipts = assign_on_turn(
+        &store,
+        1,
+        &[("B", DelegateAccess::Commands), ("C", DelegateAccess::Commands)],
+    );
+    let mut missing = receipts.pop().unwrap();
+    let mut done = receipts.pop().unwrap();
+    let places = || {
+        let taken = store.places_taken("parent").unwrap();
+        (
+            taken.parent,
+            taken.branch,
+            store.project_capacity("book", 3).unwrap().active,
+        )
+    };
+    assert_eq!(places(), (2, 2, 2));
+    let close = || store.end_fleet_wait(&stored(&store, &missing.id.task), State::OutcomeUnknown, 17);
+    assert!(close().is_err());
+    let first = contact(&store, &missing);
+    store.reconcile_fleet(first, &missing, 13).unwrap().unwrap();
+    assert!(close().is_err());
+    done.state = State::Done;
+    done.result = Some("Checked.".into());
+    let success = store
+        .reconcile_fleet(contact(&store, &done), &done, 14)
+        .unwrap()
+        .unwrap();
+    assert!(success.ready.is_none());
+    assert_eq!(places(), (1, 1, 1));
+    let stale = contact(&store, &missing);
+    let closed = close().unwrap();
+    assert!(close().is_err());
+    assert_eq!(places(), (0, 0, 0));
+    let report = closed.ready.unwrap();
+    let results = store.group_results(&report).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].answer.as_deref(), Some("Checked."));
+    assert_eq!(
+        results[1].task.fleet.as_deref().unwrap().status(),
+        Some(State::OutcomeUnknown)
+    );
+    assert!(results[1].answer.is_none());
+    missing.state = State::Done;
+    missing.result = Some("Late.".into());
+    assert!(store.reconcile_fleet(stale, &missing, 18).is_err());
+    assert_eq!(
+        stored(&store, &missing.id.task).summary.status(),
+        Some(State::OutcomeUnknown)
+    );
 }
 
 #[test]
@@ -262,7 +345,11 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
     store.finish_turn("child", 1, &TurnState::Done, None, 13).unwrap();
     store.finish_task("child", 1, 14).unwrap();
     store.finish_turn("owner", 1, &TurnState::Done, None, 15).unwrap();
-    store.delete_thread("owner", 16).unwrap();
+    store.delete_thread("child", 16).unwrap();
+    assert!(matches!(store.fleet_result(&task.id),
+        Ok(IncomingResult::Deleted { child: FleetChild { thread, turn: 1 }, independent: false }) if thread == "child"
+    ));
+    store.delete_thread("owner", 17).unwrap();
     assert!(matches!(
         store.incoming_assignment(&id, Some(&work())),
         Ok(IncomingAssignment::Closed(State::Unconfirmed))
@@ -270,9 +357,11 @@ fn the_owner_keeps_the_member_and_group_position_bound_after_deletion() {
     assert!(store.incoming_assignment(&replacement, None).is_err());
     let forgotten: bool = store
         .conn
-        .query_row("SELECT task IS NULL AND summary IS NULL FROM fleet_inbox", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT task IS NULL AND summary IS NULL AND deleted_child IS NULL FROM fleet_inbox",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert!(forgotten);
 }

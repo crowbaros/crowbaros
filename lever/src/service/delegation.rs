@@ -1076,7 +1076,7 @@ impl Service {
             .iter()
             .any(|result| result.task.fleet.as_deref().and_then(FleetTaskView::status).is_some())
         {
-            "Each result came from the machine in fleet. The remote child stays there. Never substitute a local target."
+            "Each paired task names its machine in fleet. The remote child stays there. An unknown outcome ends only the local wait. Work may still be running there. Never substitute a local target."
         } else {
             "A missing child is unavailable."
         };

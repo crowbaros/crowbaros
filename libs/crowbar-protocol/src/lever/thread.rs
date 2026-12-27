@@ -789,6 +789,19 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let notice = self.fleet.as_deref().and_then(super::FleetTaskView::notice);
+        let prior_notice = previous.fleet.as_deref().and_then(super::FleetTaskView::notice);
+        let redacted = notice != prior_notice && !previous.state.is_active();
+        if notice.is_some_and(|notice| self.excerpt.as_deref() != Some(notice.text()))
+            || redacted
+                && !self
+                    .fleet
+                    .as_deref()
+                    .zip(previous.fleet.as_deref())
+                    .is_some_and(|(new, old)| new.redacts(old))
+        {
+            return false;
+        }
         let removed = self.made_copy().is_some_and(|copy| copy.copy_removed);
         let was_removed = previous.made_copy().is_some_and(|copy| copy.copy_removed);
         let messages = self.discussion.as_ref().map(|d| d.revision);
@@ -839,6 +852,7 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || redacted
                             || removed != was_removed
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped

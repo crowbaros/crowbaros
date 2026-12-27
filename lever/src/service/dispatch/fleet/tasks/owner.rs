@@ -2,10 +2,10 @@ use super::{FolderRules, ProjectCheck, ProjectResult, Service, TaskCheck, wire};
 use crate::fleet::{IncomingTask, Route};
 use crate::log::Log;
 use crate::service::delegation::TargetsQuery;
-use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, TaskEvidence, fleet_digest};
+use crate::store::{DelegateGroup, FleetGroup, IncomingAssignment, IncomingResult, TaskEvidence, fleet_digest};
 use crowbar_protocol::lever::{
-    DelegateCapacity, DelegateStatus, DelegateTarget, FleetChild, FleetLimits, FleetReport, FleetTarget, FleetTaskCall,
-    FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState, TaskSummary,
+    DelegateCapacity, DelegateStatus, DelegateTarget, FleetChild, FleetLimits, FleetReport, FleetResultNotice,
+    FleetTarget, FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, Reply, TaskState, TaskSummary,
 };
 
 #[derive(Default)]
@@ -217,6 +217,7 @@ impl Service {
             return;
         }
         let offers = self.fleet_offers(&incoming.route.thread, folders, result);
+        let mut assigned = None;
         let report = match incoming.call.id() {
             None => FleetTaskReport::Targets {
                 thread: incoming.route.thread.clone(),
@@ -242,6 +243,7 @@ impl Service {
                     },
                     independent: false,
                     result: None,
+                    notice: None,
                     decision: None,
                     answered: None,
                 };
@@ -259,17 +261,49 @@ impl Service {
                             DelegateStatus::ProjectUnavailable
                         };
                         self.fill_fleet_receipt(&incoming, &task, &mut receipt, log, effects);
+                        if receipt.state.ended() {
+                            let Ok(result) = self.recorded().fleet_result(&task.id) else {
+                                let _ = incoming.reply.send(FleetReport::Invalid {});
+                                return;
+                            };
+                            match result {
+                                IncomingResult::Answer(answer) => {
+                                    receipt.result = answer;
+                                    assigned = Some(task.id);
+                                }
+                                IncomingResult::Withheld => receipt.notice = Some(FleetResultNotice::Withheld),
+                                IncomingResult::Deleted { child, independent } => {
+                                    receipt.child = Some(child);
+                                    receipt.independent = independent;
+                                    receipt.notice = Some(FleetResultNotice::Deleted);
+                                }
+                            }
+                            if let Some(notice) = receipt.notice {
+                                receipt.result = Some(notice.text().into());
+                            }
+                        }
                     }
                 }
                 FleetTaskReport::Receipt(Box::new(receipt))
             }
         };
-        let response = FleetReport::Task(Box::new(report));
-        let _ = incoming.reply.send(if self.can_send_to_peer(&response) {
-            response
-        } else {
-            FleetReport::Invalid {}
-        });
+        let mut response = FleetReport::Task(Box::new(report));
+        if !self.can_send_to_peer(&response) {
+            if let Some(task) = assigned
+                && let FleetReport::Task(report) = &mut response
+                && let FleetTaskReport::Receipt(receipt) = report.as_mut()
+                && receipt.result.is_some()
+                && self.record().withhold_fleet_result(&task).is_ok()
+            {
+                let notice = FleetResultNotice::Withheld;
+                receipt.notice = Some(notice);
+                receipt.result = Some(notice.text().into());
+            }
+            if !self.can_send_to_peer(&response) {
+                response = FleetReport::Invalid {};
+            }
+        }
+        let _ = incoming.reply.send(response);
     }
 
     fn fill_fleet_receipt(
@@ -281,8 +315,7 @@ impl Service {
         effects: &mut wire::Effects,
     ) {
         use FleetTaskState as State;
-        let Some(child) = &task.child else { return };
-        receipt.child = Some(FleetChild {
+        receipt.child = task.child.as_ref().map(|child| FleetChild {
             thread: child.thread.clone(),
             turn: child.turn,
         });
@@ -295,15 +328,7 @@ impl Service {
             TaskState::Working | TaskState::Starting => State::Working,
             _ => State::Unconfirmed,
         };
-        if receipt.state.ended() {
-            receipt.result = self
-                .recorded()
-                .fleet_result(&task.id)
-                .ok()
-                .flatten()
-                .filter(|answer| self.can_send_to_peer(answer));
-            return;
-        }
+        let Some(child) = &task.child else { return };
         if task.independent || receipt.state != State::Working {
             return;
         }

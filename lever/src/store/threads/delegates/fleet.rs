@@ -41,6 +41,7 @@ impl Store {
                     state: FleetTaskState::Unsent,
                     child: None,
                     limits: None,
+                    notice: None,
                     unconfirmed: false,
                     independent: false,
                 };

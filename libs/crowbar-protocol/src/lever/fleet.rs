@@ -223,6 +223,10 @@ pub enum FleetRequest {
         #[serde(default)]
         stop: bool,
     },
+    CloseTask {
+        thread: String,
+        task: String,
+    },
     AnswerTask {
         thread: String,
         task: String,
@@ -280,6 +284,14 @@ pub enum FleetReply {
         key: String,
         group: String,
         tasks: Vec<String>,
+    },
+    ClosedTask {
+        thread: String,
+        task: String,
+    },
+    StoppedBeforeSending {
+        pair: FleetPair,
+        receipt: Box<FleetTaskReceipt>,
     },
     Received {
         destination: FleetDestination,

@@ -98,6 +98,26 @@ pub struct FleetChild {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum FleetResultNotice {
+    Withheld,
+    Deleted,
+}
+
+impl FleetResultNotice {
+    pub fn replaces(self, previous: Option<Self>) -> bool {
+        previous.is_none() || (self == Self::Deleted && previous == Some(Self::Withheld))
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Withheld => "The answer is available only on the assigned machine.",
+            Self::Deleted => "The answer was deleted on the assigned machine.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum FleetTaskState {
     Unsent,
     Unconfirmed,
@@ -110,19 +130,20 @@ pub enum FleetTaskState {
     Failed,
     Interrupted,
     Refused,
+    OutcomeUnknown,
 }
 
 impl FleetTaskState {
     pub fn ended(self) -> bool {
         matches!(
             self,
-            Self::Stopped | Self::Done | Self::Failed | Self::Interrupted | Self::Refused
+            Self::Stopped | Self::Done | Self::Failed | Self::Interrupted | Self::Refused | Self::OutcomeUnknown
         )
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Unsent => "Ready to send",
+            Self::Unsent => "Not sent",
             Self::Unconfirmed => "Awaiting confirmation",
             Self::Working => "Working",
             Self::Question => "Waiting for you",
@@ -133,6 +154,7 @@ impl FleetTaskState {
             Self::Failed => "Failed",
             Self::Interrupted => "Interrupted",
             Self::Refused => "Not started",
+            Self::OutcomeUnknown => "Outcome unknown",
         }
     }
 }
@@ -159,12 +181,41 @@ pub enum FleetTaskView {
         child: Option<FleetChild>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<FleetLimits>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notice: Option<FleetResultNotice>,
         #[serde(default)]
         independent: bool,
     },
 }
 
 impl FleetTaskView {
+    pub fn notice(&self) -> Option<FleetResultNotice> {
+        match self {
+            Self::Outgoing { notice, .. } => *notice,
+            Self::Incoming { .. } => None,
+        }
+    }
+
+    pub(crate) fn redacts(&self, previous: &Self) -> bool {
+        let Self::Outgoing {
+            machine,
+            thread,
+            state,
+            child: Some(child),
+            independent,
+            notice: Some(notice),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        state.ended()
+            && notice.replaces(previous.notice())
+            && matches!(previous,
+            Self::Outgoing { machine: old_machine, thread: old_thread, state: old_state, child: Some(old_child), independent: old_independent, .. }
+            if (machine, thread, state, child, independent) == (old_machine, old_thread, old_state, old_child, old_independent))
+    }
+
     pub fn machine(&self) -> &FleetMachine {
         match self {
             Self::Incoming { machine, .. } | Self::Outgoing { machine, .. } => machine,
@@ -244,6 +295,8 @@ pub struct FleetTaskReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<FleetResultNotice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Box<FleetDecision>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered: Option<FleetTicket>,
@@ -254,7 +307,10 @@ impl FleetTaskReceipt {
         use FleetTaskState as State;
         &self.id == id
             && id.goes_to(pair)
-            && self.state != State::Unsent
+            && !matches!(self.state, State::Unsent | State::OutcomeUnknown)
+            && self
+                .notice
+                .is_none_or(|notice| self.result.as_deref() == Some(notice.text()))
             && self.child.as_ref().is_none_or(|child| {
                 child.turn > 0
                     && child.turn <= i64::MAX as u64
@@ -414,6 +470,7 @@ mod tests {
             },
             independent: false,
             result: None,
+            notice: None,
             decision: None,
             answered: None,
         };
@@ -508,6 +565,23 @@ mod tests {
             }
             let wrong = FleetReport::Task(Box::new(FleetTaskReport::Receipt(Box::new(receipt))));
             prop_assert!(!call.accepts(&pair, &wrong));
+        }
+    }
+
+    #[test]
+    fn only_the_origin_can_close_an_unknown_outcome_and_notices_cannot_carry_other_text() {
+        let (pair, id, mut receipt) = assignment();
+        receipt.state = FleetTaskState::OutcomeUnknown;
+        assert!(!receipt.matches(&id, &pair));
+        receipt.state = FleetTaskState::Done;
+        for notice in [FleetResultNotice::Withheld, FleetResultNotice::Deleted] {
+            receipt.notice = Some(notice);
+            receipt.result = Some(notice.text().into());
+            assert!(receipt.matches(&id, &pair));
+            receipt.result = Some("A different answer".into());
+            assert!(!receipt.matches(&id, &pair));
+            receipt.result = None;
+            assert!(!receipt.matches(&id, &pair));
         }
     }
 

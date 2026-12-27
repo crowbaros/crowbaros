@@ -5,14 +5,14 @@ use crate::fleet::TaskCheck;
 use crate::service::instances::{FolderRules, ProjectCheck, ProjectResult};
 use crate::store::{DelegateGroup, FleetGroup, OutgoingTask};
 use crowbar_protocol::lever::{
-    ErrorCode, FleetCall, FleetDestination, FleetReply, FleetReport, FleetRequest, FleetTaskCall, FleetTaskReport,
-    FleetTaskState, FleetTaskView,
+    DelegateStatus, ErrorCode, FleetCall, FleetDestination, FleetLimits, FleetReply, FleetReport, FleetRequest,
+    FleetTaskCall, FleetTaskReceipt, FleetTaskReport, FleetTaskState, FleetTaskView, Reply,
 };
 use std::net::SocketAddr;
 
 pub(in crate::service::dispatch) enum TaskContact {
     Assign(Box<DelegateGroup>),
-    Member(i64),
+    Member { task: String, contact: i64 },
 }
 
 fn refused(reason: &str) -> wire::RequestOutcome {
@@ -67,6 +67,12 @@ impl Service {
                     Ok(saved) => saved,
                     Err(outcome) => return outcome,
                 };
+                if saved.summary.status() == Some(FleetTaskState::OutcomeUnknown) {
+                    return refused("The local wait ended. Check the outcome on the assigned machine.");
+                }
+                if saved.contact == 0 && (stop || saved.stopped || saved.ended) {
+                    return self.end_fleet_wait(saved, FleetTaskState::Stopped);
+                }
                 let id = saved.id.clone();
                 if saved.ended || matches!(saved.summary, FleetTaskView::Outgoing { independent: true, .. }) {
                     return self.contact_member(peer, saved, address, FleetTaskCall::Status { id });
@@ -79,6 +85,29 @@ impl Service {
                 }
                 let work = saved.work.clone();
                 self.check_member_access(peer, saved, address, FleetTaskCall::Start { id, work })
+            }
+            FleetRequest::CloseTask { thread, task } => {
+                let saved = match self.saved_member(&thread, &task) {
+                    Ok(saved) => saved,
+                    Err(outcome) => return outcome,
+                };
+                if self
+                    .peers
+                    .task_contacts
+                    .values()
+                    .any(|pending| matches!(pending, TaskContact::Member { task: active, .. } if active == &task))
+                {
+                    return refused("Wait for the current contact to finish before closing this assignment.");
+                }
+                if saved.contact == 0 {
+                    return refused("This assignment never left this machine. Use Stop to cancel it.");
+                }
+                if saved.summary.status() != Some(FleetTaskState::OutcomeUnknown)
+                    && (saved.ended || !matches!(saved.summary, FleetTaskView::Outgoing { unconfirmed: true, .. }))
+                {
+                    return refused("Only an unconfirmed assignment can be closed here. Check it with fleet sync.");
+                }
+                self.end_fleet_wait(saved, FleetTaskState::OutcomeUnknown)
             }
             FleetRequest::AnswerTask {
                 thread,
@@ -117,6 +146,45 @@ impl Service {
             }
             _ => refused("Choose an assignment on a paired machine."),
         }
+    }
+
+    fn end_fleet_wait(&mut self, saved: OutgoingTask, state: FleetTaskState) -> wire::RequestOutcome {
+        let mut outcome = wire::RequestOutcome::default();
+        if !saved.ended {
+            let Ok(event) = self.record().end_fleet_wait(&saved, state) else {
+                return wire::error_outcome(
+                    ErrorCode::StorageError,
+                    "Lever could not save this assignment’s outcome.",
+                );
+            };
+            outcome.broadcasts.push(event);
+        }
+        let result = if state == FleetTaskState::Stopped {
+            FleetReply::StoppedBeforeSending {
+                pair: saved.pair,
+                receipt: Box::new(FleetTaskReceipt {
+                    id: saved.id,
+                    state,
+                    child: None,
+                    limits: FleetLimits {
+                        status: DelegateStatus::Unverified,
+                        capacity: None,
+                    },
+                    independent: false,
+                    result: None,
+                    notice: None,
+                    decision: None,
+                    answered: None,
+                }),
+            }
+        } else {
+            FleetReply::ClosedTask {
+                thread: saved.id.parent,
+                task: saved.id.task,
+            }
+        };
+        outcome.reply = Some(Reply::Fleet(Box::new(result)).into());
+        outcome
     }
 
     fn check_member_access(
@@ -195,7 +263,13 @@ impl Service {
         };
         let mut outcome = self.submit_fleet(peer, request(destination, call));
         if outcome.reply.is_none() {
-            self.peers.task_contacts.insert(peer, TaskContact::Member(contact));
+            self.peers.task_contacts.insert(
+                peer,
+                TaskContact::Member {
+                    task: saved.id.task,
+                    contact,
+                },
+            );
         }
         outcome.broadcasts.extend(event);
         outcome
@@ -226,7 +300,7 @@ impl Service {
                 return;
             }
             (
-                Some(TaskContact::Member(contact)),
+                Some(TaskContact::Member { contact, task }),
                 Ok(FleetReply::Received {
                     response: FleetReport::Task(report),
                     ..
@@ -236,6 +310,10 @@ impl Service {
                     effects.replies.push(reply(peer, Err(Failure::Verification)));
                     return;
                 };
+                if receipt.id.task != task {
+                    effects.replies.push(reply(peer, Err(Failure::Verification)));
+                    return;
+                }
                 match self.record().reconcile_fleet(contact, receipt) {
                     Ok(event) => effects.broadcasts.extend(event),
                     Err(_) => {

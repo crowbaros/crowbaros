@@ -115,6 +115,7 @@ impl Service {
             FleetRequest::Assign { .. }
             | FleetRequest::TaskTargets { .. }
             | FleetRequest::SyncTask { .. }
+            | FleetRequest::CloseTask { .. }
             | FleetRequest::AnswerTask { .. } => {
                 return self.handle_fleet_task(peer, request);
             }

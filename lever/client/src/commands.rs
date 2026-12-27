@@ -1092,6 +1092,13 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                             plain(&task.id)
                         );
                     }
+                    if matches!(
+                        task.fleet.as_deref(),
+                        Some(FleetTaskView::Outgoing { unconfirmed: true, .. })
+                    ) {
+                        println!("    To end only the local wait, use this command. Work may still be running there.");
+                        println!("    crowbar-agent fleet close {} {}", plain(thread), plain(&task.id));
+                    }
                 }
                 if task.waits_to_start() {
                     println!("    crowbar-agent withdraw-task {} {}", plain(thread), plain(&task.id));

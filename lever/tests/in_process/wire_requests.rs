@@ -870,11 +870,21 @@ fn paired_assignment_actions_round_trip_on_the_person_socket_only() {
     }
     assert_eq!(
         actions,
-        BTreeSet::from(["accept-tasks", "task-targets", "assign", "sync-task", "answer-task"].map(str::to_owned))
+        BTreeSet::from(
+            [
+                "accept-tasks",
+                "task-targets",
+                "assign",
+                "sync-task",
+                "answer-task",
+                "close-task"
+            ]
+            .map(str::to_owned)
+        )
     );
     assert_eq!(
         replies,
-        BTreeSet::from(["accepting-tasks", "assigned"].map(str::to_owned))
+        BTreeSet::from(["accepting-tasks", "assigned", "closed-task", "stopped-before-sending"].map(str::to_owned))
     );
 }
 

@@ -4911,6 +4911,12 @@ fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_loc
         ("question", false, "Waiting for you", "Answer with fleet decide"),
         ("question", true, "Awaiting confirmation", "Check with fleet sync"),
         ("stopping", true, "Stop requested", "Send or check Stop with fleet sync"),
+        (
+            "outcome-unknown",
+            false,
+            "Outcome unknown",
+            "Work may still be running there",
+        ),
         ("stopped", false, "Stopped", ""),
         ("local-decision", false, "Answer on that machine", ""),
         ("done", false, "Done", ""),
@@ -4918,7 +4924,7 @@ fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_loc
         let task: TaskSummary = serde_json::from_value(json!({
             "id":"review","group":"checks","turn":7,"position":0,"purpose":"Check the draft",
             "access":"files-only","mode":"read-only+never","instance":"work","model":"example","started":1,
-            "state":if matches!(state,"done"|"stopped"){state} else {"working"},
+            "state":if matches!(state,"done"|"stopped"){state} else if state=="outcome-unknown" {"failed"} else {"working"},
             "excerpt":(state=="done").then_some("All references checked."),
             "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
                 "thread":"anchor","state":state,"unconfirmed":unconfirmed,"child":{"thread":"parent","turn":1}}
@@ -4935,6 +4941,24 @@ fn a_paired_task_keeps_the_machine_and_the_action_even_when_the_child_is_not_loc
             action
         );
         assert_eq!(task_preview(&task, None, true).as_deref(), task.excerpt.as_deref());
+    }
+}
+
+#[test]
+fn paired_result_notices_stay_visible_even_for_stopped_or_failed_work() {
+    use super::tasks::task_preview;
+    use crowbar_protocol::lever::{FleetResultNotice, TaskSummary};
+    for notice in [FleetResultNotice::Deleted, FleetResultNotice::Withheld] {
+        for state in ["done", "stopped", "failed", "interrupted"] {
+            let task: TaskSummary = serde_json::from_value(serde_json::json!({
+                "id":"review","group":"checks","turn":7,"position":0,"access":"files-only","instance":"work",
+                "model":"example","started":1,"state":state,"excerpt":notice.text(),
+                "fleet":{"direction":"outgoing","machine":{"name":"Desk","id":"abcdefgh1234"},
+                    "thread":"anchor","state":state,"notice":notice,"child":{"thread":"parent","turn":1}}
+            }))
+            .unwrap();
+            assert_eq!(task_preview(&task, None, true).as_deref(), Some(notice.text()));
+        }
     }
 }
 

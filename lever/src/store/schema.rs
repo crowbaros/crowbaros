@@ -807,6 +807,11 @@ WHEN NEW.delivery='suppressed' AND OLD.delivery<>'suppressed' BEGIN
     UPDATE tasks SET stop_scope=coalesce(stop_scope,'thread')
     WHERE group_id=NEW.id AND ended_at IS NULL
       AND id IN (SELECT task FROM fleet_outbox WHERE NOT (summary->>'$.independent'));
+    UPDATE tasks SET state='stopped',ended_at=unixepoch()
+    WHERE group_id=NEW.id AND ended_at IS NULL AND stop_scope IS NOT NULL
+      AND id IN (SELECT task FROM fleet_outbox WHERE contact=0);
+    UPDATE fleet_outbox SET summary=json_set(summary,'$.state','stopped','$.unconfirmed',json('false'))
+    WHERE contact=0 AND task IN (SELECT id FROM tasks WHERE group_id=NEW.id AND state='stopped');
 END;
 CREATE TABLE fleet_inbox (
     pairing TEXT NOT NULL,
@@ -817,12 +822,16 @@ CREATE TABLE fleet_inbox (
     outcome TEXT NOT NULL CHECK(outcome IN ('accepted','refused','stopped')),
     task TEXT UNIQUE REFERENCES tasks(id) ON DELETE SET NULL,
     summary TEXT,
+    deleted_child TEXT,
+    independent INTEGER NOT NULL DEFAULT 0,
+    withheld INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (pairing,member_hash),
     UNIQUE (pairing,slot_hash)
 ) WITHOUT ROWID;
 CREATE TRIGGER forget_fleet_source AFTER UPDATE OF task ON fleet_inbox
 WHEN NEW.task IS NULL BEGIN
-    UPDATE fleet_inbox SET summary=NULL WHERE pairing=NEW.pairing AND member_hash=NEW.member_hash;
+    UPDATE fleet_inbox SET summary=NULL,deleted_child=NULL,independent=0,withheld=0
+    WHERE pairing=NEW.pairing AND member_hash=NEW.member_hash;
 END;
 CREATE TABLE waiting_tasks (
     task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

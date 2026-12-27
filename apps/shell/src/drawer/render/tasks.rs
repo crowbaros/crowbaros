@@ -41,7 +41,7 @@ impl Activity {
                 FleetTaskState::Question => Self::Waiting,
                 FleetTaskState::LocalDecision => Self::Queued,
                 FleetTaskState::Done => Self::Done,
-                FleetTaskState::Failed => Self::Failed,
+                FleetTaskState::Failed | FleetTaskState::OutcomeUnknown => Self::Failed,
                 FleetTaskState::Interrupted => Self::Interrupted,
                 FleetTaskState::Refused => Self::Refused,
                 FleetTaskState::Stopped => Self::Stopped,
@@ -250,6 +250,9 @@ pub(super) fn retry_line(task: &TaskSummary, child: Option<&ThreadSummary>, onli
 
 /// Single-line preview text shown inline on a delegated task row.
 pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
+    if let Some(notice) = task.fleet.as_deref().and_then(FleetTaskView::notice) {
+        return Some(notice.text().into());
+    }
     let last_progress = || {
         task.activity
             .as_deref()
@@ -362,6 +365,7 @@ pub(super) fn paired_task_note(task: &TaskSummary) -> Option<String> {
         FleetTaskState::Stopping => "Send or check Stop with fleet sync",
         FleetTaskState::Unsent => "Start with fleet sync",
         FleetTaskState::Unconfirmed => "Check with fleet sync",
+        FleetTaskState::OutcomeUnknown => "Work may still be running there",
         FleetTaskState::Working if task.independent => "Independent",
         _ => return Some(label),
     };

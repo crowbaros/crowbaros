@@ -158,6 +158,13 @@ fn member(pair: &FleetPair, owner: &Machine, brief: &str) -> FleetAssignment {
 }
 
 fn receipt(reply: FleetReply) -> FleetTaskReceipt {
+    if let FleetReply::StoppedBeforeSending { pair, receipt } = reply {
+        assert!(receipt.matches(&receipt.id, &pair));
+        assert_eq!(receipt.state, State::Stopped);
+        assert!(receipt.child.is_none());
+        assert_eq!(receipt.limits.status, DelegateStatus::Unverified);
+        return *receipt;
+    }
     let FleetReply::Received {
         destination,
         response: FleetReport::Task(report),

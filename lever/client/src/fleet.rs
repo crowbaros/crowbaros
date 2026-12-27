@@ -24,11 +24,13 @@ usage: crowbar-agent fleet list                         show this machine and it
        crowbar-agent fleet sync PARENT TASK IP:PORT     send or check a saved assignment
        crowbar-agent fleet decide PARENT TASK IP:PORT   answer a question after checking current limits
        crowbar-agent fleet stop PARENT TASK IP:PORT     ask to stop only that assignment
+       crowbar-agent fleet close PARENT TASK            end the local wait for an unconfirmed assignment
        crowbar-agent fleet remove ID                    revoke a pairing here
 
 Give one to three members. Each MEMBER is
 ID IP:PORT THREAD INSTANCE MODEL EFFORT ACCESS BRIEF
 Use one argument for the brief. Choose read-only access from fleet targets.
+Close sends nothing. The remote task may still be running. Check its outcome on that machine.
 NAME is this machine's name. ID is the other machine's full public ID from fleet list.
 Use a specific local IP for offer, listen, route and accept. Port 0 chooses a free port.
 Use the address shown on the other machine for pair, check and answer.
@@ -74,7 +76,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Action, String> {
             peer(id, Operation::Accept((*thread).into(), address(bind)?))
         }
         ["targets", id, at] => peer(id, Operation::Targets(address(at)?)),
-        ["assign" | "sync" | "stop" | "decide", ..] => tasks::parse(&words).map(Action::Task),
+        ["assign" | "sync" | "stop" | "decide" | "close", ..] => tasks::parse(&words).map(Action::Task),
 
         ["list"] => Ok(Action::List),
         ["offer", name, bind] if !name.trim().is_empty() => Ok(Action::Offer((*name).into(), address(bind)?)),
@@ -605,6 +607,10 @@ mod tests {
             ));
             assert!(read(&["fleet", action, "task", at]).is_err());
         }
+        assert!(matches!(read(&["fleet", "close", "parent", "task"]),
+            Ok(Command::Fleet(Action::Task(tasks::Command::Close(thread, task)))) if thread == "parent" && task == "task"));
+        assert!(read(&["fleet", "close", "parent", "task", at]).is_err());
+        assert!(read(&["fleet", "close", "parent"]).is_err());
     }
 
     #[test]

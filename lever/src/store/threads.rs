@@ -22,7 +22,7 @@ pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, Place
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
 pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
-pub(crate) use fleet::{IncomingAssignment, OutgoingTask};
+pub(crate) use fleet::{IncomingAssignment, IncomingResult, OutgoingTask};
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
@@ -3420,6 +3420,12 @@ impl Store {
                 ) WHERE child_thread=?1",
                 [thread],
             ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;
+            self.conn.execute(
+                "UPDATE fleet_inbox SET deleted_child=json_object('thread',t.child_thread,'turn',t.child_turn),
+                    independent=EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
+                 FROM tasks t WHERE fleet_inbox.task=t.id AND t.child_thread=?1 AND t.ended_at IS NOT NULL",
+                [thread],
+            ).map_err(failed)?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
