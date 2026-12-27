@@ -2773,24 +2773,78 @@ fn a_stop_before_a_message_is_taken_drops_the_run_until_its_result() {
     ));
 }
 
+fn stream_report(harness: &mut super::ClaudeHarness) {
+    use crate::harness::HarnessEvent::{TextChunk, ThoughtChunk};
+    let delta =
+        |delta: serde_json::Value| json!({"type":"stream_event","event":{"type":"content_block_delta","delta":delta}});
+    let thinking = delta(json!({"type":"thinking_delta","thinking":"Checking."}));
+    let working = delta(json!({"type":"text_delta","text":"Working."}));
+    assert!(matches!(heard(harness, thinking).as_slice(), [ThoughtChunk { text, .. }] if text == "Checking."));
+    assert!(matches!(heard(harness, working).as_slice(), [TextChunk { text, .. }] if text == "Working."));
+}
+
+fn answer(thought: &str, text: &str) -> serde_json::Value {
+    json!({"type":"assistant","message":{"role":"assistant","content":[
+        {"type":"thinking","thinking":thought},{"type":"text","text":text}
+    ]}})
+}
+
+#[test]
+fn a_report_is_not_repeated_when_claude_lets_a_waiting_message_go() {
+    use crate::harness::HarnessEvent::{OwnTurnBegan, PromptFinished, SteerAnswered, TextChunk, ThoughtChunk};
+    for (state, steered) in [
+        ("refused", false),
+        ("discarded", false),
+        ("cancelled", false),
+        ("refused", true),
+    ] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        stream_report(&mut harness);
+        let uuid = send(&mut harness, 2);
+        if steered {
+            harness.pending_steers.push(super::PendingSteer {
+                steer_id: 9,
+                uuid: "steer".into(),
+                cancel_sent: false,
+                hurried: false,
+            });
+        }
+        let events = heard(&mut harness, lifecycle(&uuid, state));
+        if steered {
+            assert!(events.is_empty());
+            assert!(matches!(
+                heard(&mut harness, lifecycle("steer", "cancelled")).as_slice(),
+                [
+                    SteerAnswered { .. },
+                    PromptFinished { turn: 2, .. },
+                    OwnTurnBegan { .. }
+                ]
+            ));
+        } else {
+            assert!(matches!(
+                events.as_slice(),
+                [PromptFinished { turn: 2, .. }, OwnTurnBegan { .. }]
+            ));
+        }
+        let copy = heard(&mut harness, answer("Checking.", "Working."));
+        assert!(copy.is_empty(), "{state}, steered {steered}: {copy:?}");
+        let rest = heard(&mut harness, answer("Checked.", "Done."));
+        assert!(
+            matches!(rest.as_slice(), [ThoughtChunk { text: thought, .. }, TextChunk { text, .. }]
+            if thought == "Checked." && text == "Done.")
+        );
+    }
+}
+
 #[test]
 fn a_message_sent_while_claude_streams_a_run_gets_only_its_own_reply() {
     use crate::harness::HarnessEvent::{PromptFinished, TextChunk, ThoughtChunk};
     use crate::harness::TurnOutcome;
-    let delta =
-        |delta: serde_json::Value| json!({"type":"stream_event","event":{"type":"content_block_delta","delta":delta}});
-    let answer = |thought: &str, text: &str| {
-        json!({"type":"assistant","message":{"role":"assistant","content":[
-            {"type":"thinking","thinking":thought},{"type":"text","text":text}
-        ]}})
-    };
     for (final_frame, separate_result) in [(true, true), (false, true), (false, false)] {
         let mut harness = idle_claude();
         heard(&mut harness, init());
-        let thinking = delta(json!({"type":"thinking_delta","thinking":"Checking."}));
-        let working = delta(json!({"type":"text_delta","text":"Working."}));
-        assert!(matches!(heard(&mut harness, thinking).as_slice(), [ThoughtChunk { text, .. }] if text == "Checking."));
-        assert!(matches!(heard(&mut harness, working).as_slice(), [TextChunk { text, .. }] if text == "Working."));
+        stream_report(&mut harness);
 
         let uuid = send(&mut harness, 2);
         if final_frame {
