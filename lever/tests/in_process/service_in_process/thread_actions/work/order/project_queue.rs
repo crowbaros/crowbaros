@@ -379,13 +379,22 @@ fn a_delegate_needs_a_place_again_when_answering_its_parent() {
 #[test]
 fn a_project_wait_makes_its_approved_copy_only_when_the_place_opens() {
     use super::super::copies::{own, repository};
-    let mut working = parent_on(HarnessKind::OpenCode, FULL);
+    let mut working = parent_on(HarnessKind::OpenCode, "ask-first");
     let source = working.pair.project.join("text");
     std::fs::write(&source, "original").unwrap();
     repository(&working.pair.project);
     settings(&mut working, json!({"per_project":1}));
     let work = [assign("fake"), with("fake", &own())];
     let mut plan = Plan::on(working, "group", &work);
+    let [card] = plan.shown.as_slice() else {
+        panic!("expected one approval for the whole group")
+    };
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("Tasks without a project place will wait."), "{detail}");
+    assert!(
+        detail.contains("Lever makes a waiting task’s copy when it starts."),
+        "{detail}"
+    );
     plan.open(0);
     plan.waits(1);
     assert_eq!(plan.row(1)["project_limit"], 1);
@@ -403,6 +412,7 @@ fn a_project_wait_makes_its_approved_copy_only_when_the_place_opens() {
     assert_eq!(plan.give(&request("group", &work))["tasks"][1]["copy"]["copy_id"], id);
     assert_eq!(plan.working.pair.copies().len(), 1);
     assert_eq!(plan.working.pair.count("tasks"), 2);
+    assert_eq!(plan.shown.len(), 1);
 }
 
 #[test]

@@ -198,7 +198,15 @@ impl Service {
             && let Ok(Some(budget)) = self.project_budget(&request.thread)
             && budget.available() < starting
         {
-            detail.push_str("\n\nTasks without a project place will wait. Lever checks access again and starts them when a place opens.");
+            detail
+                .push_str("\n\nTasks without a project place will wait. Lever checks access again when a place opens.");
+            if proposal
+                .members
+                .iter()
+                .any(|member| matches!(member.place(), Some(Place::Copy { .. })))
+            {
+                detail.push_str(" Lever makes a waiting task’s copy when it starts.");
+            }
         }
         Some(Card {
             title,
