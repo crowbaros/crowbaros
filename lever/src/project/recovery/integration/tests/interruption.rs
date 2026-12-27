@@ -177,3 +177,93 @@ fn a_recovered_result_releases_the_backups_and_keeps_the_receipt() {
     assert_eq!(kit.review(&saved.point).0, receipt);
     assert_eq!(count(&kit), 0);
 }
+
+#[test]
+fn a_crash_while_recovering_does_not_downgrade_an_untouched_result_or_repeat_a_completed_swap() {
+    for swapped in [false, true] {
+        let mut kit = Kit::new(&[("a", b"earlier"), ("b", b"another")], 1);
+        kit.edit(0, "a", "A");
+        kit.edit(0, "b", "B");
+        let View::Receipt(saved) = kit.run(kit.all()) else {
+            panic!()
+        };
+        let job = kit.job(Act::Recover {
+            point: saved.point.clone(),
+            preview: kit.review(&saved.point).1.digest.unwrap(),
+        });
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut calls = 0;
+            let _ = job.run(|| {
+                calls += 1;
+                assert!(calls < if swapped { 3 } else { 2 });
+                true
+            });
+        }));
+        assert!(stopped.is_err());
+        if swapped {
+            assert_eq!(fs::read(kit.root.join("a")).unwrap(), b"earlier");
+            fs::write(kit.root.join("a"), "A").unwrap();
+        }
+        kit.restart();
+        let (receipt, preview, current) = kit.review(&saved.point);
+        assert_eq!(current, !swapped);
+        if swapped {
+            assert_eq!(receipt.state, IntegrationState::Interrupted);
+            assert_eq!(receipt.restored, ["a"]);
+            assert_eq!(preview.files.len(), 1);
+            assert_eq!(preview.files[0].path, "b");
+        } else {
+            assert_eq!(receipt, saved);
+            assert_eq!(preview.files.len(), 2);
+        }
+        assert_eq!(kit.recover(&saved.point).state, IntegrationState::Recovered);
+        assert_eq!(
+            fs::read_to_string(kit.root.join("a")).unwrap(),
+            if swapped { "A" } else { "earlier" }
+        );
+        assert_eq!(fs::read(kit.root.join("b")).unwrap(), b"another");
+        no_debris(&kit);
+    }
+}
+
+#[test]
+fn expired_resolved_receipts_cannot_orphan_a_pending_recovery_or_revive_an_old_preview() {
+    let mut kit = Kit::new(&[("pending", b"before"), ("page", b"original")], 1);
+    kit.edit(0, "pending", "still applied");
+    let View::Receipt(live) = kit.run(kit.all()) else {
+        panic!()
+    };
+    kit.edit(0, "page", "proposal");
+    let apply = || {
+        let page = kit
+            .compare()
+            .changes
+            .into_iter()
+            .find(|edit| edit.path == "page")
+            .unwrap();
+        kit.apply(vec![page.id])
+    };
+    let first = apply();
+    let mut resolved = Vec::new();
+    for _ in 0..33 {
+        let View::Receipt(saved) = kit.run(apply()) else {
+            panic!()
+        };
+        let done = kit.recover(&saved.point);
+        assert_eq!(done.state, IntegrationState::Recovered);
+        resolved.push(done.point);
+    }
+    kit.keeper.prune(BTreeSet::new());
+    kit.restart();
+    let book = kit.keeper.open().unwrap();
+    book.retain_within(0, 0).unwrap();
+    assert!(book.point(&resolved[0]).unwrap().is_none());
+    for point in &resolved[1..] {
+        assert!(book.point(point).unwrap().is_some());
+    }
+    assert!(kit.job(first).run(|| true).is_err());
+    assert_eq!(kit.review(&live.point).0, live);
+    assert_eq!(kit.recover(&live.point).state, IntegrationState::Recovered);
+    assert_eq!(fs::read(kit.root.join("pending")).unwrap(), b"before");
+    assert_eq!(fs::read(kit.root.join("page")).unwrap(), b"original");
+}

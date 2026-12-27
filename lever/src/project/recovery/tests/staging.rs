@@ -111,3 +111,35 @@ fn a_copy_start_and_concurrent_pruning_cannot_lose_shared_contents() {
     let first = book.starting("c-kept:base").unwrap();
     assert_eq!(book.contents(&first["page"].digest).unwrap().unwrap(), b"shared");
 }
+
+#[test]
+fn reopening_an_interrupted_write_recognizes_its_own_prefix_and_preserves_a_replacement() {
+    use std::os::fd::AsRawFd;
+    for replace in [false, true] {
+        let mut kit = Kit::new();
+        kit.write("chapter", "earlier");
+        kit.turn(&[("chapter", Some(b"revised"))]);
+        let seen = kit.preview();
+        NEXT_WRITE.set(Some(if replace {
+            |output, bytes| {
+                let path = fs::read_link(format!("/proc/self/fd/{}", output.as_raw_fd()))?;
+                fs::remove_file(&path)?;
+                fs::write(path, &bytes[..3])?;
+                panic!()
+            }
+        } else {
+            |output, bytes| {
+                output.write_all(&bytes[..3])?;
+                panic!()
+            }
+        }));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = kit.try_restore(&seen, &[]);
+        }));
+        assert!(stopped.is_err());
+        kit.restart();
+        assert!(kit.preview().restores.is_empty());
+        assert_eq!(kit.text("chapter"), "revised");
+        assert_eq!(kit.holds_no_temporary_file(), !replace);
+    }
+}
