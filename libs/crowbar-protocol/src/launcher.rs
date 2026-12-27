@@ -429,7 +429,8 @@ pub enum Request {
     WatchUpdates {},
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
-    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
+    /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record. The
+    /// revision is that of the desktop's picture or of the lock screen's own.
     WallpaperPixels {
         revision: String,
     },
@@ -890,6 +891,9 @@ pub struct Themes<Active, Theme> {
     /// The system collection family supplying the active background, if any.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub original_family: Option<String>,
+    /// The same for the lock screen's own background, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub lock_original_family: Option<String>,
 }
 
 /// The reply to [`Request::InputPreferences`] and [`Request::PowerPreferences`].
@@ -940,6 +944,10 @@ pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
     /// A picture header or an explicit null for built-in artwork.
     #[serde(deserialize_with = "Option::deserialize")]
     pub wallpaper: Option<Info>,
+    /// The header of the lock screen's own picture. None while it follows the desktop, or shows
+    /// built-in artwork or a plain color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_wallpaper: Option<Info>,
 }
 
 /// A system collection picture verified against the transferred pixels.
@@ -2683,8 +2691,10 @@ mod tests {
                         themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
                         shipped_backgrounds: vec![],
                         original_family: None,
+                        lock_original_family: None,
                     },
                     wallpaper: Some(header()),
+                    lock_wallpaper: None,
                 }),
                 json!({
                     "ok": true,
@@ -2914,8 +2924,10 @@ mod tests {
                     themes: vec![json!({"id": "nord"})],
                     shipped_backgrounds: vec!["signal-feather.png".into()],
                     original_family: Some("ember".into()),
+                    lock_original_family: Some("glacier".into()),
                 },
                 wallpaper,
+                lock_wallpaper: Some(header()),
             });
         }
         back(ThemeApplied {

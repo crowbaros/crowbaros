@@ -573,7 +573,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "idle_inhibitors", "idle_inhibit"),
     ("compositor/src", "State", "layers", "agent_input"),
     ("compositor/src", "State", "layers", "ask"),
-    ("compositor/src", "State", "layers", "hit"),
     ("compositor/src", "State", "layers", "layer"),
     ("compositor/src", "State", "layers", "output"),
     ("compositor/src", "State", "layers", "scene"),

@@ -18,11 +18,12 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
+use crate::project::copies::removal::{Approved, Outcome, Plan, Recovery};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, BranchLimits, CheckedFolder,
-    CommitThreadMove, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
+    ActPatch, ActPlace, ActRecord, Admission, ArchiveScope, AssignmentAnswer, CheckedFolder, CommitThreadMove,
+    CopyAdmission, CopyLaunch, DelegateGroup, DelegatePlan, DelegateThread, DiscussionPage, DiscussionScope,
     DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread,
     NewThreadMove, NewVideo, PendingMoveUpdate, PlacesTaken, PostResult, PrerequisiteResult, PriorMessage, ProjectStop,
     QueuedRecord, RequestRecord, ResultRead, RunningTasks, Said, SameSessionTarget, SavedAccess, SideLink, Speaker,
@@ -32,9 +33,9 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CopyFolder, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin,
-    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
-    SetProjectStart,
+    ChangeGoal, ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt,
+    EarlierLaunch, ForkOrigin, ForkThread, GoalActor, GoalChanged, GoalPage, LaunchThread, LaunchWorkspace,
+    ProjectCopies, ProjectCopy, ProjectGoals, ProjectStart, ProjectSummary, ReviewCopies, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -241,6 +242,10 @@ impl<'a> Recorded<'a> {
         self.store.recovery_point(target)
     }
 
+    pub(super) fn turn_reports(&self, turn: i64) -> crate::project::recovery::ReadReports {
+        self.store.turn_reports(turn)
+    }
+
     pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
         self.store.reported_edits(target)
     }
@@ -278,6 +283,26 @@ impl<'a> Recorded<'a> {
         self.store.copy_plan(request)
     }
 
+    pub(super) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan, ProjectError> {
+        self.store.removal_plan(target, caller)
+    }
+
+    pub(super) fn integration_source(
+        &self,
+        copy: &ProjectCopy,
+        users: &[String],
+    ) -> Result<crate::project::recovery::integration::Source, ProjectError> {
+        self.store.integration_source(copy, users)
+    }
+
+    pub(super) fn interrupted_removals(&self) -> Result<Recovery, ProjectError> {
+        self.store.interrupted_removals()
+    }
+
+    pub(super) fn check_kept_copy(&self, thread: &str) -> Result<(), ProjectError> {
+        self.store.check_kept_copy(thread)
+    }
+
     pub(super) fn copies_directory(&self) -> Result<std::path::PathBuf, ProjectError> {
         self.store.copies_directory()
     }
@@ -302,12 +327,21 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         cwd: &str,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
-        self.store.project_folder_around(thread, cwd)
+        self.store.project_folder_around(thread, cwd, admitted)
+    }
+
+    pub(super) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {
+        self.store.copy_threads(copy)
     }
 
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_for_thread(thread)
+    }
+
+    pub(super) fn copy_source_visible(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        self.store.copy_source_visible(copy)
     }
 
     pub(super) fn in_another_project(&self, thread: &str, copy: &ProjectCopy) -> Result<bool, ProjectError> {
@@ -395,6 +429,30 @@ impl<'a> Recorded<'a> {
             }
         }
         Ok(writing)
+    }
+
+    pub(super) fn conversation_target(
+        &self,
+        project: &str,
+        receipt: Option<(&str, &[u8; 32])>,
+    ) -> Result<crate::store::ConversationTarget, ProjectError> {
+        self.store.conversation_target(project, receipt)
+    }
+
+    fn check_goal_owner(&self, project: &str, thread: &str) -> Result<(), ProjectError> {
+        if !self.being_deleted(thread)
+            && !self.holds_old_session(thread)
+            && let Some(meta) = self.meta(thread).map_err(ProjectError::Storage)?
+            && self.stored_project(thread, &meta.cwd)?.as_deref() == Some(project)
+        {
+            return Ok(());
+        }
+        Err(ProjectError::Changed("Reopen the project to check its conversation."))
+    }
+
+    pub(super) fn project_goals(&self, query: &ProjectGoals, idle: bool) -> Result<GoalPage, ProjectError> {
+        self.check_goal_owner(&query.project, &query.thread)?;
+        self.store.project_goals(query, idle)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -1109,6 +1167,26 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn projectless_assignment(&self, thread: &str, folders: &[Folder]) -> Result<bool, String> {
+        self.store.projectless_assignment(thread, folders)
+    }
+
+    pub(super) fn delegation_project(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.delegation_project(thread)
+    }
+
+    pub(super) fn answering_task(&self, child: &str) -> Result<Option<(String, String)>, String> {
+        self.store.answering_task(child)
+    }
+
+    pub(super) fn project_capacity(
+        &self,
+        project: &str,
+        limit: u8,
+    ) -> Result<crowbar_protocol::lever::ProjectCapacity, String> {
+        self.store.project_capacity(project, limit)
+    }
+
     pub(super) fn any_waiting(&self) -> Result<bool, String> {
         self.store.any_waiting()
     }
@@ -1711,7 +1789,8 @@ impl<'a> Recorded<'a> {
         thread_id: &str,
         turn_number: u64,
     ) -> Result<Option<crowbar_protocol::lever::TurnDelegate>, String> {
-        self.store.turn_delegate(thread_id, turn_number)
+        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
+        self.store.turn_delegate(thread_id, source)
     }
 
     pub(super) fn standing_choices(
@@ -1725,8 +1804,17 @@ impl<'a> Recorded<'a> {
         self.store.standing_choices(thread, turn)
     }
 
+    pub(super) fn report_limits(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
+        self.store.report_limits(thread, turn)
+    }
+
     pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
-        self.store.turn_has_other_group(thread_id, turn_number, key)
+        let source = self.turns.report_from(thread_id, turn_number).unwrap_or(turn_number);
+        self.store.turn_has_other_group(thread_id, source, turn_number, key)
     }
 
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
@@ -1815,6 +1903,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn change_goal(
+        &self,
+        request: &ChangeGoal,
+        idle: bool,
+        actor: GoalActor,
+    ) -> Result<GoalChanged, ProjectError> {
+        Recorded::new(self.store, self.journal, self.turns).check_goal_owner(&request.project, &request.thread)?;
+        self.store.change_goal(request, idle, actor, unix_now())
+    }
+
     pub(super) fn save_session_instructions(
         &self,
         thread: &str,
@@ -1900,6 +1998,44 @@ impl<'a> Recorder<'a> {
             ));
         }
         self.store.choose_fork_copy(checked, folders, unix_now())
+    }
+
+    pub(super) fn begin_removal(
+        &self,
+        plan: &Plan,
+        caller: Option<&str>,
+        seals: &[String],
+    ) -> Result<Vec<Approved>, ProjectError> {
+        self.store.begin_removal(plan, caller, seals)
+    }
+
+    pub(super) fn settle_removals(
+        &self,
+        entries: &[Approved],
+        outcomes: &[Outcome],
+    ) -> Result<Vec<Broadcast>, ProjectError> {
+        let settled = self.store.settle_removals(entries, outcomes)?;
+        let mut events: Vec<_> = settled
+            .threads
+            .into_iter()
+            .map(|thread| thread_updated(&thread, ThreadChange::default()))
+            .collect();
+        for (parent, group) in settled.groups {
+            if let Ok(tasks) = self.store.group_tasks(&parent, &group) {
+                events.extend(
+                    tasks
+                        .into_iter()
+                        .filter(|task| {
+                            task.copy
+                                .as_ref()
+                                .and_then(|c| c.made.as_ref())
+                                .is_some_and(|copy| copy.copy_removed)
+                        })
+                        .map(|task| task_event(parent.clone(), task)),
+                );
+            }
+        }
+        Ok(events)
     }
 
     pub(super) fn save_copy(
@@ -2084,9 +2220,12 @@ impl<'a> Recorder<'a> {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        admission: Admission,
+        mut admission: Admission,
         log: &mut Log,
     ) -> Result<RecordedGroup, String> {
+        if let Some(source) = self.turns.report_from(&request.thread, request.turn) {
+            admission.by_person |= self.store.turn_delegate(&request.thread, source)?.is_some();
+        }
         let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, admission)?;
         let turns = tasks
             .iter()
@@ -2159,14 +2298,23 @@ impl<'a> Recorder<'a> {
         begun
     }
 
+    pub(super) fn set_answer_waits(&self, waits: &BTreeMap<String, u8>) -> Result<(), String> {
+        self.store.set_answer_waits(waits)
+    }
+
+    pub(super) fn queue_project_wait(&self, task: &str, project: &str, limit: u8) -> Result<(), String> {
+        self.store.queue_project_wait(task, project, limit)
+    }
+
     pub(super) fn begin_waiting(
         &mut self,
         task: &str,
         plan: &DelegatePlan,
         now: i64,
+        project_limit: u8,
         log: &mut Log,
     ) -> Result<Option<(u64, Vec<Broadcast>)>, String> {
-        let Some((parent, started)) = self.store.begin_waiting(task, plan, now)? else {
+        let Some((parent, started)) = self.store.begin_waiting(task, plan, now, project_limit)? else {
             return Ok(None);
         };
         let turn = started.child.as_ref().ok_or("The started task has no child.")?.turn;
@@ -2187,6 +2335,14 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn set_start_needs(&mut self, needs: &BTreeMap<String, StartNeed>) -> Result<(), String> {
         self.store.set_start_needs(needs)
+    }
+
+    pub(super) fn set_preparing_copies(
+        &mut self,
+        preparing: &BTreeSet<String>,
+        resting: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.store.set_preparing_copies(preparing, resting)
     }
 
     pub(super) fn not_started(&mut self, task: &str, reason: &str) -> Result<Vec<Broadcast>, String> {
@@ -2276,10 +2432,9 @@ impl<'a> Recorder<'a> {
         request: &crowbar_protocol::lever::RecoverTasks,
         folder: &CheckedFolder,
         plan: &crate::store::RecoveryPlan,
-        limits: BranchLimits,
-        now: i64,
+        admission: Admission,
     ) -> Result<Vec<u64>, String> {
-        let tasks = self.store.recover_assignments(request, folder, plan, limits, now)?;
+        let tasks = self.store.recover_assignments(request, folder, plan, admission)?;
         let mut turns = Vec::new();
         for task in tasks {
             if let Some(child) = task.child.clone()
@@ -2576,7 +2731,7 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
-    pub(super) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+    pub(super) fn resolve_draft(&self, key: &str) -> Result<crate::store::DraftReceipt, String> {
         self.store.resolve_draft(key)
     }
 

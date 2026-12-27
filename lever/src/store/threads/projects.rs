@@ -8,6 +8,7 @@ pub(crate) use notes::NoteFilter;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, read_switches, switches_column};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
+use crate::store::CopyAdmission;
 use crate::sys;
 use crowbar_protocol::lever::{
     CopyFolder, DirectoryIdentity, LaunchWorkspace, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart,
@@ -392,6 +393,7 @@ impl Store {
         &self,
         thread: &str,
         cwd: &str,
+        admitted: Option<CopyAdmission<'_>>,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
         let member = Membership::read(&self.conn, thread)?;
         if member.choices.is_some() || matches!(member.state.as_str(), "unavailable" | "opening") {
@@ -400,26 +402,66 @@ impl Store {
         let Some(project) = member.owner else {
             return Ok(None);
         };
+        if admitted.is_some_and(|admitted| admitted.owner != Some(&project)) {
+            return Err(ProjectError::needs_choice());
+        }
         let (removed, available) = self.conn.query_row(
-            "SELECT visibility='removed',visibility='visible' AND archive_id IS NULL FROM projects WHERE id=?1",
-            [&project],
+            "SELECT visibility='removed',(visibility='visible' OR ?2) AND archive_id IS NULL FROM projects WHERE id=?1",
+            params![project, admitted.is_some()],
             |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
         )?;
-        if removed {
+        if removed && admitted.is_none() {
             return Ok(None);
         }
         let mut folders = self.conn.prepare_cached(
-            "SELECT path,identity FROM project_folders WHERE project=?1 AND NOT missing ORDER BY length(path) DESC",
+            "SELECT path,identity FROM project_folders WHERE project=?1 AND (NOT missing OR ?2) ORDER BY length(path) DESC",
         )?;
-        let mut rows = folders.query([&project])?;
+        let mut rows = folders.query(params![project, admitted.is_some()])?;
+        let unavailable = || ProjectError::Invalid("The project’s folder is unavailable.".into());
+        let root = admitted.and_then(|admitted| admitted.root);
+        let mut selected = None;
         while let Some(row) = rows.next()?.filter(|_| available) {
             let path: String = row.get(0)?;
-            if Path::new(cwd).starts_with(&path) {
-                let identity = row.get(1)?;
-                return Ok(Some((project, CopyFolder { path, identity })));
+            if !Path::new(cwd).starts_with(&path) || root.is_some_and(|root| root.project.path != path) {
+                continue;
+            }
+            let source = CopyFolder {
+                path,
+                identity: row.get(1)?,
+            };
+            if selected.is_some() || admitted.is_some_and(|admitted| !admitted.verifies(&source, None)) {
+                return Err(unavailable());
+            }
+            selected = Some(source);
+            if admitted.is_none() || root.is_some() {
+                break;
             }
         }
-        Err(ProjectError::Invalid("The project’s folder is unavailable.".into()))
+        Ok(Some((project, selected.ok_or_else(unavailable)?)))
+    }
+
+    pub(crate) fn projectless_assignment(&self, thread: &str, folders: &[Folder]) -> Result<bool, String> {
+        let origin = self.lineage(thread)?.origin;
+        let failed = |error: ProjectError| error.message().to_owned();
+        let current = Membership::read(&self.conn, &origin).map_err(failed)?;
+        if current.owner.is_some() || current.choices.is_some() {
+            return Ok(false);
+        }
+        match current.state.as_str() {
+            "chosen" => Ok(true),
+            "matched" | "pending" => match candidates(&self.conn, folders).map_err(failed)?.as_slice() {
+                [] => Ok(true),
+                [only] => self
+                    .conn
+                    .prepare_cached(
+                        "SELECT 1 FROM projects WHERE id=?1 AND visibility='removed' AND archive_id IS NULL",
+                    )
+                    .and_then(|mut query| query.exists([only]))
+                    .map_err(|error| failed(error.into())),
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
     }
 
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {

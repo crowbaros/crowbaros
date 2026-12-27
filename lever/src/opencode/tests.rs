@@ -64,6 +64,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let with_builtin_rules = |mut rules: Value| {
         rules["crowbar_request_secret"] = rules["crowbar_desktop_context"].clone();
         rules["crowbar_generate_image"] = rules["crowbar_make_project"].clone();
+        rules["crowbar_integrate_task"] = rules["crowbar_cancel_task"].clone();
+        rules["crowbar_task_workspace"] = rules["crowbar_cancel_task"].clone();
         for tool in [
             "crowbar_request_thread",
             "crowbar_find_notes",
@@ -72,6 +74,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_stop_recording",
             "crowbar_task_message",
             "crowbar_task_messages",
+            "crowbar_remove_task_copies",
         ] {
             rules[tool] = rules["crowbar_desktop_context"].clone();
         }

@@ -2,6 +2,8 @@
 use super::*;
 
 mod menu;
+mod messages;
+mod wallpaper;
 
 use crowbar_ui::assert_window_tree;
 use gpui::{TestAppContext, VisualTestContext, accesskit::Toggled};
@@ -278,6 +280,7 @@ fn image_tools_markup_colors_and_discard_follow_pointer_and_keyboard(cx: &mut Te
         "Actual size",
         "Copy image",
         "Pin as wallpaper",
+        "Pin as lock screen",
         "Create theme in Theme Studio",
         "Save copy…",
     ] {
@@ -395,6 +398,7 @@ fn the_media_panel_distinguishes_preview_times_from_chapter_targets(cx: &mut Tes
         "Save frame…",
         "Copy frame",
         "Pin as wallpaper",
+        "Pin as lock screen",
         "Create theme in Theme Studio",
         "Loop",
         "Preview 2 · 0:00:01",

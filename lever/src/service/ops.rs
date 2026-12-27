@@ -1,6 +1,7 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
+mod conversation;
 mod launch;
 
 use super::catalog::CatalogSource;
@@ -46,7 +47,7 @@ use crowbar_protocol::lever::{
     ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
     TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const ALLOWS_LESS: &str = "The harness now allows less than the access this work was given. Nothing was sent.";
 const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
@@ -185,6 +186,7 @@ struct ParsedSend<'a> {
     requested_instance: Option<&'a str>,
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
+    expected_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
     requested_switches: &'a Switches,
     shares: Vec<SendShare>,
@@ -199,6 +201,7 @@ impl<'a> ParsedSend<'a> {
             requested_instance: request.instance.as_deref(),
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
+            expected_mode: request.expected_mode.as_deref(),
             requested_effort: request.effort.as_deref(),
             requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
@@ -1166,7 +1169,8 @@ impl Service {
         started: &mut HashSet<String>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
-    ) {
+    ) -> BTreeMap<String, u8> {
+        let mut waits = BTreeMap::new();
         for mut target in ready {
             let parent = &target.parent;
             if started.contains(parent)
@@ -1190,6 +1194,11 @@ impl Service {
                             continue;
                         }
                     }
+                }
+                Ok(TaskDelivery::ProjectWait { task, limit }) => {
+                    waits.insert(task, limit);
+                    self.record().keep_return(target, false);
+                    continue;
                 }
                 Ok(TaskDelivery::Wait) => {
                     self.record().keep_return(target, false);
@@ -1233,6 +1242,7 @@ impl Service {
             }
             broadcasts.extend(outcome.broadcasts);
         }
+        waits
     }
 
     pub(super) fn run_machine_turns(&mut self, checked: &CheckedStarts, log: &mut Log) -> Vec<Broadcast> {
@@ -1245,7 +1255,7 @@ impl Service {
                     Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
                 )
         });
-        self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
+        let mut waits = self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
@@ -1265,7 +1275,10 @@ impl Service {
                 started_threads.insert(thread_id);
             }
         }
-        self.return_results(after, checked, &mut started_threads, &mut broadcasts, log);
+        waits.extend(self.return_results(after, checked, &mut started_threads, &mut broadcasts, log));
+        if let Err(err) = self.record().set_answer_waits(&waits) {
+            store_failed(log, &err);
+        }
         self.tell_working_parents(log);
         broadcasts
     }
@@ -1427,6 +1440,9 @@ impl Service {
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
         let effects = self.finish_captures(|service, id, mut send, effects| {
+            if let Err(outcome) = service.check_conversation(&send.request, send.client.from_surface) {
+                send.refused = Some(outcome);
+            }
             if send.refused.is_none() {
                 match service.check_capture_folder(id, &send.request) {
                     Ok(true) => {
@@ -1499,6 +1515,11 @@ impl Service {
         let Some(mut send) = self.take_captured_send(id, effects) else {
             return;
         };
+        if let Err(outcome) = self.check_conversation(&send.request, send.client.from_surface) {
+            send.refused = Some(outcome);
+            self.send_captured(send, effects, log);
+            return;
+        }
         let request = &mut send.request;
         let limits = self.check_first_copy(&result);
         let checked_copy = result.checked_copy.as_ref();
@@ -1581,6 +1602,9 @@ impl Service {
         mut request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
+            return outcome;
+        }
         if let ClientRequest::Send {
             retry: Some(retry),
             thread,
@@ -1670,7 +1694,7 @@ impl Service {
             }
         } else {
             match &request {
-                ClientRequest::Resume { thread } => self.history_working_dir(thread),
+                ClientRequest::Resume { thread, .. } => self.history_working_dir(thread),
                 ClientRequest::SetProjectStart(change) => match self.project_start_folder(change) {
                     Ok(folder) => folder,
                     Err(outcome) => return outcome,
@@ -1721,7 +1745,14 @@ impl Service {
         result: ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let limits = match self.check_first_copy(&result) {
+        let mut request = request;
+        let limits = match &mut request {
+            DirectoryRequest::Client(request) => self.copy_for_message(client, request, &result),
+            DirectoryRequest::Send(request) => self
+                .check_conversation(request, client.from_surface)
+                .and_then(|()| self.check_first_copy(&result)),
+        };
+        let limits = match limits {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
         };
@@ -1743,7 +1774,12 @@ impl Service {
                     match &request {
                         DirectoryRequest::Send(request) => request.thread.as_deref(),
                         DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                            ClientRequest::Resume { thread } => Some(thread.as_str()),
+                            ClientRequest::Resume { thread, .. }
+                            | ClientRequest::Send {
+                                thread: Some(thread),
+                                conversation: Some(_),
+                                ..
+                            } => Some(thread.as_str()),
                             _ => None,
                         },
                     }
@@ -1785,6 +1821,20 @@ impl Service {
         }
     }
 
+    fn copy_for_message(
+        &mut self,
+        client: SendClient,
+        request: &mut ClientRequest,
+        result: &ProjectResult,
+    ) -> Result<Option<CopyLimits>, RequestOutcome> {
+        if self.route_conversation(request, client.from_surface)?.is_some()
+            && matches!(request, ClientRequest::Send { thread: Some(_), .. })
+        {
+            return Ok(None);
+        }
+        self.check_first_copy(result)
+    }
+
     fn check_first_copy(&self, result: &ProjectResult) -> Result<Option<CopyLimits>, RequestOutcome> {
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
             return Ok(None);
@@ -1808,12 +1858,18 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
+        let mut request = request;
         let checked_folders = match &result.destination {
             Some(Ok(found)) => Some(found.as_slice()),
-            Some(Err(error)) => return error_outcome(error.code(), error.message()),
+            Some(Err(error)) => {
+                if let Err(outcome) = self.route_conversation(&mut request, client.from_surface) {
+                    return outcome;
+                }
+                return error_outcome(error.code(), error.message());
+            }
             None => None,
         };
-        let limits = match self.check_first_copy(result) {
+        let limits = match self.copy_for_message(client, &mut request, result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
         };
@@ -1847,6 +1903,11 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
+        let mut request = request;
+        let conversation = match self.route_conversation(&mut request, client.from_surface) {
+            Ok(conversation) => conversation,
+            Err(outcome) => return outcome,
+        };
         let membership = match &request {
             ClientRequest::Send {
                 thread: None,
@@ -1884,7 +1945,7 @@ impl Service {
             Default::default()
         };
         match request {
-            ClientRequest::Resume { thread } => {
+            ClientRequest::Resume { thread, .. } => {
                 self.handle_resume(client.peer_id, &thread, folders.map(FolderFingerprint::checked), log)
             }
             ClientRequest::SetProjectStart(change) => self.set_project_start(change, folders),
@@ -1933,11 +1994,13 @@ impl Service {
                 log,
             ),
             ClientRequest::Send {
+                conversation: _,
                 draft_key,
                 request: _,
                 thread,
                 retry,
                 project: _,
+                expected_mode,
                 expected_start,
                 text,
                 cwd,
@@ -1988,11 +2051,13 @@ impl Service {
                     None
                 };
                 let request = SendRequest {
+                    conversation,
                     sent_by: None,
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
                     draft_key,
+                    expected_mode,
                     expected_start: expected_start.or_else(|| {
                         (client.caller == SendCaller::Person && project.is_some()).then(|| Box::new(project_start))
                     }),
@@ -2028,13 +2093,16 @@ impl Service {
     }
 
     pub(super) fn resolve_draft(&mut self, key: String) -> RequestOutcome {
-        match self.record().resolve_draft(&key) {
-            Ok(thread) => RequestOutcome {
-                reply: Some(WireReply::DraftResolved { key, thread }.into()),
-                subscribe: None,
-                broadcasts: Vec::new(),
-            },
-            Err(error) => super::wire::error_outcome_for_request(ErrorCode::StorageError, &error, &key),
+        use crate::store::DraftReceipt;
+        let (thread, retired) = match self.record().resolve_draft(&key) {
+            Ok(DraftReceipt::Sent(thread)) => (Some(thread), false),
+            Ok(DraftReceipt::Unsent) => (None, false),
+            Ok(DraftReceipt::Retired) => (None, true),
+            Err(error) => return super::wire::error_outcome_for_request(ErrorCode::StorageError, &error, &key),
+        };
+        RequestOutcome {
+            reply: Some(WireReply::DraftResolved { key, thread, retired }.into()),
+            ..Default::default()
         }
     }
 
@@ -2046,7 +2114,12 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
-        if let Some(key) = &request.draft_key {
+        if let Err(outcome) = self.check_conversation(request, client.from_surface) {
+            return outcome;
+        }
+        if request.conversation.is_none()
+            && let Some(key) = &request.draft_key
+        {
             match self.recorded().draft_settled(key) {
                 Ok(true) => return error_outcome(ErrorCode::Refused, "This draft send is already settled."),
                 Err(error) => return error_outcome(ErrorCode::StorageError, &error),
@@ -2158,7 +2231,29 @@ impl Service {
                 );
             }
         }
-        self.send_client_message(client, request, attached, pre_thread_id, log)
+        let mut outcome = self.send_client_message(client, request, attached, pre_thread_id, log);
+        if request.conversation.is_some()
+            && let Some(thread) = &request.thread
+            && matches!(
+                outcome.reply.as_ref().and_then(ReplyFrame::as_reply),
+                Some(WireReply::Sent { .. } | WireReply::Queued { .. })
+            )
+        {
+            self.keep_thread(thread);
+            if client.from_surface
+                && let Some(key) = &request.draft_key
+            {
+                outcome.reply = Some(
+                    WireReply::DraftResolved {
+                        retired: false,
+                        key: key.clone(),
+                        thread: Some(thread.clone()),
+                    }
+                    .into(),
+                );
+            }
+        }
+        outcome
     }
 
     fn check_place_for_message(&self, thread: &str) -> Result<(), RequestOutcome> {
@@ -2736,7 +2831,17 @@ impl Service {
                 mode,
                 project_baseline,
                 model_gave_way,
-            } = self.first_choices(&instance_id, &cwd, &project, StartRequest::Send(request))?;
+            } = self.first_choices(
+                &instance_id,
+                &cwd,
+                &project,
+                StartRequest::Send(Wanted {
+                    mode: request.mode.as_deref(),
+                    model: request.model.as_deref(),
+                    effort: request.effort.as_deref(),
+                    switches: request.switches.as_ref(),
+                }),
+            )?;
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let desired_effort = match origin {
                 SendOrigin::Launch { record, .. } => record.receipt.effort.clone(),
@@ -2773,6 +2878,12 @@ impl Service {
             })));
         };
 
+        if self.updating_review(tid) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Lever is updating this reviewer’s copy. Send the message after the update finishes.",
+            ));
+        }
         if self.ending_process_group(tid) {
             return Err(error_outcome(
                 ErrorCode::Working,
@@ -2784,6 +2895,9 @@ impl Service {
                 ErrorCode::StorageError,
                 "Lever is still saving the Stop. Try again once it is saved.",
             ));
+        }
+        if let Err(error) = self.recorded().check_kept_copy(tid) {
+            return Err(error_outcome(error.code(), error.message()));
         }
         let mut meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
@@ -2815,6 +2929,7 @@ impl Service {
         {
             meta.mode = mode;
         }
+        conversation::check_access(request, parsed.requested_mode.unwrap_or(&meta.mode))?;
         let instance_id = parsed.requested_instance.unwrap_or(&meta.harness_instance).to_string();
         let requested_different_target = meta.harness_instance != instance_id;
         let busy = if woken.is_some() {
@@ -2848,7 +2963,7 @@ impl Service {
             self.select_session_folder(tid, &instance_id, &meta.cwd, folder, log)
                 .map_err(|(code, message)| error_outcome(code, &message))?;
         } else if let SendOrigin::Client(client) = origin
-            && (!busy || self.recorded().holds_old_session(tid))
+            && (request.conversation.is_some() || !busy || self.recorded().holds_old_session(tid))
             && queued_share.is_none()
             && (outside_home || first_queued.is_some() || self.has_project_capabilities())
         {
@@ -3096,6 +3211,7 @@ impl Service {
                         target_name: &inst.name,
                         model: desired_model.as_deref(),
                         requested_mode: parsed.requested_mode,
+                        expected_mode: parsed.expected_mode,
                         requested_effort: parsed.requested_effort,
                         known_modes: None,
                     },
@@ -3160,6 +3276,7 @@ impl Service {
         if busy {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
+                && request.conversation.as_ref().is_none_or(|c| c.key.is_none())
                 && request.resolved_delegate.is_none()
                 && !self.thread_control_requested(tid, &instance_id, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
@@ -3282,6 +3399,7 @@ impl Service {
                     target_name: &inst.name,
                     model: desired_model.as_deref(),
                     requested_mode: parsed.requested_mode,
+                    expected_mode: parsed.expected_mode,
                     requested_effort: parsed.requested_effort,
                     known_modes: None,
                 },
@@ -3623,6 +3741,14 @@ impl Service {
             None
         };
 
+        if target.new_thread && request.expected_mode.is_some() {
+            if target.mode == CONFIGURED_ACCESS
+                && let Some(mode) = &access
+            {
+                target.mode.clone_from(mode);
+            }
+            conversation::check_access(request, &target.mode)?;
+        }
         let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             target.pre_turn_broadcasts.extend(self.end_harness_turn(tid, turn, log));
@@ -3749,6 +3875,7 @@ impl Service {
                     queued_id: request.queued_id.as_deref(),
                     sent_by: request.sent_by,
                     draft_key: request.draft_key.as_deref(),
+                    conversation: request.conversation.as_ref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),
@@ -3763,6 +3890,11 @@ impl Service {
         };
         match written {
             Ok(turn) => {
+                if prepared.origin.is_person_message()
+                    && let Some(harness) = self.thread_harness_mut(&target.thread_id)
+                {
+                    harness.revoke_background_request(None);
+                }
                 if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }
@@ -4251,10 +4383,12 @@ impl Service {
             );
         };
         let by_person = matches!(requester, DelegateRequester::Person);
-        let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
+        let (plans, catalog_folder, project_limit) = match self
+            .plan_delegates(&mut check, &requester, &parent, result, folder)
+        {
             Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(DelegatePlans::Copies(orders, places)) => return self.order_copies(peer, check, orders, places),
-            Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
+            Ok(DelegatePlans::Ready(plans, catalog, limit)) => (plans, catalog, limit),
             Err(outcome) => return outcome,
         };
         let request = &check.request;
@@ -4276,6 +4410,7 @@ impl Service {
         let admission = Admission {
             by_person,
             limits: self.branch_limits(),
+            project_limit,
             now: started_at,
         };
         let super::record::RecordedGroup {
@@ -4286,6 +4421,18 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
+        for (member, plan) in plans.iter().enumerate() {
+            if matches!(plan, DelegatePlan::Waits { .. }) && request.assignments[member].after.is_empty() {
+                let mode = self.access_now(&request.thread, &parent.mode);
+                self.turns
+                    .queue_policy_changed(&receipt.tasks[member].task, check.folders.revision, mode);
+            }
+            if plan.copy().is_some()
+                && let Some(super::instances::Slot::Updated(review)) = self.slot(request, member)
+            {
+                review.accept();
+            }
+        }
         for (launch, turn) in launches.into_iter().zip(turns) {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }
@@ -4396,7 +4543,8 @@ impl Service {
             Err(outcome) => return self.start_put_off(&task, outcome.into(), log),
         };
         let now = unix_now();
-        match self.record().begin_waiting(&task, &plan, now, log) {
+        let limit = self.assignment_limit(waiting.project.as_deref());
+        match self.record().begin_waiting(&task, &plan, now, limit, log) {
             Ok(Some((turn, mut broadcasts))) => {
                 broadcasts.extend(self.launch_assignment(launch, turn, now, log));
                 broadcasts
@@ -4446,6 +4594,7 @@ impl Service {
             let target = SendTarget {
                 recovery: Some(Box::new(RecoveryBinding {
                     thread: request.thread.clone(),
+                    project: plan.project.clone(),
                     saved: (*parent).clone(),
                     child_key: saved.continuation_key.clone(),
                 })),
@@ -4463,8 +4612,13 @@ impl Service {
             launches.push((target, message, saved.access));
         }
         let now = unix_now();
-        let limits = self.branch_limits();
-        let turns = match self.record().begin_recovery(&request, folder, &plan, limits, now) {
+        let admission = Admission {
+            by_person: true,
+            limits: self.branch_limits(),
+            project_limit: checked.project_limit,
+            now,
+        };
+        let turns = match self.record().begin_recovery(&request, folder, &plan, admission) {
             Ok(turns) => turns,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

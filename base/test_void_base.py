@@ -1201,6 +1201,11 @@ class Desktop(BuildFixture):
         for told in (delegation, council):
             told = ' '.join(told.split())
             for phrase in (
+                'background command or subagent',
+                'scheduled jobs',
+                'ask the person to continue',
+                'When Lever returns delegate results',
+                'without a new message',
                 '"workspace":{"type":"copy"',
                 '"workspace":{"type":"root"}',
                 '`allows` says whether it can',
@@ -1212,6 +1217,10 @@ class Desktop(BuildFixture):
             ):
                 self.assertIn(phrase, told)
             self.assertNotIn('Delegates share this folder', told)
+        second = council.split('## Check the fixes', 1)[1].split('## ', 1)[0]
+        for phrase in ('`continue_child`', '"start":{"revision":', 'git diff lever-previous lever-start --',
+                       'git diff lever-base lever-start --', 'fresh independent', 'new copy'):
+            self.assertIn(phrase, ' '.join(second.split()))
         told = ' '.join(council.split())
         for phrase in (
             'Give each reviewer that can change files a copy',
@@ -1235,11 +1244,14 @@ class Desktop(BuildFixture):
         )
         self.assertIn(shows, told)
         self.assertIn('Never delete a file here only because a copy lacks it.', ' '.join(delegation.split()))
+        for phrase in ('`integrate_task`', 'leave the choice to them', 'the recovery point as `integration`',
+                       'no permission to publish or delete'):
+            self.assertIn(phrase, ' '.join(delegation.split()))
         for told in (delegation, council):
             unread = next(part for part in told.split('\n\n') if '`catalog-unknown`' in part)
             self.assertIn('`list_harnesses`', unread)
             self.assertIn('ask again', ' '.join(unread.split()))
-        for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task'):
+        for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task', 'remove_task_copies'):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)

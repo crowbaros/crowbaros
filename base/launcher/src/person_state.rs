@@ -186,7 +186,7 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-pub(super) fn desktop_picture<T>(
+pub(super) fn wallpaper_picture<T>(
     home: &Path,
     uid: u32,
     revision: &str,
@@ -195,8 +195,11 @@ pub(super) fn desktop_picture<T>(
 ) -> Result<T, String> {
     let store = theme_store(home);
     let saved = read_appearance(&store, uid)?;
+    let on_lock_screen = saved
+        .lock_wallpaper_info()
+        .is_some_and(|info| info.revision == revision);
     let Some(Overlay { choice, .. }) =
-        trial.filter(|shown| !shown.choice.keeps_photo() && shown.choice.applies_to(&saved))
+        trial.filter(|shown| !on_lock_screen && !shown.choice.keeps_photo() && shown.choice.applies_to(&saved))
     else {
         return saved_picture(&store, &saved, revision, send);
     };
@@ -205,7 +208,7 @@ pub(super) fn desktop_picture<T>(
         .filter(|info| info.revision == revision)
         .ok_or("The preview changed. Read the wallpaper again.")?;
     let bytes = choice.pixels().ok_or("No wallpaper in this preview.")?;
-    picture(&store, choice.active(), info, bytes, send)
+    picture(&store, None, info, bytes, send)
 }
 
 pub(super) fn desktop_font(person: &Account, family: &str) -> Result<Result<Vec<Vec<u8>>, FontRefusal>, String> {
@@ -226,37 +229,38 @@ fn saved_picture<T>(
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
-    let info = saved.wallpaper_info().ok_or("No custom wallpaper is saved")?;
-    if info.revision != revision {
+    let wanted = |info: &&wallpaper::Info| info.revision == revision;
+    let (desktop, lock_screen) = (saved.active_without_path(), saved.lock_wallpaper().unwrap_or_default());
+    let (info, artwork, bytes) = if let Some(info) = saved.wallpaper_info().filter(wanted) {
+        (info, desktop.artwork(info), saved.wallpaper_bytes(store))
+    } else if let Some(info) = saved.lock_wallpaper_info().filter(wanted) {
+        (info, lock_screen.artwork(info), saved.lock_wallpaper_bytes(store))
+    } else if saved.wallpaper_info().or(saved.lock_wallpaper_info()).is_none() {
+        return Err("No custom wallpaper is saved".into());
+    } else {
         return Err("Wallpaper changed; read its revision again".into());
-    }
-    let bytes = saved
-        .wallpaper_bytes(store)
+    };
+    let bytes = bytes
         .map_err(|_| "The saved wallpaper is missing or damaged.")?
         .ok_or("No custom wallpaper is saved")?;
-    picture(store, saved.active(store), info, &bytes, send)
+    picture(store, artwork, info, &bytes, send)
 }
 
 fn picture<T>(
     store: &ThemeStore,
-    active: ActiveTheme,
+    artwork: Option<(&str, &str)>,
     info: &wallpaper::Info,
     bytes: &[u8],
     send: impl FnOnce(WallpaperPixels, &[u8]) -> T,
 ) -> Result<T, String> {
-    let original = if info.origin == wallpaper::Origin::Bundled {
-        let (_, rgba) = wallpaper::decode(bytes)?;
-        store.original_family(&active, info, rgba).and_then(|family| {
-            let (theme_id, file) = active.artwork(info)?;
-            Some(OriginalArtwork {
-                family,
-                file: file.to_owned(),
-                theme_id: theme_id.to_owned(),
-            })
+    let (_, rgba) = wallpaper::decode(bytes)?;
+    let original = artwork.and_then(|(theme_id, file)| {
+        Some(OriginalArtwork {
+            family: store.original_family(theme_id, file, info, rgba)?,
+            file: file.to_owned(),
+            theme_id: theme_id.to_owned(),
         })
-    } else {
-        None
-    };
+    });
     Ok(send(
         WallpaperPixels {
             bytes: bytes.len(),
@@ -306,13 +310,20 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
     } else {
         saved.shipped_backgrounds(store)
     };
+    let lock_wallpaper = saved.lock_wallpaper_info().cloned();
+    let family = |(id, file): (&str, &str)| {
+        let theme = catalog.iter().find(|theme| theme.id == id)?;
+        store.collection_family(theme, file).map(str::to_owned)
+    };
     let original_family = wallpaper
         .as_ref()
         .and_then(|info| active.artwork(info))
-        .and_then(|(id, file)| {
-            let theme = catalog.iter().find(|theme| theme.id == id)?;
-            store.collection_family(theme, file).map(str::to_owned)
-        });
+        .and_then(family);
+    let lock_original_family = lock_wallpaper
+        .as_ref()
+        .zip(active.lock_screen.wallpaper.as_ref())
+        .and_then(|(info, own)| own.artwork(info))
+        .and_then(family);
     let mut snapshot = AppearanceSnapshot {
         trial_sequence: trial.as_ref().map(|shown| shown.sequence),
         requires_receipt: trial.as_ref().is_some_and(|shown| shown.requires_receipt),
@@ -324,8 +335,10 @@ fn snapshot_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<S
             themes: Vec::new(),
             shipped_backgrounds,
             original_family,
+            lock_original_family,
         },
         wallpaper,
+        lock_wallpaper,
     };
     let mut bytes = Reply::Accepted(&snapshot).to_value().to_string().len() + 1;
     if bytes > MAX_APPEARANCE_REPLY_BYTES {
@@ -432,12 +445,12 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<WallpaperPixels, String> {
-        desktop_picture(home, uid, revision, None, |header, _| header)
+        wallpaper_picture(home, uid, revision, None, |header, _| header)
     }
 
     use super::*;
     use crate::{INPUT_FILE_NAME, tests::Home};
-    use crowbar_theme::store::{DesktopChange, WallpaperEdit};
+    use crowbar_theme::store::{DesktopChange, LockEdit, WallpaperEdit};
     use tempfile::TempDir;
 
     fn read_input(home: &Home, uid: u32) -> Result<Option<Value>, String> {
@@ -617,6 +630,29 @@ mod tests {
         }
         let revision = apply(&theme.id);
         assert_eq!(original(&revision)["family"], "ember");
+        home.commit_lock_screen(&store, LockEdit::Own);
+        apply("nord");
+        assert_eq!(
+            original(&revision),
+            json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
+        );
+        let families = || {
+            let Themes {
+                original_family,
+                lock_original_family,
+                ..
+            } = snapshot_in(&store, uid, None).unwrap().catalog;
+            (original_family, lock_original_family)
+        };
+        assert_eq!(families(), (None, Some("ember".into())));
+        let folder = store.user_themes_dir().join("ember-daylight");
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        assert_eq!(families(), (None, None));
+        fs::remove_dir_all(folder).unwrap();
+        assert_eq!(families(), (None, Some("ember".into())));
+        apply(&theme.id);
         fs::remove_file(art).unwrap();
         assert!(original(&revision).is_null());
         assert!(
@@ -640,6 +676,50 @@ mod tests {
         home.commit_wallpaper(WallpaperEdit::Builtin);
         assert_eq!(snapshot(home.path(), uid, None).unwrap().wallpaper, None);
         assert!(wallpaper_data(home.path(), uid, &next.revision).is_err());
+    }
+
+    #[test]
+    fn a_lock_screen_picture_is_checked_like_the_desktops_and_a_bad_one_leaves_the_desktop_alone() {
+        let home = Home::new();
+        let uid = crate::sys::uid();
+        let store = home.store();
+        assert_eq!(snapshot(home.path(), uid, None).unwrap().lock_wallpaper, None);
+        home.save_wallpaper([0xab; 16]);
+        let bytes = wallpaper::encode(1, 2, [0xcd; 16], &[7; 8]).unwrap();
+        home.commit_lock_screen(&store, LockEdit::Personal(&bytes));
+        let shown = snapshot(home.path(), uid, None).unwrap();
+        let (desktop, own) = (shown.wallpaper.unwrap(), shown.lock_wallpaper.unwrap());
+        assert_eq!(own, wallpaper::decode(&bytes).unwrap().0);
+        assert_eq!(
+            wallpaper_data(home.path(), uid, &own.revision).unwrap().bytes,
+            bytes.len()
+        );
+        assert!(wallpaper_data(home.path(), uid + 1, &own.revision).is_err());
+        let file = store.display_appearance().unwrap().lock_wallpaper_file(&store).unwrap();
+        let mut tampered = bytes.clone();
+        tampered[wallpaper::HEADER_LEN] ^= 1;
+        for bad in [
+            bytes[..wallpaper::HEADER_LEN - 1].to_vec(),
+            bytes[..bytes.len() - 1].to_vec(),
+            [bytes.clone(), vec![0]].concat(),
+            vec![0; wallpaper::MAX_FILE_BYTES + 1],
+            tampered,
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            assert_eq!(
+                wallpaper_data(home.path(), uid, &own.revision),
+                Err("The saved wallpaper is missing or damaged.".to_string())
+            );
+            let after = snapshot(home.path(), uid, None).unwrap();
+            assert_eq!(after.wallpaper.as_ref(), Some(&desktop));
+            assert_eq!(after.lock_wallpaper.as_ref(), Some(&own));
+            assert!(wallpaper_data(home.path(), uid, &desktop.revision).is_ok());
+        }
+        home.commit_lock_screen(&store, LockEdit::Personal(&bytes));
+        assert!(wallpaper_data(home.path(), uid, &own.revision).is_ok());
+        home.commit_lock_screen(&store, LockEdit::FollowDesktop);
+        assert_eq!(snapshot(home.path(), uid, None).unwrap().lock_wallpaper, None);
+        assert!(wallpaper_data(home.path(), uid, &own.revision).is_err());
     }
 
     fn assert_refused(home: &Home, uid: u32) {

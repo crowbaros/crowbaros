@@ -239,6 +239,7 @@ impl AgentState {
             | AgentEvent::Guidance(_)
             | AgentEvent::GuidanceRefused(_)
             | AgentEvent::DraftStorage { .. }
+            | AgentEvent::DraftRetired(_)
             | AgentEvent::DraftResolved { .. } => false,
             AgentEvent::MessageSlice(part) => {
                 self.thread() == Some(&part.thread)
@@ -1241,6 +1242,7 @@ impl AgentState {
             }
             AgentEvent::LaunchFinished { .. }
             | AgentEvent::Forked { .. }
+            | AgentEvent::CopiesChecked { .. }
             | AgentEvent::ProjectCopies { .. }
             | AgentEvent::CopyFinished { .. }
             | AgentEvent::CopyFound(_)
@@ -1248,6 +1250,7 @@ impl AgentState {
             | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
+            | AgentEvent::Goals(_)
             | AgentEvent::Notes(_)
             | AgentEvent::FilesEdited
             | AgentEvent::ProjectArchivePreview(_)

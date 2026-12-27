@@ -16,7 +16,7 @@ use drafts::DraftWriter;
 use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
-use project_actions::{CopyControl, LaunchControl};
+use project_actions::{CopyControl, IntegrationControl, LaunchControl};
 use std::{
     collections::HashMap,
     io::{self, ErrorKind, Write},
@@ -87,6 +87,8 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            conversation: None,
+            expected_mode: None,
             draft_key: None,
             request: None,
             project: None,
@@ -397,12 +399,17 @@ pub(super) fn start_with_stream_clone(
     let prefer_draft = drafts.is_some_and(|d| d.active.is_some() || d.listed);
     let initial_thread = if prefer_draft {
         None
-    } else if let Some(super::controller::Selection::Thread(id)) = drafts.and_then(|d| d.history.selected.as_ref()) {
-        Some(id.clone())
+    } else if let Some(selection) = drafts.and_then(|d| d.history.selected.as_ref())
+        && let Some(id) = selection.thread()
+    {
+        Some(ThreadSource::for_thread(
+            id.to_owned(),
+            selection.conversation().map(str::to_owned),
+        ))
     } else {
-        load_saved_thread(state_path.as_deref())
+        load_saved_thread(state_path.as_deref()).map(ThreadSource::Conversation)
     };
-    let active_thread = Arc::new(Mutex::new(initial_thread.map(ThreadSource::Conversation)));
+    let active_thread = Arc::new(Mutex::new(initial_thread));
 
     let projects = ProjectActions::new(&path);
     let launch_projects = projects.clone();
@@ -416,10 +423,15 @@ pub(super) fn start_with_stream_clone(
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
         let mut launch = Arc::new(LaunchControl::default());
+        let mut integrations: HashMap<String, std::sync::Weak<IntegrationControl>> = HashMap::new();
         let mut copies: HashMap<String, Arc<CopyControl>> = HashMap::new();
         for cmd in cmd_rx {
             let selection = match &cmd {
                 AgentCommand::Select { thread } => Some(thread.clone().map(ThreadSource::Conversation)),
+                AgentCommand::SelectConversation { thread, project } => Some(Some(ThreadSource::Project {
+                    thread: thread.clone(),
+                    project: project.clone(),
+                })),
                 AgentCommand::RememberThread(source) => Some(Some(source.clone())),
                 _ => None,
             };
@@ -432,12 +444,19 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
                 AgentCommand::Launch(_) => "launch-thread",
+                AgentCommand::Integrate { .. } | AgentCommand::CancelIntegration(_) => "integrate-copies",
+                AgentCommand::ManageCopies {
+                    confirmation: Some(_), ..
+                } => "remove-copies",
+                AgentCommand::ManageCopies { .. } => "review-copies",
                 AgentCommand::ProjectCopies(_) | AgentCommand::FindCopy { .. } => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
                 AgentCommand::CancelProjectCopy(_) => "cancel-project-copy",
                 AgentCommand::CheckWorkFolder(_) => "check-work-folder",
                 AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
-                AgentCommand::Select { .. } | AgentCommand::LoadHistory(_) => "resume",
+                AgentCommand::Select { .. }
+                | AgentCommand::SelectConversation { .. }
+                | AgentCommand::LoadHistory(_) => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
                 AgentCommand::SearchHistory(_) => "search-history",
@@ -475,6 +494,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FinishThread { .. } => "finish-thread",
                 AgentCommand::RestoreThread(_) => "lifecycle",
                 AgentCommand::UpdateProject(_) => "update-project",
+                AgentCommand::ProjectGoals(_) => "project-goals",
+                AgentCommand::ChangeGoal(_) => "change-goal",
                 AgentCommand::Notes(_) => "notes",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
                 AgentCommand::MoveToProject(_) => "move-to-project",
@@ -493,7 +514,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::FetchDelegateTargets { .. } => "delegate-targets",
-                AgentCommand::Stop { .. } | AgentCommand::StopCommand { .. } | AgentCommand::StopGroup { .. } => "stop",
+                AgentCommand::Stop { .. }
+                | AgentCommand::StopCommand { .. }
+                | AgentCommand::StopGroup { .. }
+                | AgentCommand::WithdrawTask { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
                 AgentCommand::AnswerSecret { .. } => "answer-secret",
@@ -522,6 +546,37 @@ pub(super) fn start_with_stream_clone(
                     std::thread::spawn(move || {
                         let outcome = projects.launch(*request, &control, &events);
                         let _ = events.send(AgentEvent::LaunchFinished { key, outcome });
+                    });
+                    continue;
+                }
+                AgentCommand::Integrate { key, request } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    let control = Arc::new(IntegrationControl::default());
+                    integrations.retain(|_, control| control.strong_count() > 0);
+                    integrations.insert(key.clone(), Arc::downgrade(&control));
+                    std::thread::spawn(move || {
+                        let result = projects.integrate(*request, &control);
+                        let _ = events.send(AgentEvent::CopiesChecked { key, result });
+                    });
+                    continue;
+                }
+                AgentCommand::CancelIntegration(key) => {
+                    if let Some(control) = integrations.remove(&key).and_then(|saved| saved.upgrade()) {
+                        control.stop();
+                    }
+                    continue;
+                }
+                AgentCommand::ManageCopies {
+                    key,
+                    target,
+                    confirmation,
+                } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let result = projects.manage_copies(target, confirmation);
+                        let _ = events.send(AgentEvent::CopiesChecked { key, result });
                     });
                     continue;
                 }
@@ -665,8 +720,15 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
                 AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } | AgentCommand::LoadHistory(thread) => {
-                    ClientRequest::Resume { thread }
+                    ClientRequest::Resume {
+                        thread,
+                        conversation: None,
+                    }
                 }
+                AgentCommand::SelectConversation { thread, project } => ClientRequest::Resume {
+                    thread,
+                    conversation: Some(project),
+                },
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
                         ClientRequest::Delete { thread }
@@ -733,6 +795,8 @@ pub(super) fn start_with_stream_clone(
                     archived: Some(false),
                 },
                 AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
+                AgentCommand::ProjectGoals(query) => ClientRequest::ProjectGoals(query),
+                AgentCommand::ChangeGoal(change) => ClientRequest::ChangeGoal(change),
                 AgentCommand::Notes(command) => command.into(),
                 AgentCommand::MakeProject {
                     thread,
@@ -747,7 +811,16 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::ResolveDraft { key } => ClientRequest::ResolveDraft { key },
-                AgentCommand::Retry { thread, retry, request } => ClientRequest::Send {
+                AgentCommand::Retry {
+                    conversation,
+                    expected_mode,
+                    workspace,
+                    thread,
+                    retry,
+                    request,
+                } => ClientRequest::Send {
+                    conversation,
+                    expected_mode,
                     draft_key: None,
                     request,
                     expected_start: None,
@@ -756,7 +829,7 @@ pub(super) fn start_with_stream_clone(
                     project: None,
                     text: String::new(),
                     cwd: None,
-                    workspace: None,
+                    workspace: workspace.map(|place| place.workspace),
                     instance: None,
                     mode: None,
                     model: None,
@@ -768,6 +841,8 @@ pub(super) fn start_with_stream_clone(
                     delegate: None,
                 },
                 AgentCommand::Send {
+                    conversation,
+                    expected_mode,
                     draft_key,
                     request,
                     project,
@@ -784,11 +859,14 @@ pub(super) fn start_with_stream_clone(
                     documents,
                     delegate,
                 } => ClientRequest::Send {
+                    conversation,
+                    expected_mode,
                     draft_key,
                     request,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
                     cwd: workspace
                         .as_ref()
+                        .filter(|_| thread.is_none())
                         .map(|place| place.folder.clone())
                         .or_else(|| project.as_ref().map(|p| p.primary.clone())),
                     workspace: workspace.map(|place| place.workspace),
@@ -917,6 +995,7 @@ pub(super) fn start_with_stream_clone(
                 }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::StopCommand { thread, act } => ClientRequest::StopCommand { thread, act },
+                AgentCommand::WithdrawTask { thread, task } => ClientRequest::WithdrawTask { thread, task },
                 AgentCommand::StopGroup { thread, group } => ClientRequest::StopGroup { thread, group },
                 AgentCommand::StopAll => {
                     launch.stop();
@@ -968,7 +1047,7 @@ pub(super) fn start_with_stream_clone(
                     ClientRequest::Send { draft_key, request, .. } => draft_key.or(request),
                     ClientRequest::AskSide(request) => Some(request.draft_key),
                     ClientRequest::Recheck { request, .. } => request,
-                    ClientRequest::Resume { thread } => Some(thread),
+                    ClientRequest::Resume { thread, .. } => Some(thread),
                     _ => None,
                 };
                 match op {
@@ -1133,13 +1212,19 @@ pub(super) fn start_with_stream_clone(
                                     } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
-                                            && matches!(&*active, Some(ThreadSource::Conversation(id) | ThreadSource::Returned(id)) if id == &thread)
+                                            && let Some(source) = &*active
+                                            && !matches!(source, ThreadSource::History(_))
+                                            && source.thread() == thread
                                             && let Ok(mut guard) = writer.lock()
                                             && let Some(stream) = guard.as_mut()
                                         {
                                             if stream
                                                 .write_all(&encode_frame(&ClientRequest::Resume {
                                                     thread: thread.clone(),
+                                                    conversation: match source {
+                                                        ThreadSource::Project { project, .. } => Some(project.clone()),
+                                                        _ => None,
+                                                    },
                                                 }))
                                                 .is_ok()
                                             {
@@ -1286,7 +1371,14 @@ fn resume_thread_before(
 ) -> Result<ResumeOutcome, ResumeError> {
     let thread_id = selection.thread();
     let mut request = match selection {
-        ThreadSource::Conversation(thread) => ClientRequest::Resume { thread: thread.clone() },
+        ThreadSource::Conversation(thread) => ClientRequest::Resume {
+            thread: thread.clone(),
+            conversation: None,
+        },
+        ThreadSource::Project { thread, project } => ClientRequest::Resume {
+            thread: thread.clone(),
+            conversation: Some(project.clone()),
+        },
         ThreadSource::History(link) => ClientRequest::OpenHistory {
             request: 0,
             link: link.clone(),
@@ -1332,7 +1424,9 @@ fn resume_thread_before(
                     _ => ResumeOutcome::NotFound,
                 })
             }
-            Ok(Reply::Resumed(r)) if matches!(selection, ThreadSource::Conversation(_)) => {
+            Ok(Reply::Resumed(r))
+                if matches!(selection, ThreadSource::Conversation(_) | ThreadSource::Project { .. }) =>
+            {
                 Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r))))
             }
             Ok(Reply::Error {

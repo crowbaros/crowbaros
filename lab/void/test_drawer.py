@@ -38,7 +38,7 @@ class ProjectGallery(unittest.TestCase):
             ('picker', []), ('parent-access', ['Down']), ('less-access', ['Down']),
             ('selected', ['Up', 'Return']), ('draft', ['before merging']), ('empty', []),
             ('interrupted', []), ('retrying', []), ('retry-spent', []), ('child-retrying', []),
-            ('nested', []), ('grandchild', []),
+            ('nested', []), ('grandchild', []), ('project-queue', []),
         ])
 
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
@@ -282,6 +282,14 @@ class FocusedDrawer(unittest.TestCase):
         result = self.capture([[dark] * 960, old, old, partial, new, blink],
                               previous=[row[853 * 3:] for row in old[24:]])
         self.assertEqual(result, [row[853 * 3:] for row in blink[24:]])
+
+    def test_a_dialog_can_cover_the_canvas_but_its_control_must_be_present_for_both_frames(self):
+        panel = [bytes((32, 45, 58)) * 1280] * 850 + [bytes((230, 237, 244)) * 1280] * 110
+        view = dict(drawer_up=True, drawer_output='Virtual-1', controls=[dict(id='preview-selection')])
+        self.session.snapshot.return_value = {'active': {'address': ''}}
+        self.session.agent_view.side_effect = [dict(view, controls=[dict(id='apply-selection')]), view, view, view]
+        shown = self.capture([panel, panel, panel], dialog_control='preview-selection')
+        self.assertEqual(shown, [row[853 * 3:] for row in panel[24:]])
 
     def test_a_partly_dismissed_drawer_must_finish_sliding_away(self):
         dark = bytes(CANVAS['dark']) * 1280
@@ -689,10 +697,10 @@ class FocusedDrawer(unittest.TestCase):
             thread = dict(thread=str(i), cwd=repo, project='repo')
             return view(thread=str(i), turns=[turn], threads=[thread, original] if i else [thread])
 
-        listed = view('project-heading:repo', 'new-thread-in:repo', 'new-thread-in:clone', 'stop-all', 'new-thread',
+        listed = view('project-disclosure:repo', 'new-thread-in:repo', 'new-thread-in:clone', 'stop-all', 'new-thread',
                       list_view=True)
-        active = view('project-heading:repo', 'project-working:repo', 'new-thread-in:repo', 'stop-all', list_view=True)
-        expanded = view('project-heading:repo', 'project-details:repo', 'new-thread-in:repo', 'stop-thread:0',
+        active = view('project-disclosure:repo', 'project-working:repo', 'new-thread-in:repo', 'stop-all', list_view=True)
+        expanded = view('project-disclosure:repo', 'project-details:repo', 'new-thread-in:repo', 'stop-thread:0',
                         'thread-details:0', *(f'thread:{i}' for i in range(4)), list_view=True)
         for control in expanded['controls']:
             control['x'] = {'stop-thread:0': 969, 'thread-details:0': 1030}.get(control['id'], 892)
@@ -812,7 +820,7 @@ class FocusedDrawer(unittest.TestCase):
             view('send', draft=note if retained else ''), draft, command('first'), draft,
             view('send', draft=text, waiting=('first', 'gone')), choice('gone'), withdrawn,
             command('first') if stale else withdrawn, draft, view('send', draft=text + ' too'),
-            view('project-heading:repo', listed=True), view('stop-thread:first', listed=True),
+            view('project-disclosure:repo', listed=True), view('stop-thread:first', listed=True),
             stopped, stopped, view(up=False, waiting=()),
         ]
         with patch.object(drawer, 'frame') as capture, (

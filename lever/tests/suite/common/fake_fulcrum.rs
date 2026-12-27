@@ -51,6 +51,9 @@ pub(crate) struct FakeFulcrumState {
     /// When true, Lever's manager connection is neither read nor answered,
     /// as when Fulcrum hangs, and no change is pushed on it.
     pub stall_manager: bool,
+    pub disconnect_manager: bool,
+    pub disconnect_opening_socket: Option<String>,
+    pub visiting: Option<String>,
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
     manager_refreshes: usize,
@@ -277,12 +280,16 @@ pub(crate) fn emit_context_batch(
         sent.remove(&id);
         wl_send(conn, ctx_id, crowbar_agent_context_v1::Event::WindowClosed { id });
     }
+    let visiting = state.lock().unwrap().visiting.clone();
     for (id, w) in &curr_map {
-        let changed = sent
-            .get(id)
-            .is_none_or(|old| old.app_id != w.app_id || old.title != w.title || old.workspace != w.workspace);
+        let changed = w.workspace == 0
+            || sent
+                .get(id)
+                .is_none_or(|old| old.app_id != w.app_id || old.title != w.title || old.workspace != w.workspace);
         if changed {
             sent.insert(id.clone(), w.clone());
+            let thread = state.lock().unwrap().window_owners.get(&w.id).cloned();
+            let shown = w.workspace != 0 || (visiting.is_some() && visiting == thread);
             wl_send(
                 conn,
                 ctx_id,
@@ -291,14 +298,14 @@ pub(crate) fn emit_context_batch(
                     app_id: w.app_id.clone(),
                     title: w.title.clone(),
                     workspace: w.workspace,
-                    display: Some("DP-1".to_string()),
+                    display: shown.then(|| "DP-1".to_string()),
                     mode: crowbar_agent_context_v1::window_mode::FLOATING,
                     x: 0,
                     y: 0,
                     width: 800,
                     height: 600,
                     attention: 0,
-                    thread: state.lock().unwrap().window_owners.get(&w.id).cloned(),
+                    thread,
                 },
             );
             wl_send(
@@ -311,6 +318,11 @@ pub(crate) fn emit_context_batch(
             );
         }
     }
+    wl_send(
+        conn,
+        ctx_id,
+        crowbar_agent_context_v1::Event::Visiting { thread: visiting },
+    );
     wl_send(conn, ctx_id, crowbar_agent_context_v1::Event::Done);
 }
 
@@ -326,7 +338,10 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
     let mut next_sock_num: u64 = 1;
     let mut filled_queues = Vec::new();
 
-    while !state.lock().unwrap().stop {
+    'manager: while !state.lock().unwrap().stop {
+        if std::mem::take(&mut state.lock().unwrap().disconnect_manager) {
+            break;
+        }
         if state.lock().unwrap().stall_manager {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -387,7 +402,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             &mut conn,
                             id,
                             crowbar_agent_context_v1::Event::State {
-                                workspace: wins.first().map_or(1, |w| w.workspace),
+                                workspace: wins.first().map_or(1, |w| w.workspace.max(1)),
                                 active_window: wins.first().map(|w| w.id.clone()),
                                 locked: u32::from(state.lock().unwrap().locked),
                                 pointer_display: Some("DP-1".into()),
@@ -417,6 +432,15 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             id: NewId(sock_obj),
                             thread_id,
                         } => {
+                            if state
+                                .lock()
+                                .unwrap()
+                                .disconnect_opening_socket
+                                .take_if(|id| id == &thread_id)
+                                .is_some()
+                            {
+                                break 'manager;
+                            }
                             if let Some(reason) = state.lock().unwrap().thread_socket_refusal {
                                 wl_send(
                                     &mut conn,
@@ -429,7 +453,9 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             if let Some(root) = &state.lock().unwrap().simulated_cgroups {
                                 let dir = root.join("threads").join(&thread_id);
                                 std::fs::create_dir_all(&dir).unwrap();
-                                std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+                                if !dir.join("cgroup.procs").exists() {
+                                    std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+                                }
                                 std::fs::write(dir.join("cgroup.kill"), "").unwrap();
                                 std::fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
                             }
@@ -503,6 +529,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
         let _ = conn.flush();
         std::thread::sleep(Duration::from_millis(5));
     }
+    drop(conn);
     for w in thread_workers {
         let _ = w.join();
     }

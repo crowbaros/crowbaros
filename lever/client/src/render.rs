@@ -184,7 +184,7 @@ pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
 pub(crate) const OWN_COPY: &str = "own copy";
 
 pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
-    let folder = copy.made.as_ref().map(|made| {
+    let folder = copy.made.as_ref().filter(|made| !made.copy_removed).map(|made| {
         let branch = made.copy_branch.as_deref();
         let branch = branch.map_or_else(String::new, |branch| format!(", branch {branch}"));
         format!("{}{branch}", made.copy_path)
@@ -193,7 +193,7 @@ pub(crate) fn copy_lines(copy: &TaskCopy) -> impl Iterator<Item = String> {
 }
 
 fn has_a_place(task: &TaskSummary) -> bool {
-    task.state != TaskState::Refused && (task.after.is_empty() || task.waits_to_start())
+    task.state != TaskState::Refused && (!task.unstarted() || task.waits_to_start())
 }
 
 pub(crate) fn writes_in_a_shared_folder(task: &TaskSummary) -> bool {
@@ -206,7 +206,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
 
 pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryState>, shared: Option<&str>) -> String {
     let warning = task.dispatch_warning();
-    let unstarted = !task.after.is_empty() && !task.waits_to_start();
+    let unstarted = task.unstarted() && !task.waits_to_start();
     let copy = task.copy.as_deref().filter(|_| has_a_place(task));
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
@@ -250,7 +250,14 @@ pub(crate) fn task_line_in(task: &TaskSummary, group_status: Option<RecoveryStat
         line.push_str(" · ");
         line.push_str(&access_name(task.access, &task.mode));
         let shared = shared.filter(|_| writes_in_a_shared_folder(task));
-        if let Some(place) = copy.map(|_| OWN_COPY).or(shared) {
+        let place = copy.map(|copy| {
+            if copy.made.as_ref().is_some_and(|made| made.copy_removed) {
+                "copy removed"
+            } else {
+                OWN_COPY
+            }
+        });
+        if let Some(place) = place.or(shared) {
             line.push_str(" · ");
             line.push_str(place);
         }
@@ -364,6 +371,7 @@ pub(crate) fn discussion_lines<'a>(
 
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
+    pub(crate) observed_mode: Option<(String, String)>,
     tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,
@@ -733,7 +741,11 @@ pub(crate) fn show_request(
                 }
             } else if request.kind == "question" {
                 let heading = plain(&request.title);
-                eprintln!("{tag} Question: {heading}");
+                if heading == "Question" {
+                    eprintln!("{tag} Question");
+                } else {
+                    eprintln!("{tag} Question: {heading}");
+                }
                 if request.questions.is_empty() {
                     for line in detail.lines() {
                         eprintln!("  {line}");
@@ -824,13 +836,19 @@ pub(crate) fn show_request(
 }
 
 fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
-    let answers: Option<Vec<&str>> = request.questions.iter().map(|q| q.answer.as_deref()).collect();
-    let Some(answers) = answers.filter(|answers| answers.len() > 1) else {
-        let chosen = request.answer.as_deref().map_or_default(plain);
+    let chosen = request.answer.as_deref().map_or_default(plain);
+    if request.kind != "question" || request.questions.is_empty() {
         return vec![format!("{tag} answered: {chosen}")];
-    };
-    let mut lines = vec![format!("{tag} answered:")];
-    for (question, answer) in request.questions.iter().zip(answers) {
+    }
+    let skipped = matches!(request.answer.as_deref(), Some("no" | "never"))
+        && request.answers.iter().any(|choice| choice.answer == chosen)
+        && request.questions.iter().all(|q| q.answer.is_none());
+    let mut lines = vec![if skipped {
+        format!("{tag} skipped:")
+    } else {
+        format!("{tag} answered:")
+    }];
+    for question in &request.questions {
         let prompt = plain(&question.prompt);
         let mut asked = prompt.lines();
         let first = asked.next().unwrap_or_default();
@@ -839,7 +857,14 @@ fn answered_lines(tag: &str, request: &RequestWire) -> Vec<String> {
             None => lines.push(format!("  {first}")),
         }
         lines.extend(asked.map(|line| format!("  {line}")));
-        lines.extend(plain(answer).lines().map(|line| format!("    {line}")));
+        if let Some(answer) = &question.answer {
+            lines.extend(plain(answer).lines().map(|line| format!("    {line}")));
+        }
+    }
+    if !skipped && request.questions.iter().any(|q| q.answer.is_none()) {
+        let mut kept = chosen.lines();
+        lines.push(format!("  Answer: {}", kept.next().unwrap_or_default()));
+        lines.extend(kept.map(|line| format!("    {line}")));
     }
     lines
 }
@@ -1145,7 +1170,10 @@ mod tests {
             title: "Question".into(),
             detail: None,
             path: None,
-            answers: Vec::new(),
+            answers: vec![crowbar_protocol::lever::RequestAnswer {
+                answer: "no".into(),
+                name: "Skip".into(),
+            }],
             questions: questions
                 .iter()
                 .enumerate()
@@ -1194,21 +1222,54 @@ mod tests {
     }
 
     #[test]
-    fn one_question_or_a_record_without_each_answer_prints_the_answer_it_kept() {
-        for questions in [
-            vec![],
-            vec![(None, "Which one?", Some("Pear"))],
-            vec![(None, "Which one?", None)],
-            vec![(None, "Which one?", None), (None, "Which color?", None)],
-            vec![(None, "Which one?", Some("Pear")), (None, "Which color?", None)],
-        ] {
-            let request = answered(&questions, "Pear\u{7}");
-            assert_eq!(
-                answered_lines("[request (Reviewer)]", &request),
-                ["[request (Reviewer)] answered: Pear\u{2407}"],
-                "{questions:?}"
-            );
-        }
+    fn one_question_keeps_its_whole_answer_and_an_older_record_keeps_its_summary() {
+        let tag = "[request (Reviewer)]";
+        let request = answered(&[(Some("Store"), "Which one?", Some("Pear\u{7}"))], "Pear…");
+        assert_eq!(
+            answered_lines(tag, &request),
+            [
+                "[request (Reviewer)] answered:",
+                "  [Store] Which one?",
+                "    Pear\u{2407}"
+            ]
+        );
+        let old = answered(
+            &[(None, "Which one?", None), (None, "Which color?", None)],
+            "Pear,\ngreen\u{7}",
+        );
+        assert_eq!(
+            answered_lines(tag, &old),
+            [
+                "[request (Reviewer)] answered:",
+                "  Which one?",
+                "  Which color?",
+                "  Answer: Pear,",
+                "    green\u{2407}"
+            ]
+        );
+        assert_eq!(
+            answered_lines(tag, &answered(&[], "once")),
+            ["[request (Reviewer)] answered: once"]
+        );
+    }
+
+    #[test]
+    fn skipping_questions_is_distinct_from_answering_no() {
+        let skipped = answered(&[(None, "Which one?", None), (None, "Why?", None)], "no");
+        assert_eq!(
+            answered_lines("[request]", &skipped),
+            ["[request] skipped:", "  Which one?", "  Why?"]
+        );
+        let old = answered(&[(None, "When?", None)], "never");
+        assert_eq!(
+            answered_lines("[request]", &old),
+            ["[request] answered:", "  When?", "  Answer: never"]
+        );
+        let negative = answered(&[(None, "Keep it?", Some("no"))], "no");
+        assert_eq!(
+            answered_lines("[request]", &negative),
+            ["[request] answered:", "  Keep it?", "    no"]
+        );
     }
 
     #[test]
@@ -1743,7 +1804,7 @@ mod tests {
         let refused = row(json!({"state":"refused","child":null,"mode":""}));
         assert_eq!(line(&refused), "count  work · example · refused");
 
-        let elsewhere = "Its changes are in its own copy, not in the project.";
+        let elsewhere = "This task changed its copy. See Saved results for the project.";
         for (state, reported, says) in [
             ("done", "src/a.rs", true),
             ("working", "src/a.rs", false),
@@ -1796,6 +1857,19 @@ mod tests {
                 row(1, "working", json!({"working":0,"starting":1,"awaited":true}), false),
                 line("working", 1, " · Waiting for 1 task to start"),
             ),
+            (
+                row(
+                    1,
+                    "working",
+                    json!({"working":0,"awaited":true,"project_limit":1}),
+                    false,
+                ),
+                line(
+                    "working",
+                    1,
+                    " · Waiting for a project place to answer. Limit of 1 delegate at once.",
+                ),
+            ),
             (row(2, "working", json!(null), false), line("working", 2, "")),
             (row(2, "done", json!(null), false), line("done", 2, "")),
         ] {
@@ -1828,6 +1902,15 @@ mod tests {
                 {"task":"tests","position":1,"state":tests}])
         };
         let head = "write  work · example ·";
+        let project = task(json!({"after":[],"project_limit":1}));
+        assert_eq!(
+            task_line(&project, None),
+            format!(
+                "{head} waiting to start · Waiting for a place in this project. Limit of 1 delegate at once. · Ask first"
+            )
+        );
+        let withdrawn = task(json!({"after":[],"project_limit":1,"state":"stopped","ended":3}));
+        assert_eq!(task_line(&withdrawn, None), format!("{head} stopped"));
         let waiting = task(json!({}));
         assert_eq!(
             task_line(&waiting, None),
@@ -1910,6 +1993,7 @@ mod tests {
             progress_turn: None,
             overlaps: Vec::new(),
             after: Vec::new(),
+            project_limit: None,
             needs: None,
             prompt_may_have_been_sent: None,
             excerpt: None,

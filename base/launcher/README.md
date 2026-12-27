@@ -528,14 +528,20 @@ shell ships. If this list is absent the switcher leaves built-in wallpaper
 choices unmarked.
 
 The `wallpaper` field gives the picture revision, dimensions and origin
-when recorded. It is null for built-in artwork. The shell uses
-`wallpaper_pixels` to fetch pixels for that revision.
+when recorded. It is null for built-in artwork. The optional `lock_wallpaper`
+field gives the same of the lock screen's own picture. The shell uses
+`wallpaper_pixels` to fetch pixels for either revision. Both requests work before
+anyone has unlocked. A [preview](#desktop-previews) changes only the desktop: the
+lock screen's saved picture is still served. If that picture is missing or
+damaged, its pixels alone are refused, and the shell shows the desktop's
+wallpaper.
 Viewer, Files, Settings and the command mark personal pictures. Catalog
 artwork is marked as bundled. An unmarked picture has no `origin` in
 either reply and stays pinned until released.
 The reply also carries the [adjustments](../../libs/crowbar-theme/README.md#wallpapers)
 of the desktop, whether the wallpaper is kept and the colors of a solid or
-gradient one.
+gradient one, and the [lock screen's](../../libs/crowbar-theme/README.md#lock-screen)
+layout and own wallpaper likewise.
 These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
 a regular file owned by the person with one link, and validates dimensions
@@ -550,16 +556,17 @@ RGBA pixels, then closes the connection. A refusal ends at the newline.
 The shell checks the header against the snapshot before allocating pixels.
 It never opens or decodes a source image. No request can supply a path.
 
-On a bundled data transfer, the launcher checks the active revision and
-the selected file in the installed original collection. Only a matching
+On a bundled data transfer, the launcher checks the saved revision and
+the file it came from in the installed original collection. Only a matching
 system picture is decoded for comparison with the normalized RGBA pixels.
 If dimensions and bytes agree, the optional `original` field names the
 theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
 without a decoder or personal path.
 The `appearance` reply also reports `original_family` from the current catalog
-without decoding artwork. An edited theme keeps the field while the picture is
-still the original's.
+without decoding artwork, and `lock_original_family` for the lock screen's own
+picture. An edited theme keeps the field while the picture is still the
+original's.
 
 `desktop_font` gives the shell the files of a font, which are in folders its
 own account cannot read. It takes one family name, and only a font the saved

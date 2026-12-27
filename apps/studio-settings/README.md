@@ -32,7 +32,8 @@ development Wayland session. It has also rendered on
 [real hardware](../../docs/research/fulcrum-rtx-5060-2026-11-20.md).
 
 Use `--page displays` or `crowbar-studio-settings://displays` to open
-Displays directly. A second invocation focuses the person's existing
+Displays directly, and `lock-screen` for the [Lock Screen tab](#the-lock-screen)
+of Wallpapers. A second invocation focuses the person's existing
 window. With no page it leaves the current page in view. A page request
 leaves an unconfirmed display change in place.
 
@@ -292,7 +293,8 @@ keeps this choice.
 **Wallpapers**, below Appearance, shows every wallpaper of every theme, the
 ones the Agent made for you and your own images. Choose one and it is on the
 desktop at once. [**Undo**](#undo) takes the last change back, here and on
-Appearance alike.
+Appearance alike. The **Lock Screen** tab does the same for
+[the lock screen](#the-lock-screen).
 
 ![The Wallpapers page with the wallpaper on the desktop, its controls, the prompt and the gallery](docs/assets/wallpapers.webp)
 
@@ -330,6 +332,39 @@ show other edges there.
 
 A solid color or gradient has nothing to fit and is never tinted, so both
 controls are off for it. In small windows, **Adjust** shows these choices.
+
+### The lock screen
+
+**Lock Screen**, beside **Desktop** at the top of the page, shows the lock
+screen as it will look on this display: your theme, the layout, the wallpaper
+and today's time. Type “lock screen” in the launcher and choose **Lock
+Screen Layout** to open it directly.
+
+![The Lock Screen tab with the preview, the four layouts, the switch that follows the desktop and the gallery](docs/assets/lock-screen.webp)
+
+| Layout | What you see |
+| --- | --- |
+| **Centered** | The clock above the sign-in controls, in the middle |
+| **Left** | Both at the left, with the right side open |
+| **Split** | The clock at the top left and the controls at the bottom right |
+| **Minimal** | A small clock at the top and small controls at the bottom |
+
+**Follow desktop wallpaper** is on at first. The lock screen then shows what
+the desktop shows, with the same Fit, Dim and Tint, whenever that changes.
+Turn it off and the lock screen keeps the wallpaper it has now. Its own
+**Fit**, **Dim** and **Tint to theme** then work as they do for the desktop
+and leave the desktop alone.
+
+The gallery, the search, your images and the prompt are the same on both tabs.
+On **Lock Screen** the check marks the wallpaper of the lock screen, and a
+click sets it there. If the lock screen followed the desktop, the click also
+turns that off. A wallpaper of its own stays when you change the theme, and a
+solid color or gradient keeps the colors it had when you chose it. Choose it
+again to take the colors of the new theme.
+
+**Lock Now** locks the desktop at once, so that you can see the result. A
+change that is still being saved shows there a moment later. Your password
+brings you back to the page.
 
 ### Your own images
 
@@ -810,6 +845,7 @@ you requested the restore. Older images that share a subvolume with
 | Home / End on a volume bar | Set the level to 0% or 100% |
 | Up / Down in an [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right on the tabs or on the chips above a gallery | Open the previous or next one |
+| Arrow keys on **Layout** or **Fit** | Choose the previous or next one |
 | Arrow keys, Home, End, Page Up and Page Down in a gallery | Move the focus. Enter or Space applies the theme or the wallpaper |
 | Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery on Appearance |
 | Ctrl+Z | [Undo](#undo) on Appearance and Wallpapers |
@@ -821,13 +857,15 @@ you requested the restore. Older images that share a subvolume with
 Appearance, Wallpapers, Input, Power and Default Apps read, change and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 (`appearance::apply` and `undo` with
-`AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
+`AppearanceWatcher::spawn_with_catalog`, `power lock` for **Lock Now**, `input get`/`set` +
 `InputWatcher`, `power get`/`set` + `PowerWatcher` and
 `default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/pages/wallpapers.rs` holds the Appearance page and changes the desktop
 through its queue in `src/pages/appearance/state/`, so Themes, Style & Text and
-Wallpapers show one desktop, one Undo and one set of small pictures. `src/fulcrum.rs`
+Wallpapers show one desktop, one Undo and one set of small pictures.
+The preview on the Lock Screen tab is `crowbar_ui::lock_screen::Face`, which holds the
+lock screen's design. `src/pages/wallpapers/lock.rs` only feeds it. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
@@ -865,8 +903,12 @@ wallpapers and the gallery, `style/` the desktop-wide choices and
 their way to it, for Appearance and Wallpapers alike.
 
 The window shows a choice before it is written. `state/queue.rs` holds what is
-on its way, in this order: the one write in progress, at most one Undo of it
-and the newest choice. Ten quick clicks save the first and the last. A write
+on its way, in this order: the one write in progress, at most one Undo of it,
+the choices that need a write of their own and the newest choice. Ten quick
+clicks save the first and the last. A choice for the desktop gets a write of its
+own when a lock screen wallpaper waits before it, because a lock screen that
+stops following copies the desktop as it was then. So does a wallpaper for the
+lock screen while turning **Follow desktop wallpaper** on still waits. A write
 sends only what changed, so [changes made
 elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits) merge.
 `state/choice.rs` takes each act and each result. `state/look.rs` works out
@@ -879,8 +921,11 @@ these rules:
 - A wallpaper is applied to the theme it was chosen under or not at all.
 - If another program changed the desktop first, a wallpaper or **Keep across
   theme changes** is given up and the window says so, also when a theme was
-  chosen with it. A theme alone, **Fit**, **Dim**, **Tint to theme** and the
-  settings in **Style & Text** merge with that change.
+  chosen with it. So is every choice about the lock screen's wallpaper, its
+  **Fit**, **Dim** and **Tint to theme** included: each is sent with the
+  revision that the window shows. A theme alone, the desktop's **Fit**, **Dim** and
+  **Tint to theme**, the lock screen's **Layout** and the settings in **Style &
+  Text** merge with that change.
 - One Undo takes back one change, whichever of Themes, Style & Text and
   Wallpapers made it. If it is refused, a second one behind it is dropped too.
 - A step of **Dim** waits until it settles. The next choice, leaving the page
@@ -890,9 +935,9 @@ these rules:
 - Installing, adding or removing a font or an icon pack is no such choice. It
   waits for no write and holds none up, and Undo leaves it alone. A font or a
   pack that is chosen stays chosen when it is removed.
-- Closing the window waits for every choice, and for images that are still
-  copied or moved to the Trash. A refusal keeps it open, and a reason that was
-  never on show brings the page forward first.
+- Closing the window waits for every choice, for the answer to **Lock Now**,
+  and for images that are still copied or moved to the Trash. A refusal keeps it
+  open, and a reason that was never on show brings the page forward first.
 
 When the control with the keyboard goes away, `Settings::restore_focus` asks
 the page on show for the nearest one that is left. If that one is not drawn

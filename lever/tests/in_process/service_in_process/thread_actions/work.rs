@@ -11,11 +11,13 @@ mod copies;
 mod groups;
 mod held;
 mod in_copies;
+mod integration;
 mod messages;
 mod order;
 mod orders;
 mod overlaps;
 mod places;
+mod removal;
 mod starts;
 
 const PERSON: u64 = 5;
@@ -497,6 +499,7 @@ fn a_child_can_give_work_but_reaches_no_other_thread_and_leaves_the_project_alon
         ("stop_thread", json!({"thread_id":working.parent})),
         ("update_project", json!({})),
         ("run_project_script", json!({"script":"test"})),
+        ("integrate_task", json!({"task":"another"})),
         ("make_project", json!({"name":"Elsewhere"})),
     ] {
         assert!(name == "make_project" || !names.contains(&name), "{name}");

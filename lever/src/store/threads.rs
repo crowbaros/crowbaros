@@ -1,12 +1,14 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
 mod branches;
+mod conversations;
 mod delegates;
 mod discussion;
 mod forks;
 mod instructions;
 mod launches;
 mod order;
+mod project_queue;
 mod projects;
 mod recovery;
 mod retries;
@@ -17,6 +19,7 @@ mod sides;
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
 use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
+pub(crate) use conversations::{ConversationSend, ConversationTarget};
 pub(crate) use delegates::left_out;
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
@@ -38,6 +41,18 @@ use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlV
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+fn idle_branch() -> String {
+    format!(
+        "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,NULL)), {ATTACHED_BRANCH},
+            owners(id) AS (SELECT id FROM roots UNION ALL SELECT child FROM branch)
+        SELECT NOT EXISTS(SELECT 1 FROM turns WHERE thread_id IN owners AND state='working')
+            AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id IN owners AND state='waiting')
+            AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id IN owners)
+            AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id IN owners AND state='working')
+            AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id IN owners AND state IN ('queued','steering','confirming'))"
+    )
+}
+
 fn read_switches(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Switches> {
     let saved: Option<String> = row.get(column)?;
     Ok(saved
@@ -55,9 +70,10 @@ fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowb
     };
     Ok(Some(Box::new(crowbar_protocol::lever::ThreadCopy {
         copy_id,
-        copy_path: row.get("cwd")?,
+        copy_path: row.get("copy_path")?,
         copy_source: row.get("copy_source")?,
         copy_branch: row.get("copy_branch")?,
+        copy_removed: row.get("copy_removed")?,
     })))
 }
 
@@ -259,6 +275,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             'starting',(SELECT count(*) FROM below w CROSS JOIN tasks b ON b.id=w.id
                                         WHERE b.id<>t.id AND b.state='starting'),
                             'awaited',EXISTS (SELECT 1 FROM tasks_waiting_for_delegates a WHERE a.task=t.id),
+                            'project_limit',(SELECT a.project_limit FROM answer_waits a WHERE a.task=t.id),
                             'waiting',EXISTS (SELECT 1 FROM below w CROSS JOIN task_groups o ON o.within_task=w.id
                                            CROSS JOIN tasks b ON b.group_id=o.id CROSS JOIN task_arrivals a ON a.task=b.id
                                          WHERE o.delivery='held' AND a.arrival='on-hold' AND b.read_turn IS NULL
@@ -301,7 +318,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS waited_for,
                     CASE WHEN t.state='starting' THEN
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
-                    END AS needs,t.copy";
+                    END AS needs,t.copy,
+                    EXISTS (SELECT 1 FROM preparing_task_copies c WHERE c.task=t.id) AS preparing_copy,
+                    (SELECT CAST(value AS INTEGER) FROM meta WHERE key='task_queue:'||t.id) AS project_limit";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -375,9 +394,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let after: Vec<TaskPrerequisite> = r
         .get::<_, Option<String>>("waited_for")?
         .map_or(Ok(Vec::new()), |saved| from_json(r, "waited_for", &saved))?;
+    let project_limit: Option<u8> = r.get("project_limit")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
-        TaskState::Failed if !after.is_empty() => r.get(13)?,
+        TaskState::Failed if !after.is_empty() || project_limit.is_some() => r.get(13)?,
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             let failure = r
@@ -404,10 +424,13 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
-    let copy: Option<Box<TaskCopy>> = r
+    let mut copy: Option<Box<TaskCopy>> = r
         .get::<_, Option<String>>("copy")?
         .map(|saved| from_json(r, "copy", &saved))
         .transpose()?;
+    if let Some(copy) = &mut copy {
+        copy.preparing = r.get("preparing_copy")?;
+    }
     let folder = match copy.as_ref().and_then(|copy| copy.made.as_ref()) {
         Some(made) => made.copy_path.clone(),
         None => r.get("work_folder")?,
@@ -455,6 +478,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,
         after,
+        project_limit,
         needs: r.get::<_, Option<String>>("needs")?.map(Into::into),
     })
 }
@@ -3143,6 +3167,7 @@ impl Store {
 
     pub(super) fn prepare_thread_summaries(&self, filter: &str) -> Result<rusqlite::Statement<'_>, String> {
         let last_reply = forks::LAST_REPLY;
+        let result_on_hold = returns::RESULT_ON_HOLD;
         self.conn
             .prepare(&format!(
                 "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
@@ -3162,9 +3187,13 @@ impl Store {
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
-                        t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
+                        c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
+                        coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        json_extract(c.setup,'$') IS 'removed' AS copy_removed,
                         s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
-                        t.finished
+                        t.finished, {result_on_hold} AS result_on_hold,
+                        EXISTS(SELECT 1 FROM project_conversations pc
+                            WHERE pc.project=t.project_id AND pc.thread=t.id) AS conversation
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
@@ -3172,7 +3201,9 @@ impl Store {
                      SELECT MAX(child_turn) FROM tasks WHERE child_thread=t.id
                  )
                  LEFT JOIN task_groups g ON g.id=a.group_id
-                 LEFT JOIN project_copies c ON c.id=t.copy_id
+                 LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                    (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
+                     (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END)
                  LEFT JOIN thread_forks f ON f.thread_id=t.id
                  WHERE {filter} \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
@@ -3192,6 +3223,7 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    conversation: r.get("conversation")?,
                     copy: thread_copy_row(r)?,
                     order: r.get("list_order")?,
                     queued: r.get("has_queued")?,
@@ -3221,6 +3253,7 @@ impl Store {
                     state,
                     working,
                     waiting: r.get(8)?,
+                    result_on_hold: r.get("result_on_hold")?,
                     mode: r.get(9)?,
                     subagents: r.get::<_, i64>(13)? as u64,
                     unread: r.get(16)?,
@@ -3240,13 +3273,12 @@ impl Store {
         };
         self.conn
             .execute(
-                "UPDATE threads SET finished=?3 WHERE id=?1 AND NOT archived AND finished<>?3
+                &format!(
+                    "UPDATE threads SET finished=?3 WHERE id=?1 AND NOT archived AND finished<>?3
                  AND (SELECT COUNT(*) FROM turns WHERE thread_id=?1)=?2
-                 AND NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='working')
-                 AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id=?1 AND state='waiting')
-                 AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id=?1)
-                 AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id=?1 AND state='working')
-                 AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id=?1 AND state IN ('queued','steering','confirming'))",
+                 AND ({})",
+                    idle_branch()
+                ),
                 params![thread, turns, finished],
             )
             .map(|n| n == 1)
@@ -3448,10 +3480,14 @@ impl Store {
                         model, mode, created_at, updated_at, effort, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
-                        f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
+                        f.source, f.boundary, f.message, f.before, f.native, c.id AS copy_id, c.details->>'$.working.path' AS copy_path,
+                        coalesce(c.branch,c.details->>'$.git.branch') AS copy_branch, c.details->>'$.source.path' AS copy_source,
+                        json_extract(c.setup,'$') IS 'removed' AS copy_removed, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
                         t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history, switches \
-                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
+                 FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=coalesce(t.copy_id,CASE WHEN instr(t.cwd,'/copies/c-') THEN
+                    (SELECT id FROM project_copies WHERE json_extract(setup,'$')='removed' AND
+                     (t.cwd=details->>'$.working.path' OR instr(t.cwd,(details->>'$.working.path')||'/')=1)) END) WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {

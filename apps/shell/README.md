@@ -43,10 +43,10 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-reply`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-question-answered`, `request-question-long`, `request-question-several`, `request-question-skipped`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, `delegates-waiting`, `delegates-project-queue`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
 `delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
-`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-copies`, `delegate-copies-done`, `delegate-copy-refused`, `delegate-copy-child`, `delegate-copy-stale`, `delegate-copy-recheck`, `delegate-copy-ask`, `delegates-nested`, `delegates-nested-list`, `delegate-waiting`, `delegate-order`, `delegate-order-held`, `delegate-result-held`, `delegate-grandchild`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-one`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, tasks and their evidence.
@@ -144,6 +144,8 @@ that the confirmation wraps without hiding **Cancel**.
 | `delegates-waiting-held` | A task waits for an interrupted one. Resume that one, or close the group. The note says that closing it ends the task that waits. |
 | `delegates-waiting-message` | Two results are on hold and the last task is ready. Its row and the note say that writing to the thread releases both. |
 | `delegate-order-held` | A delegate was interrupted after it gave an order. The last task is ready. Its row asks for a decision, and the group can only be closed. The parent's row says **Waiting for you**. |
+| `delegate-result-held` | **1 on hold** opens the thread that gave the work and offers **Return saved results**. |
+| `delegates-project-queue` | Two delegates are working in Tide. The summary waits for a project place. Its row gives the limit of two and offers **Stop**. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -507,9 +509,10 @@ exercise the choices and verify which prompts reach the harness.
   [Search at 300%](docs/assets/launcher-compact.webp) ·
   [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
 - Search by project name or by any of its folder paths. Click the project
-  or press Enter to inspect it in the Agent drawer. Opening this menu
-  keeps the selected thread and draft. Choose **New thread in** the
-  project, **Open in Files** or **Open terminal here**. The full paths
+  or press Enter to open its conversation in the Agent drawer. Press Tab
+  for **New thread in** the project or **Project details**. The details
+  keep the selected thread and draft and offer **Open in Files** and
+  **Open terminal here**. The full paths
   are at the top. When there are several folders, each group of actions
   names its folder. If a name is too long or appears twice, the path
   appears below each action. Up and Down move the highlight. Enter
@@ -587,9 +590,9 @@ exercise the choices and verify which prompts reach the harness.
   view. Each row shows whether the window is minimized and which of the
   person's workspaces it is on, if any. It offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
-  offers **Bring here** (for a window in the Agent's workspace, via
-  `move_window`, also showing the person's workspace if they are visiting the
-  Agent's) or **Send back** (for a window on a person workspace, via
+  offers **Bring here** (via `arrange_agent_workspace`, which checks the
+  owner, moves the window to the person's workspace, restores it and ends
+  any visit) or **Send back** (for a window on a person workspace, via
   `return_window`). **Close** asks the window to close (`close_window`), and
   the app may ask first. **Close all**, after the windows when there are
   several, asks first how many to close, with those on the person's
@@ -800,7 +803,9 @@ exercise the choices and verify which prompts reach the harness.
     the question lists your selections, including when you go back to a
     previous question and return. Enter advances or submits.
     The drawer keeps the ordinary draft separate and leaves slash completion
-    closed. After you answer, the turn shows a read-only summary. Answering
+    closed. The turn shows each question with its answer or says it was
+    skipped or withdrawn. If an older thread kept only a summary, it appears
+    below the questions. This also applies in a subagent’s pane. Answering
     or stopping returns you to your draft. **Stop** stays clear of **Send**
     as the controls change.
   When a request is folded, Alt+1 through Alt+9 open it for review.
@@ -1568,6 +1573,15 @@ exercise the choices and verify which prompts reach the harness.
   its parent has now is named by its own, such as **Access: Ask first.** When a
   child got less than its parent, or less than was chosen for its target, a
   line below gives the reason.
+  When the attached child has windows in its Agent’s workspace, the current
+  assignment offers **Visit** and a separate **Bring here** for each named
+  window. A hidden window is marked **Minimized**. **Visit** prefers an
+  unminimized window. Both actions restore the chosen window if necessary.
+  **Back to 4**, for example, returns to workspace 4. The drawer
+  keeps the parent open at the same passage, with its draft and keyboard
+  focus. Use Tab or Shift+Tab to reach a control and Enter or Space to choose
+  it. The assignment itself still opens the conversation, even when there
+  is no window or Fulcrum is unavailable. No preview or share is needed.
   When the child gave work to others, the line below says **2 delegates
   working**, or **Waiting for 2 delegates** once its turn has ended. With only
   tasks left that wait for others, it says **Waiting for 1 task to start**. The badge
@@ -1583,8 +1597,20 @@ exercise the choices and verify which prompts reach the harness.
   Lever can’t account for, or one that another thread changed too. The row
   shows two of these lines and says how many more there are. They update after the
   task ends, as Lever learns more. If the thread has its own copy, Lever names every
-  known change and all are in it, the row adds **Its changes are in its own copy, not in the
-  project.** A copy that can’t be made leaves a refused row with the reason.
+  known change and all are in it, the row adds **This task changed its copy. See Saved results
+  for the project.** A copy that can’t be made leaves a refused row with the reason.
+  **Review copies** opens **Compare changes** for a task or group. In a
+  project thread, **Project copies** also offers independent copies
+  and **Saved results**. Find it in the header or under **More** when
+  space is short. Select a copy or a change with Tab and Enter.
+  **Preview** shows the combined changes and any conflicts. Escape cancels
+  before **Apply selection** and restores the draft. **Review result**
+  shows the recovery point, saved checks and a fresh recovery preview.
+  After Stop, open **Saved results** to see which files changed. **No files
+  changed** means there is nothing to recover. If recovery stopped before
+  the first file, the earlier result and checks remain available.
+  [Applying, checking and recovering](../../lever/README.md#integrate-copies)
+  are separate decisions.
   A task that [comes after others](../../lever/README.md#starting-after-other-tasks)
   shows a clock in place of its time. The line below says what it waits for,
   such as **Waits for “Check the API”**, or **Ready to start** once they have all succeeded.
@@ -1708,6 +1734,14 @@ exercise the choices and verify which prompts reach the harness.
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
+- **Result on hold** means the person can bring back a result that would
+  otherwise stay there, including one for a child whose own task ended.
+  The **on hold** count above the list opens the thread that gave the work
+  or offers a choice of threads. A folded project shows its own count
+  when no question, failure or live work takes its place.
+  Each count includes a thread once, even when it holds several results.
+  A parent row can show a child's hold without adding to that count.
+  A question still shows **Waiting for you**.
 - **Results for turn 2** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Retry**. **Stop all** in the
@@ -1784,8 +1818,9 @@ exercise the choices and verify which prompts reach the harness.
   A thread's header holds **Fork** and its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). When the thread is narrow the three sit
-  in one menu under **More** (`thread-more`), and the amber chip stays in
+  (`end_root_allowance`). A project thread also offers **Project copies**.
+  When the thread is narrow these actions sit in one menu under
+  **More** (`thread-more`), and the amber chip stays in
   the header. Enter on More opens the menu on its first item that can be
   taken. Tab and Shift+Tab or Down and Up move among its items only, Enter
   takes one, and Escape closes the menu and returns to More. Other plain
@@ -1794,7 +1829,7 @@ exercise the choices and verify which prompts reach the harness.
   the menu only closes it. Opening the menu puts away Share and the model
   picker. The request chooser, Ctrl+K, Ctrl+L to the list beside and the
   model picker put the menu away in turn. The menu closes when the header
-  grows wide enough to show the three itself, and the keyboard on More or
+  grows wide enough to show the actions itself, and the keyboard on More or
   in the menu moves to the message box. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
@@ -1818,7 +1853,8 @@ exercise the choices and verify which prompts reach the harness.
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
   `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `task-workspace:<id>` (visit or return),
+  `task-bring:<id>:<window>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -1898,13 +1934,75 @@ exercise the choices and verify which prompts reach the harness.
   task gives that space to its parent until all three columns fit.
   An expanded heading shows drafts and the five most recently active threads.
   Older threads stay visible when selected, waiting, working, queued or
-  holding a draft. **Show more** reveals up to five more threads at a time.
+  holding a draft or a result. **Show more** reveals up to five more
+  threads at a time.
   The list scrolls to fit the new rows and puts the keyboard on the first one.
   Click a failed or unread count to open the thread, or choose one when
   several match. The count stays available when a matching thread is
   behind **Show more**.
   Filter by project, title or folder to see matches across all pages, including folded projects.
   Clearing the filter restores the folds and pages.
+- Click a project's name or focus it with `Ctrl+L` and the arrow keys
+  and press Enter. The **Project conversation** opens in its own folder
+  or copy. Check the location and access before sending. When there's
+  no conversation yet, you can write a draft. If the drawer offers
+  **Check access**, click it or press Enter to see the access available
+  in this folder. Review it, then send. Only sending the first message
+  starts the thread. The [terminal](../../lever/client/README.md)
+  opens that same conversation with `crowbar-agent project PROJECT`.
+  A newer thread, a matching title or a shared folder never replaces it.
+  Summoning the drawer restores the place and draft you left. A link,
+  waiting request or search result still opens its own target.
+  Returning from **Focus on project** with `Alt+Left` keeps the same
+  project and conversation. Reading it starts no harness.
+- Choose **Project goals** or press `Ctrl+Shift+G` in that conversation.
+  Read the current goals in creation order. Up and Down select one.
+  Its source link opens your original message. Press `H` for the goal's
+  history, then Up or Down to read each revision and who saved it.
+  Escape returns to the list. Reading needs no Model.
+- Press `N` for **New goal** from the opening message of the latest turn
+  you started. Steering leaves that source unchanged. To use an earlier
+  turn, open the **…** menu on its opening message and choose **Record
+  goal…**. Keep the wording or write the result you want. Tab reaches
+  **Done when** and **Stop when**. Both are optional. Press
+  `Ctrl+Enter` to save. Repeat for another goal from the same message.
+  `Shift+F10` opens the editing menu. Wait for pastes to finish.
+  If the clipboard cannot be read or the text would put a field over
+  4 KB, the field keeps its old wording. The drawer names the field
+  to edit or paste into again before saving. The same warning appears
+  when you return after leaving a paste unfinished or losing the
+  connection to Lever.
+- Escape keeps an unfinished goal in the running drawer. Press `D` for
+  **Resume draft**. Starting again from the same turn or editing the
+  same revision also brings back your draft. Closing the panel or
+  switching projects keeps it for your return. The drawer checks the
+  conversation and the source with Lever before showing it again.
+  To discard just the draft you're editing, press `Alt+C` for
+  **Cancel draft**.
+- Enter edits the selected open goal. If someone saved a correction in
+  the [terminal](../../lever/client/README.md), the drawer shows the
+  current wording and keeps your text available to copy. Go back with
+  Escape and open the latest revision to edit it. If the reply is lost
+  or Lever cannot read the receipt, choose **Retry save** after the
+  drawer checks the conversation again. The drawer shows your wording
+  for review. Each retry uses the original change and key, even if
+  you closed the drawer or archived and restored the conversation.
+  If Lever refuses the wording, edit it and save again.
+- When the conversation and its attached work are idle, `F` finishes the
+  selected open goal and `R` reopens a finished one. A reply ending
+  leaves goals open.
+  Saving a goal sends no message and leaves project notes alone.
+  Escape from the list returns you to your conversation draft.
+- The conversation keeps its identity through a rename, folder recovery,
+  archive and restore. Restore starts no work. Deleting its thread or
+  moving it into a different project leaves the name ready for a new
+  conversation. An independent thread stays independent even if you
+  move it back. If another client sends first, Lever checks the folder,
+  copy and choices before accepting your message there. A refusal keeps
+  your draft. Reopen the project to check the destination.
+  If a move or deletion happened after Lever accepted your first message
+  but before the drawer received its reply, the drawer keeps later edits
+  and leaves the old thread closed.
 - Open **…** beside a project name, right-click the name or press Menu or
   `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
   projects. **Move up** and **Move down** set a manual order within those
@@ -2312,8 +2410,9 @@ exercise the choices and verify which prompts reach the harness.
   to open that project's menu. Escape returns to the thread. If you
   opened the project from the project list, Escape returns to that list.
   You can also search the launcher by project name or folder. Choosing a
-  project there opens a closed drawer on the launcher's display and
-  leaves the current draft in its own folder. When a search finds an
+  project there opens its conversation on the launcher's display and
+  keeps the draft you left in its own folder. Press Tab and choose
+  **Project details** to inspect its folders without leaving the draft. When a search finds an
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
@@ -2402,8 +2501,9 @@ exercise the choices and verify which prompts reach the harness.
   and choose **Open folder** to open it elsewhere.
 - **New thread in** followed by the project name is the **+** beside
   that name. Press it even on a folded heading to type straight into a
-  draft in the project's primary folder. Pressing the name folds or
-  unfolds the path, drafts and threads. Open the path to inspect the project.
+  fresh draft in the project's primary folder. Click the arrow beside
+  the name or focus it with Tab and press Enter to show or hide the path,
+  drafts and threads. Open the path to inspect the project.
   `Ctrl+L` focuses the first row or the filter when no rows match.
   With **Threads** beside the conversation, `Alt+Left` returns the keyboard
   to the message box or passage you left. A request's **Back** takes
@@ -2518,13 +2618,35 @@ exercise the choices and verify which prompts reach the harness.
   compositor to unlock; a wrong one shows "Wrong password" after a pause.
   Without a helper, as in the nested experiment, its Unlock button or Enter
   asks the compositor to unlock.
-  The time, name and sign-in controls stay together as the display changes
-  size or scale. The date, logo and avatar appear when space allows.
-  Progress and errors have a place below the field. The password field
-  shows up to 22 dots and keeps its value out of the accessibility tree.
-  Backspace removes the last character and Escape clears the field.
+  The password field shows up to 22 dots and keeps its value out of the
+  accessibility tree. Backspace removes the last character and Escape
+  clears the field. While Caps Lock is on, the field has a sign for it and
+  the line below says so. Progress and errors use that same line, and
+  nothing moves.
+- The lock screen has [four layouts](../../DESIGN.md#lock-screen) and draws
+  the desktop's wallpaper with its Fit, Dim and Tint, or
+  [its own](../../docs/appearance/architecture.md#the-lock-screens-wallpaper).
+  It follows the applied theme and style, and keeps Manrope and its own
+  sizes. The [shared face](../../libs/crowbar-ui/README.md#lock-screen)
+  chooses the ink of the clock and the date from the pixels behind them. The
+  shell [makes it ready](src/lock/look.rs) for each display, at the size
+  and scale its wallpaper layer has, on a background thread. It does so when
+  the appearance, a display, its scale, the time format or the number of
+  digits in the hour changes, so the lock screen opens finished. Theme
+  previews never reach it. A picture that was replaced leaves the lock
+  screen as soon as the shell reads the new choice, before the next
+  picture's pixels arrive. Until the next one is ready, and until the
+  launcher sends the first appearance, the controls stand on the plain
+  canvas color of the saved theme. A new color, dimming or layout for the
+  same picture keeps the last look until the new one is ready, also during
+  a preview. If its own picture cannot be read, it shows the desktop's.
 
-  ![The sign-in field and arrow beside the Nightwatch wing at 300% scale](docs/assets/sign-in-compact.webp)
+  ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
+
+  [Split over a gradient in Warm Paper](docs/assets/lock-split.webp) ·
+  [Left in Nullkeel Light](docs/assets/lock-left.webp) ·
+  [Minimal with Caps Lock on](docs/assets/lock-minimal.webp) ·
+  [An error on a small display](docs/assets/lock-compact.webp)
 - The shell asks Base's launcher service to start an app, and the launcher
   starts it as the person's account. The shell follows the person's
   [saved appearance](#following-the-saved-appearance) through that service.
@@ -2535,6 +2657,10 @@ exercise the choices and verify which prompts reach the harness.
   `configure_input`, `power_config`, and `configure_power`.
   It also answers `frame_capabilities` from the same negotiation the shell
   uses for window frames. Apps cannot set frames or cursors on this socket.
+  `lock` locks the desktop, for `crowbar power lock` and **Lock Now** in Studio
+  Settings. Only the person's own programs may send it: it is refused to an
+  Agent's thread, to Lever, to a program that a bus started and to a caller
+  the shell cannot identify. `unlock` is refused to everyone.
   Before serving requests, it reads saved Input and Power files through the
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never
@@ -2677,8 +2803,13 @@ that can receive images. Escape closes Quote without staging anything.
 
 Check **To** before staging. Click it or press Ctrl+P to search by
 project, folder or thread title. Click a row or use Up, Down and Enter.
-Choose **New thread in** a project for a fresh draft in its primary
-folder. You can also choose **New thread** with **No project**, an
+Choose **Project conversation in** a project to stage material in the
+same conversation as the drawer and terminal. When two projects with
+the same name work in the same folder, compare their primary folders
+or search by primary path or project ID. If it has no thread yet,
+the selection waits in its draft. Staging starts no thread and sends
+nothing. Choose **New thread in** a project for a fresh draft in its
+primary folder. You can also choose **New thread** with **No project**, an
 unsent draft or an existing thread. The active app's folder does not
 decide where the quote goes.
 
@@ -2709,6 +2840,19 @@ is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. During the
 visit the button shows your workspace number. Click it or press
 Ctrl+Shift+W again to return with the thread and draft still open.
+You can also visit an assigned child’s workspace from its row. The same
+shortcut and the header button return you to your workspace even if
+the child’s last window closes or you have a sibling open beside the parent.
+If you popped the Agent out into a window, a visit can hide it. Each row
+shows the shortcut back before you leave. From workspace 4, for example,
+press **Super+4** or choose **4** in the bar to return. **Super+L** brings
+a hidden Agent window back with the keyboard.
+**Bring here** moves the selected window and its attached dialogs to your
+workspace and returns you there. The child still owns the window. The parent
+needs its own share to see or use what’s inside. A brief notice tells you if
+the window changes hands or closes. If the desktop takes too long to confirm
+the move, check where the window is before trying again. Your draft and
+reading position stay in place.
 After sending a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
 its source while the window and shell session are still open. If the
 app has several windows and the quote does not identify one of them,
@@ -2809,7 +2953,9 @@ schedules no more frames. Run `cargo test --locked --all-features
 Choose an original in the theme switcher. The launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
 the same revision in the active selection, and for the same theme and
-filename where the picture belongs to the applied theme. A
+filename where the picture belongs to the applied theme. The catalog has
+to name the same family for the desktop's picture or the lock screen's own,
+so an override of the theme brings the ordinary picture back. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
 Personal pictures, local overrides, unmarked pixels, artwork with no
@@ -2817,8 +2963,9 @@ painter and any picture shown with **Fit** or **Center** keep their ordinary
 rendering.
 
 - The [worker](src/wallpaper/native.rs) runs one job at a time, including
-  cache I/O and conversion for GPUI. It keeps at most four distinct
-  targets and 256 MiB of native RGBA frames for the current artwork.
+  cache I/O and conversion for GPUI, over the desktop's artwork and the lock
+  screen's own. For each of the two it keeps at most four distinct
+  targets and 256 MiB of native RGBA frames.
   Equal sizes share one result. An extra display outside either budget
   continues showing the fallback.
 - Each render allows up to 16,384 pixels per edge, 33,554,432 pixels in

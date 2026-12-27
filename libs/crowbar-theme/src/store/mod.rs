@@ -19,8 +19,8 @@ pub use bundles::{DeletedTheme, StagedTheme, theme_after};
 pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
 pub(crate) use revisions::files::digest;
 pub use revisions::{
-    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, Application, DesktopChange,
-    SavedAppearance, WallpaperEdit,
+    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, Application, DesktopChange, LockEdit,
+    SavedAppearance, WallpaperEdit, verify_picture,
 };
 
 use crate::{ActiveTheme, Theme, preferences::AppearanceIdentity, validate_slug, wallpaper};

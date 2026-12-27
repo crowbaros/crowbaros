@@ -1,6 +1,8 @@
 //! Interactive session driver for `crowbar-agent`: one turn and out, or a
 //! thread a line at a time, watching live events and answering requests.
 
+pub(crate) mod project;
+
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
@@ -10,9 +12,9 @@ use crate::render::{
 };
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
-    CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion,
-    RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches, THREAD_CHOICE,
-    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    CHOOSE_ACCESS, CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply,
+    RequestQuestion, RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches,
+    THREAD_CHOICE, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -139,8 +141,10 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        conversation: None,
         request: None,
         draft_key: None,
+        expected_mode: None,
         expected_start: if thread.is_none() {
             selection.project.clone()
         } else {
@@ -198,6 +202,10 @@ fn send(
 fn deliver(lever: &mut Connection, req: &ClientRequest) -> Result<Reply> {
     lever.request(req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {
+            if matches!(req, ClientRequest::Send { expected_mode: Some(mode), .. } if mode == CHOOSE_ACCESS) {
+                eprintln!("crowbar-agent: Left before Lever answered. We could not confirm whether Lever accepted the message. Check again with the same key.");
+                return;
+            }
             eprintln!(
                 "crowbar-agent: Left before Lever answered. The message was sent, and the Agent may still answer it: `crowbar-agent --list` shows the thread if it began one, and `--resume` what became of it."
             );
@@ -213,10 +221,10 @@ fn after_delivery(
 ) -> Result<TurnOutcome> {
     if let Some(code) = refused(&reply) {
         return Ok(TurnOutcome {
-            ended: if *code == ErrorCode::Working {
-                Ended::Refused
-            } else {
-                Ended::Failed
+            ended: match code {
+                ErrorCode::Working => Ended::Refused,
+                ErrorCode::ProjectChanged => Ended::ProjectChanged,
+                _ => Ended::Failed,
             },
             selection: if thread.is_none()
                 && matches!(
@@ -246,7 +254,7 @@ fn after_delivery(
             ..
         } => {
             *thread = Some(begun.clone());
-            match wait_to_go(lever, &begun, &queued, state)? {
+            match wait_to_go(lever, &begun, &queued, state, activity)? {
                 Waited::Went(turn) => (begun, Some(turn)),
                 Waited::Taken(turn, text) => {
                     eprintln!("crowbar-agent: The Agent took your message into the turn it is working on.");
@@ -298,7 +306,13 @@ enum Waited {
 /// Waits until a message sent while the thread worked is taken into the turn,
 /// goes as a turn of its own, or will do neither. Ctrl-C takes back one that
 /// waits for its own turn, and leaves one the harness already has.
-fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str, mut state: QueuedState) -> Result<Waited> {
+fn wait_to_go(
+    lever: &mut Connection,
+    thread: &str,
+    queued_id: &str,
+    mut state: QueuedState,
+    activity: &mut ThreadActivity,
+) -> Result<Waited> {
     let mut went = false;
     if state.awaits_harness() {
         eprintln!(
@@ -339,6 +353,13 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str, mut state: 
             continue;
         };
         match event {
+            Event::ThreadUpdated {
+                thread: tid,
+                mode: Some(mode),
+                ..
+            } if tid == thread => {
+                activity.observed_mode = Some((tid, mode));
+            }
             Event::Deleted { thread: tid, .. } if tid == thread => {
                 eprintln!("Not sent: the thread was deleted.");
                 return Ok(Waited::Ended(Ended::Stopped));
@@ -461,6 +482,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Projects { .. }
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
+        | Event::GoalsChanged { .. }
         | Event::NotesChanged { .. }
         | Event::FilesEdited { .. }
         | Event::Threads { .. }
@@ -801,6 +823,14 @@ fn watch(
         if activity.handle_shared_event(&mut answer, &event)? {
             continue;
         }
+        if let Event::ThreadUpdated {
+            thread,
+            mode: Some(mode),
+            ..
+        } = &event
+        {
+            activity.observed_mode = Some((thread.clone(), mode.clone()));
+        }
         if let Event::Queued { queued, .. } = &event {
             activity.show_queued(&mut answer, queued, thread)?;
             continue;
@@ -839,10 +869,14 @@ fn watch(
                 taken = None;
             }
             if asking.as_ref().is_some_and(|a| a.request_id() == id) {
-                if let Some(Asking::Private { mut input, .. }) = asking.take()
-                    && input.discard_pending()
-                {
-                    discarding = Some(input);
+                match asking.take() {
+                    Some(Asking::Private { mut input, .. }) => {
+                        if input.discard_pending() {
+                            discarding = Some(input);
+                        }
+                    }
+                    Some(_) => lever.start_terminal_choice()?,
+                    None => {}
                 }
                 eprintln!();
             }
@@ -1076,9 +1110,15 @@ fn show_switched_on(switches: &Switches) {
 
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
-fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Option<Resumed>> {
+fn resume(
+    lever: &mut Connection,
+    thread: &str,
+    project: Option<&str>,
+    activity: &mut ThreadActivity,
+) -> Result<Option<Resumed>> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
+        conversation: project.map(str::to_owned),
     })?;
     if refused(&reply).is_some() {
         return Ok(None);
@@ -1087,9 +1127,16 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
         return Ok(None);
     };
     if let Some(id) = resumed.mode.as_deref() {
-        onboarding::show_access(id);
+        if project.is_some() {
+            activity.observed_mode = Some((thread.to_owned(), id.to_owned()));
+        } else {
+            onboarding::show_access(id);
+        }
     }
     show_switched_on(&resumed.switches);
+    if resumed.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
+        eprintln!("{}", crowbar_protocol::lever::COPY_REMOVED);
+    }
     let mut more = resumed.more;
     while more {
         let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {
@@ -1282,8 +1329,18 @@ pub(crate) fn once(
 }
 
 pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Ended> {
+    retry_in(lever, thread, activity, None)
+}
+
+fn retry_in(
+    lever: &mut Connection,
+    thread: &str,
+    activity: &mut ThreadActivity,
+    mut project: Option<&mut project::Destination>,
+) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
+        conversation: project.as_ref().map(|p| p.id().to_owned()),
     })?;
     let Reply::Resumed(record) = reply else {
         refused(&reply);
@@ -1296,6 +1353,11 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
     else {
         return Ok(nothing_to_retry());
     };
+    if let Some(destination) = project.as_mut()
+        && !destination.check_retry(record.mode.as_deref())
+    {
+        return Ok(Ended::Refused);
+    }
     if let Some(says) = offer.leaves_out() {
         eprintln!("{says}");
     }
@@ -1310,7 +1372,19 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
             }
         }
         let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
-        if let ClientRequest::Send { retry, .. } = &mut request {
+        if let ClientRequest::Send {
+            retry,
+            conversation,
+            expected_mode,
+            workspace,
+            ..
+        } = &mut request
+        {
+            if let Some(destination) = project.as_ref() {
+                *conversation = Some(destination.id().to_owned());
+                expected_mode.clone_from(&record.mode);
+                *workspace = destination.expected_workspace();
+            }
             *retry = Some(SendRetry { turn, repeat });
         }
         match deliver(lever, &request)? {
@@ -1350,41 +1424,76 @@ pub(crate) fn repl(
     model: Option<&str>,
     mode: Option<&str>,
 ) -> Result<Ended> {
+    lines(
+        lever,
+        resumed,
+        Selection {
+            instance,
+            model,
+            mode,
+            project: None,
+        },
+        None,
+    )
+}
+
+fn follow(
+    lever: &mut Connection,
+    thread: &str,
+    project: Option<&str>,
+    typing: Typing,
+    activity: &mut ThreadActivity,
+    last: &mut Ended,
+) -> Result<Option<Ended>> {
+    let Some(stood) = resume(lever, thread, project, activity)? else {
+        *last = Ended::Failed;
+        return Ok(None);
+    };
+    *last = stood.last;
+    if stood.working.is_none() && stood.waiting.is_empty() && !activity.working_on(thread) {
+        return Ok(Some(stood.last));
+    }
+    watch(
+        lever,
+        thread,
+        WatchStart {
+            turn: stood.working,
+            answer: stood.answer,
+            typing,
+            waiting: stood.waiting,
+        },
+        activity,
+        last,
+    )
+}
+
+fn lines(
+    lever: &mut Connection,
+    resumed: Option<&str>,
+    mut selection: Selection<'_>,
+    mut project: Option<project::Destination>,
+) -> Result<Ended> {
     let prompted = std::io::stdin().is_terminal();
     let mut thread = None;
-    let mut selection = Selection {
-        instance,
-        model,
-        mode,
-        project: None,
-    };
     let mut last = Ended::Done;
     let mut activity = ThreadActivity::for_lines(prompted);
     if let Some(resumed) = resumed {
-        let Some(stood) = resume(lever, resumed, &mut activity)? else {
-            return Ok(Ended::Failed);
+        let Some(ended) = follow(
+            lever,
+            resumed,
+            project.as_ref().map(project::Destination::id),
+            Typing::UntilItEnds,
+            &mut activity,
+            &mut last,
+        )?
+        else {
+            return Ok(left(last));
         };
-        last = stood.last;
-        if stood.working.is_some() || !stood.waiting.is_empty() || activity.working_on(resumed) {
-            let Some(ended) = watch(
-                lever,
-                resumed,
-                WatchStart {
-                    turn: stood.working,
-                    answer: stood.answer,
-                    typing: Typing::UntilItEnds,
-                    waiting: stood.waiting,
-                },
-                &mut activity,
-                &mut last,
-            )?
-            else {
-                return Ok(left(last));
-            };
-            last = ended;
-        }
+        last = ended;
         thread = Some(resumed.to_string());
-    } else if let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)? {
+    } else if project.is_none()
+        && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
+    {
         return Ok(ended);
     }
     let mut refresh_project = false;
@@ -1395,6 +1504,12 @@ pub(crate) fn repl(
         let mut answer = Answer::new();
         let mut streaming = None;
         let line = loop {
+            if let Some((id, mode)) = activity.observed_mode.take()
+                && thread.as_deref() == Some(&id)
+                && let Some(destination) = project.as_mut()
+            {
+                destination.observe_access(&mode);
+            }
             match lever.next(Typing::Wanted).inspect_err(|_| {
                 let _ = activity.leave(&mut answer);
             })? {
@@ -1480,11 +1595,35 @@ pub(crate) fn repl(
                             Event::Note { note, .. } => {
                                 show_note(&mut answer, &note)?;
                             }
+                            Event::ThreadUpdated {
+                                thread: tid,
+                                cwd: Some(_),
+                                ..
+                            }
+                            | Event::Archived {
+                                thread: tid,
+                                archived: true,
+                            } if project.is_some() && thread.as_deref() == Some(tid.as_str()) => {
+                                answer.end()?;
+                                eprintln!("The conversation changed. Open the project again to check its destination.");
+                                return Ok(left(last));
+                            }
+                            Event::ThreadUpdated {
+                                thread: tid,
+                                mode: Some(mode),
+                                ..
+                            } if project.is_some() && thread.as_deref() == Some(tid.as_str()) => {
+                                activity.observed_mode = Some((tid, mode));
+                            }
                             Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
                                 show_move(&mut answer, &moved)?;
                             }
                             Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
                                 answer.end()?;
+                                if project.is_some() {
+                                    eprintln!("The conversation was deleted. Open the project again to start another.");
+                                    return Ok(left(last));
+                                }
                                 streaming = None;
                                 thread = None;
                                 match warning {
@@ -1545,26 +1684,32 @@ pub(crate) fn repl(
         if line.trim().is_empty() {
             continue;
         }
-        if line.trim() == "/retry" {
-            last = match &thread {
-                Some(thread) => retry(lever, thread, &mut activity)?,
+        last = if line.trim() == "/retry" {
+            match &thread {
+                Some(thread) => retry_in(lever, thread, &mut activity, project.as_mut())?,
                 None => nothing_to_retry(),
-            };
-            continue;
-        }
-        if refresh_project && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
-        {
-            if ended != Ended::Failed {
-                return Ok(ended);
             }
-            last = ended;
-            continue;
-        }
-        let outcome = turn(lever, &mut thread, &selection, None, &line, &mut activity)?;
-        last = outcome.ended;
-        refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
-        if matches!(outcome.selection, NextSelection::Clear) {
-            selection = Selection::default();
+        } else if let Some(destination) = project.as_mut() {
+            destination.send(lever, &mut thread, line, &mut activity)?
+        } else {
+            if refresh_project
+                && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?
+            {
+                if ended != Ended::Failed {
+                    return Ok(ended);
+                }
+                last = ended;
+                continue;
+            }
+            let outcome = turn(lever, &mut thread, &selection, None, &line, &mut activity)?;
+            refresh_project = matches!(outcome.selection, NextSelection::RefreshProject);
+            if matches!(outcome.selection, NextSelection::Clear) {
+                selection = Selection::default();
+            }
+            outcome.ended
+        };
+        if last == Ended::ProjectChanged {
+            return Ok(last);
         }
     }
 }
@@ -1862,8 +2007,10 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
@@ -1899,8 +2046,10 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: None,
@@ -1978,8 +2127,10 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
@@ -2080,8 +2231,10 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                conversation: None,
                 request: None,
                 draft_key: None,
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: Some("t-1".into()),
@@ -2109,7 +2262,7 @@ mod tests {
                 r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high","access":"commands"}}]}"#.to_string(),
             ],
         );
-        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+        let stood = resume(&mut lever, "t-1", None, &mut ThreadActivity::default())
             .unwrap()
             .unwrap();
         assert_eq!(stood.last, Ended::Done);
@@ -2125,7 +2278,7 @@ mod tests {
                 r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"claude-code","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"ask-first","model":"openai/gpt-5","pending_move":{"from_instance":"claude-code","from_harness_name":"Claude Code","from_model":"sonnet","to_instance":"opencode","to_harness_name":"OpenCode","to_model":"openai/gpt-5","mode_changed_to":"ask-first","pre_pending_mode":"accept-edits"},"moves":[{"turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet"}],"turns":[{"turn":1,"message":"first","answer":"one","state":"done"},{"turn":2,"message":"second","answer":"two","state":"done"}]}"#.to_string(),
             ],
         );
-        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+        let stood = resume(&mut lever, "t-1", None, &mut ThreadActivity::default())
             .unwrap()
             .unwrap();
         assert_eq!(stood.working, None);
@@ -2134,7 +2287,10 @@ mod tests {
         drop(lever);
         assert_eq!(
             handle.join().unwrap(),
-            vec![ClientRequest::Resume { thread: "t-1".into() }]
+            vec![ClientRequest::Resume {
+                thread: "t-1".into(),
+                conversation: None
+            }]
         );
     }
 }

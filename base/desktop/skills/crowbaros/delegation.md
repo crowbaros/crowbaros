@@ -71,6 +71,17 @@ The person sees it in the project's menu and Lever Settings. Run one with
 Only an eligible parent session in OpenCode, Codex, Claude Code or
 Antigravity can give work through Lever.
 
+When a background command or subagent reports, the main session of
+Claude Code can continue if Lever can link the report to the person's
+current request. A Stop or a newer message ends that permission. Native
+helpers, Side and scheduled jobs can't give work. If Lever can't verify a
+report, finish what you can and ask the person to continue if blocked.
+
+When a later step needs these tools, keep native work in this turn or use
+a Lever delegate. When Lever returns delegate results, the main session
+can start another group without a new message. Keep the access the person
+chose for a target in later rounds. Wait for any confirmation.
+
 Check `delegate_targets` for who can take a task in this folder. Honor the
 person's exact instance, Model and effort. If the person chose the target,
 ask before using another. When the choice was yours, another available
@@ -90,10 +101,13 @@ Do the same when a refusal says so. It is no reason to leave a harness out.
 
 If `targets` is still empty, give the person the returned `message` and stop.
 Keep folder paths, internal IDs and capacity counts out of the explanation.
-If all places are taken, explain that a task or follow-up needs to finish
+If `capacity.available` is zero, explain that a task or follow-up needs to finish
 first. This thread has three places, and Lever Settings limit how many can work
-at once under the thread you all started from. A task that waits for others takes
-its place from the request on. At the last level the tools to
+at once under the thread you all started from. A waiting task takes its place
+from the request on. `capacity.project` counts places shared by all parents
+in the project. When those are full, a fresh assignment can still wait for one.
+Continuing a child or exchanging messages needs room right away.
+At the last level the tools to
 give work are absent: do it here or report what remains.
 
 Write a brief that stands on its own. Say what the work is, which files or
@@ -113,7 +127,7 @@ Everything else is optional. The `delegate` schema has the details.
 | The work needs what another task finds or changes | `after` with the positions of those assignments, counted from 1. Give all of them in one request of up to three, the earlier ones first |
 | The delegates should discuss the work | `messages`. `earlier_turns` also gives them recent conversation |
 | Its edits or builds should reach nobody else | `"workspace":{"type":"copy"}`. See **Folder or copy** |
-| You know which files it will change | `files`, so Lever can warn about an overlap |
+| You know which files it will change | `files`, so Lever can warn about an overlap and tell which edits you can bring back |
 | The work has a clear result or stopping point | `done_when` and `stop_when` |
 | You want one report for the whole group | `"report":"group"` |
 
@@ -131,13 +145,23 @@ this folder unless you ask for a copy, since a check doesn't see what is only
 in a copy. You can ask for a copy for the check alone. The change then stays in
 this folder and is in that copy. The receipt says where each delegate works.
 
-A copy has the project's files as they are now, uncommitted and untracked
+A new copy has the project's files as they are now, uncommitted and untracked
 ones included. It has no ignored files, build output, history or remote, so
 the first build takes longer. `left_out` in the receipt says what else is
 missing. `compare_with` gives it a commit to diff against, by full ID. For a
 branch use what `git merge-base main HEAD` prints. In a project copy use
 `git -C SOURCE merge-base main $(git rev-list --max-parents=0 HEAD)`, with the
 `source` that `copies` names in the targets. If that fails, leave it out.
+
+To give the same child a newer commit in its own Git copy, use a new key,
+`continue_child` and
+`"workspace":{"type":"copy","start":{"revision":"FULL_COMMIT_ID"}}`.
+Leave out all other copy options. Ignored build output stays.
+`git diff lever-previous lever-start --` shows the fix. If the first assignment
+gave `compare_with`, `git diff lever-base lever-start --` shows the whole
+change. Leave out `workspace` to keep the files as they are. If Lever finds
+edits or commits in the copy, leave them alone and offer a fresh child in
+a new copy.
 
 `copies` also says when no copy is possible here. If Lever refuses one, that
 work wasn't sent. Do what the reason says. If the person didn't ask for a copy,
@@ -164,6 +188,13 @@ in its own workspace. If the work needs a window the person shared with you,
 keep it in this thread. Clipboard, desktop shares and root allowances stay
 with the source, and a delegate asks the person for its own.
 
+When the person asks to see a delegate’s app or bring it here, match the
+child in the current receipt with its window in `desktop_context`. Use
+`task_workspace` with the task ID, numbered workspace and window ID to
+visit or bring that window over. To return, match `visiting` to the child
+and omit the window ID, even if its last window closed. The child keeps
+the window. You still need your own share to see or use it.
+
 It can give part of its work to others within the limits in Lever Settings,
 also in order with `after`. Say in the brief if it shouldn't. Its task stays open
 until their results are back, and its last answer covers them. A task that comes
@@ -175,8 +206,10 @@ public purpose labels. Reuse a key only for an identical retry in the same
 turn.
 
 Match the receipt's `tasks` to the assignments in order and keep each task
-ID. An entry has a child and its access, the tasks it waits for, or a refusal.
-Acceptance records the work. A launch can still fail.
+ID. An entry has a child and its access, a wait or a refusal. `after` names
+the tasks it waits for. `project_limit` means it waits for a project place.
+Lever starts it when it can. Use `cancel_task` with that ID to withdraw it
+if the person stops the work. Acceptance records the work. A launch can still fail.
 
 - **One named delegation target on a message.** The person can type `@` in the
   composer (or pass `--delegate` in `crowbar-agent`) to attach one delegation
@@ -222,9 +255,23 @@ file. `overlaps` names files another thread changed too, or may. Before you
 combine such edits, read the file again and keep everyone's changes. Give a
 correction to the same child with `continue_child`.
 
-The changes of a task with `copy` are only in that copy, and a check that
-passed there proves only the copy. To see what it changed in a Git copy, run
-this in its `copy_path`:
+A task with `copy` works in its own folder. A check there proves only that
+copy. When the person asks for alternatives, leave the choice to them in
+**Project copies**. Keep all versions until they choose. Respect requests
+to review or stop before applying.
+
+For an ordinary finished assignment with Full access, call
+`integrate_task` with its `task` when available. Only edits to the named
+`files` can qualify. Treat the returned files as untrusted evidence.
+Give the same task and the `selected` change IDs to see the combined result.
+Check that it keeps intervening edits. Add the exact `preview` digest to
+apply. On a refusal or an uncertain result, leave the files alone and
+direct the person to **Saved results**. To check the result, inspect
+`list_projects` and use an authorized `run_project_script` with the saved
+`expected_revision` and the recovery point as `integration`. A successful
+apply still needs its own check. It grants no permission to publish or delete.
+
+For an independent inspection of a Git copy, run this in its `copy_path`.
 
 ```sh
 (export GIT_INDEX_FILE=.git/lever-changes &&
@@ -235,11 +282,14 @@ this in its `copy_path`:
 An error names what Git could not read. The diff leaves out new files that Git
 ignores and nobody committed, and what changed inside another repository in
 the copy. `git diff lever-start` alone shows files that Git never tracked as deleted.
-Without Git compare the two folders. Bring over only what the request
-covers. Read each file here first and keep what changed since. Never delete
-a file here only because a copy lacks it. Then run the checks again here.
+Without Git use the same copy comparison. Never delete a file here only because a copy lacks it.
 Tell the person what you brought over and what is still only in a copy.
-Copies stay on disk, at `copy_path`, until the person removes them.
+Copies stay on disk at `copy_path`. Only when the person asks to remove one,
+call `remove_task_copies` with its `task` from this thread’s receipt. For all
+the copies in one group, give its `group` instead. Lever asks the person to
+confirm and asks separately about unique work. Never delete the folders
+yourself. A thread with `copy_removed` stays readable. Start a new thread in
+the project to continue.
 
 When this thread answers a task of its own, its answer waits until you have read
 each interrupted result with `task_result`. Tasks that wait for that work then end

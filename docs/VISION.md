@@ -191,8 +191,9 @@ and the recording goes on.
 
 Fulcrum decides what a recording can show. Asks, the lock screen, notification
 cards, Screenshot's controls and the recording's own are never in it. Locking
-the desktop ends a recording and saves it, and the microphone and the camera are
-let go of before the lock screen appears.
+the desktop ends a recording and saves it. The lock screen waits for the
+microphone and the camera to be let go of, but a stuck recorder holds it back
+for only a moment.
 
 The Agent can record too, a window or a display, to show the person what it
 did or to look into how something moves. It needs the same share as a capture,
@@ -387,16 +388,33 @@ can live in one folder. A software project can span several repositories.
 The project lasts when the last thread is put away. Asking the Agent a
 question never requires setting one up.
 
-From the project's name in the drawer the person can start another
-thread, even while others work. They see where it will work before they
-send anything. They can work in the same files or try a change in a copy.
-They can focus on one project and still see what needs them elsewhere.
-They can return to their drafts, search earlier work and read project
-notes without starting a Model.
+Choosing the project's name in the drawer or launcher opens its
+conversation. The person can pick up that same conversation in a terminal
+with `crowbar-agent project`. The first message starts an ordinary thread
+there. Until then the person can write a draft or stage a selection from
+an app. Opening a project or reading its history starts no Model.
+The person sees the folder or copy and the Agent's access before sending.
 
-**New thread** starts fresh. The person can set instructions and starting
-choices for a project. The Agent can look up relevant decisions in the
-project's notes and threads and point back to the source. The person
+One message can hold several goals. A person can record “Check the
+references” and “Give me two endings” separately, then change just the
+second. The drawer and terminal show what the person wants, where they
+asked and how the wording changed. A reply can end while both goals stay
+open. The person can finish or reopen a goal when the conversation is
+idle. Keeping track of goals starts no work and grants no access.
+
+The arrow beside the name shows the list. **+** and **New thread** start
+fresh, even while other threads work. Summoning the drawer brings back
+the place and draft the person left. A link, request or search result
+opens the work it names. The person can focus on one project and still
+see what needs them elsewhere.
+
+Renaming or putting the project away keeps its conversation. Restoring
+it starts no work. Deleting the conversation or moving it out of the
+project leaves the project ready for a new first message.
+
+The person can set instructions and starting choices for a project.
+The Agent can look up relevant decisions in the project's notes and
+threads and point back to the source. The person
 decides what to keep, correct, forget or bring across projects. Moving a
 thread can change who can find its history. The person can start fresh
 there with just the material they choose. Files stay where they are.

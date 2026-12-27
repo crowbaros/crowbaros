@@ -3,8 +3,8 @@ use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
     CheckWorkFolder, ClientRequest, CreateProjectCopy, EarlierLaunch, ErrorCode, LaunchCopy, LaunchThread,
-    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectCopyStatus, ProjectSummary, Reply, TaskSummary, ThreadSummary,
-    WorkFolder,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectSummary, Reply, ReviewCopies, ReviewedCopy, TaskSummary,
+    ThreadSummary, WorkFolder,
 };
 use std::io::Result;
 use std::path::Path;
@@ -73,7 +73,7 @@ impl Folders {
     }
 }
 
-fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Visited> {
+pub(crate) fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Visited> {
     match lever.request(&ClientRequest::CheckWorkFolder(request.clone()))? {
         Reply::WorkFolder(folder) => Ok(Ok(folder)),
         reply => {
@@ -98,19 +98,19 @@ fn copy_facts(copy: &ProjectCopy) -> Vec<String> {
     lines
 }
 
-fn show_copy(copy: &ProjectCopy) {
+pub(crate) fn show_copy(copy: &ProjectCopy) {
     eprintln!("Separate copy  {}", plain(&copy.working.path));
     for line in copy_facts(copy) {
         eprintln!("{line}");
     }
 }
 
-fn prepare(
+pub(crate) fn prepare(
     lever: &mut Connection,
     folder: &WorkFolder,
     options: &LaunchCopy,
     key: String,
-) -> Result<Option<LaunchWorkspace>> {
+) -> Result<Option<ProjectCopy>> {
     eprintln!("Copying {}. Ctrl-C cancels and nothing is sent.", plain(&folder.folder));
     let reply = lever.request(&ClientRequest::CreateProjectCopy(CreateProjectCopy {
         project: folder.project.clone(),
@@ -127,10 +127,7 @@ fn prepare(
         return Ok(None);
     };
     show_copy(&copy);
-    Ok(Some(LaunchWorkspace::ExistingCopy {
-        id: Some(copy.id),
-        path: None,
-    }))
+    Ok(Some(*copy))
 }
 
 pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Result<bool> {
@@ -186,10 +183,13 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
         return Ok(true);
     }
     let key = launch.request_id.clone().unwrap_or_default();
-    let place = prepare(lever, &folder, &wanted, key)?;
-    let ready = place.is_some();
-    if ready {
-        launch.workspace = place;
+    let copy = prepare(lever, &folder, &wanted, key)?;
+    let ready = copy.is_some();
+    if let Some(copy) = copy {
+        launch.workspace = Some(LaunchWorkspace::ExistingCopy {
+            id: Some(copy.id),
+            path: None,
+        });
     } else {
         let options = if launch.workspace.is_some() {
             ""
@@ -201,24 +201,23 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
     Ok(ready)
 }
 
-fn list(lever: &mut Connection, project: &str) -> Result<Option<Vec<ProjectCopyStatus>>> {
+fn list(lever: &mut Connection, project: &str) -> Result<Option<Vec<ReviewedCopy>>> {
     let mut found = Vec::new();
     let mut before = None;
     loop {
-        let reply = lever.request(&ClientRequest::ProjectCopies(ProjectCopies {
+        let reply = lever.request(&ClientRequest::ReviewCopies(ReviewCopies::Project {
             project: project.to_owned(),
             before,
-            id: None,
         }))?;
-        let Reply::ProjectCopies { copies, before: more } = reply else {
+        let Reply::CopyReview(page) = reply else {
             refused(&reply);
             return Ok(None);
         };
-        found.extend(copies);
-        if more.is_none() {
+        found.extend(page.copies);
+        let Some(next) = page.before else {
             return Ok(Some(found));
-        }
-        before = more;
+        };
+        before = Some(next);
     }
 }
 
@@ -244,27 +243,47 @@ pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Resul
     let Some(copies) = list(lever, &request.project)? else {
         return Ok(Ended::Failed);
     };
-    let (source, ended) = match visited {
-        Ok(folder) => {
-            show_folder(&folder);
-            (Some(folder.folder), Ended::Done)
-        }
-        Err(_) => (request.folder.clone(), Ended::Failed),
+    if let Ok(folder) = &visited {
+        show_folder(folder);
+    }
+    let from = |row: &&ReviewedCopy| {
+        request
+            .folder
+            .as_ref()
+            .is_none_or(|source| row.copy.source.path == *source)
     };
-    let from = |row: &&ProjectCopyStatus| source.as_ref().is_none_or(|source| row.copy.source.path == *source);
+    let mut found = false;
     for row in copies.iter().filter(from) {
-        let state = row.unavailable().unwrap_or_else(|| "Available".into());
-        println!(
-            "\n{}  {}\n{}",
-            plain(&row.copy.id),
-            plain(&row.copy.working.path),
-            plain(&state)
-        );
+        found = true;
+        println!("{}", review_lines(row));
         for line in copy_facts(&row.copy) {
             println!("{line}");
         }
     }
-    Ok(ended)
+    if !found {
+        println!("No copies here.");
+    }
+    Ok(if visited.is_ok() { Ended::Done } else { Ended::Failed })
+}
+
+pub(crate) fn review_lines(row: &ReviewedCopy) -> String {
+    let mut lines = vec![format!("\n{}  {}", plain(&row.copy.id), plain(&row.copy.working.path))];
+    if let Some(user) = &row.used_by {
+        lines.push(format!("“{}” works here.", plain(&user.title)));
+        lines.push(format!("Thread  {} · {}", plain(&user.thread), row.size()));
+    } else {
+        lines.push(row.heading());
+    }
+    if let Some(group) = &row.group {
+        lines.push(format!("Group  {}", plain(group)));
+    }
+    lines.extend(row.work.describe().lines().map(|line| plain(line).into_owned()));
+    if let Some(reason) = &row.blocked {
+        lines.push(plain(reason).into_owned());
+    } else if row.used_by.is_none() && !matches!(row.work, crowbar_protocol::lever::CopyWork::Missing) {
+        lines.push("Available".into());
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]

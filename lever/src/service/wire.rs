@@ -572,6 +572,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        conversation: t.conversation,
         copy: t.copy.clone(),
         order: Some(t.order),
         last_reply: t.last_reply,
@@ -595,6 +596,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: String) -> wi
         state: t.state.clone(),
         working: t.working,
         waiting: t.waiting,
+        result_on_hold: t.result_on_hold,
         pending: Vec::new(),
         queued: t.queued,
         subagents: t.subagents,
@@ -650,7 +652,7 @@ pub(super) struct RecordPart {
 }
 
 pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
-    TurnWire {
+    let mut turn = TurnWire {
         turn: t.turn,
         changes: t.changes,
         message: t.message.clone(),
@@ -680,6 +682,46 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         steered: t.steered.iter().map(steer_wire).collect(),
         queued: t.queued.iter().map(queued_wire).collect(),
         cut: Vec::new(),
+    };
+    separate_questions_from_acts(&mut turn);
+    turn
+}
+
+fn separate_questions_from_acts(turn: &mut TurnWire) {
+    let linked = |r: &RequestWire| r.kind == "question" && !r.questions.is_empty() && r.act.is_some();
+    if !turn.requests.iter().any(linked) {
+        return;
+    }
+    let mut remove_placeholders = |acts: &mut Vec<ActWire>, owner: Option<&str>| {
+        acts.retain(|act| {
+            if act.kind != "question"
+                || act.state != wire::ActState::Pending
+                || act.detail.is_some()
+                || act.generated_image.is_some()
+                || !act.viewed_images.is_empty()
+            {
+                return true;
+            }
+            let mut keep = true;
+            for request in &mut turn.requests {
+                if linked(request)
+                    && request.subagent.as_deref() == owner
+                    && request.act.as_ref() == Some(&act.id)
+                    && request.title == act.title
+                {
+                    request.title = "Question".into();
+                    keep = false;
+                }
+            }
+            keep
+        });
+    };
+    remove_placeholders(&mut turn.acts, None);
+    for sub in &mut turn.subagents {
+        remove_placeholders(&mut sub.acts, Some(&sub.id));
+    }
+    for request in turn.requests.iter_mut().filter(|r| linked(r)) {
+        request.act = None;
     }
 }
 

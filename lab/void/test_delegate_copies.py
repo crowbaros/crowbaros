@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import desktop_check
-from scenarios import delegate_copies
+from scenarios import copy_integration, delegate_copies
 
 
 def view(turns, **changes):
@@ -71,6 +71,27 @@ class DelegateCopies(unittest.TestCase):
             self.assertFalse(delegate_copies.repaired_alone(original, repaired_less, beside))
             self.assertFalse(delegate_copies.repaired_alone(original, repaired, beside_less))
 
+    def test_the_two_ferry_times_stay_separate_and_only_the_selected_edits_count_as_applied(self):
+        first = dict(copy='first', path='chapter.txt', line=1)
+        second = dict(copy='second', path='chapter.txt', line=3)
+        alternate = dict(second, line=1)
+        for edits, wanted in (([first, alternate, second], [True, False, True]),
+                              ([alternate, second, first], [False, True, True])):
+            self.assertEqual(copy_integration.selection(edits, 'first', 'second'), wanted)
+        for wrong in ([], [first, second, first], [first, alternate, dict(second, blocked='hold')]):
+            with self.assertRaises(AssertionError):
+                copy_integration.selection(wrong, 'first', 'second')
+
+        def saved(**changes):
+            result = dict(state='applied', project='p', destination=dict(path='/Guide'), written=['chapter.txt'],
+                          left=[], sources=[dict(copy='first'), dict(copy='second')], selected=[first, second])
+            return copy_integration.combined(dict(result, **changes), 'p', '/Guide', 'first', 'second')
+
+        self.assertTrue(saved())
+        for wrong in [dict(state='interrupted'), dict(destination=dict(path='/Copy')), dict(left=['file']),
+                      dict(selected=[first, alternate]), dict(selected=[first, second, alternate]), dict(sources=[])]:
+            self.assertFalse(saved(**wrong))
+
     def test_a_new_file_or_folder_shows_among_the_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -105,6 +126,21 @@ class DelegateCopies(unittest.TestCase):
                       [first, dict(second, copy=first['copy'])], [first, dict(second, state='done')]):
             self.assertIsNone(matches(*tasks))
         self.assertIsNone(matches(first, second, parent='other'))
+
+    def test_removal_keeps_both_finished_tasks_and_marks_each_copy(self):
+        one, two = task('one', 'done'), task('two', 'done')
+
+        def matches(*tasks):
+            return delegate_copies.removed_group(view([dict(tasks=list(tasks))]), 'parent', ['one', 'two'])
+
+        self.assertFalse(matches(one, two))
+        one['copy']['copy_removed'] = True
+        self.assertFalse(matches(one, two))
+        two['copy']['copy_removed'] = True
+        self.assertTrue(matches(one, two))
+        self.assertFalse(matches(one))
+        self.assertFalse(matches(one, dict(two, id='three')))
+        self.assertFalse(matches(one, dict(two, state='working')))
 
     def test_a_changed_file_is_the_tasks_own_and_a_copy_is_being_made_only_when_the_view_says_so(self):
         changes = dict(unattributed=['chapter.txt'], unattributed_count=1)

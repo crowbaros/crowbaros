@@ -4,7 +4,7 @@
 use crate::common;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Write,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -13,15 +13,25 @@ use std::{
 use common::{
     Compositor, WAIT, another_uid,
     control::{Control, VERSION},
+    dice::Dice,
     own_uid,
 };
 use crowbar_compositor::{
-    State,
+    InputSource, State,
     backend::{Backend, Drawn},
     image::Image,
-    lock::{LOCK_SHOWN_WITHIN, LOCKED_BACKGROUND},
+    lock::{LOCK_SCREEN_HELD_WITHIN, LOCK_SHOWN_WITHIN, LOCKED_BACKGROUND},
 };
-use crowbar_probe::{Client, KeyEvent, LayerRequest};
+use crowbar_probe::{Client, KeyEvent, LayerRequest, LayerWindow};
+use fulcrum_wire::{
+    Arg,
+    protocol::{
+        wayland::wl_surface,
+        wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{self, keyboard_interactivity},
+    },
+};
+
+use super::layers::bind_the_last_output;
 
 const RED: u32 = 0xffc0_2020;
 const BLUE: u32 = 0xff20_20c0;
@@ -556,4 +566,734 @@ fn frame_materials_do_not_wake_or_repaint_locked_outputs_or_redirect_the_keyboar
     shell.show(overlay, None).unwrap();
     shell.roundtrip().unwrap();
     assert_eq!(compositor.screen(0).pixel(120, 47), Some(0xffee_1144));
+}
+
+const SIZE: (i32, i32) = (640, 480);
+const BTN_LEFT: u32 = 0x110;
+const KEY_B: u32 = 48;
+const COLORS: [u32; 3] = [BLUE, 0xff20_c020, 0xffc0_c020];
+const LAUNCHER: u32 = 0xff80_20c0;
+const NONE: u32 = keyboard_interactivity::NONE;
+const EXCLUSIVE: u32 = keyboard_interactivity::EXCLUSIVE;
+
+struct Listener {
+    client: Client,
+    keyboard_on: Option<u32>,
+    pointer_on: Option<u32>,
+}
+
+impl Listener {
+    fn new(mut client: Client) -> Self {
+        client.listen_to_keyboard().unwrap();
+        client.listen_to_pointer().unwrap();
+        Listener {
+            client,
+            keyboard_on: None,
+            pointer_on: None,
+        }
+    }
+
+    fn keys(&mut self) -> Vec<(u32, KeyEvent)> {
+        self.client.roundtrip().unwrap();
+        let (heard, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.client.events)
+            .into_iter()
+            .partition(|event| event.interface == "wl_keyboard");
+        self.client.events = rest;
+        heard
+            .into_iter()
+            .filter_map(|event| match (event.name, event.args.as_slice()) {
+                ("enter", [_, Arg::Object(Some(surface)), Arg::Array(held)]) => {
+                    assert_eq!(self.keyboard_on.replace(surface.0), None, "entered twice");
+                    let keys = held.as_chunks::<4>().0.iter().map(|key| u32::from_ne_bytes(*key));
+                    Some((surface.0, KeyEvent::Enter { keys: keys.collect() }))
+                }
+                ("leave", [_, Arg::Object(Some(surface))]) => {
+                    assert_eq!(self.keyboard_on.take(), Some(surface.0), "left what it was not on");
+                    Some((surface.0, KeyEvent::Leave))
+                }
+                ("key", [_, _, Arg::Uint(key), Arg::Uint(state)]) => Some((
+                    self.keyboard_on.expect("a key with no surface to go to"),
+                    KeyEvent::Key {
+                        key: *key,
+                        pressed: *state == 1,
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pointer(&mut self) -> Vec<(u32, &'static str)> {
+        let mut heard = Vec::new();
+        for event in self.client.take_pointer_events().unwrap() {
+            if matches!(event.name, "enter" | "leave") {
+                let Some(Arg::Object(Some(surface))) = event.args.get(1) else {
+                    panic!("an event names no surface: {event:?}");
+                };
+                if event.name == "enter" {
+                    assert_eq!(self.pointer_on.replace(surface.0), None, "entered twice");
+                } else {
+                    assert_eq!(self.pointer_on, Some(surface.0), "left another surface");
+                }
+            }
+            heard.push((
+                self.pointer_on.expect("a pointer event with no surface to go to"),
+                event.name,
+            ));
+            if event.name == "leave" {
+                self.pointer_on = None;
+            }
+        }
+        heard
+    }
+}
+
+struct Room {
+    compositor: Compositor,
+    app: Listener,
+    window: u32,
+    shell: Listener,
+    outputs: Vec<u32>,
+}
+
+impl Room {
+    fn new(displays: usize) -> Self {
+        let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        });
+        let shell = Listener::new(compositor.shell());
+        let app = Listener::new(compositor.app());
+        let mut room = Room {
+            compositor,
+            app,
+            window: 0,
+            shell,
+            outputs: Vec::new(),
+        };
+        for _ in 0..displays {
+            room.plug();
+        }
+        room.window = room
+            .app
+            .client
+            .open_toplevel("app", "test.app", (200, 100), RED)
+            .unwrap()
+            .surface;
+        room.compositor.click(60, 60);
+        room.app.keys();
+        room.app.pointer();
+        room
+    }
+
+    fn plug(&mut self) {
+        self.compositor.with(|state| {
+            let name = format!("TEST-{}", state.outputs().len() + 1);
+            state.add_output(&name, SIZE, 60_000);
+        });
+        self.shell.client.roundtrip().unwrap();
+        self.outputs.push(bind_the_last_output(&mut self.shell.client));
+    }
+
+    fn unplug(&mut self, display: usize) {
+        self.outputs.remove(display);
+        self.compositor.with(move |state| {
+            let number = state.outputs()[display].number;
+            state.remove_output(number);
+        });
+        self.shell.client.roundtrip().unwrap();
+    }
+
+    fn lock(&self) {
+        self.compositor.with(|state| state.lock("test"));
+    }
+
+    fn unlock(&self) {
+        self.compositor.with(State::unlock);
+    }
+
+    fn open(&mut self, display: usize, namespace: &str, keyboard: u32, color: u32) -> LayerWindow {
+        self.shell
+            .client
+            .open_layer_on(
+                Some(self.outputs[display]),
+                LayerRequest {
+                    namespace,
+                    layer: 3,
+                    anchor: 1 | 2 | 4 | 8,
+                    size: (0, 0),
+                    exclusive_zone: -1,
+                    keyboard,
+                },
+                color,
+            )
+            .unwrap()
+    }
+
+    fn lock_surface(&mut self, display: usize, keyboard: u32) -> LayerWindow {
+        self.open(
+            display,
+            crowbar_compositor::lock::LOCK_NAMESPACE,
+            keyboard,
+            COLORS[display],
+        )
+    }
+
+    fn ask(&mut self, layer: LayerWindow, keyboard_interactivity: u32) {
+        let request = zwlr_layer_surface_v1::Request::SetKeyboardInteractivity { keyboard_interactivity };
+        self.shell.client.request(layer.layer_surface, request).unwrap();
+        self.commit(layer);
+    }
+
+    fn commit(&mut self, layer: LayerWindow) {
+        self.shell
+            .client
+            .request(layer.surface, wl_surface::Request::Commit)
+            .unwrap();
+        self.shell.client.roundtrip().unwrap();
+    }
+
+    fn paint(&mut self, layer: LayerWindow, color: u32) {
+        let buffer = self.shell.client.shm_buffer(SIZE, color).unwrap();
+        self.shell.client.show(layer.surface, Some(&buffer)).unwrap();
+        self.shell.client.roundtrip().unwrap();
+    }
+
+    fn map_again(&mut self, layer: LayerWindow, color: u32) {
+        self.shell.client.layer_sizes.remove(&layer.layer_surface);
+        self.commit(layer);
+        assert!(self.shell.client.layer_sizes.contains_key(&layer.layer_surface));
+        self.paint(layer, color);
+    }
+
+    fn hide(&mut self, layer: LayerWindow) {
+        self.shell.client.show(layer.surface, None).unwrap();
+        self.shell.client.roundtrip().unwrap();
+    }
+
+    fn middle_of(&self, display: usize) -> (i32, i32) {
+        self.compositor.with(move |state| {
+            let (x, y) = state.outputs()[display].position;
+            (x + SIZE.0 / 2, y + SIZE.1 / 2)
+        })
+    }
+
+    fn click(&self, display: usize) {
+        let (x, y) = self.middle_of(display);
+        self.compositor.click(x, y);
+    }
+
+    fn shows(&self, display: usize) -> Vec<u32> {
+        let mut colors = self.compositor.screen(display).pixels;
+        colors.sort_unstable();
+        colors.dedup();
+        colors
+    }
+
+    fn typed_into(&mut self) -> Vec<u32> {
+        self.shell.keys();
+        self.app.keys();
+        self.compositor.key(KEY_A, true);
+        self.compositor.key(KEY_A, false);
+        let app = self.app.keys();
+        assert!(
+            app.is_empty() || !self.compositor.with(|state| state.locked()),
+            "an app heard keys while locked: {app:?}"
+        );
+        let mut into = Vec::new();
+        for pair in self.shell.keys().chunks(2) {
+            let key = |pressed| KeyEvent::Key { key: KEY_A, pressed };
+            assert_eq!(pair, [(pair[0].0, key(true)), (pair[0].0, key(false))]);
+            into.push(pair[0].0);
+        }
+        if !app.is_empty() {
+            into.push(self.window);
+        }
+        into
+    }
+}
+
+#[test]
+fn every_display_shows_its_own_lock_surface_and_one_without_is_blank() {
+    let mut room = Room::new(2);
+    room.lock();
+    let first = room.lock_surface(0, EXCLUSIVE);
+    assert_eq!(room.shows(0), [COLORS[0]]);
+    assert_eq!(room.shows(1), [LOCKED_BACKGROUND]);
+    let second = room.lock_surface(1, NONE);
+    assert_eq!([room.shows(0), room.shows(1)], [[COLORS[0]], [COLORS[1]]]);
+
+    room.plug();
+    assert_eq!(room.shows(2), [LOCKED_BACKGROUND], "a new display shows the desktop");
+    room.lock_surface(2, NONE);
+    assert_eq!(room.shows(2), [COLORS[2]]);
+
+    room.unplug(1);
+    let shell = &mut room.shell.client;
+    assert!(shell.take_event(second.layer_surface, "closed").is_some());
+    assert!(shell.take_event(first.layer_surface, "closed").is_none());
+    assert_eq!([room.shows(0), room.shows(1)], [[COLORS[0]], [COLORS[2]]]);
+}
+
+#[test]
+fn a_lock_waits_for_each_display_there_was_and_for_none_that_came_or_went() {
+    let (compositor, displays, _client) = with_held_flips();
+    let mut authority = Control::at(&with_authority(&compositor, own_uid()));
+    authority.send(r#"{"op":"lock"}"#);
+    assert_eq!(authority.frame_within(Duration::from_millis(50)), None);
+    compositor.with(|state| state.add_output("TEST-3", SIZE, 60_000));
+    displays.flip(&compositor, Some(0));
+    assert_eq!(authority.frame_within(Duration::from_millis(50)), None);
+    compositor.with(|state| state.remove_output(state.outputs()[1].number));
+    assert_eq!(
+        authority.frame_within(LOCK_SHOWN_WITHIN / 2).as_deref(),
+        Some(r#"{"reply":"ok"}"#)
+    );
+    displays.flip(&compositor, None);
+    for shown in displays.shown(&compositor) {
+        assert!(shown.unwrap().pixels.iter().all(|pixel| *pixel == LOCKED_BACKGROUND));
+    }
+}
+
+#[test]
+fn the_pointer_reaches_the_lock_surface_under_it_on_every_display_and_nothing_else() {
+    let mut room = Room::new(3);
+    room.lock();
+    let surfaces = [room.lock_surface(0, EXCLUSIVE), room.lock_surface(1, NONE)];
+    room.shell.pointer();
+    room.app.pointer();
+    for display in [1, 0, 1] {
+        let on = surfaces[display].surface;
+        room.click(display);
+        room.compositor
+            .with(|state| state.pointer_axis_from(InputSource::Human, 0.0, 10.0, 0));
+        let heard = room.shell.pointer();
+        let here: Vec<_> = heard.iter().filter(|(surface, _)| *surface == on).collect();
+        assert_eq!(
+            here.iter().map(|(_, name)| *name).collect::<Vec<_>>(),
+            ["enter", "button", "button", "motion", "axis"]
+        );
+        assert!(heard.iter().all(|(surface, name)| *surface == on || *name == "leave"));
+    }
+    room.click(2);
+    assert_eq!(room.shell.pointer(), [(surfaces[1].surface, "leave")]);
+    assert_eq!(room.app.pointer(), []);
+}
+
+#[test]
+fn the_keyboard_moves_between_lock_surfaces_in_either_order_of_their_commits() {
+    for new_asks_first in [true, false] {
+        let mut room = Room::new(2);
+        room.lock();
+        room.open(0, "crowbaros-launcher", EXCLUSIVE, LAUNCHER);
+        let mut active = room.lock_surface(0, EXCLUSIVE);
+        let mut other = room.lock_surface(1, NONE);
+        for display in [1, 0, 1] {
+            let context = format!("to display {display}, the new one asks first: {new_asks_first}");
+            assert_eq!(room.typed_into(), [active.surface], "{context}");
+            room.click(display);
+            assert_eq!(room.typed_into(), [active.surface], "a click alone moved it {context}");
+            if new_asks_first {
+                room.ask(other, EXCLUSIVE);
+                assert_eq!(room.typed_into(), [other.surface], "{context}");
+                room.ask(active, NONE);
+            } else {
+                room.ask(active, NONE);
+                assert_eq!(room.typed_into(), [], "{context}");
+                room.ask(other, EXCLUSIVE);
+            }
+            assert_eq!(room.typed_into(), [other.surface], "{context}");
+            std::mem::swap(&mut active, &mut other);
+        }
+    }
+}
+
+#[test]
+fn a_key_and_a_button_held_while_the_keyboard_moves_are_let_go_once_and_not_pressed_again() {
+    let mut room = Room::new(2);
+    room.lock();
+    let old = room.lock_surface(0, EXCLUSIVE);
+    let new = room.lock_surface(1, NONE);
+    let (x, y) = room.middle_of(1);
+    room.compositor.pointer(x, y);
+    room.shell.keys();
+    room.shell.pointer();
+    let key = |pressed| KeyEvent::Key { key: KEY_B, pressed };
+
+    room.compositor.key(KEY_B, true);
+    room.compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+    room.ask(new, EXCLUSIVE);
+    room.ask(old, NONE);
+    room.compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+    room.compositor.key(KEY_B, false);
+    assert_eq!(
+        room.shell.keys(),
+        [
+            (old.surface, key(true)),
+            (old.surface, KeyEvent::Leave),
+            (new.surface, KeyEvent::Enter { keys: vec![KEY_B] }),
+            (new.surface, key(false)),
+        ]
+    );
+    assert_eq!(
+        room.shell.pointer(),
+        ["button", "button", "motion"].map(|name| (new.surface, name))
+    );
+
+    room.compositor.key(KEY_B, true);
+    room.ask(new, NONE);
+    room.compositor.key(KEY_B, false);
+    room.ask(old, EXCLUSIVE);
+    assert_eq!(
+        room.shell.keys(),
+        [
+            (new.surface, key(true)),
+            (new.surface, KeyEvent::Leave),
+            (old.surface, KeyEvent::Enter { keys: Vec::new() }),
+        ]
+    );
+    assert_eq!(
+        room.compositor.with(|state| state.held_keys_and_buttons()),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn of_two_lock_surfaces_that_ask_the_one_that_asked_or_was_clicked_last_has_the_keyboard() {
+    let mut room = Room::new(3);
+    room.lock();
+    let first = room.lock_surface(0, EXCLUSIVE);
+    let second = room.lock_surface(1, EXCLUSIVE);
+    let third = room.lock_surface(2, NONE);
+    assert_eq!(room.typed_into(), [second.surface]);
+    room.ask(first, EXCLUSIVE);
+    room.paint(first, COLORS[0]);
+    assert_eq!(room.typed_into(), [second.surface], "a frame moved the keyboard");
+    room.click(0);
+    assert_eq!(room.typed_into(), [first.surface]);
+    room.ask(third, EXCLUSIVE);
+    assert_eq!(room.typed_into(), [third.surface]);
+
+    room.unplug(2);
+    assert_eq!(room.typed_into(), [second.surface], "not the last mapped of the rest");
+    room.click(0);
+    room.paint(third, COLORS[2]);
+    assert_eq!(
+        room.typed_into(),
+        [first.surface],
+        "a closed surface moved the keyboard"
+    );
+    room.click(1);
+    room.hide(second);
+    assert_eq!(room.typed_into(), [first.surface]);
+    room.map_again(second, COLORS[1]);
+    assert_eq!(room.typed_into(), [second.surface]);
+}
+
+#[test]
+fn a_lock_surface_that_does_not_ask_gets_no_keys_until_it_does() {
+    let mut room = Room::new(2);
+    room.lock();
+    let active = room.lock_surface(1, EXCLUSIVE);
+    let other = room.lock_surface(0, NONE);
+    room.compositor.key(KEY_B, true);
+    room.unplug(1);
+    room.compositor.key(KEY_B, false);
+    assert_eq!(room.typed_into(), []);
+    room.ask(other, keyboard_interactivity::ON_DEMAND);
+    room.click(0);
+    assert_eq!(room.typed_into(), []);
+    room.ask(other, EXCLUSIVE);
+    assert_eq!(room.typed_into(), [other.surface]);
+
+    room.paint(active, COLORS[1]);
+    assert_eq!(room.typed_into(), [other.surface], "a closed surface took the keyboard");
+    room.plug();
+    room.click(1);
+    room.shell.pointer();
+    assert_eq!(room.shell.pointer_on, None, "a closed surface took the pointer");
+    assert_eq!(room.shows(1), [LOCKED_BACKGROUND]);
+}
+
+#[test]
+fn the_first_display_can_go_while_its_lock_surface_has_the_keyboard() {
+    for asks_first in [true, false] {
+        let mut room = Room::new(2);
+        room.lock();
+        let active = room.lock_surface(0, EXCLUSIVE);
+        let other = room.lock_surface(1, NONE);
+        assert_eq!(room.typed_into(), [active.surface]);
+        if asks_first {
+            room.ask(other, EXCLUSIVE);
+        }
+        room.unplug(0);
+        if !asks_first {
+            assert_eq!(room.typed_into(), []);
+            room.ask(other, EXCLUSIVE);
+        }
+        assert_eq!(room.typed_into(), [other.surface]);
+        room.click(0);
+        room.shell.pointer();
+        assert_eq!(room.shell.pointer_on, Some(other.surface));
+        assert_eq!(room.shows(0), [COLORS[1]]);
+    }
+}
+
+#[test]
+fn where_several_ask_as_the_session_locks_the_last_mapped_has_the_keyboard() {
+    let mut room = Room::new(2);
+    room.lock();
+    let first = room.lock_surface(0, EXCLUSIVE);
+    let second = room.lock_surface(1, EXCLUSIVE);
+    room.click(0);
+    assert_eq!(room.typed_into(), [first.surface]);
+    room.unlock();
+    room.lock();
+    assert_eq!(room.typed_into(), [second.surface]);
+}
+
+#[test]
+fn the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard() {
+    const LOGGED_HERE: &str = "CROWBAR_LOCK_LOG_TEST";
+    if std::env::var_os(LOGGED_HERE).is_some() {
+        let mut room = Room::new(2);
+        crowbar_compositor::log::set_level(crowbar_compositor::log::Level::Info);
+        room.lock();
+        let surface = room.lock_surface(0, NONE);
+        eprintln!("no surface asks");
+        room.ask(surface, EXCLUSIVE);
+        assert_eq!(room.typed_into(), [surface.surface]);
+        room.unlock();
+        eprintln!("locks again");
+        room.lock();
+        assert_eq!(room.typed_into(), [surface.surface]);
+        return;
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture", "--test-threads=1"])
+        .arg("lock::the_log_says_the_lock_screen_is_shown_once_a_lock_surface_has_the_keyboard")
+        .env(LOGGED_HERE, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{log}");
+    let (before, after) = log.split_once("no surface asks").unwrap();
+    assert!(!before.contains("lock screen shown"), "{log}");
+    let (first, second) = after.split_once("locks again").unwrap();
+    for shown in [first, second] {
+        assert_eq!(shown.matches("lock screen shown").count(), 1, "{log}");
+    }
+}
+
+#[test]
+fn a_recorder_that_is_stuck_keeps_every_display_blank_and_not_for_long() {
+    let mut room = Room::new(3);
+    let mut recorder = room.compositor.recorder();
+    recorder.wayland.open_display_session("TEST-2").unwrap();
+    let locked = Instant::now();
+    room.lock();
+    room.lock_surface(0, EXCLUSIVE);
+    room.lock_surface(1, NONE);
+    loop {
+        let shown = [room.shows(0), room.shows(1), room.shows(2)];
+        if locked.elapsed() < LOCK_SCREEN_HELD_WITHIN {
+            assert!(
+                shown.iter().all(|colors| *colors == [LOCKED_BACKGROUND]),
+                "a display did not wait for the recorder: {shown:x?}"
+            );
+        }
+        if shown == [[COLORS[0]], [COLORS[1]], [LOCKED_BACKGROUND]] {
+            break;
+        }
+        assert_eq!(shown[2], [LOCKED_BACKGROUND]);
+        for (display, colors) in shown.iter().enumerate().take(2) {
+            assert!(
+                *colors == [LOCKED_BACKGROUND] || *colors == [COLORS[display]],
+                "display {display} shows {colors:x?}"
+            );
+        }
+        assert!(locked.elapsed() < WAIT, "the lock screen never shows");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(locked.elapsed() >= LOCK_SCREEN_HELD_WITHIN);
+}
+
+#[test]
+fn unlock_gives_the_window_the_keyboard_back_with_lock_surfaces_still_there() {
+    let mut room = Room::new(2);
+    room.lock();
+    let first = room.lock_surface(0, EXCLUSIVE);
+    let second = room.lock_surface(1, NONE);
+    room.ask(second, EXCLUSIVE);
+    room.unlock();
+    assert_eq!(room.typed_into(), [room.window]);
+    room.click(1);
+    room.hide(second);
+    assert_eq!(room.typed_into(), [room.window]);
+    room.ask(first, NONE);
+    room.ask(first, EXCLUSIVE);
+    assert_eq!(room.typed_into(), [room.window]);
+    room.hide(first);
+    assert_eq!(room.typed_into(), [room.window]);
+}
+
+#[derive(Clone, Copy)]
+struct LockSurface {
+    layer: LayerWindow,
+    mapped: bool,
+    keyboard: u32,
+}
+
+impl LockSurface {
+    fn asks(&self) -> bool {
+        self.mapped && self.keyboard == EXCLUSIVE
+    }
+}
+
+fn walk(seed: u64, steps: usize) {
+    let mut dice = Dice::seeded(seed);
+    let mut room = Room::new(2);
+    let launcher = room.open(0, "crowbaros-launcher", EXCLUSIVE, LAUNCHER);
+    room.shell.keys();
+    room.app.keys();
+    let mut displays: Vec<Option<LockSurface>> = vec![None, None];
+    let mut closed: Vec<LayerWindow> = Vec::new();
+    let mut locked = false;
+    let mut held = false;
+    let mut had_the_keys = None;
+    let mut taken = String::new();
+    for _ in 0..steps {
+        let at = dice.roll(displays.len() as i32) as usize;
+        let keyboard = [NONE, EXCLUSIVE, EXCLUSIVE, keyboard_interactivity::ON_DEMAND][dice.roll(4) as usize];
+        let before = displays[at];
+        let was_locked = locked;
+        let keyboard_on = room.shell.keyboard_on;
+        let mut keys_due = Vec::new();
+        let mut chosen = false;
+        let did = match (dice.roll(12), before) {
+            (0..=2, None) => {
+                displays[at] = Some(LockSurface {
+                    layer: room.lock_surface(at, keyboard),
+                    mapped: true,
+                    keyboard,
+                });
+                chosen = true;
+                format!("map {at} asking {keyboard}")
+            }
+            (0..=2, Some(surface)) if !surface.mapped => {
+                room.map_again(surface.layer, COLORS[at]);
+                displays[at] = Some(LockSurface {
+                    mapped: true,
+                    ..surface
+                });
+                chosen = true;
+                format!("map {at} again")
+            }
+            (0, Some(surface)) => {
+                room.hide(surface.layer);
+                displays[at] = Some(LockSurface {
+                    mapped: false,
+                    ..surface
+                });
+                format!("unmap {at}")
+            }
+            (1..=5, Some(surface)) if surface.mapped => {
+                room.ask(surface.layer, keyboard);
+                displays[at] = Some(LockSurface { keyboard, ..surface });
+                chosen = !surface.asks();
+                format!("{at} asks {keyboard}")
+            }
+            (6 | 7, _) => {
+                room.click(at);
+                chosen = true;
+                format!("click {at}")
+            }
+            (8, surface) if at > 0 => {
+                room.unplug(at);
+                displays.remove(at);
+                closed.extend(surface.filter(|surface| surface.mapped).map(|surface| surface.layer));
+                format!("unplug {at}")
+            }
+            (8 | 9, _) if displays.len() < COLORS.len() => {
+                room.plug();
+                displays.push(None);
+                "plug".into()
+            }
+            (10, _) => {
+                locked = !locked;
+                if locked {
+                    room.lock();
+                } else {
+                    room.unlock();
+                }
+                format!("locked {locked}")
+            }
+            (11, _) => {
+                held = !held;
+                room.compositor.key(KEY_B, held);
+                let key = KeyEvent::Key {
+                    key: KEY_B,
+                    pressed: held,
+                };
+                keys_due.extend(keyboard_on.map(|surface| (surface, key)));
+                format!("held {held}")
+            }
+            _ => {
+                for layer in closed.drain(..) {
+                    room.paint(layer, RED);
+                }
+                "paint what was closed".into()
+            }
+        };
+        taken = format!("{taken}, {did}");
+        let context = format!("on walk {seed} after{taken}");
+        assert_eq!(room.app.keys(), [], "the app heard the keyboard {context}");
+        let heard = room.shell.keys();
+        assert!(
+            !(was_locked && locked) || heard.iter().all(|(surface, _)| *surface != launcher.surface),
+            "the launcher heard the keyboard while locked: {heard:?} {context}"
+        );
+        let keys: Vec<_> = heard
+            .into_iter()
+            .filter(|(_, event)| matches!(event, KeyEvent::Key { .. }))
+            .collect();
+        assert_eq!(keys, keys_due, "{context}");
+        let into = room.typed_into();
+        assert!(into.len() <= 1, "two surfaces heard a key: {into:?} {context}");
+        let has_the_keys = into.first().copied();
+        assert_eq!(room.shell.keyboard_on, has_the_keys, "{context}");
+        if !locked {
+            assert_eq!(has_the_keys, Some(launcher.surface), "{context}");
+            had_the_keys = None;
+            continue;
+        }
+        let asking: Vec<u32> = displays
+            .iter()
+            .flatten()
+            .filter(|surface| surface.asks())
+            .map(|surface| surface.layer.surface)
+            .collect();
+        assert_eq!(has_the_keys.is_some(), !asking.is_empty(), "{context}");
+        assert!(
+            has_the_keys.is_none_or(|surface| asking.contains(&surface)),
+            "{context}"
+        );
+        let chosen = displays
+            .get(at)
+            .copied()
+            .flatten()
+            .filter(|surface| chosen && surface.asks())
+            .map(|surface| surface.layer.surface);
+        let keeps = had_the_keys.filter(|surface| asking.contains(surface));
+        if let Some(expected) = chosen.or(keeps) {
+            assert_eq!(has_the_keys, Some(expected), "{context}");
+        }
+        had_the_keys = has_the_keys;
+    }
+}
+
+#[test]
+fn while_locked_every_key_goes_to_one_lock_surface_that_asks_or_to_nobody() {
+    for seed in 1..=8 {
+        walk(seed, 60);
+    }
 }

@@ -150,6 +150,32 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             use crate::agent::controller::FolderAction;
             use crowbar_protocol::lever::CopyStart;
             match action {
+                FolderAction::Integrate(choice) => {
+                    use crate::agent::controller::IntegrationChoice::*;
+                    match choice {
+                        Copy(id) => format!("compare-copy:{id}"),
+                        Compare => "compare-copies".into(),
+                        Keep(id) => format!("keep-change:{id}"),
+                        Preview => "preview-selection".into(),
+                        Reselect => "edit-selection".into(),
+                        Apply(_) => "apply-selection".into(),
+                        History(None) => "saved-results".into(),
+                        History(Some(_)) => "earlier-results".into(),
+                        Review(point) => format!("integration:{point}"),
+                        Recover { .. } => "recover-selection".into(),
+                        Check { script, .. } => format!("check-integration:{script}"),
+                    }
+                }
+                FolderAction::Manage => "manage-copies".into(),
+                FolderAction::Review(target) => match target {
+                    crowbar_protocol::lever::ReviewCopies::Project { .. } => "review-copies".into(),
+                    crowbar_protocol::lever::ReviewCopies::Copy { id, .. } => format!("review-copy:{id}"),
+                    crowbar_protocol::lever::ReviewCopies::Task { task } => format!("review-task-copy:{task}"),
+                    crowbar_protocol::lever::ReviewCopies::Group { group } => format!("review-group-copies:{group}"),
+                },
+                FolderAction::ConfirmRemoval { discard, .. } => {
+                    if *discard { "discard-copy-work" } else { "remove-copies" }.into()
+                }
                 FolderAction::Show | FolderAction::ShowFork => "work-folder".into(),
                 FolderAction::More => "copy-more".into(),
                 FolderAction::Branches => "copy-branches".into(),
@@ -168,6 +194,9 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         }
         ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
         ThreadAction::CheckDelivery(_) => "check-delivery".into(),
+        ThreadAction::ProjectConversation(id) | ThreadAction::OpenConversation { project: id, .. } => {
+            format!("project-heading:{id}")
+        }
         ThreadAction::NewInProject(id) => format!("list-new-thread-in:{id}"),
         ThreadAction::FocusProject(Some(id)) => format!("focus-project:{id}"),
         ThreadAction::FocusProject(None) => "all-projects".into(),
@@ -182,6 +211,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),
         ThreadAction::FinishThread { thread, .. } => format!("finish-thread:{thread}"),
         ThreadAction::RestoreThread(id) => format!("restore-thread:{id}"),
+        ThreadAction::Goal(action) => action.control(),
         ThreadAction::Note(action) => note_control(action),
         ThreadAction::UndoOrganization => "undo-organization".into(),
         ThreadAction::DismissUndo => "dismiss-undo".into(),
@@ -530,6 +560,11 @@ impl AgentSurface {
 
     pub(super) fn thread_control(&self, id: String) -> impl IntoElement {
         self.control(id, true)
+    }
+
+    pub(super) fn workspace_control(&self, id: String, focus: FocusHandle) -> impl IntoElement {
+        self.frame.borrow_mut().workspace_controls.push(focus);
+        self.thread_control(id)
     }
 
     pub(super) fn visible_control(&self, id: String) -> impl IntoElement {
@@ -901,6 +936,7 @@ impl AgentSurface {
                     | ThreadAction::CancelClone
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
+                    | ThreadAction::Goal(_)
                     | ThreadAction::InspectProject(_)
                     | ThreadAction::ViewRun(_)
                     | ThreadAction::RecoverDraft(_)

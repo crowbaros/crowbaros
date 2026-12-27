@@ -377,6 +377,49 @@ fn a_copy_that_fails_refuses_its_assignment_and_what_comes_after_it_and_the_othe
 }
 
 #[test]
+fn a_place_opening_while_the_first_copy_is_made_keeps_the_second_assignment() {
+    let mut pair = project(FULL);
+    repository(&pair.project);
+    let set = json!({"op":"set-delegation","expected":{},"delegation":{"per_project":2}});
+    assert_eq!(by_person(&mut pair, &set)["reply"], "ok");
+    let started = receipt(&pair.response(&tool(&pair, "main", "delegate", request("before", &[assign("fake")]))));
+    let child = started["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let mut working = working(pair);
+    working.child.clone_from(&child);
+    working.open(1, FULL).unwrap();
+    held_open(&mut working.pair, "main", "both", 2);
+    assert_eq!(working.pair.copies().len(), 1);
+    working.end(&child, 1);
+    let pair = &mut working.pair;
+    pair.service.hold_copies_for_test(false);
+    let given = receipt(&pair.next());
+    let tasks = given["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| task["task"].is_string() && task.get("refusal").is_none()),
+        "{given}"
+    );
+    let second = tasks[1]["task"].as_str().unwrap();
+    pair.until("the deferred copy also starts", |pair| {
+        pair.count("tasks WHERE child_thread IS NOT NULL") == 3
+    });
+    let same = tool(
+        pair,
+        "main",
+        "delegate",
+        request("both", &[copying(&json!({})), copying(&json!({}))]),
+    );
+    let again = receipt(&pair.response(&same));
+    assert_eq!(again["tasks"][1]["task"], second);
+    let ids = [0, 1].map(|n| again["tasks"][n]["copy"]["copy_id"].as_str().unwrap());
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(pair.count("project_copies"), 2);
+    assert_eq!(pair.count("tasks"), 3);
+}
+
+#[test]
 fn what_changes_while_copies_are_made_refuses_the_work_and_removes_them() {
     type Change = fn(&mut Pair);
     let changes: [(&str, Change); 4] = [
@@ -641,6 +684,431 @@ fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
     refused(&reply, "No harness can take this task right now.");
 }
 
+fn commit_fix(project: &std::path::Path) -> String {
+    let repo = git2::Repository::open(project).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = git2::Signature::now("Test", "test@example.org").unwrap();
+    fs::write(project.join("text"), "fixed").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new("text")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "fix", &tree, &[&parent])
+        .unwrap()
+        .to_string()
+}
+
+fn shared_user(working: &mut Working, child: &str) -> String {
+    let (user, _) = working.child_of(child, "shared", &assign("fake"));
+    working.finishes(&user, 1);
+    working.finishes(child, 1);
+    assert!(working.prompt_in(child, 2).is_some());
+    working.done(child, 2);
+    user
+}
+
+fn pending_review(shared: bool) -> (Working, PathBuf, usize) {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (_, path) = working.copy_of(&child);
+    let path = PathBuf::from(path);
+    let user = if shared {
+        shared_user(&mut working, &child)
+    } else {
+        working.done(&child, 1);
+        child.clone()
+    };
+    working.turn_to(&parent);
+    working.child = user;
+    let pair = &mut working.pair;
+    let fix = commit_fix(&pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    fs::write(pair.project.join(INDEX_LOCK), "").unwrap();
+    let idle = pair.service.wait_poll_fds().len();
+    pair.begins(request("again", &[task, copying(&json!({}))]));
+    assert!(
+        pair.until("the review is installed", |_| path
+            .join(".git/refs/lever-previous")
+            .exists())
+            .is_empty()
+    );
+    assert!(pair.wakes(2).is_empty());
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(pair.count("tasks"), 1 + i64::from(shared));
+    (working, path, idle)
+}
+
+#[test]
+fn an_unsettled_review_refuses_a_recheck_and_an_ordinary_message() {
+    let (mut working, path, idle) = pending_review(false);
+    let check = recheck(&mut working);
+    assert_eq!(check["reply"], "error", "{check}");
+    let send = json!({"op":"send","thread":working.child,"text":"Go on."});
+    let reply = person(&mut working.pair, &send);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    working.pair.service.on_peer_gone(TOOL);
+    working.pair.until("the update rolls back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && !path.join(INDEX_LOCK).exists()
+    });
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
+    let allowed = recheck(&mut working);
+    assert_eq!(allowed["reply"], "sent", "{allowed}");
+}
+
+#[test]
+fn a_new_thread_cannot_start_directly_in_an_unsettled_review_folder() {
+    let (mut working, path, _) = pending_review(false);
+    for cwd in [&path, &path.join(".git")] {
+        let send = json!({"op":"send","text":"Read the files","cwd":cwd,"mode":FULL,"instance":"fake"});
+        let reply = by_person(&mut working.pair, &send);
+        assert_eq!(reply["reply"], "error", "{reply}");
+    }
+    working.pair.service.shutdown(&mut working.pair.log).unwrap();
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+}
+
+#[test]
+fn a_fresh_assignment_from_the_person_cannot_start_in_a_review_awaiting_acceptance() {
+    let (mut working, path, idle) = pending_review(false);
+    let assignment = with("fake", &json!({"workspace":{"type":"root"}}));
+    let give = json!({"op":"delegate","thread":working.child,"turn":1,"key":"nested","assignments":[assignment]});
+    let reply = by_person(&mut working.pair, &give);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("updating"), "{reply}");
+    assert_eq!(working.pair.count("tasks"), 1);
+    working.pair.service.on_peer_gone(TOOL);
+    working.pair.until("the update rolls back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && !path.join(INDEX_LOCK).exists()
+    });
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
+    let allowed = by_person(&mut working.pair, &give);
+    assert_eq!(allowed["reply"], "delegated", "{allowed}");
+}
+
+#[test]
+fn ordered_work_from_a_reviewer_or_its_helper_waits_for_the_shared_copy_to_settle() {
+    for nested in [false, true] {
+        let mut working = working(project(FULL));
+        let base = repository(&working.pair.project);
+        let parent = working.parent.clone();
+        let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+        let (_, path) = working.copy_of(&child);
+        let root = PathBuf::from(&path);
+        let user = shared_user(&mut working, &child);
+        let giver = if nested { &user } else { &child };
+        let later = with("fake", &json!({"workspace":{"type":"root"},"after":[1]}));
+        let give =
+            json!({"op":"delegate","thread":giver,"turn":1,"key":"ordered","assignments":[copying(&json!({})), later]});
+        let given = by_person(&mut working.pair, &give);
+        let first = given["tasks"][0]["child"].as_str().unwrap_or_else(|| panic!("{given}"));
+        let second = given["tasks"][1]["task"].as_str().unwrap();
+        working.opens(first, 1, MODEL);
+        working.turn_to(&parent);
+        let fix = commit_fix(&working.pair.project);
+        let mut task = copying(&json!({"start":{"revision":fix}}));
+        task["continue_child"] = json!(child);
+        fs::write(working.pair.project.join(INDEX_LOCK), "").unwrap();
+        working.pair.begins(request("again", &[task, copying(&json!({}))]));
+        let replies = working.pair.until("the review is installed", |_| {
+            root.join(".git/refs/lever-previous").exists()
+        });
+        assert!(replies.is_empty(), "{replies:?}");
+        working.pair.service.hold_copies_for_test(true);
+        fs::remove_file(working.pair.project.join(INDEX_LOCK)).unwrap();
+        working.done(first, 1);
+        let lookup = "SELECT coalesce(child_thread,'') FROM tasks WHERE id=?1";
+        let replies = working.pair.wakes(30);
+        assert!(replies.is_empty(), "{replies:?}");
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"fixed");
+        assert_eq!(working.text(lookup, second), "");
+        assert_eq!(working.text("SELECT state FROM tasks WHERE id=?1", second), "starting");
+        working.pair.service.on_peer_gone(TOOL);
+        working.pair.service.hold_copies_for_test(false);
+        working.rows_until(|w| !w.text(lookup, second).is_empty());
+        let started = working.text(lookup, second);
+        working.opens(&started, 1, MODEL);
+        assert_eq!(working.opened_in(&started, 1), [path]);
+        assert!(!root.join(".git/lever-update").exists());
+        assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn only_the_group_that_reserved_an_update_can_start_the_returning_reviewer() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (_, path) = working.copy_of(&child);
+    working.done(&child, 1);
+    working.turn_to(&parent);
+    let pair = &mut working.pair;
+    let fix = commit_fix(&pair.project);
+    pair.service.hold_copies_for_test(true);
+    let ordinary = with("fake", &json!({"continue_child":child}));
+    pair.begins(request(
+        "plain",
+        &[ordinary, copying(&json!({"start":{"revision":base}}))],
+    ));
+    pair.until("the ordinary group is preparing", |pair| pair.copies().len() > 1);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let call = tool(pair, "main", "delegate", request("update", &[task]));
+    let asked = pair
+        .service
+        .handle_request_from(OTHER, false, true, Some(pair.peer), &call, &mut pair.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    pair.until("both groups are preparing", |pair| pair.copies().len() > 2);
+    pair.service.hold_copies_for_test(false);
+    let deadline = Instant::now() + LIMIT;
+    let mut ordinary = None;
+    let mut update = None;
+    while ordinary.is_none() || update.is_none() {
+        assert!(Instant::now() < deadline, "{ordinary:?}, {update:?}");
+        for reply in pair.service.on_wake(&mut pair.log).replies {
+            match reply.peer_id {
+                TOOL => ordinary = Some(reply.message),
+                OTHER => update = Some(reply.message),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let plain = ordinary.unwrap();
+    if plain["ok"] == true {
+        assert!(receipt(&plain)["tasks"][0]["refusal"].is_string(), "{plain}");
+    }
+    assert_eq!(receipt(&update.unwrap())["tasks"][0]["child"], child);
+    assert_eq!(fs::read(PathBuf::from(path).join("text")).unwrap(), b"fixed");
+}
+
+#[test]
+fn a_nested_thread_cannot_start_in_a_copy_that_is_between_revisions() {
+    let (mut working, path, _) = pending_review(true);
+    let check = recheck(&mut working);
+    assert_eq!(check["reply"], "error", "{check}");
+    let send = json!({"op":"send","thread":working.child,"text":"Go on."});
+    let reply = person(&mut working.pair, &send);
+    assert_eq!(reply["reply"], "error", "{reply}");
+    working.pair.service.shutdown(&mut working.pair.log).unwrap();
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+}
+
+#[test]
+fn a_review_update_waits_for_work_in_a_shared_subthread() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (_, path) = working.copy_of(&child);
+    let user = shared_user(&mut working, &child);
+    working.child.clone_from(&user);
+    let sent = person(&mut working.pair, &json!({"op":"send","thread":user,"text":"Go on."}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(working.prompt(2).is_some());
+    let fix = commit_fix(&working.pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let reply = working.calls_tool(&parent, "delegate", request("again", &[task]));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(fs::read(PathBuf::from(path).join("text")).unwrap(), b"original");
+}
+
+#[test]
+fn a_parent_is_told_to_keep_an_interrupted_copy_and_start_fresh() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (_, path) = working.copy_of(&child);
+    working.done(&child, 1);
+    let backup = PathBuf::from(path).join(".git/lever-update");
+    fs::create_dir(&backup).unwrap();
+    fs::write(backup.join("old"), "keep").unwrap();
+    let fix = commit_fix(&working.pair.project);
+    for update in [false, true] {
+        let mut task = if update {
+            copying(&json!({"start":{"revision":fix}}))
+        } else {
+            assign("fake")
+        };
+        task["continue_child"] = json!(child);
+        let reply = working.calls_tool(&parent, "delegate", request(&format!("again-{update}"), &[task]));
+        refused(&reply, "review update was interrupted");
+        assert!(reply["text"].as_str().unwrap().contains("fresh"), "{reply}");
+        assert_eq!(fs::read(backup.join("old")).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn shutdown_waits_for_an_unsettled_review_to_roll_back() {
+    let (working, path, _) = pending_review(false);
+    let mut pair = working.pair;
+    pair.service.shutdown(&mut pair.log).unwrap();
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+    assert!(!path.join(INDEX_LOCK).exists());
+    assert!(!path.join(".git/refs/lever-previous").exists());
+}
+
+#[test]
+fn a_cancelled_review_update_never_discards_the_existing_copy() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (id, path) = working.copy_of(&child);
+    let previous = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
+    working.done(&child, 1);
+    working.turn_to(&parent);
+    let pair = &mut working.pair;
+    let fix = commit_fix(&pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let idle = pair.service.wait_poll_fds().len();
+    pair.service.hold_copies_for_test(true);
+    pair.begins(request("again", &[task]));
+    let deadline = Instant::now() + LIMIT;
+    let note = loop {
+        assert!(Instant::now() < deadline);
+        if let Some(note) = pair.notes_told(Vec::new(), 1).pop() {
+            break note;
+        }
+    };
+    assert_eq!(note["text"], "Updating the delegate’s copy of Book.", "{note}");
+    let review = json!({"op":"review-copies","type":"task","task":previous});
+    let denied = person(pair, &review);
+    assert_eq!(denied["reply"], "error", "{denied}");
+    assert!(denied["message"].as_str().unwrap().contains("prepared"), "{denied}");
+    pair.service.on_peer_gone(TOOL);
+    pair.service.hold_copies_for_test(false);
+    pair.until("the update ends", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && pair.copies() == BTreeSet::from([id.clone()])
+    });
+    assert_eq!(pair.count("tasks"), 1);
+    assert_eq!(pair.count("project_copies"), 1);
+    let root = std::path::Path::new(&path);
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
+    assert!(!root.join(".git/refs/lever-previous").exists());
+    assert!(pair.notes_shown().is_empty());
+    let released = person(pair, &review);
+    assert!(released["confirmation"].is_string(), "{released}");
+}
+
+#[test]
+fn a_review_update_that_cannot_be_recorded_leaves_the_copy_and_the_child_at_their_previous_turn() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (id, path) = working.copy_of(&child);
+    let path = std::path::PathBuf::from(path);
+    working.done(&child, 1);
+    let fix = commit_fix(&working.pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let sql = "SELECT details FROM project_copies WHERE id=?1";
+    let initial = working.text(sql, &id);
+    working
+        .pair
+        .db
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'full'); END")
+        .unwrap();
+    let idle = working.pair.service.wait_poll_fds().len();
+    let reply = working.calls_tool(&parent, "delegate", request("again", std::slice::from_ref(&task)));
+    assert_eq!(reply["ok"], false, "{reply}");
+    working.pair.until("the original copy is back", |pair| {
+        pair.service.wait_poll_fds().len() <= idle
+            && fs::read(path.join("text")).is_ok_and(|data| data == b"original")
+            && !path.join(".git/refs/lever-previous").exists()
+    });
+    assert_eq!(working.text(sql, &id), initial);
+    assert_eq!(working.pair.count("project_copies"), 1);
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert_eq!(working.pair.count("task_groups"), 1);
+    assert!(working.opened_in(&child, 2).is_empty());
+    working.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    let sent = working.calls_tool(&parent, "delegate", request("retry", &[task]));
+    assert_eq!(receipt(&sent)["tasks"][0]["child"], child);
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(working.pair.count("tasks"), 2);
+}
+
+#[test]
+fn a_request_to_update_a_shared_folder_cannot_move_it_or_start_a_different_review() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let shared = with("fake", &json!({"workspace":{"type":"root"}}));
+    let (child, _) = working.child_of(&parent, "first", &shared);
+    working.done(&child, 1);
+    let mut task = copying(&json!({"start":{"revision":base}}));
+    task["continue_child"] = json!(child);
+    fs::write(working.pair.project.join("text"), "unsaved").unwrap();
+    let reply = working.calls_tool(&parent, "delegate", request("again", &[task]));
+    refused(&reply, "This child has no copy with a Git commit to update.");
+    assert_eq!(fs::read(working.pair.project.join("text")).unwrap(), b"unsaved");
+    assert_eq!(working.pair.count("project_copies"), 0);
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert!(working.opened_in(&child, 2).is_empty());
+}
+
+#[test]
+fn the_person_sees_the_revision_before_a_reviewer_gets_the_fix_and_both_diff_commands() {
+    let mut pair = project("ask-first");
+    let base = repository(&pair.project);
+    let first = copying(&json!({"compare_with":base}));
+    let call = tool(&pair, "main", "delegate", request("first", &[first]));
+    let card = asked(&mut pair, &call);
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    let given = receipt(&pair.next());
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let path = std::path::PathBuf::from(given["tasks"][0]["copy"]["copy_path"].as_str().unwrap());
+    let mut working = working(pair);
+    working.opens(&child, 1, MODEL);
+    working.done(&child, 1);
+    let fix = commit_fix(&working.pair.project);
+    let mut next = copying(&json!({"start":{"revision":fix}}));
+    next["continue_child"] = json!(child);
+    for decision in ["no", "once"] {
+        let call = tool(
+            &working.pair,
+            "main",
+            "delegate",
+            request(decision, std::slice::from_ref(&next)),
+        );
+        let card = asked(&mut working.pair, &call);
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&format!("Updates the copy to commit {fix}")),
+            "{detail}"
+        );
+        assert!(detail.contains("keeps ignored build output"), "{detail}");
+        assert_eq!(fs::read(path.join("text")).unwrap(), b"original");
+        assert_eq!(working.pair.answer(&card, decision)["reply"], "ok");
+        let reply = working.pair.next();
+        if decision == "once" {
+            assert_eq!(receipt(&reply)["tasks"][0]["child"], child);
+        }
+    }
+    let brief = working.opens(&child, 2, MODEL);
+    for command in [
+        "git diff lever-previous lever-start --",
+        "git diff lever-base lever-start --",
+    ] {
+        assert!(brief.contains(command), "{brief}");
+    }
+    assert!(brief.contains(&fix), "{brief}");
+    assert!(!brief.contains("the first build takes longer"), "{brief}");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(working.pair.count("project_copies"), 1);
+    assert_eq!(working.pair.count("tasks"), 2);
+}
+
 #[test]
 fn the_card_says_where_each_delegate_works_and_an_answer_covers_only_that() {
     let mut pair = project("ask-first");
@@ -713,7 +1181,7 @@ fn a_request_for_a_copy_that_cannot_be_meant_is_refused_whole() {
         with("fake", &fields)
     };
     let place = "Give workspace as root for this thread’s folder or copy for a new copy of it.";
-    let stays = "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.";
+    let stays = "A child stays in the folder it works in. Leave out workspace, or give only copy and start.revision with a full commit ID to update its copy.";
     let full_id = "Give compare_with as a full commit ID, such as the one git merge-base main HEAD prints.";
     for (assignment, says) in [
         (

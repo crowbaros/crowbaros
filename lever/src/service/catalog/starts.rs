@@ -1,10 +1,10 @@
-use super::super::decode::SendRequest;
+use super::super::turns::Wanted;
 use super::{ErrorCode, RequestOutcome, Service, Switches, error_outcome};
 use crowbar_protocol::lever::{LaunchThread, ProjectStart, StartDefaults, StartSource};
 
 pub(in super::super) enum StartRequest<'a> {
     Preference,
-    Send(&'a SendRequest),
+    Send(Wanted<'a>),
     Launch(&'a LaunchThread),
 }
 
@@ -37,7 +37,7 @@ impl Service {
         let catalog = self.model_catalog(instance, &dir);
         let (requested_model, requested_effort, requested_mode) = match request {
             StartRequest::Preference => (None, None, None),
-            StartRequest::Send(r) => (r.model.as_deref(), r.effort.as_deref(), r.mode.as_deref()),
+            StartRequest::Send(ref r) => (r.model, r.effort, r.mode),
             StartRequest::Launch(r) => (r.model.as_deref(), r.effort.as_deref(), r.mode.as_deref()),
         };
         let probing = matches!(request, StartRequest::Launch(_));
@@ -86,9 +86,8 @@ impl Service {
             _ => (None, false),
         };
         let asked = match request {
-            StartRequest::Send(SendRequest { switches, .. }) | StartRequest::Launch(LaunchThread { switches, .. }) => {
-                switches.as_ref()
-            }
+            StartRequest::Send(wanted) => wanted.switches,
+            StartRequest::Launch(LaunchThread { switches, .. }) => switches.as_ref(),
             StartRequest::Preference => None,
         };
         let mut switches: Switches = defaults

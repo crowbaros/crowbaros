@@ -18,6 +18,7 @@ use crowbar_actions::{
 };
 use crowbar_theme::{
     Theme, ThemeColors,
+    lock_screen::LockScreenLayout,
     preferences::Wallpaper,
     store::{LibraryTheme, SavedAppearance},
     wallpaper::{Plain, Source, Status},
@@ -76,6 +77,7 @@ impl PictureFile {
 pub(in crate::pages) struct Desktop {
     pub(in crate::pages) revision: AppearanceRevision,
     pub(in crate::pages) picture: Option<PictureFile>,
+    lock_picture: Option<PictureFile>,
     builtins: [PictureFile; Wallpaper::ALL.len()],
     pub(in crate::pages) undone: Option<Box<Desktop>>,
 }
@@ -83,7 +85,13 @@ pub(in crate::pages) struct Desktop {
 impl Desktop {
     fn of(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
         let store = paths.theme_store();
+        let own = revision.choice().lock_wallpaper();
+        let lock_picture = own.filter(|own| own.setup.plain.is_none()).map(|own| {
+            let saved = revision.choice().lock_wallpaper_file(&store);
+            PictureFile::read(saved.unwrap_or_else(|| store.wallpaper_path(own.builtin)))
+        });
         Self {
+            lock_picture,
             picture: revision.wallpaper_file(paths).map(PictureFile::read),
             builtins: Wallpaper::ALL.map(|builtin| PictureFile::read(store.wallpaper_path(builtin))),
             revision,
@@ -149,6 +157,7 @@ impl AppLook {
         let saved = desktop.revision.choice();
         let preferences = AppearancePreferences {
             reduced_motion: false,
+            lock_layout: LockScreenLayout::default(),
             ..*saved.preferences()
         };
         Self(saved.colors().clone(), preferences)

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 const PROJECT: &str = "/work/tide";
 const COPY: &str = "/state/copies/c-one";
 const PARENTS_COPY: &str = "/state/copies/c-parent";
-const ONLY_THERE: &str = "Its changes are in its own copy, not in the project.";
+const ONLY_THERE: &str = "This task changed its copy. See Saved results for the project.";
 const WHY: &str = "This project starts work in copies.";
 
 fn made(path: &str) -> Value {
@@ -196,6 +196,53 @@ fn the_words_for_a_place_stay_whole_and_the_status_stays_in_the_row() {
             }
         }
     }
+}
+
+#[gpui::test]
+fn the_parent_can_open_review_and_both_threads_keep_their_result_after_removal(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 428.);
+    let mut copy = made(COPY);
+    let in_project = json!({"project":"tide","cwd":PROJECT});
+    let child = |copy: &Value| joined(json!({"project":"tide","cwd":COPY}), copy);
+    let done = |copy: &Value| {
+        task(
+            "done",
+            &json!({"copy":copy,"changes":{"reported":["result.txt"],"reported_count":1}}),
+        )
+    };
+    drawer.hear(&projects());
+    drawer.hear(&threads(in_project.clone(), child(&copy)));
+    drawer.hear(&parent(&done(&copy)));
+    assert!(drawer.shows("Review copies for retry"));
+    drawer.click("review-group-copies:retry");
+    assert!(drawer.shows("Project copies"), "{:?}", drawer.labels());
+    drawer.win.simulate_keystrokes("escape");
+    assert!(!drawer.shows("Project copies"));
+    assert!(row(&mut drawer).contains(ONLY_THERE));
+    copy["copy_removed"] = json!(true);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":done(&copy)}));
+    drawer.hear(&threads(in_project, child(&copy)));
+    assert!(!drawer.shows("Review copies for retry"));
+    let stale = joined(done(&made(COPY)), &json!({"mode":"ask-first"}));
+    drawer.hear(&json!({"event":"task","thread":"parent","task":stale}));
+    assert!(!drawer.shows("Review copies for retry"));
+    let label = row(&mut drawer);
+    assert!(
+        label.contains("Copy removed") && label.contains("Changed result.txt."),
+        "{label}"
+    );
+    assert!(!label.contains(ONLY_THERE), "{label}");
+    let turns = json!([{"turn":1,"message":"Fix it","state":"done","answer":"The count is saved."}]);
+    open_child(&mut drawer, &child(&copy), &turns);
+    assert_eq!(
+        described(drawer.win, "Copy removed").as_deref(),
+        Some(crowbar_protocol::lever::COPY_REMOVED)
+    );
+    assert!(
+        drawer.shows(crowbar_protocol::lever::COPY_REMOVED),
+        "{:?}",
+        drawer.labels()
+    );
 }
 
 #[gpui::test]

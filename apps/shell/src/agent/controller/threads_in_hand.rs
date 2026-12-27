@@ -87,6 +87,7 @@ impl Visit {
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
+    pub(super) conversation: Option<(String, String)>,
     pub(super) organization: super::organization::Organization,
     pub(super) child: super::child::OpenChild,
     pub(super) forks: super::forks::Forks,
@@ -121,6 +122,7 @@ pub(super) struct ThreadsInHand {
 impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
+            conversation: None,
             organization: Default::default(),
             child: Default::default(),
             forks: Default::default(),
@@ -477,7 +479,15 @@ impl ThreadsInHand {
         self.delete_target = None;
     }
 
+    pub(super) fn conversation_for(&self, id: &str) -> Option<String> {
+        self.conversation
+            .as_ref()
+            .filter(|(target, _)| target == id)
+            .map(|(_, project)| project.clone())
+    }
+
     pub(super) fn leave_thread(&mut self) {
+        self.conversation = None;
         self.covered = false;
         self.before_visit = None;
         self.before_list = None;

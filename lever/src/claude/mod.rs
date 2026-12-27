@@ -824,7 +824,24 @@ impl Harness for ClaudeHarness {
     }
 
     fn task_call_current(&self, session: &str, evidence: &str) -> bool {
-        self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
+        !self.stop_requested
+            && (self.active_turn.is_some() || self.reporting_request().is_some())
+            && self.caller.current(session, evidence)
+    }
+
+    fn begin_background_request(&mut self, request: crate::harness::BackgroundRequest) {
+        self.caller.begin_background_request(request);
+    }
+
+    fn revoke_background_request(&mut self, turn: Option<u64>) {
+        self.caller.revoke_background_request(turn);
+    }
+
+    fn reporting_request(&self) -> Option<&crate::harness::BackgroundRequest> {
+        if self.stop_requested || !self.runs_own_turn() {
+            return None;
+        }
+        self.caller.reporting_request()
     }
 
     fn runs_own_turn(&self) -> bool {
@@ -1036,9 +1053,9 @@ impl Harness for ClaudeHarness {
     ) {
         self.stop_requested = false;
         self.api_failure = failure::ApiFailure::default();
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
+        if !self.runs_own_turn() {
+            self.reset_main_stream();
+        }
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));

@@ -37,7 +37,7 @@ fn show_threads(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
     win.run_until_parked();
     let shown = |v: &AgentSurface| v.frame.borrow().controls.iter().any(|(id, _, _)| id == "thread:child");
     if !view.read_with(win, |v, _| shown(v)) {
-        click_drawer_control(view, win, "project-heading:site");
+        click_drawer_control(view, win, "project-disclosure:site");
     }
 }
 

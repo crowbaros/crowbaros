@@ -314,13 +314,49 @@ fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
         })
 }
 
+fn workspace_notice(message: &'static str, column: f32, p: Palette) -> Div {
+    div().absolute().top(px(4.)).left_0().right_0().child(
+        div()
+            .id("workspace-notice")
+            .role(Role::Alert)
+            .aria_label(message)
+            .w(px(column - 2. * style::GUTTER))
+            .mx_auto()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_none().pt(px(1.)).child(icon("alert", p.warning(), 16.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.text))
+                    .child(message),
+            ),
+    )
+}
+
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focus.is_focused(window) {
             self.scroll.guard_request_keys = false;
         }
         self.scroll.stops.retain_visible(window);
-        if self.stop_focus().focused(window).is_some()
+        if (self.stop_focus().focused(window).is_some()
+            || self
+                .frame
+                .borrow()
+                .workspace_controls
+                .iter()
+                .any(|handle| handle.is_focused(window)))
             && let Some(previous) = window.focused(cx)
         {
             cx.defer_in(window, move |this, w, cx| {
@@ -508,10 +544,15 @@ impl Render for AgentSurface {
             style::layout_for(viewport_width)
         };
         let header_layout = if split { Layout::Split } else { layout };
+        let workspace = state
+            .thread()
+            .filter(|_| in_thread)
+            .and_then(|thread| self.workspace_button(thread, p, window, cx));
         let inline_actions = chrome::header_shows_actions(
+            &controller,
             header_layout,
             view == View::Thread && (state.beside_parent().is_some() || subagent_beside),
-            thread_width,
+            thread_width - chrome::workspace_width(workspace.as_ref(), p),
         );
         if inline_actions && (controller.header_menu || header_keys.holds_keyboard(window)) {
             let keys = header_keys.clone();
@@ -954,7 +995,17 @@ impl Render for AgentSurface {
                             body = body.children(surface.earlier_task_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                            body = body.child(surface.inline_task_group(&controller, state, group, p, now, cx));
+                            body = body.child(surface.inline_task_group(
+                                tasks::TaskRows {
+                                    controller: &controller,
+                                    parent: state,
+                                    palette: p,
+                                    now,
+                                },
+                                group,
+                                window,
+                                cx,
+                            ));
                         }
                     }
                     let mut fork_note = surface.fork_history_note(&controller, p, cx);
@@ -1197,6 +1248,7 @@ impl Render for AgentSurface {
                 HeaderContext {
                     beside: parent.is_some(),
                     show_actions: inline_actions,
+                    workspace,
                     width: thread_width,
                     layout: header_layout,
                     view,
@@ -1386,6 +1438,9 @@ impl Render for AgentSurface {
                                 .child(self.newest_button(state.working() && !state.waiting(), composing, p, cx)),
                         )
                     })
+                    .when_some(self.workspace_notice().filter(|_| in_thread), |area, message| {
+                        area.child(workspace_notice(message, column, p))
+                    })
             })
             .children(notice)
             .children(closing_in_thread)
@@ -1470,6 +1525,10 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.goals_panel(cx).is_some() {
+                    this.project_back(w, cx);
+                    return;
+                }
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) || this.dismiss_note(w, cx) {
                     return;
                 }
@@ -1632,9 +1691,14 @@ impl Render for AgentSurface {
                     && !modifiers.alt
                     && !modifiers.platform
                     && !event.is_held
-                    && matches!(key, "j" | "w" | "m")
+                    && matches!(key, "j" | "w" | "m" | "g")
                 {
                     let agent = &this.model.read(cx).agent;
+                    if key == "g" && agent::controller::goal_conversation(agent.state(), agent.project()).is_some() {
+                        cx.stop_propagation();
+                        this.action(ThreadAction::Goal(agent::controller::GoalAction::Open), w, cx);
+                        return;
+                    }
                     if key == "m" && agent.state().movable_thread().is_some() {
                         cx.stop_propagation();
                         this.action(ThreadAction::AskMove(None), w, cx);
@@ -1648,9 +1712,9 @@ impl Render for AgentSurface {
                         this.return_to_source(&address, w, cx);
                     } else if key == "w"
                         && let Some(thread) = agent.state().thread()
-                        && let Some(target) = this.workspace_target(thread, cx)
+                        && let Some(target) = this.workspace_target(thread, w, cx)
                     {
-                        this.switch_workspace(thread, target, cx);
+                        this.switch_workspace(thread.to_owned(), target, cx);
                         cx.stop_propagation();
                     }
                     return;
@@ -1694,6 +1758,7 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Goals, _) => taken = this.goals_key(event, w, cx),
                         (ProjectStep::Notes, _) => taken = this.notes_key(event, w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();
@@ -2013,6 +2078,7 @@ impl Render for AgentSurface {
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
                 .children(self.thread_menu_layer(&controller, p, window, cx))
+                .children(self.goal_menu(window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))

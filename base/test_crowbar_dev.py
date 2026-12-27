@@ -395,6 +395,15 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertIn("crowbar-lever", progs)
         self.assertIn("crowbaros-calc", progs)
 
+    def test_zbus_inputs_build_services_and_interfaces(self):
+        for path in ("third_party/gpui/patches/zbus-5.19.0-header-extensions.patch",
+                     "third_party/gpui/packaging/prepare-gpui.py"):
+            with self.subTest(path=path):
+                progs, layers = crowbar_dev.classify_changed_paths(rootfs.ROOT, [path])
+                self.assertTrue({"crowbar-notify", "crowbar-lever", "crowbar", "crowbaros-shell"} <= set(progs))
+                self.assertNotIn("crowbar-compositor", progs)
+                self.assertEqual(layers, [])
+
     def test_classify_changed_paths_maps_layers_and_ignores_docs(self):
         progs, layers = crowbar_dev.classify_changed_paths(
             rootfs.ROOT,
@@ -1127,8 +1136,9 @@ class SetupHelpers(unittest.TestCase):
 
             def fake_run(*args, **kwargs):
                 calls.append(args)
-                (tc / "bin/cargo-clippy").write_bytes(b"clippy")
-                (tc / "bin/rustfmt").write_bytes(b"rustfmt")
+                for tool in ("cargo-clippy", "clippy-driver", "rustfmt", "cargo-fmt"):
+                    (tc / "bin" / tool).write_bytes(b"installed")
+                    (tc / "bin" / tool).chmod(0o755)
 
             installed = crowbar_dev.ensure_rust_dev_components(
                 tc, archive_fn=lambda: archive, runner=fake_run
@@ -1143,6 +1153,19 @@ class SetupHelpers(unittest.TestCase):
             )
             self.assertFalse(second)
             self.assertEqual(len(calls), 1)
+
+            for tool in crowbar_dev.RUST_DEV_TOOLS:
+                binary = tc / "bin" / tool
+                binary.chmod(0o644)
+                self.assertTrue(crowbar_dev.ensure_rust_dev_components(
+                    tc, archive_fn=lambda: archive, runner=fake_run
+                ))
+                self.assertTrue(os.access(binary, os.X_OK))
+                binary.unlink()
+                self.assertTrue(crowbar_dev.ensure_rust_dev_components(
+                    tc, archive_fn=lambda: archive, runner=fake_run
+                ))
+                self.assertTrue((tc / "bin" / tool).is_file())
 
 
 if __name__ == "__main__":

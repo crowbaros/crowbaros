@@ -73,10 +73,12 @@ impl Service {
     /// Descriptors that wake Lever for waits, actions and project folder checks.
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
-        fds.extend(self.peers.search_fds());
+        fds.extend(self.peers.peer_fds());
         fds.extend(self.image_gen_wake_fd());
         fds.extend(self.project_check_fds());
         fds.extend(self.copy_fds());
+        fds.extend(self.integration_fds());
+        fds.extend(self.removal_fds());
         if !self.checking_instances() {
             fds.extend(self.catalog_search_fds());
             fds.extend(self.catalog_key_fds());
@@ -163,6 +165,7 @@ impl Service {
         self.advance_departures(log);
         effects.extend(self.release_held(log));
         effects.extend(self.apply_pending_harness_events(log));
+        effects.extend(self.fleet_updates(log));
         self.collect_abandoned_fork_archives(log);
         self.recheck_deferred_fork_discards();
         effects.extend(self.release_held(log));
@@ -245,6 +248,12 @@ impl Service {
                 }
                 CopyCompletion::Task(key, result) => self.task_copy_ended(&key, result, log),
             }
+        }
+        for (peer, outcome) in self.advance_integrations() {
+            effects.push_outcome(Some(peer), outcome);
+        }
+        for (peer, outcome) in self.advance_removals(log) {
+            effects.push_outcome(peer, outcome);
         }
         effects.broadcasts.extend(self.advance_changes(log));
         let mut starts = Vec::new();
@@ -604,6 +613,8 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.stop_integrations();
+        self.stop_review_updates();
         self.secret_files().stop(None);
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();

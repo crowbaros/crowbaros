@@ -11,7 +11,9 @@ mod launch;
 mod make_project;
 mod notes;
 mod project_actions;
+mod removal;
 mod secrets;
+mod task_workspace;
 mod tasks;
 mod thread_request;
 
@@ -42,6 +44,7 @@ const ELSEWHERE: &str = "elsewhere";
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
 enum Confirmation {
+    Removal(Box<removal::Pending>),
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
     Note(notes::PendingNote),
@@ -57,7 +60,7 @@ impl Confirmation {
             Self::Secret(held) => Some(held.deadline),
             Self::Thread(held) => Some(held.deadline),
             Self::Note(held) => Some(held.deadline),
-            Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
+            Self::Removal(_) | Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
     }
 }
@@ -72,6 +75,7 @@ struct Approval {
     turn: u64,
     arrived: Instant,
     work: Option<AllowedWork>,
+    workspace: Option<Box<task_workspace::Reviewed>>,
     replaces: Vec<String>,
 }
 
@@ -108,6 +112,8 @@ pub(super) struct McpTools {
     project_actions: HashMap<u64, project_actions::PendingProjectAction>,
     project_runs: HashMap<u64, project_actions::ActiveRun>,
     confirmations: HashMap<u64, Confirmation>,
+    integrations: project_actions::Integrations,
+    removals: removal::Removals,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
     /// spawning `mcp-bridge` still works if the binary is replaced on disk.
@@ -136,6 +142,8 @@ impl McpTools {
             project_actions: HashMap::new(),
             project_runs: HashMap::new(),
             confirmations: HashMap::new(),
+            integrations: project_actions::Integrations::default(),
+            removals: removal::Removals::default(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
             sessions: HashMap::new(),
@@ -143,6 +151,8 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
+        self.integrations.disconnect(peer);
+        self.removals.disconnect(peer);
         self.discussions.remove(&peer);
         self.waiting_lists.remove(&peer);
         self.image_checks.remove(&peer);
@@ -408,14 +418,17 @@ impl Service {
     fn kept_from(&self, tool: &str, thread: &str) -> Option<Cow<'static, str>> {
         let ordinary = matches!(self.recorded().read_only_thread(thread), Ok(None));
         if mcp::reaches_past_the_child(tool) {
-            let refused =
-                self.began_as_delegate(thread) || tool == mcp::TOOL_LAUNCH_THREAD && !self.may_have_delegates(thread);
+            let refused = self.began_as_delegate(thread)
+                || matches!(tool, mcp::TOOL_LAUNCH_THREAD | mcp::TOOL_INTEGRATE_TASK)
+                    && !self.may_have_delegates(thread);
             return (ordinary && refused).then(|| self.cannot_reach(thread).into());
         }
         let refused = match tool {
             _ if mcp::DISCUSSION_TOOLS.contains(&tool) => ordinary && !self.may_discuss(thread),
             mcp::TOOL_DELEGATE | mcp::TOOL_DELEGATE_TARGETS => !self.may_delegate(thread),
-            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK => !self.may_have_delegates(thread),
+            mcp::TOOL_TASK_RESULT | mcp::TOOL_CANCEL_TASK | mcp::TOOL_TASK_WORKSPACE | mcp::TOOL_REMOVE_TASK_COPIES => {
+                !self.may_have_delegates(thread)
+            }
             _ => false,
         };
         refused.then(|| self.cannot_delegate(thread))
@@ -430,7 +443,13 @@ impl Service {
         if self.may_delegate(thread) {
             mcp::task_tool_definitions()
         } else if self.may_have_delegates(thread) && self.recorded().has_given_work(thread) != Ok(false) {
-            mcp::limited_tool_definitions(&[mcp::TOOL_TASK_RESULT, mcp::TOOL_CANCEL_TASK])
+            mcp::limited_tool_definitions(&[
+                mcp::TOOL_TASK_RESULT,
+                mcp::TOOL_CANCEL_TASK,
+                mcp::TOOL_INTEGRATE_TASK,
+                mcp::TOOL_TASK_WORKSPACE,
+                mcp::TOOL_REMOVE_TASK_COPIES,
+            ])
         } else {
             Vec::new()
         }
@@ -440,11 +459,16 @@ impl Service {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
-            tools.extend(self.task_tools(thread));
+            let child = self.began_as_delegate(thread);
+            tools.extend(
+                self.task_tools(thread)
+                    .into_iter()
+                    .filter(|tool| !child || tool["name"] != mcp::TOOL_INTEGRATE_TASK),
+            );
             if self.may_discuss(thread) {
                 tools.extend(mcp::discussion_tool_definitions());
             }
-            if !self.began_as_delegate(thread) {
+            if !child {
                 if self.may_have_delegates(thread) {
                     tools.push(mcp::launch_tool_definition());
                 }
@@ -499,6 +523,15 @@ impl Service {
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
+        if matches!(self.mcp.confirmations.get(&peer_id), Some(Confirmation::Removal(_)))
+            || self.mcp.integrations.active(peer_id)
+            || self.mcp.removals.active(peer_id)
+        {
+            return RequestOutcome {
+                reply: Some(mcp_result(false, "This request is already waiting.".into(), None)),
+                ..Default::default()
+            };
+        }
         self.dispatch_bridge_call(peer_id, call, None, log)
     }
 
@@ -515,6 +548,7 @@ impl Service {
         }
         let held = self.mcp.confirmations.remove(&peer)?;
         let mut result = match held {
+            Confirmation::Removal(pending) if answer == "once" => self.approve_removal(peer, *pending, log),
             Confirmation::Image(image) if accepted => self.approve_image(peer, request_id, *image, log),
             Confirmation::Project(action) if accepted => self.approve_project_action(peer, *action),
             Confirmation::Launch(launch) if accepted => self.approve_launch(peer, *launch),
@@ -593,7 +627,9 @@ impl Service {
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
-        if self.restricted_bridge(&owner_tid) && !(mcp::is_task_tool(tool) && self.limited_giver(&owner_tid)) {
+        if self.restricted_bridge(&owner_tid)
+            && !(self.limited_tools(&owner_tid).contains(&tool) && self.limited_giver(&owner_tid))
+        {
             return mcp_error(match tool {
                 mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
                     crate::thread_read::UNAVAILABLE
@@ -605,6 +641,12 @@ impl Service {
             });
         }
 
+        if tool == mcp::TOOL_INTEGRATE_TASK {
+            return self.agent_integrate_task(peer_id, owner_tid, &call);
+        }
+        if tool == mcp::TOOL_REMOVE_TASK_COPIES {
+            return self.agent_remove_copies(peer_id, &owner_tid, &call);
+        }
         if tool == mcp::TOOL_REQUEST_SECRET {
             return self.request_secret(peer_id, owner_tid, &call, log);
         }
@@ -702,7 +744,11 @@ impl Service {
         if confirmation.is_some() || task.is_some() {
             let changes = matches!(
                 tool,
-                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT | mcp::TOOL_CANCEL_TASK
+                mcp::TOOL_SET_WAIT
+                    | mcp::TOOL_END_WAIT
+                    | mcp::TOOL_MAKE_PROJECT
+                    | mcp::TOOL_CANCEL_TASK
+                    | mcp::TOOL_TASK_WORKSPACE
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
             let proposal = match &task {
                 Some((_, tasks::TaskTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
@@ -721,6 +767,16 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
+                let (card, workspace) = match &task {
+                    Some((caller, tasks::TaskTool::Workspace(selection, _))) => {
+                        let review = match self.review_workspace(&thread_id, caller, selection, log) {
+                            Ok(review) => review,
+                            Err(outcome) => return task_reply(outcome),
+                        };
+                        (Some(selection.card()), Some(review))
+                    }
+                    _ => (card, None),
+                };
                 let arrived = task.as_ref().map_or_else(Instant::now, |(caller, _)| caller.arrived);
                 let Card {
                     title,
@@ -782,6 +838,7 @@ impl Service {
                             turn,
                             arrived,
                             work,
+                            workspace,
                             replaces,
                         },
                         auth: auth.into(),

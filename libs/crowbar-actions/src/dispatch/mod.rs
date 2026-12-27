@@ -16,9 +16,10 @@ use crate::appearance::library::{
 };
 use crate::appearance::{
     self, AppearanceChange, AppearanceGetArgs, AppearancePaths, AppearanceResetArgs, AppearanceSetArgs,
-    AppearanceSyncArgs, AppearanceUndoArgs, PersonalPicture, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
-    ThemeListArgs, ThemePreviewArgs, WallpaperAddArgs, WallpaperChange, WallpaperFollowArgs, WallpaperListArgs,
-    WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs, WallpaperSetArgs,
+    AppearanceSyncArgs, AppearanceUndoArgs, LockWallpaperChange, PersonalPicture, ThemeApplyArgs, ThemeCancelArgs,
+    ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs, WallpaperAddArgs, WallpaperAdjustArgs, WallpaperChange,
+    WallpaperFollowArgs, WallpaperListArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs, WallpaperSetArgs,
+    WallpaperTarget,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
 use crate::bluetooth::{self, BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -41,7 +42,7 @@ use crate::network::{
 use crate::packs::{
     self, FontsAddArgs, FontsRemoveArgs, FontsReport, IconPacksReport, PackArgs, PackChange, Packs, PacksListArgs,
 };
-use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
+use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerLockArgs, PowerPaths, PowerSetArgs};
 use crate::record::{
     self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
 };
@@ -77,8 +78,8 @@ use crate::windows::placement::{
     self, PlacementCaptureArgs, PlacementGetArgs, PlacementResetArgs, PlacementSetArgs, WindowsPaths,
 };
 use crate::windows::{
-    self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
-    WindowsUnminimizeArgs, WorkspacesShowArgs,
+    self, WindowsCloseArgs, WindowsFocusRequest, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveRequest, WindowsPort,
+    WindowsUnminimizeArgs, WorkspacesShowRequest,
 };
 use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
@@ -136,6 +137,9 @@ fn saved_appearance(result: appearance::SaveResult) -> Result<Value, ActionError
     if let Some(warning) = result.theme_sync_warning {
         value["warnings"] = serde_json::json!([warning]);
     }
+    if let Some(change) = result.lock_screen_change {
+        value["lock_screen_change"] = serde_json::json!(change);
+    }
     Ok(value)
 }
 
@@ -145,6 +149,37 @@ fn set_wallpaper(paths: &AppearancePaths, wallpaper: WallpaperChange) -> Result<
         ..Default::default()
     };
     saved_appearance(appearance::apply(paths, &change)?)
+}
+
+fn set_lock_wallpaper(paths: &AppearancePaths, wallpaper: LockWallpaperChange) -> Result<Value, ActionError> {
+    let change = AppearanceChange {
+        lock_wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    saved_appearance(appearance::apply(paths, &change)?)
+}
+
+fn adjustment(args: WallpaperAdjustArgs) -> Result<AppearanceChange, ActionError> {
+    let setup = SetupEdits::from(args);
+    if setup.is_empty() {
+        return Err(ActionError::invalid_input("Choose fit, dim, tint or keep."));
+    }
+    if args.target == WallpaperTarget::Desktop {
+        return Ok(AppearanceChange {
+            setup,
+            ..Default::default()
+        });
+    }
+    if setup.keep == Some(false) {
+        return Err(ActionError::invalid_input(
+            "The lock screen keeps a wallpaper of its own. Use wallpaper follow for the lock screen to show the desktop's.",
+        ));
+    }
+    Ok(AppearanceChange {
+        lock_wallpaper: setup.keep.map(|_| LockWallpaperChange::Own),
+        lock_setup: setup,
+        ..Default::default()
+    })
 }
 
 /// Execute a named OS action from a JSON arguments object and return its typed
@@ -638,18 +673,38 @@ pub fn run_json_streaming_in(
         ActionId::WallpaperSet => {
             let parsed: WallpaperSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
-            set_wallpaper(appearance_paths()?, parsed.background.into())?
+            match parsed.target {
+                WallpaperTarget::Desktop => set_wallpaper(appearance_paths()?, parsed.background.into())?,
+                WallpaperTarget::Lock => {
+                    let wallpaper = parsed.background.into();
+                    if wallpaper == LockWallpaperChange::FollowDesktop {
+                        return Err(ActionError::invalid_input(
+                            "Use wallpaper follow --lock for the lock screen to show the desktop's wallpaper.",
+                        ));
+                    }
+                    set_lock_wallpaper(appearance_paths()?, wallpaper)?
+                }
+            }
         }
         ActionId::WallpaperPin => {
-            let parsed: WallpaperPinArgs = serde_json::from_value(args)
-                .map_err(|_| ActionError::invalid_input("Provide a local picture path."))?;
+            let parsed: WallpaperPinArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input("Provide a local picture path, and desktop or lock as target.")
+            })?;
             let picture = PersonalPicture::read(&parsed.path)?;
-            set_wallpaper(appearance_paths()?, WallpaperChange::Personal(picture))?
+            match parsed.target {
+                WallpaperTarget::Desktop => set_wallpaper(appearance_paths()?, WallpaperChange::Personal(picture))?,
+                WallpaperTarget::Lock => {
+                    set_lock_wallpaper(appearance_paths()?, LockWallpaperChange::Personal(picture))?
+                }
+            }
         }
         ActionId::WallpaperFollow => {
-            let _: WallpaperFollowArgs = serde_json::from_value(args)
-                .map_err(|_| ActionError::invalid_input("Wallpaper follow takes no arguments."))?;
-            set_wallpaper(appearance_paths()?, WallpaperChange::Follow)?
+            let parsed: WallpaperFollowArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Wallpaper follow takes desktop or lock as target."))?;
+            match parsed.target {
+                WallpaperTarget::Desktop => set_wallpaper(appearance_paths()?, WallpaperChange::Follow)?,
+                WallpaperTarget::Lock => set_lock_wallpaper(appearance_paths()?, LockWallpaperChange::FollowDesktop)?,
+            }
         }
         ActionId::WallpaperNext => {
             let _: WallpaperNextArgs = serde_json::from_value(args)
@@ -676,16 +731,9 @@ pub fn run_json_streaming_in(
             serde_json::json!({ "wallpaper": source })
         }
         ActionId::WallpaperAdjust => {
-            let parsed: SetupEdits = serde_json::from_value(args)
+            let parsed: WallpaperAdjustArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper adjust: {e}")))?;
-            if parsed.is_empty() {
-                return Err(ActionError::invalid_input("Choose fit, dim, tint or keep."));
-            }
-            let change = AppearanceChange {
-                setup: parsed,
-                ..Default::default()
-            };
-            saved_appearance(appearance::apply(appearance_paths()?, &change)?)?
+            saved_appearance(appearance::apply(appearance_paths()?, &adjustment(parsed)?)?)?
         }
         ActionId::AppearanceReset => {
             let _: AppearanceResetArgs = serde_json::from_value(args)
@@ -913,6 +961,11 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power set: {e}")))?;
             let result = power::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::PowerLock => {
+            let _: PowerLockArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power lock: {e}")))?;
+            serde_json::to_value(power::lock_with(ctx.fulcrum)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::IdleArtGet => {
             let _: IdleArtGetArgs = serde_json::from_value(args)
@@ -1162,21 +1215,21 @@ pub fn run_json_streaming_in(
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WorkspacesShow => {
-            let parsed: WorkspacesShowArgs = serde_json::from_value(args)
+            let parsed: WorkspacesShowRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for workspaces show: {e}")))?;
-            let result = windows::show_workspace(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsMove => {
-            let parsed: WindowsMoveArgs = serde_json::from_value(args)
+            let parsed: WindowsMoveRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows move: {e}")))?;
-            let result = windows::move_window(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsFocus => {
-            let parsed: WindowsFocusArgs = serde_json::from_value(args)
+            let parsed: WindowsFocusRequest = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows focus: {e}")))?;
-            let result = windows::focus_window(ctx.windows, &parsed)?;
+            let result = parsed.run(ctx.windows)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::WindowsClose => {

@@ -546,7 +546,13 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     let mut unavailable: Vec<(Item, String)> = Vec::new();
     let targets = state.delegate_targets();
     if let Some(capacity) = state.delegate_capacity() {
-        menu.title = Some(format!("Delegates · {} of {} free", capacity.available, capacity.limit));
+        menu.title = Some(
+            if capacity.available > 0 && capacity.project.is_some_and(|budget| budget.available() == 0) {
+                "Project full · New tasks will wait".into()
+            } else {
+                format!("Delegates · {} of {} free", capacity.available, capacity.limit)
+            },
+        );
     }
     if targets.is_empty() && query.is_empty() {
         menu.note = Some("No harness can take a task in this folder.".into());

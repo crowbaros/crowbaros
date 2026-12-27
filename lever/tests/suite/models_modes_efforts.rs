@@ -884,6 +884,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_run_project_script",
         "crowbar_generate_image",
         "crowbar_cancel_task",
+        "crowbar_integrate_task",
+        "crowbar_task_workspace",
         "crowbar_send_thread",
         "crowbar_stop_thread",
         "crowbar_set_wait",
@@ -925,6 +927,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_delegate_targets",
         "crowbar_delegate",
         "crowbar_task_result",
+        "crowbar_remove_task_copies",
         "crowbar_task_message",
         "crowbar_task_messages",
     ] {

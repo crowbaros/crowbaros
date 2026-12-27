@@ -609,6 +609,7 @@ fn a_thread_quote_with_no_words_sends_no_header() {
     let text = "Keep the other plan short.";
     let place = QuotePlace::record(text, 9..19, THREAD, reply_point(1), "Plan").unwrap();
     let quote = crate::agent::StagedQuote {
+        conversation: None,
         id: 1,
         preview: String::new(),
         markdown: "  ".into(),
@@ -672,6 +673,7 @@ fn segment_text(view: &Entity<AgentSurface>, win: &mut VisualTestContext, scope:
 fn sent_for(quote: &crate::drawer::selection::SelectedQuote) -> String {
     compose_message_with_quotes(
         &[crate::agent::StagedQuote {
+            conversation: None,
             id: 1,
             preview: quote.extracted.plain.clone(),
             markdown: quote.extracted.markdown.clone(),
@@ -1273,6 +1275,7 @@ mod words_sent {
             );
 
             let quote = StagedQuote {
+                conversation: None,
                 id: 1,
                 preview: extracted.plain.clone(),
                 markdown: extracted.markdown.clone(),
@@ -1512,6 +1515,7 @@ fn a_code_language_that_cannot_be_written_in_a_fence_is_left_off() {
     assert_eq!(markdown, "```\nx = 1\n```");
     let place = QuotePlace::record("x = 1", 0..5, THREAD, reply_point(1), "Plan").unwrap();
     let quote = crate::agent::StagedQuote {
+        conversation: None,
         id: 1,
         preview: "x = 1".into(),
         markdown,

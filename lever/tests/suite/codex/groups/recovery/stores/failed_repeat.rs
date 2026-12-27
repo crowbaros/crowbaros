@@ -145,7 +145,7 @@ fn a_failed_repeat_without_public_progress_still_warns_about_the_previous_prompt
     assert!(!message.contains("person chose to return"));
     let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
     assert!(listed.contains("An earlier prompt may have been sent"), "{listed}");
-    for private in ["Which change", "Codex has a question", "Last progress"] {
+    for private in ["Which change", "Question", "Last progress"] {
         assert!(!message.contains(private) && !listed.contains(private));
     }
 }

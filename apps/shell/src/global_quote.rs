@@ -257,7 +257,7 @@ impl GlobalQuotePopover {
             actions: Actions {
                 confirm: "Stage",
                 open: Some(match self.destination.target {
-                    QuoteTarget::Thread(_) => "Open thread",
+                    QuoteTarget::Thread(_) | QuoteTarget::Conversation { thread: Some(_), .. } => "Open thread",
                     _ => "Open draft",
                 }),
                 enabled: can_confirm,

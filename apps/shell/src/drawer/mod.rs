@@ -8,6 +8,7 @@ mod code;
 mod columns;
 mod effects;
 mod focus;
+mod goals;
 mod lightbox;
 mod links;
 mod live_rows;
@@ -27,6 +28,7 @@ mod thread_choice;
 mod thread_list;
 mod waits;
 mod window;
+mod workspace;
 
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
@@ -43,7 +45,7 @@ pub(crate) use window::{
 
 use crowbar_protocol::lever::{
     GeneratedImageLaunchStatus, MAX_NOTE_SEARCH_BYTES, ViewedImageCopy, ViewedImageReply, ViewedImageRequest,
-    ViewedImageWire,
+    ViewedImageWire, WorkspaceAction,
 };
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
 use gpui::{prelude::*, *};
@@ -54,11 +56,13 @@ use window::show_agent_surface;
 use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
-        controller::{NoteAction, QuoteAt, QuoteInput},
+        controller::{GoalAction, GoalsPanel, NoteAction, QuoteAt, QuoteInput},
         quote_place::QuotePlace,
     },
+    channel::Receiver,
     composer::{Composer, PastePoint},
-    compositor, drawer_place,
+    compositor::{self, WorkspaceOutcome},
+    drawer_place,
     model::{Model, QuotePopoverState, agent_surface_moved},
     quote_card::{CardEvent, QuoteCard, Report},
 };
@@ -175,6 +179,7 @@ pub(crate) enum ProjectStep {
     /// A folder already there, looked for.
     Folder,
     Clone,
+    Goals,
     /// The project's notes.
     Notes,
 }
@@ -235,6 +240,7 @@ pub(crate) struct ControlFrame {
     behind_file_picker: bool,
     after_draw: Option<AfterDraw>,
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
+    workspace_controls: Vec<FocusHandle>,
     decision_choices: Vec<usize>,
     menu_choice: Option<(String, Rc<std::cell::Cell<bool>>)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
@@ -391,6 +397,12 @@ struct PickerHarness {
 enum WorkspaceTarget {
     Agent,
     Personal(i32),
+}
+
+#[derive(Default)]
+struct WorkspaceFeedback {
+    notice: Option<&'static str>,
+    waiting: Option<Task<()>>,
 }
 
 #[derive(Default)]
@@ -1037,6 +1049,14 @@ impl AgentSurface {
         Some((selected.extracted.markdown, source))
     }
 
+    fn goals_panel<'a>(&self, cx: &'a App) -> Option<&'a GoalsPanel> {
+        self.model.read(cx).agent.project().goals()
+    }
+
+    fn goal_form(&self) -> &goals::GoalForm {
+        &self.project_folder_input.goals
+    }
+
     fn note_form(&self) -> &notes::NoteForm {
         &self.project_folder_input.note
     }
@@ -1301,6 +1321,14 @@ impl AgentSurface {
                 }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
+                ProjectStep::Goals => {
+                    let editing = self.goals_panel(cx).is_some_and(GoalsPanel::editing);
+                    if editing {
+                        window.focus(&self.goal_form().fields[0].focus_handle(cx), cx);
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                }
                 ProjectStep::Notes if self.editing_note(cx) => {
                     window.focus(&self.note_form().text.focus_handle(cx), cx);
                 }
@@ -1402,7 +1430,11 @@ impl AgentSurface {
         compositor.focus_window(address.into());
     }
 
-    fn workspace_target(&self, thread: &str, cx: &App) -> Option<WorkspaceTarget> {
+    fn workspace_return_hint(&self, home: i32) -> Option<String> {
+        (self.popped && (1..=9).contains(&home)).then(|| format!("Press Super+{home} to return."))
+    }
+
+    fn workspace_target(&self, thread: &str, window: &Window, cx: &App) -> Option<WorkspaceTarget> {
         let m = self.model.read(cx);
         let snapshot = &m.snapshot;
         if !snapshot.connected
@@ -1412,18 +1444,104 @@ impl AgentSurface {
         {
             return None;
         }
-        if snapshot.visiting.as_deref() == Some(thread) {
+        if snapshot.visiting.as_deref().is_some_and(|visited| {
+            let given_to = |state: &crate::agent::AgentState| {
+                state
+                    .tasks()
+                    .any(|task| task.child.as_ref().is_some_and(|child| child.thread == visited))
+            };
+            visited == thread
+                || given_to(m.agent.state())
+                || (f32::from(window.viewport_size().width) >= style::WIDE_FROM
+                    && m.agent.state().beside_parent().is_some()
+                    && m.agent.open_subagent_showing().is_none()
+                    && m.agent.parent_state().as_deref().is_some_and(given_to))
+        }) {
             return (snapshot.workspace > 0).then_some(WorkspaceTarget::Personal(snapshot.workspace));
         }
         crate::agent_workspaces::thread_has_windows(snapshot, thread).then_some(WorkspaceTarget::Agent)
     }
 
-    fn switch_workspace(&self, thread: &str, target: WorkspaceTarget, cx: &App) {
-        let compositor = &self.model.read(cx).compositor;
-        match target {
-            WorkspaceTarget::Agent => compositor.show_agent_workspace(thread.into()),
-            WorkspaceTarget::Personal(id) => compositor.focus_workspace(id),
+    fn switch_workspace(&mut self, thread: String, target: WorkspaceTarget, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let (action, request) = match target {
+            WorkspaceTarget::Agent => (WorkspaceAction::Visit, compositor::Request::Show { thread }),
+            WorkspaceTarget::Personal(_) => {
+                let Some(visited) = m.snapshot.visiting.as_deref() else {
+                    return self.workspace_result(None, cx);
+                };
+                (
+                    WorkspaceAction::Return,
+                    compositor::Request::arrange(WorkspaceAction::Return, visited, None, &m.snapshot),
+                )
+            }
+        };
+        let reply = m.compositor.agent_workspace_requests(vec![request]);
+        self.workspace_result(Some((action, reply)), cx);
+    }
+
+    fn use_task_workspace(&mut self, choice: &workspace::Choice, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if choice.requests(&m.snapshot).is_none() || !choice.assignment.matches(&m.agent.render_snapshot()) {
+            return self.workspace_result(None, cx);
         }
+        let action = match choice.action {
+            workspace::Action::Visit(_) => WorkspaceAction::Visit,
+            workspace::Action::Return => WorkspaceAction::Return,
+            workspace::Action::Bring(_) => WorkspaceAction::BringHere,
+        };
+        let choice = choice.clone();
+        let reply = m
+            .compositor
+            .checked_workspace_requests(move |snapshot| choice.requests(snapshot));
+        self.workspace_result(Some((action, reply)), cx);
+    }
+
+    fn workspace_result(
+        &mut self,
+        pending: Option<(WorkspaceAction, Receiver<WorkspaceOutcome>)>,
+        cx: &mut Context<Self>,
+    ) {
+        const CHANGED: &str = "The window or workspace changed. Check the task and try again.";
+        if self.scroll.workspace_feedback.notice.take().is_some() {
+            cx.notify();
+        }
+        self.scroll.workspace_feedback.waiting = Some(cx.spawn(async move |this, cx| {
+            let message = match pending {
+                None => CHANGED,
+                Some((action, reply)) => match reply.recv().await {
+                    Ok(WorkspaceOutcome::Applied) => return,
+                    Ok(WorkspaceOutcome::Changed) => CHANGED,
+                    Ok(WorkspaceOutcome::Unavailable) | Err(_) => "The desktop is unavailable. Try again.",
+                    Ok(WorkspaceOutcome::Failed) => match action {
+                        WorkspaceAction::Visit => "Couldn’t confirm the visit. Check the window before trying again.",
+                        WorkspaceAction::Return => {
+                            "Couldn’t confirm the return. Check your workspace before trying again."
+                        }
+                        WorkspaceAction::BringHere => {
+                            "Couldn’t confirm the move. Check the window before trying again."
+                        }
+                    },
+                },
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.scroll.workspace_feedback.notice = Some(message);
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.scroll.workspace_feedback.notice = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn workspace_notice(&self) -> Option<&'static str> {
+        self.scroll.workspace_feedback.notice
+    }
+
+    fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {
+        &self.model.read(cx).snapshot
     }
 
     pub(crate) fn near_bottom(&self) -> bool {
@@ -1505,6 +1623,8 @@ impl AgentSurface {
                 | ThreadAction::OpenDraft(_)
                 | ThreadAction::New
                 | ThreadAction::NewInProject(_)
+                | ThreadAction::ProjectConversation(_)
+                | ThreadAction::OpenConversation { .. }
                 | ThreadAction::LauncherPrompt { .. }
                 | ThreadAction::FocusProject(_)
                 | ThreadAction::List
@@ -1735,7 +1855,9 @@ impl AgentSurface {
                         {
                             window.focus(&self.focus, cx);
                         }
-                        FocusTarget::ProjectName if self.project_step == ProjectStep::Notes => {
+                        FocusTarget::ProjectName
+                            if matches!(self.project_step, ProjectStep::Notes | ProjectStep::Goals) =>
+                        {
                             self.focus_composer(window, cx);
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
@@ -1762,7 +1884,14 @@ impl AgentSurface {
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
                 let typed = project.notes().map_or_default(|notes| notes.search.clone());
-                self.project_step = if project.notes().is_some() {
+                let fields = project
+                    .goals()
+                    .filter(|goals| goals.editing())
+                    .and_then(|goals| goals.edit.as_ref())
+                    .map(|edit| (edit.words.clone(), edit.paste_errors));
+                self.project_step = if project.goals().is_some() {
+                    ProjectStep::Goals
+                } else if project.notes().is_some() {
                     ProjectStep::Notes
                 } else if project.browse_open {
                     ProjectStep::Folder
@@ -1780,6 +1909,12 @@ impl AgentSurface {
                     input.set_placeholder(hint, cx);
                     input.set_text(typed, cx);
                 });
+                self.goal_form().placed.take();
+                if let Some((words, paste_errors)) = fields {
+                    self.goal_form().fill(words, paste_errors, cx);
+                } else {
+                    self.goal_form().clear(cx);
+                }
                 self.fill_note_form(cx);
                 cx.notify();
             }
@@ -1794,6 +1929,10 @@ impl AgentSurface {
                 self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
+                if self.project_step == ProjectStep::Goals && self.goals_panel(cx).is_none_or(|panel| !panel.editing())
+                {
+                    self.goal_form().clear(cx);
+                }
                 if !self.model.read(cx).agent.project_form_open()
                     && !self.project_folder_input.remote.read(cx).is_empty()
                 {
@@ -1807,6 +1946,11 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if let ThreadAction::Goal(GoalAction::Save(words)) = &action
+            && (!self.goal_form().can_save(cx) || self.goal_form().words(cx) != *words)
+        {
+            return;
+        }
         if self.ends_windows_too_soon(&action, cx) {
             return;
         }
@@ -1820,7 +1964,19 @@ impl AgentSurface {
         };
         if matches!(
             action,
-            ThreadAction::WorkFolder(agent::controller::FolderAction::Show | agent::controller::FolderAction::ShowFork)
+            ThreadAction::WorkFolder(
+                agent::controller::FolderAction::Show
+                    | agent::controller::FolderAction::ShowFork
+                    | agent::controller::FolderAction::Manage
+                    | agent::controller::FolderAction::Review(_)
+                    | agent::controller::FolderAction::ConfirmRemoval { .. }
+            )
+        ) || matches!(&action,
+            ThreadAction::WorkFolder(
+                agent::controller::FolderAction::Integrate(choice)
+            ) if !matches!(choice,
+                agent::controller::IntegrationChoice::Keep(_) | agent::controller::IntegrationChoice::Copy(_)
+            )
         ) {
             self.project_folder_input.review_scroll.set_offset(Point::default());
         }
@@ -2051,7 +2207,12 @@ impl AgentSurface {
             ProjectStep::Notes if self.editing_note(cx) => {
                 self.action(ThreadAction::Note(NoteAction::Cancel), window, cx);
             }
-            ProjectStep::Sources | ProjectStep::Notes => self.action(ThreadAction::CancelMakeProject, window, cx),
+            ProjectStep::Goals if project.goals().is_some_and(GoalsPanel::back) => {
+                self.action(ThreadAction::Goal(GoalAction::Back), window, cx);
+            }
+            ProjectStep::Sources | ProjectStep::Notes | ProjectStep::Goals => {
+                self.action(ThreadAction::CancelMakeProject, window, cx);
+            }
             ProjectStep::Name | ProjectStep::Folder => {
                 self.show_project_step(ProjectStep::Sources, cx);
                 if self.model.read(cx).agent.project().browse_open {
@@ -2173,6 +2334,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scroll.workspace_feedback = WorkspaceFeedback::default();
         let held = self
             .take_lightbox(window, cx)
             .is_some_and(|lightbox| lightbox.holds_focus(window));

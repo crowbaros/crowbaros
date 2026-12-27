@@ -3,12 +3,13 @@
 use crate::attachments::PictureFile;
 use crate::harness::{GIVEN, LIMITED_ACCESS};
 use crate::observation::Observation;
-use crate::project::FolderFingerprint;
+use crate::project::{Folder, FolderFingerprint};
 use crowbar_protocol::lever::{
-    AccessMode, ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire,
-    HarnessKind, ImageAttachmentWire, LaunchCopy, NotePlace, PendingMoveWire, ProjectCopy, QueuedState,
-    RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskCopy,
-    TaskOverlap, TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
+    AccessMode, ActState, Assignment, CompactionState, CopyFolder, DelegateAccess, DelegateRequest,
+    DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, LaunchCopy, NotePlace, PendingMoveWire, ProjectCopy,
+    QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild,
+    TaskCopy, TaskOverlap, TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin,
+    TurnState,
 };
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -223,19 +224,41 @@ pub(crate) struct TakenCopy {
     pub why: Option<String>,
 }
 
-pub(crate) struct ChosenCopy {
-    pub options: LaunchCopy,
-    pub why: Option<String>,
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CopyRoot {
+    pub project: CopyFolder,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<CopyFolder>,
 }
 
-impl ChosenCopy {
-    pub(super) fn saved(&self) -> serde_json::Result<String> {
-        serde_json::to_string(&TaskCopy {
-            made: None,
-            why: self.why.clone(),
-            left_out: Vec::new(),
-        })
+impl CopyRoot {
+    pub(crate) fn matches(&self, project: &CopyFolder, managed: Option<&ProjectCopy>) -> bool {
+        &self.project == project && self.managed.as_ref() == managed.map(|copy| &copy.working)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CopyAdmission<'a> {
+    pub owner: Option<&'a str>,
+    pub checked: &'a [Folder],
+    pub root: Option<&'a CopyRoot>,
+}
+
+impl CopyAdmission<'_> {
+    pub(crate) fn verifies(&self, project: &CopyFolder, managed: Option<&ProjectCopy>) -> bool {
+        let read = managed.map_or(project, |copy| &copy.working);
+        self.root.is_none_or(|root| root.matches(project, managed))
+            && self.checked.iter().any(|folder| folder.is(&read.path, &read.identity))
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ChosenCopy {
+    #[serde(skip)]
+    pub options: LaunchCopy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub root: CopyRoot,
 }
 
 #[derive(serde::Serialize)]
@@ -249,6 +272,7 @@ impl TakenCopy {
     pub(super) fn saved(&self) -> serde_json::Result<String> {
         serde_json::to_string(&SavedTaskCopy {
             task: TaskCopy {
+                preparing: false,
                 made: Some((&self.copy).into()),
                 why: self.why.clone(),
                 left_out: Vec::new(),
@@ -399,6 +423,7 @@ pub(crate) struct GroupStop {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct RecoveryPlan {
+    pub project: Option<String>,
     pub target: TaskReturn,
     pub turns: Vec<RecoveryTurn>,
 }
@@ -564,6 +589,7 @@ pub(crate) struct WaitedTurn {
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub conversation: bool,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub order: i64,
     pub queued: bool,
@@ -589,6 +615,7 @@ pub struct ThreadSummary {
     pub working: bool,
     /// A request of this thread waits for the person.
     pub waiting: bool,
+    pub result_on_hold: bool,
     pub mode: String,
     /// How many subagents this thread has.
     pub subagents: u64,
@@ -1361,6 +1388,13 @@ pub(crate) struct LaunchFolder {
     pub(crate) first: bool,
     pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DraftReceipt {
+    Unsent,
+    Sent(String),
+    Retired,
 }
 
 pub(crate) struct CopyLaunch {

@@ -162,7 +162,7 @@ class Observations(unittest.TestCase):
 
         def click(cid, **kwargs):
             nonlocal loaded, at_top
-            if cid == 'project-heading:book':
+            if cid == 'project-disclosure:book':
                 self.assertEqual(project, 'book')
             elif cid == 'thread:timing-0000':
                 loaded = 64
@@ -190,7 +190,7 @@ class Observations(unittest.TestCase):
         stub.click_control.side_effect = click
         with patch.object(drawer.interactions, 'button', wheel), patch.object(drawer.time, 'sleep'):
             drawer.open_long_thread(stub, project)
-        heading = ['project-heading:book'] if project else []
+        heading = ['project-disclosure:book'] if project else []
         self.assertEqual([c.args[0] for c in stub.click_control.call_args_list],
                          heading + ['thread:timing-0000', 'earlier-turns', 'earlier-turns', 'newest'])
 

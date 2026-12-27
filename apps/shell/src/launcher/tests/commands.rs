@@ -292,6 +292,7 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
             ),
             ("shield", Command::Yolo(on), if on { "Active" } else { "Off" }),
             ("lock", Command::Lock, "password"),
+            ("lock screen", Command::Lock, "password"),
             ("screensaver", Command::Screensaver, "Fjord"),
             ("screen saver", Command::Screensaver, "Fjord"),
             (">start screensaver", Command::Screensaver, "Press any key"),

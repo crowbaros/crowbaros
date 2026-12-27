@@ -46,6 +46,12 @@ fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
 }
 
 impl ClaudeHarness {
+    pub(super) fn reset_main_stream(&mut self) {
+        self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
+    }
+
     fn next_main_thought_id(&mut self) -> String {
         self.main_thought_seq += 1;
         format!("claude-think-{}-{}", crate::sys::random_hex(4), self.main_thought_seq)
@@ -827,6 +833,9 @@ impl ClaudeHarness {
             if req["callback_id"] == caller::SCHEDULE || req["callback_id"] == caller::SCHEDULE_STOP {
                 let input = &req["input"];
                 let response = if req["callback_id"] == caller::SCHEDULE_STOP {
+                    if self.main_schedule_hook(value) && caller::main_event(value) && caller::main_event(req) {
+                        self.caller.stop_hook(input);
+                    }
                     json!({})
                 } else if self.schedule.retiring {
                     json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
@@ -853,10 +862,13 @@ impl ClaudeHarness {
                 }}));
                 return;
             }
-            if self.stop_requested || (self.active_turn.is_none() && !self.main_session_works()) {
+            if self.stop_requested
+                || !caller::main_event(value)
+                || value
+                    .get("session_id")
+                    .is_some_and(|id| id != &req["input"]["session_id"])
+            {
                 self.caller.end();
-            } else if self.active_turn.is_none() {
-                self.caller.end_prompt();
             }
             let (response, reference) = self.caller.callback(req);
             if let Some(reference) = reference
@@ -1114,9 +1126,7 @@ impl ClaudeHarness {
                 if let Some(pid) = parent_id {
                     self.subagent_stream_saw_text.remove(pid);
                 } else {
-                    self.main_stream_saw_text = false;
-                    self.main_stream_saw_thinking = false;
-                    self.main_active_thought_id = None;
+                    self.reset_main_stream();
                 }
             }
             "content_block_start" => {
@@ -1560,8 +1570,10 @@ impl ClaudeHarness {
             }
             "init" => {
                 let prompted = self.active_turn.is_some() && self.prompt_taken;
+                self.caller.init(value, prompted);
                 if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
                 {
+                    self.reset_main_stream();
                     self.own_turn = OwnTurn::Starting;
                     self.begin_own_turn(events);
                 }
@@ -1591,11 +1603,14 @@ impl ClaudeHarness {
                         id: None,
                     });
                 }
-                if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
-                    && let Some(mode) = from_claude_mode(raw_mode)
-                {
+                if let Some(raw_mode) = value.get("permissionMode") {
+                    let Some(mode) = raw_mode.as_str().and_then(from_claude_mode) else {
+                        self.caller.revoke_background_request(None);
+                        return;
+                    };
                     let changed = self.session_modes.get(&session_id).map(String::as_str) != Some(mode);
                     if changed {
+                        self.caller.revoke_background_request(None);
                         self.session_modes.insert(session_id, mode.to_string());
                         events.push(HarnessEvent::CatalogUpdated {
                             thread_id,
@@ -1608,6 +1623,7 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
+                self.caller.task_started(value);
                 if value["is_backgrounded"] != true
                     || value["tool_use_id"]
                         .as_str()
@@ -1696,6 +1712,9 @@ impl ClaudeHarness {
                 }
             }
             "task_progress" | "task_updated" => {
+                if subtype == "task_updated" {
+                    self.caller.task_updated(value);
+                }
                 self.step_work.updated(value);
                 let raw_task_id = value.get("task_id").and_then(Value::as_str).unwrap_or("");
                 if raw_task_id.is_empty() {
@@ -1731,6 +1750,7 @@ impl ClaudeHarness {
                 }
             }
             "task_notification" => {
+                self.caller.task_notification(value);
                 if let Some(ended) = self.step_work.ended(value) {
                     let detail = self.redact_for_thread(Some(&thread_id), &ended.detail);
                     self.command_ended(&thread_id, ended.call_id, ended.state, detail, events);
@@ -1782,6 +1802,9 @@ impl ClaudeHarness {
     }
 
     fn handle_command_lifecycle(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+        if !caller::main_event(value) {
+            self.caller.end();
+        }
         let Some(cmd_uuid) = value.get("command_uuid").and_then(Value::as_str) else {
             if value["state"] == "started" {
                 self.caller.end();
@@ -1794,6 +1817,9 @@ impl ClaudeHarness {
         match state {
             "started" => {
                 if self.prompt_uuid.as_deref() == Some(cmd_uuid) {
+                    if self.own_turn != OwnTurn::None {
+                        self.reset_main_stream();
+                    }
                     self.prompt_taken = true;
                     self.own_turn = OwnTurn::None;
                 }
@@ -1848,16 +1874,17 @@ impl ClaudeHarness {
     }
 
     pub(super) fn interrupt(&mut self) {
+        self.caller.end();
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
-        self.caller.end();
         let req_id = transport.next_request_id();
         transport.send_json(&interrupt_request(&req_id));
         self.pending_controls.insert(req_id, PendingControl::Interrupt);
     }
 
     pub(super) fn stop_task(&mut self, task_id: &str) {
+        self.caller.stop_task(task_id);
         let Some(transport) = self.transport.as_mut() else {
             return;
         };
@@ -1945,6 +1972,7 @@ impl ClaudeHarness {
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         self.step_work.step_ended();
+        self.reset_main_stream();
         let ends_own_turn = value["origin"]["kind"] == "task-notification"
             || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
         if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {
@@ -1971,11 +1999,8 @@ impl ClaudeHarness {
                 typed: true,
             });
         }
-        self.caller.end();
+        self.caller.result(value);
         let was_stopped = std::mem::take(&mut self.stop_requested);
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
 
         let is_error = value.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("success");
@@ -2064,12 +2089,10 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.forget_context_request();
         self.api_failure = super::failure::ApiFailure::default();
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
         events.push(HarnessEvent::OwnTurnBegan {
             thread_id,
             message: self.schedule.heading(),
+            report: self.caller.report_reference(),
         });
     }
 
@@ -2106,9 +2129,7 @@ impl ClaudeHarness {
         self.schedule = schedule::Schedule::default();
         self.deferred_turn_finish = None;
         self.stop_requested = false;
-        self.main_stream_saw_text = false;
-        self.main_stream_saw_thinking = false;
-        self.main_active_thought_id = None;
+        self.reset_main_stream();
         self.pending_steers.clear();
         self.pending_controls.clear();
         self.permissions.clear();

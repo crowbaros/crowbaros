@@ -19,7 +19,7 @@ pub(super) fn pinned(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
 
-fn private(directory: &File) -> Result<()> {
+pub(super) fn private(directory: &File) -> Result<()> {
     let meta = directory.metadata()?;
     if meta.uid() != sys::current_uid() || meta.mode() & 0o077 != 0 {
         return Err(failure("Lever needs a private copies folder."));
@@ -43,7 +43,7 @@ fn folder_in(parent: &File, name: &OsStr) -> Result<Option<File>> {
     }
 }
 
-fn copies_folder(path: &Path) -> Result<Option<File>> {
+pub(super) fn copies_folder(path: &Path) -> Result<Option<File>> {
     match open_folder(path) {
         Ok(folder) => private(&folder).map(|()| Some(folder)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -245,6 +245,17 @@ pub(crate) fn set_aside(copy: &ProjectCopy) -> Result<SetAside> {
         Ok(SetAside::Gone) => take(&copy.id),
         staged => staged,
     }
+}
+
+pub(in crate::project) fn present(copies: &Path, id: &str) -> bool {
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return true;
+    }
+    let absent = |path: PathBuf| {
+        path.symlink_metadata()
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    };
+    !absent(copies.join(format!("{PREPARED}{id}"))) || !absent(copies.join(id))
 }
 
 pub(crate) fn leftovers(copies: &Path) -> Result<Vec<Leftover>> {

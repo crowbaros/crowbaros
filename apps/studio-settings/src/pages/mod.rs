@@ -32,6 +32,9 @@ use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
+use crowbar_protocol::settings::{
+    LOCK_SCREEN_TAB, TIME_ZONE_PICKER, asks_for_lock_screen_tab, asks_for_time_zone_picker,
+};
 use gpui::{Context, Div, FocusHandle, ScrollHandle, Stateful, Window};
 use std::sync::Arc;
 
@@ -59,6 +62,7 @@ pub(crate) struct Backends {
     pub(crate) snapshot_action: SnapshotAction,
     pub(crate) collect_system_info: SystemInfoCollector,
     pub(crate) default_apps_paths: Result<FolderApps, crowbar_actions::ActionError>,
+    pub(crate) person: String,
 }
 
 impl Backends {
@@ -80,6 +84,7 @@ impl Backends {
             snapshot_action: Arc::new(storage_info::Action::execute),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: FolderApps::for_user(),
+            person: crowbar_ui::lock_screen::person_label(),
         }
     }
 }
@@ -216,6 +221,29 @@ impl PageId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PagePart {
+    TimeZonePicker,
+    LockScreen,
+}
+
+impl PagePart {
+    pub(crate) fn from_arg(raw: &str) -> Option<Self> {
+        if asks_for_time_zone_picker(raw) {
+            Some(Self::TimeZonePicker)
+        } else {
+            asks_for_lock_screen_tab(raw).then_some(Self::LockScreen)
+        }
+    }
+
+    pub(crate) const fn uri(self) -> &'static str {
+        match self {
+            Self::TimeZonePicker => TIME_ZONE_PICKER.uri,
+            Self::LockScreen => LOCK_SCREEN_TAB.uri,
+        }
+    }
+}
+
 /// Where on Wallpapers another page leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WallpaperSection {
@@ -314,8 +342,9 @@ impl Pages {
             window,
             cx,
         );
+        let lock_screen = wallpapers::LockScreen::new(backends.person, Arc::clone(&backends.settings_bridge), cx);
         Self {
-            wallpapers: wallpapers::WallpapersPage::new(appearance, start_app, window, cx),
+            wallpapers: wallpapers::WallpapersPage::new(appearance, start_app, lock_screen, window, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, window, cx),
             windows: windows::WindowsPage::new(
                 windows_paths,

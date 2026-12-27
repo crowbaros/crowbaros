@@ -181,6 +181,10 @@ fn checks_folder_on_send(controller: &AgentRenderSnapshot) -> bool {
         && !state.offer_known()
 }
 
+fn checks_access_before_send(controller: &AgentRenderSnapshot) -> bool {
+    controller.conversation_draft && controller.state.shown_mode().is_none()
+}
+
 fn send_tip(
     controller: &AgentRenderSnapshot,
     blocked: Option<&'static str>,
@@ -196,7 +200,11 @@ fn send_tip(
     } else if ordinary_message && state.queues_follow_up() {
         "Queue a follow-up"
     } else if ordinary_message && checks_folder_on_send(controller) {
-        "Check folder and send"
+        if checks_access_before_send(controller) {
+            "Check folder and access"
+        } else {
+            "Check folder and send"
+        }
     } else {
         "Send message"
     };
@@ -245,10 +253,37 @@ struct HeaderFork {
     action: Option<ThreadAction>,
 }
 
-/// Whether a thread's header has room for Fork, Act as root and Make a
-/// project as buttons of their own, not in a menu under More.
-pub(super) fn header_shows_actions(layout: Layout, beside_parent: bool, width: f32) -> bool {
-    layout == Layout::Split && !beside_parent && width >= 600.
+const COPIES_WIDTH: f32 = style::CONTROL + 4.;
+
+pub(super) fn workspace_width(button: Option<&Stateful<Div>>, p: Palette) -> f32 {
+    if button.is_some() {
+        f32::from(p.grow(style::CONTROL)) + 4.
+    } else {
+        0.
+    }
+}
+
+pub(super) fn header_shows_actions(
+    controller: &AgentRenderSnapshot,
+    layout: Layout,
+    beside_parent: bool,
+    width: f32,
+) -> bool {
+    let copies = if can_manage_copies(controller) {
+        COPIES_WIDTH
+    } else {
+        0.
+    };
+    layout == Layout::Split && !beside_parent && width - copies >= 600.
+}
+
+fn can_manage_copies(controller: &AgentRenderSnapshot) -> bool {
+    let state = &controller.state;
+    state.connected()
+        && state.thread_options_available()
+        && !state.in_side()
+        && !state.working()
+        && state.open_thread_summary().is_some_and(|row| row.project.is_some())
 }
 
 /// Why one of the header's further actions cannot be taken now.
@@ -454,6 +489,7 @@ pub(super) fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
 pub(super) struct HeaderContext {
     pub(super) beside: bool,
     pub(super) show_actions: bool,
+    pub(super) workspace: Option<Stateful<Div>>,
     pub(super) width: f32,
     pub(super) layout: Layout,
     pub(super) view: View,
@@ -775,22 +811,32 @@ impl AgentSurface {
             })
     }
 
-    fn workspace_button(
+    pub(super) fn workspace_button(
         &self,
         thread: &str,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let target = self.workspace_target(thread, cx)?;
+        let target = self.workspace_target(thread, window, cx)?;
+        let visiting = self.desktop(cx).visiting.clone();
         let thread = thread.to_owned();
         let label = match target {
             WorkspaceTarget::Agent => "Go to the Agent's workspace".to_owned(),
             WorkspaceTarget::Personal(id) => format!("Return to workspace {id}"),
         };
-        let tip = style::Tip::new(format!("{label} · Ctrl+Shift+W"), p).live("workspace-tip", window, cx);
+        let mut tip = format!("{label} · Ctrl+Shift+W");
+        let label = if target == WorkspaceTarget::Agent
+            && let Some(hint) = self.workspace_return_hint(self.desktop(cx).workspace)
+        {
+            let _ = write!(tip, " · {hint}");
+            format!("{label}. {hint}")
+        } else {
+            label
+        };
+        let tip = style::Tip::new(tip, p).live("workspace-tip", window, cx);
         let button = style::icon_control(
-            ("agent-workspace", gpui::hash(&(&thread, target))),
+            ("agent-workspace", gpui::hash(&(&thread, target, &visiting))),
             label.into(),
             true,
             p,
@@ -814,9 +860,11 @@ impl AgentSurface {
         };
         Some(activate_once(
             button,
-            move |this, _, cx| {
-                if this.workspace_target(&thread, cx) == Some(target) {
-                    this.switch_workspace(&thread, target, cx);
+            move |this, window, cx| {
+                if this.desktop(cx).visiting == visiting && this.workspace_target(&thread, window, cx) == Some(target) {
+                    this.switch_workspace(thread.clone(), target, cx);
+                } else {
+                    this.workspace_result(None, cx);
                 }
             },
             cx,
@@ -835,6 +883,7 @@ impl AgentSurface {
         let HeaderContext {
             beside,
             show_actions,
+            workspace,
             width,
             layout,
             view,
@@ -853,10 +902,6 @@ impl AgentSurface {
         let titled = matches!(view, View::Thread | View::Form);
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
-        let workspace = state
-            .thread()
-            .filter(|_| view == View::Thread)
-            .and_then(|thread| self.workspace_button(thread, p, window, cx));
         let opening = state.loading()
             && state
                 .open_thread_summary()
@@ -867,12 +912,10 @@ impl AgentSurface {
         let root = state
             .thread()
             .filter(|_| view == View::Thread && state.thread_options_available() && state.thread_has_root_allowance());
-        let workspace_width = if workspace.is_some() {
-            f32::from(p.grow(style::CONTROL)) + 4.
-        } else {
-            0.
-        };
-        let available = width - workspace_width - if root.is_some() { 56. } else { 0. };
+        let workspace_width = workspace_width(workspace.as_ref(), p);
+        let copies = show_actions && options.is_some() && can_manage_copies(controller);
+        let copies_width = if copies { COPIES_WIDTH } else { 0. };
+        let available = width - workspace_width - copies_width - if root.is_some() { 56. } else { 0. };
         let narrow_thread = view == View::Thread && available < 272.;
         let inset = style::column_inset(width);
         let mut bar = div()
@@ -931,6 +974,8 @@ impl AgentSurface {
                                 "Side".into()
                             } else if state.thread().is_some() {
                                 rows::row_title_or_untitled(state.open_thread_summary().map_or("", |t| &t.title))
+                            } else if controller.conversation_draft {
+                                "Project conversation".into()
                             } else {
                                 "New thread".into()
                             }
@@ -1194,6 +1239,17 @@ impl AgentSurface {
                 cx,
             ));
         }
+        if copies {
+            bar = bar.child(activate_button(
+                style::icon_button("agent-project-copies", "folder", "Project copies", true, p)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(tracked(&self.frame, "manage-copies".into(), false)),
+                |this, w, cx| {
+                    this.action(ThreadAction::WorkFolder(agent::controller::FolderAction::Manage), w, cx);
+                },
+                cx,
+            ));
+        }
         if options.is_some() && !show_actions && opening {
             bar = bar.child(div().flex_none().size(px(style::CONTROL)));
         } else if options.is_some() && !show_actions {
@@ -1314,14 +1370,13 @@ impl AgentSurface {
         ))
     }
 
-    /// Which of the header menu's items can be taken now: Fork, Act as root
-    /// and Make a project.
-    fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 3] {
+    fn header_menu_takes(&self, controller: &AgentRenderSnapshot) -> [bool; 4] {
         let state = &controller.state;
         [
             self.header_fork(controller).is_some_and(|(_, enabled)| enabled),
             !state.thread_has_root_allowance() && state.connected(),
             state.connected() && state.can_make_project(),
+            can_manage_copies(controller),
         ]
     }
 
@@ -1409,9 +1464,6 @@ impl AgentSurface {
         }
     }
 
-    /// The further actions of a thread, under its header where the drawer is
-    /// too narrow to show each as its own control: forking it, letting it act
-    /// as root, and making it a project.
     pub(super) fn header_menu_layer(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1424,7 +1476,7 @@ impl AgentSurface {
         if !controller.header_menu || state.thread().is_none() || !state.thread_options_available() {
             return None;
         }
-        let [_, can_root, can_project] = self.header_menu_takes(controller);
+        let [_, can_root, can_project, can_review] = self.header_menu_takes(controller);
         let why_not = header_action_off(state.connected());
         let viewport = window.viewport_size();
         let tiny = tiny_display(window, p);
@@ -1557,6 +1609,21 @@ impl AgentSurface {
             },
             cx,
         ));
+        if can_review {
+            let leave = keys.clone();
+            menu = menu.child(activate_button(
+                item(3, "agent-project-copies", "folder", "Project copies".into(), true, "").child(tracked(
+                    &self.frame,
+                    "manage-copies".into(),
+                    false,
+                )),
+                move |this, w, cx| {
+                    this.leave_header_menu(&leave, w, cx);
+                    this.action(ThreadAction::WorkFolder(agent::controller::FolderAction::Manage), w, cx);
+                },
+                cx,
+            ));
+        }
         let keys = keys.clone();
         Some(
             deferred(
@@ -2338,6 +2405,9 @@ impl AgentSurface {
     ) -> Stateful<Div> {
         let (id, element, in_thread): (String, String, bool) = match &intent {
             AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
+            AgentIntent::WithdrawTask { task, .. } => {
+                (format!("withdraw-task:{task}"), format!("withdraw-task:{task}"), true)
+            }
             AgentIntent::StopGroup { group, .. } => {
                 (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
             }
@@ -2683,7 +2753,13 @@ impl AgentSurface {
             && ordinary_message
             && checks_folder_on_send(controller)
             && (state.draft_project().is_some() || state.error().is_some());
-        let check_label = check_folder.then_some("Check & send");
+        let check_label = check_folder.then(|| {
+            if checks_access_before_send(controller) {
+                "Check access"
+            } else {
+                "Check & send"
+            }
+        });
         let show_quote_pill = can_send && ordinary_message && !controller.staged_quotes.is_empty() && column >= 520.;
         let quote_label = if state.queues_follow_up() { "Queue" } else { "Send" };
         let send_label = check_label.or(show_quote_pill.then_some(quote_label));

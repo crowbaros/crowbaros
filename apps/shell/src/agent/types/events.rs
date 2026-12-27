@@ -101,6 +101,16 @@ pub(crate) struct SendWorkspace {
     pub(crate) workspace: crowbar_protocol::lever::LaunchWorkspace,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CopyResponse {
+    Integration {
+        view: Box<crowbar_protocol::lever::IntegrationResult>,
+        check: Option<Box<crowbar_protocol::lever::ProjectScriptRun>>,
+    },
+    Review(Box<crowbar_protocol::lever::CopyReview>),
+    Removed(Vec<String>),
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +128,10 @@ pub(crate) enum AgentEvent {
         thread: String,
         cwd: String,
         copy: Option<String>,
+    },
+    CopiesChecked {
+        key: String,
+        result: Result<CopyResponse, String>,
     },
     ProjectCopies {
         copies: Vec<crowbar_protocol::lever::ProjectCopyStatus>,
@@ -208,6 +222,7 @@ pub(crate) enum AgentEvent {
         key: Option<String>,
         saved: bool,
     },
+    DraftRetired(String),
     DraftResolved {
         key: String,
         thread: Option<String>,
@@ -386,6 +401,7 @@ pub(crate) enum AgentEvent {
     CloneChecked(u64, Result<ClonePlan, crowbar_actions::git::CloneRefusal>),
     CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::git::CloneRefusal>),
     ProjectSaved(Option<String>),
+    Goals(GoalsEvent),
     Notes(NotesEvent),
     ProjectMade {
         thread: String,
@@ -519,14 +535,22 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadSource {
     Conversation(String),
+    Project { thread: String, project: String },
     History(crowbar_protocol::lever::HistoryLink),
     Returned(String),
 }
 
 impl ThreadSource {
+    pub(crate) fn for_thread(thread: String, project: Option<String>) -> Self {
+        match project {
+            Some(project) => Self::Project { thread, project },
+            None => Self::Conversation(thread),
+        }
+    }
+
     pub(crate) fn thread(&self) -> &str {
         match self {
-            Self::Conversation(id) | Self::Returned(id) => id,
+            Self::Conversation(id) | Self::Returned(id) | Self::Project { thread: id, .. } => id,
             Self::History(link) => &link.thread,
         }
     }
@@ -561,6 +585,16 @@ pub(crate) enum AgentCommand {
     },
     Fork(crowbar_protocol::lever::ForkThread),
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
+    Integrate {
+        key: String,
+        request: Box<crowbar_protocol::lever::IntegrateCopies>,
+    },
+    CancelIntegration(String),
+    ManageCopies {
+        key: String,
+        target: crowbar_protocol::lever::ReviewCopies,
+        confirmation: Option<String>,
+    },
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     FindCopy {
         project: String,
@@ -648,8 +682,14 @@ pub(crate) enum AgentCommand {
     },
     RestoreThread(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
+    ProjectGoals(crowbar_protocol::lever::ProjectGoals),
+    ChangeGoal(Box<crowbar_protocol::lever::ChangeGoal>),
     Notes(NotesCommand),
     RememberThread(ThreadSource),
+    SelectConversation {
+        thread: String,
+        project: String,
+    },
     Select {
         thread: Option<String>,
     },
@@ -710,6 +750,8 @@ pub(crate) enum AgentCommand {
         key: String,
     },
     Send {
+        conversation: Option<String>,
+        expected_mode: Option<String>,
         draft_key: Option<String>,
         request: Option<String>,
         project: Option<Box<ProjectSummary>>,
@@ -727,6 +769,9 @@ pub(crate) enum AgentCommand {
         delegate: Option<SendDelegate>,
     },
     Retry {
+        conversation: Option<String>,
+        expected_mode: Option<String>,
+        workspace: Option<Box<SendWorkspace>>,
         thread: String,
         request: Option<String>,
         retry: SendRetry,
@@ -768,6 +813,10 @@ pub(crate) enum AgentCommand {
     StopCommand {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -892,6 +941,21 @@ impl AgentEvent {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GoalsEvent {
+    Page(crowbar_protocol::lever::GoalPage),
+    Saved(Box<crowbar_protocol::lever::GoalChanged>),
+    Changed {
+        project: String,
+        thread: String,
+    },
+    Failed {
+        request: String,
+        message: String,
+        unconfirmed: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

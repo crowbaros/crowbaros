@@ -160,7 +160,8 @@ struct Protocol {
     stopping: bool,
     offline: failure::Offline,
     requests: HashMap<u64, Request>,
-    children: HashMap<String, String>,
+    children: HashMap<String, HelperSession>,
+    answer_end: AnswerEnd,
     streamed: HashSet<(String, String)>,
     items: HashMap<(String, String), Value>,
     commands: commands::Commands,
@@ -173,6 +174,21 @@ struct Protocol {
     instructions: GivenInstructions,
     configured_instructions: Option<String>,
     instruction_change: Option<String>,
+}
+
+#[derive(Default)]
+enum AnswerEnd {
+    #[default]
+    Paragraph,
+    Line,
+    Text,
+    Question,
+    QuestionLine,
+}
+
+struct HelperSession {
+    parent: String,
+    answer_end: AnswerEnd,
 }
 
 struct HelperTurn {
@@ -350,6 +366,13 @@ enum Work {
 }
 
 impl Protocol {
+    fn answer_end(&mut self, sid: &str) -> &mut AnswerEnd {
+        match self.children.get_mut(sid) {
+            Some(helper) => &mut helper.answer_end,
+            None => &mut self.answer_end,
+        }
+    }
+
     fn next(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
@@ -816,7 +839,7 @@ impl Harness for Codex {
             .collect()
     }
     fn launcher_of(&self, sid: &str) -> Option<&str> {
-        self.protocol.children.get(sid).map(String::as_str)
+        self.protocol.children.get(sid).map(|helper| helper.parent.as_str())
     }
     fn retired_turn_of(&self, _: &str) -> Option<u64> {
         None
@@ -1192,6 +1215,7 @@ impl Harness for Codex {
         p.stopping = false;
         p.offline = failure::Offline::default();
         p.unclaimed_turns.clear();
+        p.answer_end = AnswerEnd::default();
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();

@@ -4,11 +4,11 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
+use crate::agent::types::{CopyResponse, LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
-    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun,
-    RunProjectScript, ThreadState, UpdateProject, WorkFolder, thread_link,
+    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopies, ProjectCopy, ProjectScriptRun, RemoveCopies,
+    ReviewCopies, RunProjectScript, ThreadState, UpdateProject, WorkFolder, thread_link,
 };
 use std::{
     collections::HashSet,
@@ -78,6 +78,19 @@ impl LaunchControl {
 
     fn stopped(&self) -> bool {
         self.0.lock().is_ok_and(|state| matches!(*state, Submission::Stopped))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct IntegrationControl(Mutex<Submission>);
+
+impl IntegrationControl {
+    pub(super) fn stop(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Submission::Writing(peer) = &*state {
+            let _ = peer.shutdown(Shutdown::Both);
+        }
+        *state = Submission::Stopped;
     }
 }
 
@@ -218,6 +231,66 @@ impl ProjectActions {
             Some(Reply::WorkFolder(folder)) => Ok(folder),
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("Lever did not answer.".into()),
+        }
+    }
+
+    pub(super) fn integrate(
+        &self,
+        mut request: crowbar_protocol::lever::IntegrateCopies,
+        control: &IntegrationControl,
+    ) -> Result<CopyResponse, String> {
+        use crowbar_protocol::lever::IntegrationAction;
+        let start = Instant::now() + INIT_DEADLINE;
+        let mut stream = self.connect(start).ok_or(OFFLINE)?;
+        {
+            let mut state = control.0.lock().map_err(|_| OFFLINE)?;
+            if matches!(*state, Submission::Stopped) {
+                return Err("Cancelled.".into());
+            }
+            let peer = stream.as_fd().try_clone_to_owned().map_err(|_| OFFLINE)?;
+            *state = Submission::Writing(peer.into());
+        }
+        let deadline = start + Duration::from_secs(210);
+        let mut check = None;
+        let unknown = "Lever didn’t confirm the result. Review saved results before trying again.";
+        if let IntegrationAction::Check { point, script, .. } = &request.action {
+            let command = ClientRequest::IntegrateCopies(request.clone());
+            match exchange(&mut stream, &command, deadline) {
+                Some(Reply::ProjectScript(run))
+                    if run.project == request.project && run.script_id == *script && run.status.finished() =>
+                {
+                    check = Some(run);
+                }
+                Some(Reply::Error { message, .. }) => return Err(message),
+                _ => return Err(unknown.into()),
+            }
+            request.action = IntegrationAction::Review { point: point.clone() };
+        }
+        match exchange(&mut stream, &ClientRequest::IntegrateCopies(request), deadline) {
+            Some(Reply::CopyIntegration(view)) => Ok(CopyResponse::Integration { view, check }),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err(unknown.into()),
+        }
+    }
+
+    pub(super) fn manage_copies(
+        &self,
+        target: ReviewCopies,
+        confirmation: Option<String>,
+    ) -> Result<CopyResponse, String> {
+        let deadline = Instant::now() + COPY_DEADLINE;
+        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
+        let request = match confirmation {
+            Some(confirmation) => ClientRequest::RemoveCopies(RemoveCopies { confirmation }),
+            None => ClientRequest::ReviewCopies(target.clone()),
+        };
+        match exchange(&mut stream, &request, deadline) {
+            Some(Reply::CopyReview(review)) if review.target == target => Ok(CopyResponse::Review(review)),
+            Some(Reply::CopiesRemoved { copies }) if matches!(request, ClientRequest::RemoveCopies(_)) => {
+                Ok(CopyResponse::Removed(copies))
+            }
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Lever didn’t confirm the result. Check the copies again.".into()),
         }
     }
 
@@ -417,6 +490,41 @@ pub(crate) mod tests {
 
     fn request(peer: &mut std::os::unix::net::UnixStream) -> ClientRequest {
         serde_json::from_value(crate::agent::wire::read_frame(peer).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stopping_a_pending_apply_disconnects_that_request_and_leaves_the_outcome_for_review() {
+        use crowbar_protocol::lever::{IntegrateCopies, IntegrationAction};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        let control = Arc::new(IntegrationControl::default());
+        let apply = IntegrateCopies {
+            project: "book".into(),
+            action: IntegrationAction::Apply {
+                copies: vec!["c-first".into()],
+                selected: vec!["a".repeat(24)],
+                preview: "b".repeat(64),
+            },
+        };
+        let waiting = std::thread::spawn({
+            let (control, apply) = (control.clone(), apply.clone());
+            move || projects.integrate(apply, &control)
+        });
+        let mut peer = connect(&listener);
+        let ClientRequest::IntegrateCopies(seen) = request(&mut peer) else {
+            panic!()
+        };
+        assert_eq!(seen, apply);
+        control.stop();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert!(
+            waiting
+                .join()
+                .unwrap()
+                .is_err_and(|reason| reason.contains("Review saved results"))
+        );
     }
 
     #[test]

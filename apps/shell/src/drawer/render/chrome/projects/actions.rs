@@ -47,7 +47,7 @@ pub(super) fn working_copy<'a>(state: &'a AgentState, draft: Option<&'a ProjectC
         });
     }
     let thread = state.open_thread_summary()?;
-    let copy = thread.copy.as_deref()?;
+    let copy = thread.copy.as_deref().filter(|copy| !copy.copy_removed)?;
     Some(WorkingCopy {
         project: thread.project.as_deref()?,
         source: &copy.copy_source,

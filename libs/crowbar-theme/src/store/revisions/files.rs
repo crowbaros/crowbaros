@@ -114,10 +114,14 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 
 pub(super) fn checked(path: &Path, id: &str, limit: u64) -> io::Result<Vec<u8>> {
     let data = read(path, limit)?.ok_or_else(|| invalid("A saved appearance file is missing."))?;
-    if digest(&data) != id {
+    verify(&data, id).map(|()| data)
+}
+
+pub(super) fn verify(data: &[u8], id: &str) -> io::Result<()> {
+    if digest(data) != id {
         return Err(invalid("A saved appearance file is damaged."));
     }
-    Ok(data)
+    Ok(())
 }
 
 pub(super) fn valid_digest(id: &str) -> bool {

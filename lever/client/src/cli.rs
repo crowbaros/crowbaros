@@ -2,7 +2,7 @@ use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
     Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
     LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, PreviewRecoveryPoint, RecoveryAction,
-    RestoreRecoveryPoint, Switches, TaskReport,
+    RestoreRecoveryPoint, ReviewCopies, Switches, TaskReport,
 };
 use std::collections::BTreeMap;
 
@@ -12,6 +12,18 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
        crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent project PROJECT [--folder DIR] [--copy FROM | --use-copy ID]
+                     [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]...
+                     [--mode MODE] [--key KEY] [MESSAGE]
+                                              talk in the project conversation by name or ID
+       crowbar-agent project PROJECT --status
+       crowbar-agent project PROJECT --goal-history GOAL
+       crowbar-agent project PROJECT --add-goal TEXT --from THREAD TURN
+       crowbar-agent project PROJECT --edit-goal GOAL --expect REV TEXT
+                     [--done-when TEXT] [--stop-when TEXT]    optional on add or edit
+       crowbar-agent project PROJECT --finish-goal GOAL --expect REV
+       crowbar-agent project PROJECT --reopen-goal GOAL --expect REV
+                     [--key 32HEX]            retry a goal change with the same key
        crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
                                               print a project's notes as Markdown
        crowbar-agent notes PROJECT add KIND [--source S] TEXT
@@ -20,8 +32,18 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent notes PROJECT forget NOTE --expect REV
                                               keep, correct or forget a note
        crowbar-agent copies PROJECT [--folder DIR]
-                                              show who works in a project's folder, what a copy
-                                              can start from and the copies there are
+                                              show folders, copies, disk use and unique work
+       crowbar-agent integrate PROJECT COPY [COPY]... [--keep CHANGE]... [--apply PREVIEW]
+                                              compare copies, preview or apply the selection
+       crowbar-agent integrations PROJECT [--before POINT]
+                                              list saved results and recovery points
+       crowbar-agent integration PROJECT POINT [--recover PREVIEW]
+                                              review the result or put those files back
+       crowbar-agent integration PROJECT POINT --check SCRIPT --revision REV
+                                              run a saved check in the destination
+       crowbar-agent remove-copy PROJECT COPY
+       crowbar-agent remove-copy --group GROUP
+                                              review and confirm removal of finished copies
        crowbar-agent files-before THREAD TURN [--undo RESTORE]
                                               show which files can go back to before a turn, or
                                               to before an earlier restore
@@ -57,6 +79,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               make a thread a project in ~/Projects/N or DIR
        crowbar-agent --stop ID                stop a thread and its attached work
        crowbar-agent home --help              manage personal instructions, skills and their history
+       crowbar-agent fleet --help             pair machines and answer a question on another machine
        crowbar-agent harnesses                list harness instances and their state
        crowbar-agent harnesses check [ID]     re-check harness instance state
        crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]
@@ -71,6 +94,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent retry THREAD             send an unanswered message again
        crowbar-agent stop-command THREAD ACT  stop one background command or server
+       crowbar-agent withdraw-task THREAD TASK  stop one task before it starts
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -119,6 +143,8 @@ leaves.";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
+    Fleet(crate::fleet::Action),
+    FleetHelp,
     Talk {
         resumed: Option<String>,
         instance: Option<String>,
@@ -189,7 +215,11 @@ pub(crate) enum Command {
     Projects,
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
+    Project(LaunchThread),
+    Goals(crate::talk::project::goals::GoalCommand),
     Copies(CheckWorkFolder),
+    RemoveCopy(ReviewCopies),
+    Integrate(crowbar_protocol::lever::IntegrateCopies),
     FilesBefore(PreviewRecoveryPoint),
     RestoreFiles(RestoreRecoveryPoint),
     Lifecycle {
@@ -202,6 +232,10 @@ pub(crate) enum Command {
     StopRunning {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -549,6 +583,19 @@ fn parse_copies(args: &[String]) -> Result<Command, String> {
     }))
 }
 
+fn parse_remove_copy(args: &[String]) -> Result<Command, String> {
+    let named = |s: &str| !s.trim().is_empty() && !s.starts_with('-') && !s.contains(char::is_control);
+    let target = match args {
+        [flag, group] if flag == "--group" && named(group) => ReviewCopies::Group { group: group.clone() },
+        [project, id] if named(project) && named(id) => ReviewCopies::Copy {
+            project: project.clone(),
+            id: id.clone(),
+        },
+        _ => return Err("Use remove-copy PROJECT COPY or remove-copy --group GROUP.".into()),
+    };
+    Ok(Command::RemoveCopy(target))
+}
+
 fn parse_files_before(args: &[String]) -> Result<Command, String> {
     let usage = || {
         "Use files-before THREAD TURN [--undo RESTORE] [--restore PREVIEW [--include FILE]...] with the turn’s number."
@@ -589,8 +636,12 @@ fn parse_files_before(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn parse_launch(args: &[String]) -> Result<Command, String> {
-    let usage = "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+fn parse_launch(args: &[String], conversation: bool) -> Result<Command, String> {
+    let usage = if conversation {
+        "Use project PROJECT [--folder DIR] [--copy FROM | --use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--key KEY] [MESSAGE]."
+    } else {
+        "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]."
+    };
     let Some((destination, mut rest)) = args.split_first() else {
         return Err(usage.into());
     };
@@ -599,9 +650,12 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     let mut launch = LaunchThread::default();
     let mut place = PlaceOptions::default();
     match destination.as_str() {
-        "--no-project" => launch.plain_talk = true,
+        "--no-project" if !conversation => launch.plain_talk = true,
         name if valid(name) => launch.project = Some(name.to_owned()),
         _ => return Err(usage.into()),
+    }
+    if conversation && let Some(goals) = crate::talk::project::goals::parse(destination, rest)? {
+        return Ok(Command::Goals(goals));
     }
     while let [flag, value, tail @ ..] = rest {
         if flag == "--" {
@@ -629,7 +683,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
             "--model" => &mut launch.model,
             "--effort" => &mut launch.effort,
             "--mode" => &mut launch.mode,
-            "--title" => &mut launch.title,
+            "--title" if !conversation => &mut launch.title,
             "--key" if value.len() <= 128 => &mut launch.request_id,
             _ => return Err(usage.into()),
         };
@@ -653,7 +707,11 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         [end, message] if end == "--" && !message.trim().is_empty() => Some(message.clone()),
         _ => return Err(usage.into()),
     };
-    Ok(Command::Launch(launch))
+    Ok(if conversation {
+        Command::Project(launch)
+    } else {
+        Command::Launch(launch)
+    })
 }
 
 fn parse_delegate(args: &[String]) -> Result<Command, String> {
@@ -713,8 +771,12 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
         existing: None,
     };
     let workspace = place.workspace()?;
-    if workspace.is_some() && values.contains_key("--child") {
-        return Err("A child stays in the folder it works in. Leave out --copy to continue it.".into());
+    if values.contains_key("--child")
+        && workspace
+            .as_ref()
+            .is_some_and(|place| place.update_revision().is_none())
+    {
+        return Err("A child stays in the folder it works in. Leave out --copy, or use --copy commit=SHA with a full commit ID to update its copy.".into());
     }
     if matches!(workspace, Some(LaunchWorkspace::Copy(_))) && access.is_some_and(DelegateAccess::limited) {
         return Err("This asks for a copy and for read-only access. Leave out --copy or --access.".into());
@@ -902,6 +964,12 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "home" {
             return parse_home(&args[1..]);
         }
+        if first == "fleet" {
+            return match &args[1..] {
+                [flag] if matches!(flag.as_str(), "--help" | "-h") => Ok(Command::FleetHelp),
+                args => crate::fleet::parse(args).map(Command::Fleet),
+            };
+        }
         if first == "harnesses" {
             return parse_harnesses_subcommand(&args[1..]);
         }
@@ -920,11 +988,19 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "files-before" {
             return parse_files_before(&args[1..]);
         }
+        if matches!(first, "integrate" | "integrations" | "integration") {
+            return crate::integration::parse(first, &args[1..])
+                .map(Command::Integrate)
+                .ok_or_else(|| "Choose copies or a saved recovery point. Check the integration arguments.".into());
+        }
+        if first == "remove-copy" {
+            return parse_remove_copy(&args[1..]);
+        }
         if first == "copies" {
             return parse_copies(&args[1..]);
         }
-        if first == "launch" {
-            return parse_launch(&args[1..]);
+        if first == "launch" || first == "project" {
+            return parse_launch(&args[1..], first == "project");
         }
         if matches!(first, "capabilities" | "capability-status") {
             return match &args[1..] {
@@ -980,7 +1056,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 action,
             });
         }
-        if matches!(first, "stop-command" | "stop-group") {
+        if matches!(first, "stop-command" | "stop-group" | "withdraw-task") {
             let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
             return match &args[1..] {
                 [thread, act] if first == "stop-command" && id(thread) && id(act) => Ok(Command::StopRunning {
@@ -989,6 +1065,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 }),
                 _ if first == "stop-command" => {
                     Err("Use stop-command THREAD ACT with the IDs beside the command.".into())
+                }
+                [thread, task] if first == "withdraw-task" && id(thread) && id(task) => Ok(Command::WithdrawTask {
+                    thread: thread.clone(),
+                    task: task.clone(),
+                }),
+                _ if first == "withdraw-task" => {
+                    Err("Use withdraw-task THREAD TASK with a waiting task from tasks THREAD.".into())
                 }
                 [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
                     thread: thread.clone(),
@@ -1491,6 +1574,32 @@ mod tests {
     }
 
     #[test]
+    fn removal_names_one_copy_or_group_and_has_no_shortcut_past_confirmation() {
+        assert_eq!(
+            read(&["remove-copy", "Book", "c-page"]),
+            Ok(Command::RemoveCopy(ReviewCopies::Copy {
+                project: "Book".into(),
+                id: "c-page".into()
+            }))
+        );
+        assert_eq!(
+            read(&["remove-copy", "--group", "g-book"]),
+            Ok(Command::RemoveCopy(ReviewCopies::Group { group: "g-book".into() }))
+        );
+        for args in [
+            &["remove-copy"][..],
+            &["remove-copy", "Book"],
+            &["remove-copy", "--group"],
+            &["remove-copy", "Book", "--all"],
+            &["remove-copy", "--yes", "g-book"],
+            &["remove-copy", "--group", "g-book", "--yes"],
+            &["remove-copy", "Book", "c-page", "--force"],
+        ] {
+            assert!(read(args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn launch_keeps_only_the_explicit_choices_and_never_moves_or_delegates() {
         assert_eq!(read(&["projects"]), Ok(Command::Projects));
         assert_eq!(
@@ -1785,6 +1894,14 @@ mod tests {
             assert!(launched.is_some());
             assert_eq!(place(&["--copy", from]), Ok(launched), "{from}");
         }
+        let commit = format!("commit={base}");
+        assert_eq!(
+            place(&["--copy", &commit, "--child", "t-child"]),
+            Ok(Some(serde_json::json!({"type":"copy","start":{"revision":base}})))
+        );
+        for extra in [["--compare-with", base], ["--branch", "other"], ["--exclude", "text"]] {
+            assert!(place(&["--child", "t-child", "--copy", &commit, extra[0], extra[1]]).is_err());
+        }
         let all = [
             ("--copy", "branch=edition"),
             ("--exclude", "a"),
@@ -1908,6 +2025,101 @@ mod tests {
             assert!(read(&[&flag, "t-example", "extra"]).is_err());
             assert!(read(&[&flag, "--list"]).is_err());
         }
+    }
+
+    #[test]
+    fn a_project_conversation_takes_launch_choices_and_keeps_independent_launches_distinct() {
+        for args in [
+            &["Book"][..],
+            &[
+                "p-book",
+                "--key",
+                "chapter",
+                "--folder",
+                "/work/book",
+                "--mode",
+                "ask-first",
+                "Read",
+            ],
+            &[
+                "Book",
+                "--harness",
+                "work",
+                "--model",
+                "writer",
+                "--effort",
+                "high",
+                "--switch",
+                "fast=on",
+                "Go",
+            ],
+            &["p-book", "--use-copy", "c-one", "Continue"],
+            &["Book", "--copy", "current", "--exclude", "large", "--", "--help"],
+        ] {
+            let Ok(Command::Launch(expected)) = read(&[&["launch"][..], args].concat()) else {
+                panic!()
+            };
+            assert_eq!(read(&[&["project"][..], args].concat()), Ok(Command::Project(expected)));
+        }
+        for args in [
+            &["project"][..],
+            &["project", "--no-project"],
+            &["project", "Book", "--title", "New"],
+        ] {
+            assert!(read(args).is_err());
+        }
+    }
+
+    #[test]
+    fn project_goal_controls_never_turn_into_a_launch_or_send() {
+        for args in [
+            &["--status"][..],
+            &["--goal-history", "g-1"],
+            &["--add-goal", "Review", "--from", "t-1", "1"],
+            &["--edit-goal", "g-1", "--expect", "2", "Edit", "--stop-when", ""],
+            &[
+                "--finish-goal",
+                "g-1",
+                "--expect",
+                "2",
+                "--key",
+                "00000000000000000000000000000001",
+            ],
+            &["--reopen-goal", "g-1", "--expect", "3"],
+        ] {
+            assert!(matches!(
+                read(&[&["project", "Book"][..], args].concat()),
+                Ok(Command::Goals(_))
+            ));
+            assert!(read(&[&["launch", "Book"][..], args].concat()).is_err());
+        }
+        for args in [
+            &["--status", "Send"][..],
+            &["--model", "writer", "--status"],
+            &["--goal-history"],
+            &["--add-goal", "Review"],
+            &["--add-goal", "Review", "--from", "t-1", "0"],
+            &["--edit-goal", "g-1", "Review"],
+            &[
+                "--edit-goal",
+                "g-1",
+                "--expect",
+                "1",
+                "Review",
+                "--done-when",
+                "",
+                "--done-when",
+                "",
+            ],
+            &["--finish-goal", "g-1", "--expect", "2", "--key", "short"],
+            &["--finish-goal", "g-1", "--expect", "2", "--stop-when", "Later"],
+            &["--reopen-goal", "g-1", "--expect", "18446744073709551615"],
+        ] {
+            assert!(read(&[&["project", "Book"][..], args].concat()).is_err(), "{args:?}");
+        }
+        assert!(
+            matches!(read(&["project","Book","--","--status"]), Ok(Command::Project(command)) if command.message.as_deref() == Some("--status"))
+        );
     }
 
     #[test]
@@ -2083,6 +2295,13 @@ mod tests {
             })
         );
         assert_eq!(
+            read(&["withdraw-task", "parent", "task-1"]),
+            Ok(Command::WithdrawTask {
+                thread: "parent".into(),
+                task: "task-1".into(),
+            })
+        );
+        assert_eq!(
             read(&["stop-group", "parent", "g-1"]),
             Ok(Command::StopGroup {
                 thread: "parent".into(),
@@ -2095,6 +2314,9 @@ mod tests {
             &["stop-command", "parent", ""],
             &["stop-command", "parent", "--stop"],
             &["stop-command", "parent", "one", "two"],
+            &["withdraw-task", "parent"],
+            &["withdraw-task", "parent", "--stop"],
+            &["withdraw-task", "parent", "task-1", "task-2"],
             &["stop-group"][..],
             &["stop-group", "parent"],
             &["stop-group", "parent", ""],

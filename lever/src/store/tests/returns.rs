@@ -127,6 +127,12 @@ fn begins_unsigned(store: &Store) -> u64 {
     ended(store, store.create_turn("parent", "Answer", None, 16).unwrap())
 }
 
+fn begins_verified_report(store: &Store) -> u64 {
+    let turn = begins(store, Some(TurnOrigin::Harness));
+    store.bind_turn_reference("parent", turn, "background-report").unwrap();
+    turn
+}
+
 fn ended(store: &Store, turn: u64) -> u64 {
     store.finish_turn("parent", turn, &TurnState::Done, None, 17).unwrap();
     turn
@@ -150,6 +156,189 @@ fn in_parent(name: &str, check: impl FnOnce(&Store)) {
     check(&store);
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn only_results_descended_from_a_report_keep_its_chosen_limit_until_the_person_writes() {
+    for source in ["person", "scheduled", "report"] {
+        for chosen in [false, true] {
+            for newer in [false, true] {
+                in_parent("report-limits", |store| {
+                    let assign = |turn, child: &str, chosen| {
+                        let mut request = task();
+                        request.turn = turn;
+                        request.key = child.into();
+                        let plan = super::limits::limited(child, DelegateAccess::FilesOnly);
+                        let folder = CheckedFolder {
+                            cwd: "/tmp".into(),
+                            identity: "folder".into(),
+                        };
+                        store
+                            .begin_group(&request, &folder, &[plan], admission(chosen, 12))
+                            .unwrap();
+                        end(store, child, &TurnState::Done).unwrap()
+                    };
+                    let first = match source {
+                        "person" => begins(store, None),
+                        "scheduled" => begins(store, Some(TurnOrigin::Harness)),
+                        _ => begins_verified_report(store),
+                    };
+                    let ready = assign(first, "first", chosen);
+                    if newer {
+                        begins(store, None);
+                    }
+                    let returned = report(store, &ready);
+                    let again = report(store, &assign(returned, "next", false));
+                    let other = report(store, &assign(1, "unrelated", true));
+                    let limited = source == "report" && chosen && !newer;
+                    for turn in [first, returned, again, other, begins(store, None)] {
+                        let limits = store.report_limits("parent", turn).unwrap();
+                        let applies = limited && (turn == returned || turn == again);
+                        assert_eq!(limits.len(), usize::from(applies), "{source:?} {chosen} {newer} {turn}");
+                        if applies {
+                            assert_eq!(limits[0].access, DelegateAccess::FilesOnly);
+                            assert!(limits[0].matches_assignment("work", "example", "high"));
+                        }
+                        assert!(!stands(store, turn));
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn the_chosen_limit_covers_each_return_from_the_report_even_after_an_early_read_or_one_wider_grant() {
+    for delivery in ["each", "read", "separate"] {
+        for once in [false, true] {
+            in_parent("report-siblings", |store| {
+                let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
+                store.set_turn_delegate("parent", 1, target).unwrap();
+                let source = begins_verified_report(store);
+                let mut first = task();
+                first.turn = source;
+                first.report = if delivery == "read" {
+                    TaskReport::Group
+                } else {
+                    TaskReport::Each
+                };
+                let mut second = task();
+                second.turn = source;
+                second.key = "other".into();
+                second.assignments[0].effort = "low".into();
+                let plans = [
+                    if once {
+                        super::limits::ordinary("chosen", "full-access")
+                    } else {
+                        super::limits::limited("chosen", DelegateAccess::FilesOnly)
+                    },
+                    super::limits::ordinary("other", "full-access"),
+                ];
+                let folder = CheckedFolder {
+                    cwd: "/tmp".into(),
+                    identity: "folder".into(),
+                };
+                let separate = delivery == "separate";
+                if !separate {
+                    first.assignments.extend_from_slice(&second.assignments);
+                }
+                let (_, tasks) = store
+                    .begin_group(&first, &folder, &plans[..first.assignments.len()], admission(true, 12))
+                    .unwrap();
+                if separate {
+                    store
+                        .begin_group(&second, &folder, &plans[1..], admission(true, 12))
+                        .unwrap();
+                }
+                let ready = end(store, "chosen", &TurnState::Done);
+                if delivery == "read" {
+                    store
+                        .result_read("parent", &tasks[0].id, source, true, 30)
+                        .unwrap()
+                        .unwrap();
+                } else {
+                    report(store, &ready.unwrap());
+                }
+                let result = report(store, &end(store, "other", &TurnState::Done).unwrap());
+                let limits = store.report_limits("parent", result).unwrap();
+                assert!(
+                    limits
+                        .iter()
+                        .any(|choice| choice.matches_assignment("work", "example", "high")
+                            && choice.access == DelegateAccess::FilesOnly),
+                    "{delivery} {once} {limits:?}"
+                );
+                assert!(!limits.iter().any(|choice| choice.effort == "low"));
+            });
+        }
+    }
+}
+
+#[test]
+fn each_report_keeps_the_persons_choice_independently_of_what_one_assignment_got() {
+    for chosen in DelegateAccess::ALL {
+        for actual in DelegateAccess::ALL {
+            in_parent("report-selection", |store| {
+                let target =
+                    serde_json::json!({"instance":"work","model":"example","effort":"high","access":chosen.id()});
+                store.set_turn_delegate("parent", 1, &target.to_string()).unwrap();
+                let mut request = task();
+                request.turn = begins_verified_report(store);
+                let plan = if actual.limited() {
+                    super::limits::limited("child", actual)
+                } else {
+                    super::limits::ordinary("child", "full-access")
+                };
+                let folder = CheckedFolder {
+                    cwd: "/tmp".into(),
+                    identity: "folder".into(),
+                };
+                store
+                    .begin_group(&request, &folder, &[plan], admission(true, 12))
+                    .unwrap();
+                let turn = report(store, &end(store, "child", &TurnState::Done).unwrap());
+                let limits = store.report_limits("parent", turn).unwrap();
+                let selected = limits
+                    .iter()
+                    .filter(|choice| choice.matches_assignment("work", "example", "high"))
+                    .map(|choice| choice.access)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    selected,
+                    chosen.limited().then_some(chosen).as_slice(),
+                    "{chosen:?} {actual:?}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_result_read_during_a_different_groups_return_carries_its_report_limit_too() {
+    in_parent("report-read", |store| {
+        let target = r#"{"instance":"work","model":"example","effort":"high","access":"files-only"}"#;
+        store.set_turn_delegate("parent", 1, target).unwrap();
+        give(store, "earlier");
+        let mut request = task();
+        request.turn = begins_verified_report(store);
+        let task = super::limits::launch(store, &request, "later");
+        let parent_turn = report(store, &end(store, "earlier", &TurnState::Done).unwrap());
+        assert!(store.report_limits("parent", parent_turn).unwrap().is_empty());
+        end(store, "later", &TurnState::Done).unwrap();
+        store
+            .result_read("parent", &task, parent_turn, true, 30)
+            .unwrap()
+            .unwrap();
+        let limits = store.report_limits("parent", parent_turn).unwrap();
+        assert!(
+            limits
+                .iter()
+                .any(|choice| choice.matches_assignment("work", "example", "high")
+                    && choice.access == DelegateAccess::FilesOnly),
+            "{limits:?}"
+        );
+        assert!(store.report_limits("parent", begins(store, None)).unwrap().is_empty());
+    });
 }
 
 #[test]
@@ -426,6 +615,33 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
     }
 }
 
+#[test]
+fn stopping_a_held_group_updates_its_owners_list_row() {
+    in_parent("stop-held", |store| {
+        give_both(store, &TaskReport::Group);
+        end(store, "chosen", &TurnState::Done);
+        store.take_list_changes().unwrap();
+        end(store, "other", &TurnState::Interrupted);
+        let changed = || {
+            let ids = store.take_list_changes().unwrap();
+            store
+                .changed_threads(&ids)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == "parent")
+                .unwrap()
+        };
+        assert!(changed().result_on_hold);
+        let group: String = store
+            .conn
+            .query_row("SELECT id FROM task_groups", [], |row| row.get(0))
+            .unwrap();
+        let stop = store.group_to_stop("parent", &group, true).unwrap().unwrap();
+        store.stop_group(&stop, 14).unwrap();
+        assert!(!changed().result_on_hold);
+    });
+}
+
 struct Standing {
     report: &'static str,
     within: bool,
@@ -644,6 +860,25 @@ fn check_readers(store: &Store, every: &[Standing]) {
         }
         let held = state.is_some_and(RecoveryState::held);
         assert!(!held || !next && standing.arrived().is_none(), "{said}");
+        if !standing.within {
+            let interrupted = standing.state == "interrupted" && standing.returned.is_none();
+            let outstanding = standing.other == "done" || standing.state == "done" && standing.arrived().is_none();
+            let can_return = ended && standing.other != "working";
+            let expected =
+                standing.delivery == "held" && can_return && (interrupted || standing.on_hold && outstanding);
+            assert_eq!(summary_of(store, "parent").result_on_hold, expected, "{said}");
+            if standing.delivery == "held" && standing.on_hold {
+                store
+                    .conn
+                    .execute("UPDATE task_groups SET needs_decision=1", [])
+                    .unwrap();
+                assert_eq!(summary_of(store, "parent").result_on_hold, expected, "restart: {said}");
+                store
+                    .conn
+                    .execute("UPDATE task_groups SET needs_decision=0", [])
+                    .unwrap();
+            }
+        }
 
         let untold = store
             .untold_tasks("parent")

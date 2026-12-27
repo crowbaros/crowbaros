@@ -566,6 +566,21 @@ pub(crate) fn open_to_target(
     cx: &mut App,
 ) {
     close_active_popover(model, cx);
+    let agent = &model.read(cx).agent;
+    if let Some(thread) = target_key.as_deref()
+        && let Some(project) = agent.staged_conversation(thread)
+        && agent.can_open_desktop_target()
+        && (agent.state().list_view() || agent.state().thread() != Some(thread))
+    {
+        let action = agent::ThreadAction::OpenConversation {
+            project: project.into(),
+            thread: thread.into(),
+        };
+        open_on_display(model, output, display_width, display, cx, |surface, window, cx| {
+            surface.action(action, window, cx);
+        });
+        return;
+    }
     open_target_on_display(model, target_key, output, display_width, display, cx);
 }
 

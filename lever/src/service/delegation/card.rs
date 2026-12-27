@@ -125,7 +125,16 @@ impl Service {
                 Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
             let place = place.line(&parent.cwd, separate, !choice.after.is_empty());
-            let _ = write!(text, "{place}\nAccess: {access}\n{allows}");
+            let _ = write!(text, "{place}");
+            if choice.continue_child.is_some()
+                && let Some(id) = choice.workspace.as_ref().and_then(|place| place.update_revision())
+            {
+                let _ = write!(
+                    text,
+                    "\nUpdates the copy to commit {id} and keeps ignored build output."
+                );
+            }
+            let _ = write!(text, "\nAccess: {access}\n{allows}");
             if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");
             }
@@ -174,7 +183,7 @@ impl Service {
             .filter(|member| matches!(member, Proposed::Start { .. }))
             .count();
         let title = crowbar_protocol::lever::give_work_title(starting);
-        let (detail, replaces) = match replaced {
+        let (mut detail, replaces) = match replaced {
             Some(choice) => (
                 format!(
                     "Requested: {}\nProposed: {}\n\n{}",
@@ -184,6 +193,21 @@ impl Service {
             ),
             None => (proposal.work.clone(), Vec::new()),
         };
+        if !request.messages
+            && request.assignments.iter().any(|item| item.continue_child.is_none())
+            && let Ok(Some(budget)) = self.project_budget(&request.thread)
+            && budget.available() < starting
+        {
+            detail
+                .push_str("\n\nTasks without a project place will wait. Lever checks access again when a place opens.");
+            if proposal
+                .members
+                .iter()
+                .any(|member| matches!(member.place(), Some(Place::Copy { .. })))
+            {
+                detail.push_str(" Lever makes a waiting task’s copy when it starts.");
+            }
+        }
         Some(Card {
             title,
             detail,

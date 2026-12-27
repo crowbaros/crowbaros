@@ -245,6 +245,7 @@ impl Desk {
             source,
             state,
             launch: None,
+            update: None,
             until: None,
         };
         assert!(self.service.start_copy(None, order).reply.is_none());
@@ -264,6 +265,7 @@ impl Desk {
             source,
             state,
             launch: None,
+            update: None,
             until,
         };
         let reply = self.service.start_copy(Some(peer), order).reply?;
@@ -288,7 +290,13 @@ impl Desk {
     fn advance(&mut self, ended: &mut Ended) {
         for done in self.service.advance_copies(&mut self.log) {
             let (name, result) = match done {
-                CopyCompletion::Task(key, result) => (key, result.map(|(copy, _)| copy)),
+                CopyCompletion::Task(key, result) => (
+                    key,
+                    result.map(|slot| match slot {
+                        Slot::Made(copy, _) => copy,
+                        _ => panic!("expected a new copy"),
+                    }),
+                ),
                 CopyCompletion::Project(reply) => {
                     let message = serde_json::to_value(&reply.message).unwrap();
                     let copy = serde_json::from_value(message["copy"].clone());
@@ -1109,7 +1117,7 @@ impl Desk {
     }
 
     fn ends(&mut self, key: &str, result: Result<ProjectCopy, ProjectError>) {
-        let result = result.map(|copy| (Box::new(copy), None));
+        let result = result.map(|copy| Slot::Made(Box::new(copy), None));
         self.service.task_copy_ended(key, result, &mut self.log);
     }
 
@@ -1181,6 +1189,7 @@ fn a_check_of_a_copy_that_a_waiting_task_no_longer_has_starts_nothing_and_leaves
     });
     desk.ends("second try", Ok(new.clone()));
     let late = StartCheck {
+        policy_only: false,
         task: "task-1".into(),
         parent: PARENT.into(),
         folders: desk.service.folder_rules("/work/Notes".into()),

@@ -22,9 +22,18 @@ enum Cancel {
 }
 
 pub(super) enum TaskTool {
-    Targets { instance: Option<String> },
+    Targets {
+        instance: Option<String>,
+    },
     Give(Box<Proposal>),
-    Result { page: TaskResultPage, cwd: String },
+    Result {
+        page: TaskResultPage,
+        cwd: String,
+    },
+    Workspace(
+        super::task_workspace::Selection,
+        Option<Box<super::task_workspace::Reviewed>>,
+    ),
     Stop(TaskStop),
     StopWaiting(String),
     StopGroup(GroupStop),
@@ -43,7 +52,7 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
-pub(super) const STALE_CALLER: &str = "This tool needs the live main session and its current turn.";
+pub(super) const STALE_CALLER: &str = "Lever couldn’t verify this call from the live main session on its current turn. Native helpers should return their findings to the main session. If background work reported and you’re blocked, ask the person to continue.";
 
 pub(in super::super) fn stale_caller() -> RequestOutcome {
     error_outcome(ErrorCode::Unauthorized, STALE_CALLER)
@@ -192,6 +201,17 @@ impl Service {
                 }
                 TaskTool::Give(Box::new(proposal))
             }
+            mcp::TOOL_TASK_WORKSPACE => {
+                let selection = super::task_workspace::Selection::parse(args)
+                    .ok_or_else(|| bad_request("Give the task, action and current numbered workspace. Visit and Bring here also need a window ID."))?;
+                let reviewed = approval
+                    .map(|a| {
+                        a.workspace
+                            .ok_or_else(|| bad_request("The workspace approval is no longer available."))
+                    })
+                    .transpose()?;
+                TaskTool::Workspace(selection, reviewed)
+            }
             mcp::TOOL_TASK_RESULT => {
                 let page = serde_json::from_value::<TaskResultPage>(args)
                     .ok()
@@ -266,7 +286,7 @@ impl Service {
         };
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
-            None => result.task.state == TaskState::Refused || !result.task.after.is_empty(),
+            None => result.task.state == TaskState::Refused || result.task.unstarted(),
         };
         if !available {
             return task_reply(bad_request("This task’s child is unavailable."));
@@ -389,6 +409,9 @@ impl Service {
                     ..
                 } = *proposal;
                 self.check_assignment(peer, request, members, allowed, parent.cwd, Some(caller))
+            }
+            TaskTool::Workspace(selection, reviewed) => {
+                self.task_workspace(peer, thread, &caller, &selection, reviewed.as_deref(), log)
             }
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),

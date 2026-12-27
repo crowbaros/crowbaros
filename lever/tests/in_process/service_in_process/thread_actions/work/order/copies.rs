@@ -58,7 +58,7 @@ impl Plan {
         plan
     }
 
-    fn copy_is_published(&mut self) -> PathBuf {
+    pub(super) fn copy_is_published(&mut self) -> PathBuf {
         self.working.pair.service.hold_copies_for_test(false);
         self.until("the copy is saved", |plan| {
             plan.working.pair.count("project_copies") == 1
@@ -583,7 +583,7 @@ fn a_task_in_the_folder_is_told_that_what_came_before_it_changed_only_a_copy() {
         let prompt = plan.open(1);
         let before: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
         assert_eq!(before[0].get("copy"), copy.map(|copy| json!(copy)).as_ref(), "{prompt}");
-        let elsewhere = "Its changes are only in that copy, not in this folder.";
+        let elsewhere = "Check this folder before relying on those changes.";
         assert_eq!(prompt.contains(elsewhere), copied, "{prompt}");
     }
 }

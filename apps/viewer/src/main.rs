@@ -112,6 +112,8 @@ actions!(
         CopyImage,
         SetWallpaper,
         FollowThemeWallpaper,
+        PinLockScreen,
+        FollowDesktopWallpaper,
         CreateTheme,
         CopyPageText,
         SelectAll,

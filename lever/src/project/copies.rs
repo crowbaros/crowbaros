@@ -3,6 +3,7 @@ mod git;
 mod giver;
 mod guards;
 mod limits;
+pub(crate) mod removal;
 mod rules;
 mod seen;
 mod settings;
@@ -18,12 +19,14 @@ use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
     ProjectCopy, ProjectCopyStatus, UpdateProject,
 };
-pub(super) use git::{info_exclude, starts};
+pub(crate) use git::review::{Review, update};
+pub(super) use git::{head, info_exclude, read_start, starts};
 use git2::Oid;
 pub use guards::texts_in;
 use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
+pub(super) use stage::present;
 pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
@@ -35,6 +38,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const INTERRUPTED_UPDATE: &str =
+    "A review update was interrupted. Keep this copy for inspection and start a fresh child in a new copy.";
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
 pub(crate) const BRANCH_TAKEN: &str = "Another copy already uses this branch. Choose a different name.";
 pub(crate) const SHOW_CHANGES: &str = "(export GIT_INDEX_FILE=.git/lever-changes && git read-tree lever-start $(git rev-parse -q --verify HEAD) && { git add -A --ignore-errors; git diff --cached lever-start; })";
@@ -304,6 +309,14 @@ fn publish_recorded(copy: &ProjectCopy) -> Result<()> {
     }
     verify(&copy.source)?;
     stage.publish()
+}
+
+pub(crate) fn prepared_folder(copy: &ProjectCopy) -> Result<CopyFolder> {
+    let stage = stage::Stage::reopen(copy)?;
+    Ok(CopyFolder {
+        path: stage.staging_path().to_string_lossy().into_owned(),
+        identity: copy.working.identity.clone(),
+    })
 }
 
 pub(crate) fn recover(copy: &ProjectCopy) -> Result<()> {

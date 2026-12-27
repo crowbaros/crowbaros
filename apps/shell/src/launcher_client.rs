@@ -1875,6 +1875,7 @@ mod tests {
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
                 shipped_backgrounds: Vec::new(),
                 original_family: None,
+                lock_original_family: None,
             })
         );
         assert_eq!(
@@ -2065,8 +2066,10 @@ mod tests {
                 themes: store.list_themes(),
                 shipped_backgrounds: Vec::new(),
                 original_family: None,
+                lock_original_family: None,
             },
             wallpaper: None,
+            lock_wallpaper: None,
         })
         .to_value();
         let (client, asked) = answering(vec![

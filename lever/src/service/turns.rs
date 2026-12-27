@@ -77,6 +77,7 @@ pub(super) enum TurnDispatch {
     /// the person stops it.
     HarnessStarted {
         session_id: String,
+        report_from: Option<u64>,
         last_heard: Instant,
         /// The turn's acts the harness says still work.
         open_acts: HashSet<String>,
@@ -125,6 +126,7 @@ pub(super) struct ThreadDelivery {
 
 pub(super) struct RecoveryBinding {
     pub(super) thread: String,
+    pub(super) project: Option<String>,
     pub(super) saved: ThreadMeta,
     pub(super) child_key: Option<String>,
 }
@@ -1748,6 +1750,14 @@ impl TurnTracker {
             .map(|active| active.turn)
     }
 
+    pub(super) fn report_from(&self, thread: &str, turn: u64) -> Option<u64> {
+        let active = self.working_turn(thread).filter(|active| active.turn == turn)?;
+        match &active.dispatch {
+            TurnDispatch::HarnessStarted { report_from, .. } => *report_from,
+            _ => None,
+        }
+    }
+
     /// The turn the harness began on a thread, when a message may take it
     /// over: not one the person asked to stop, whose Stop must go through, and
     /// not one running on a pre-move session awaiting detach.
@@ -2380,6 +2390,9 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.revoke_background_request(requested_turn.filter(|_| !current));
+        }
         if current {
             self.turns.stop_pending_steers(thread_id);
             self.discovery.mark_pending_sends_stopped(thread_id);
@@ -3143,6 +3156,31 @@ impl Service {
             .min()
     }
 
+    fn background_request(&self, thread: &str) -> Option<crate::harness::BackgroundRequest> {
+        let active = self.turns.working_turn(thread)?;
+        if !active.from_person
+            || active.unsaved
+            || active.stop_asked.is_some()
+            || !self.harness_ends_its_own_turns(thread)
+            || self.delegation_settings().is_none()
+            || self.recorded().side_parent(thread).ok()?.is_some()
+            || self
+                .recorded()
+                .queued(thread)
+                .ok()?
+                .iter()
+                .any(|(_, message)| message.from_person)
+        {
+            return None;
+        }
+        Some(crate::harness::BackgroundRequest {
+            turn: active.turn,
+            mode: active.mode.clone(),
+            cwd: active.cwd.clone(),
+            revision: self.project_revision(),
+        })
+    }
+
     pub(super) fn send_ready_prompt(
         &mut self,
         thread_id: &str,
@@ -3271,6 +3309,7 @@ impl Service {
         if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
             suggestion.start(&session_id, turn, &message, from_person);
         }
+        let background = self.background_request(thread_id);
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(
                 thread_id,
@@ -3283,6 +3322,9 @@ impl Service {
                 },
                 &message,
             );
+            if let Some(request) = background {
+                harness.begin_background_request(request);
+            }
         }
         self.hurry_message(thread_id, from_person);
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
@@ -3648,6 +3690,7 @@ impl Service {
         }
         let dispatch = TurnDispatch::HarnessStarted {
             session_id,
+            report_from: None,
             last_heard: Instant::now(),
             open_acts: HashSet::new(),
         };

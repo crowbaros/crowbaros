@@ -9,6 +9,12 @@
     reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
 )]
 
+#[path = "terminal_client/fleet.rs"]
+mod fleet;
+
+#[path = "terminal_client/project.rs"]
+mod project;
+
 use crowbar_lever::store::database_in;
 use serde_json::{Value, json};
 use std::fs;
@@ -1685,6 +1691,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .unwrap()
         .clone();
     let reply_list = find_reply("list");
+    let reply_projects = find_reply("projects");
+    let reply_goals = find_reply("project-goals");
+    let reply_changed = find_reply("goal-changed");
+    let query_goals = blocks.iter().find(|v| v["op"] == "project-goals").unwrap().clone();
+    let change_goal = blocks.iter().find(|v| v["op"] == "change-goal").unwrap().clone();
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
     let reply_turns = find_reply("turns");
@@ -1733,7 +1744,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..42 {
+        for turn_case in 0..44 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1912,6 +1923,27 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (41, "restore-recovery-point") => {
                     assert_eq!(req, restore);
                     write_framed(&mut stream, &reply_recovered);
+                }
+                (42 | 43, "projects") => {
+                    assert_eq!(req, json!({"op":"projects"}));
+                    write_framed(&mut stream, &reply_projects);
+                    assert_eq!(read_framed(&mut stream), json!({"op":"list","archived":true}));
+                    let mut list = reply_list.clone();
+                    list["threads"][0]["project"] = json!("p-book");
+                    list["threads"][0]["conversation"] = json!(true);
+                    write_framed(&mut stream, &list);
+                    let request = read_framed(&mut stream);
+                    let (expected, reply) = if turn_case == 42 {
+                        (&query_goals, &reply_goals)
+                    } else {
+                        (&change_goal, &reply_changed)
+                    };
+                    assert_eq!(&request, expected);
+                    ops_ref
+                        .lock()
+                        .unwrap()
+                        .insert(request["op"].as_str().unwrap().to_owned());
+                    write_framed(&mut stream, reply);
                 }
                 (35, "check-work-folder") => {
                     assert_eq!(
@@ -2362,6 +2394,25 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         ),
         "{done:?}"
     );
+    let status = lab.run(&["project", "Book", "--status"], "");
+    assert_eq!(status.status, 0, "{status:?}");
+    assert!(status.out.contains("Check references"));
+    let add = lab.run(
+        &[
+            "project",
+            "p-book",
+            "--add-goal",
+            "Check references",
+            "--from",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--key",
+            "00000000000000000000000000000001",
+        ],
+        "",
+    );
+    assert_eq!(add.status, 0, "{add:?}");
+    assert!(add.out.contains("g-01a2b3c4d5e6"));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }
@@ -3133,6 +3184,53 @@ impl GivesCopies {
 }
 
 #[test]
+fn terminal_copy_removal_keeps_unique_work_on_eof_and_clears_a_group_only_after_two_yeses() {
+    let mut fixture = GivesCopies::new();
+    let given = Ran::of(run(fixture.delegate(&["--copy", "current"]), ""));
+    assert_eq!(given.status, 0, "{given:?}");
+    let child = given.out.trim_end().rsplit(' ').next().unwrap();
+    let page = fixture.ask(json!({"op":"review-copies","type":"project","project":fixture.project}));
+    let row = &page["copies"][0];
+    let id = row["copy"]["id"].as_str().unwrap();
+    let group = row["group"].as_str().unwrap();
+    let path = Path::new(row["copy"]["working"]["path"].as_str().unwrap());
+    let blocked = Ran::of(run(fixture.agent(&["remove-copy", "Book", id]), "yes\n"));
+    assert_ne!(blocked.status, 0);
+    assert!(blocked.err.contains("turn"), "{blocked:?}");
+    assert!(path.exists());
+    fs::write(path.join("late"), "notes").unwrap();
+    fs::write(fixture.lab.directory.join("go"), "").unwrap();
+    wait_for("the task to finish", || fixture.tasks().contains(" · done · "));
+    let list = fixture.run(&["copies", "Book"]);
+    for text in [id, group, child, "unique file", "late", "KiB"] {
+        assert!(list.out.contains(text), "{text} {list:?}");
+    }
+    for input in ["", "no\n", "yes\n", "yes\nno\n"] {
+        let kept = Ran::of(run(fixture.agent(&["remove-copy", "Book", id]), input));
+        assert_ne!(kept.status, 0, "{kept:?}");
+        assert!(kept.err.contains("Remove this copy?"), "{kept:?}");
+        assert_eq!(
+            kept.err.contains("Discard the unique work too?"),
+            input.starts_with("yes")
+        );
+        assert_eq!(fs::read(path.join("late")).unwrap(), b"notes");
+    }
+    let removed = Ran::of(run(fixture.agent(&["remove-copy", "--group", group]), "yes\nyes\n"));
+    assert_eq!(removed.status, 0, "{removed:?}");
+    assert_eq!(removed.out, format!("Removed {id}\n"));
+    assert_eq!(removed.err.matches("Type yes to confirm").count(), 2);
+    assert_eq!(fixture.copies(), 0);
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
+    assert!(fixture.run(&["--list"]).out.contains("copy removed"));
+    assert!(fixture.tasks().contains("Its copy was removed."));
+    let history = fixture.ask(json!({"op":"resume","thread":child}));
+    assert_eq!(history["turns"][0]["answer"], json!(path));
+    let refused = fixture.run(&["--resume", child, "Try again"]);
+    assert_ne!(refused.status, 0, "{refused:?}");
+    assert!(refused.err.contains("Start a new thread in the project"), "{refused:?}");
+}
+
+#[test]
 fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child_works() {
     let mut gives = GivesCopies::new();
     let book = gives.book.display().to_string();
@@ -3193,12 +3291,13 @@ fn a_task_from_the_terminal_gets_its_own_copy_and_every_row_says_where_its_child
         gives.tasks().matches(" · done · ").count() == 2
     });
     let ended = gives.tasks();
+    let saved = "This task changed its copy. See Saved results for the project.";
     assert!(
-        row(&ended, copied).contains("\n    Changed made.\n    Its changes are in its own copy, not in the project.\n"),
+        row(&ended, copied).contains(&format!("\n    Changed made.\n    {saved}\n")),
         "{ended}"
     );
     assert!(!row(&ended, shared).contains("copy"), "{ended}");
-    assert_eq!(ended.matches("Its changes are in").count(), 1, "{ended}");
+    assert_eq!(ended.matches(saved).count(), 1, "{ended}");
     let resumed = gives.ask(json!({"op":"resume","thread":copied}));
     assert_eq!(resumed["turns"][0]["answer"], json!(path));
     assert!(!gives.book.join("made").exists());
@@ -3312,6 +3411,61 @@ fn ctrl_c_while_a_tasks_copy_is_made_gives_no_task_and_leaves_no_copy() {
     let again = Ran::of(run(gives.delegate(&options), ""));
     assert_eq!(again.status, 0, "{again:?}");
     assert_eq!((gives.children(), gives.copies()), (1, 1));
+}
+
+#[test]
+fn repeating_a_delegate_key_shows_what_the_task_needs_before_it_can_start() {
+    let lab = Lab::empty();
+    let person = lab.directory.join("runtime/crowbar-lever/person");
+    fs::create_dir_all(person.parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&person).unwrap();
+    let args = [
+        "delegate",
+        "t-1",
+        "1",
+        "--harness",
+        "work",
+        "--model",
+        "one",
+        "--effort",
+        "high",
+        "--key",
+        "once",
+        "Go",
+    ];
+    let mut original = None;
+    for (copy, needs, expected) in [
+        (
+            json!({}),
+            None,
+            "task-a · Waiting for a place in this project. Limit of 1 delegate at once.",
+        ),
+        (json!({"preparing":true}), None, "task-a · Preparing its copy"),
+        (json!({}), Some("unlock"), "task-a · Unlock the keyring to go on."),
+        (
+            json!({"preparing":true}),
+            Some("unlock"),
+            "task-a · Unlock the keyring to go on.",
+        ),
+    ] {
+        let mut client = Running::start(lab.agent(&args));
+        let (mut lever, _) = listener.accept().unwrap();
+        assert_eq!(read_framed(&mut lever)["version"], 1);
+        write_framed(&mut lever, &json!({"version":1}));
+        let request = read_framed(&mut lever);
+        assert_eq!(request["op"], "delegate");
+        assert_eq!(request["key"], "once");
+        assert_eq!(original.get_or_insert_with(|| request.clone()), &request);
+        let mut reply = json!({"reply":"delegated","thread":"t-1","turn":1,"key":"once","group":"g-1",
+            "tasks":[{"task":"task-a","after":[],"project_limit":1,"access":"parent","mode":"full-access","copy":copy}]});
+        if let Some(need) = needs {
+            reply["tasks"][0]["needs"] = json!(need);
+        }
+        write_framed(&mut lever, &reply);
+        assert_eq!(client.ended(), 0, "{}", client.err.lock().unwrap());
+        let out = client.out.lock().unwrap();
+        assert_eq!(out.lines().skip(1).collect::<Vec<_>>(), [expected], "{out}");
+    }
 }
 
 #[test]
@@ -6479,4 +6633,83 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
 
     let after_status = lab.run(&["capabilities", "--json"], "");
     assert_eq!(after_status.status, 0, "{}", after_status.err);
+}
+
+#[test]
+fn terminal_selection_review_and_recovery_work_without_a_display_or_a_goal() {
+    let mut fixture = GivesCopies::new();
+    fs::write(fixture.book.join("map.png"), b"\0old").unwrap();
+    let [personal, other] = ["personal", "other"].map(|key| {
+        let launched = fixture.run(&["launch", "Book", "--copy", "current", "--key", key, "Work on a chapter"]);
+        assert_eq!(launched.status, 0, "{launched:?}");
+        let listed = fixture.ask(json!({"op":"list"}));
+        listed["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| launched.out.contains(row["thread"].as_str().unwrap()))
+            .unwrap_or_else(|| panic!("{listed}"))
+            .clone()
+    });
+    wait_for("the two independent threads to finish", || {
+        !fixture.run(&["--list"]).out.contains("(working)")
+    });
+    let copy = personal["copy_id"].as_str().unwrap();
+    let second = other["copy_id"].as_str().unwrap();
+    assert_ne!(copy, second);
+    let path = Path::new(personal["cwd"].as_str().unwrap());
+    let alternative = Path::new(other["cwd"].as_str().unwrap());
+    fs::write(path.join("text"), "proposal").unwrap();
+    fs::write(path.join("map.png"), b"\0left").unwrap();
+    fs::write(alternative.join("text"), "alternative").unwrap();
+    fs::write(alternative.join("map.png"), b"\0right").unwrap();
+    let compare = fixture.run(&["integrate", "Book", copy, second]);
+    assert_eq!(compare.status, 0, "{compare:?}");
+    let choose = |id: &str, change: &str| {
+        compare
+            .out
+            .lines()
+            .find(|line| line.contains(id) && line.contains(change))
+            .unwrap_or_else(|| panic!("{compare:?}"))
+            .split_whitespace()
+            .next()
+            .unwrap()
+    };
+    let change = choose(copy, "Edit text");
+    let image = choose(second, "Edit map.png");
+    let mut line = vec!["integrate", "Book", copy, second, "--keep", change, "--keep", image];
+    let preview = fixture.run(&line);
+    assert_eq!(preview.status, 0, "{preview:?}");
+    assert!(preview.out.contains("-current"), "{preview:?}");
+    assert!(preview.out.contains("+proposal"));
+    let digest = preview.out.split("--apply ").nth(1).unwrap().trim();
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
+    line.extend(["--apply", digest]);
+    let applied = fixture.run(&line);
+    assert_eq!(applied.status, 0, "{applied:?}");
+    assert!(applied.out.contains("Applied · no project check"));
+    let point = applied.out.split_whitespace().last().unwrap();
+    assert!(point.starts_with("i-"));
+    let history = fixture.run(&["integrations", "Book"]);
+    assert!(history.out.contains(point));
+    for row in [&personal, &other] {
+        assert!(history.out.contains(row["copy_id"].as_str().unwrap()));
+        assert!(history.out.contains(row["thread"].as_str().unwrap()));
+    }
+    let review = fixture.run(&["integration", "Book", point]);
+    assert_eq!(review.status, 0, "{review:?}");
+    assert!(review.out.contains("Recovery preview"));
+    let restore = review.out.split("--recover ").nth(1).unwrap().trim();
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"proposal");
+    assert_eq!(fs::read(fixture.book.join("map.png")).unwrap(), b"\0right");
+    let recovered = fixture.run(&["integration", "Book", point, "--recover", restore]);
+    assert_eq!(recovered.status, 0, "{recovered:?}");
+    assert!(recovered.out.contains("Recovered"));
+    assert_eq!(fs::read(fixture.book.join("text")).unwrap(), b"current");
+    assert_eq!(fs::read(fixture.book.join("map.png")).unwrap(), b"\0old");
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"proposal");
+    assert_eq!(fs::read(path.join("map.png")).unwrap(), b"\0left");
+    assert_eq!(fs::read(alternative.join("text")).unwrap(), b"alternative");
+    assert_eq!(fs::read(alternative.join("map.png")).unwrap(), b"\0right");
+    assert_ne!(fixture.run(&["integrate", "Book", copy, "--apply", digest]).status, 0);
 }

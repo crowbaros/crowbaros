@@ -133,8 +133,10 @@ fn status_reply_accepts_object_partial_object_and_string_harnesses() {
 #[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
+        conversation: None,
         request: None,
         draft_key: None,
+        expected_mode: None,
         expected_start: None,
         project: None,
         thread: Some("t-1".into()),
@@ -160,8 +162,10 @@ fn client_request_and_reply_roundtrip() {
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
 
     let img_req = ClientRequest::Send {
+        conversation: None,
         request: None,
         draft_key: None,
+        expected_mode: None,
         expected_start: None,
         project: None,
         thread: Some("t-1".into()),
@@ -557,6 +561,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
         ]
     }))
     .unwrap();
+    assert_eq!(legacy.visiting, None);
     assert_eq!(legacy.pointer_display, None);
     assert_eq!(legacy.windows[0].display, None);
     assert_eq!(legacy.windows[0].mode, None);
@@ -566,6 +571,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
 
     let enriched: DesktopContext = serde_json::from_value(json!({
         "workspace": 2,
+        "visiting": "t-2",
         "active": {
             "id": "0x2",
             "app_id": "com.crowbaros.Editor",
@@ -597,6 +603,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots() {
         ]
     }))
     .unwrap();
+    assert_eq!(enriched.visiting.as_deref(), Some("t-2"));
     assert_eq!(enriched.pointer_display.as_deref(), Some("HDMI-A-1"));
     assert_eq!(enriched.windows[0].display.as_deref(), Some("DP-1"));
     assert_eq!(enriched.windows[0].mode.as_deref(), Some("tiled"));
@@ -2485,6 +2492,34 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 }
 
 #[test]
+fn finished_task_removal_reaches_the_drawer_and_no_late_event_restores_the_copy() {
+    let frame = json!({
+        "access":"parent","mode":"full-access","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+        "copy":{"copy_id":"c-one","copy_path":"/state/copies/c-one","copy_source":"/work/Book"}
+    });
+    let task = |value: &Value| serde_json::from_value::<TaskSummary>(value.clone()).unwrap();
+    let kept = task(&frame);
+    let mut gone = frame.clone();
+    gone["copy"]["copy_removed"] = json!(true);
+    let removed = task(&gone);
+    assert!(removed.supersedes(&kept));
+    assert!(!removed.supersedes(&removed));
+    assert!(!kept.supersedes(&removed));
+    let mut updated = removed.clone();
+    updated.mode = "ask-first".into();
+    assert!(updated.supersedes(&removed));
+    for copy in [frame["copy"].clone(), Value::Null] {
+        let mut stale = frame.clone();
+        stale["mode"] = json!("ask-first");
+        stale["copy"] = copy;
+        assert!(!task(&stale).supersedes(&removed));
+    }
+    gone["copy"]["copy_id"] = json!("c-other");
+    assert!(!task(&gone).supersedes(&kept));
+}
+
+#[test]
 fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
     let original: TaskSummary = serde_json::from_value(json!({
         "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
@@ -3119,6 +3154,23 @@ fn a_waiting_task_says_what_it_waits_for_until_it_ends() {
 }
 
 #[test]
+fn a_delegate_waiting_to_answer_has_already_started() {
+    let mut wire = serde_json::to_value(held_assignment()).unwrap();
+    wire["state"] = json!("working");
+    wire["ended"] = Value::Null;
+    wire["recovery"] = Value::Null;
+    wire["delegates"] = json!({"working":0, "awaited":true, "project_limit":1});
+    let task: TaskSummary = serde_json::from_value(wire).unwrap();
+    assert!(!task.waits_to_start() && !task.unstarted());
+    assert_eq!(task.wait_status(), None);
+    assert_eq!(
+        task.delegates_status().as_deref(),
+        Some("Waiting for a project place to answer. Limit of 1 delegate at once.")
+    );
+    assert_eq!(serde_json::to_value(&task).unwrap()["delegates"]["project_limit"], 1);
+}
+
+#[test]
 fn capacity_says_how_deep_a_thread_is_and_what_the_threads_above_it_leave() {
     let place = json!({"limit":3,"active":1,"available":2});
     let mut whole = place.clone();
@@ -3612,6 +3664,60 @@ fn an_order_is_in_the_request_the_receipt_and_the_task_and_only_when_there_is_on
     assert_eq!(serde_json::to_value(typed).unwrap(), task);
     task.as_object_mut().unwrap().remove("after");
     assert!(!serde_json::from_value::<TaskSummary>(task).unwrap().waits_to_start());
+}
+
+#[test]
+fn a_project_queue_has_an_identity_and_reason_without_changing_the_assignment() {
+    for limit in DelegationSettings::ACTIVE {
+        let mut member =
+            json!({"task":"entry","after":[],"project_limit":limit,"access":"parent","mode":"full-access"});
+        let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+        assert!(
+            matches!(&typed.outcome, DelegateOutcome::Waits { project_limit: Some(n), after, .. }
+            if *n == limit && after.is_empty())
+        );
+        assert_eq!(serde_json::to_value(typed).unwrap(), member);
+        for need in StartNeed::KNOWN {
+            member["needs"] = json!(need);
+            let typed: DelegateMember = serde_json::from_value(member.clone()).unwrap();
+            assert_eq!(serde_json::to_value(typed).unwrap(), member);
+            assert_eq!(
+                task_start_status(Some(need), Some(limit), true).as_deref(),
+                need.sentence()
+            );
+        }
+        let mut task = json!({"access":"parent","mode":"full-access","id":"entry","group":"g","turn":1,"position":0,
+            "state":"starting","instance":"i","model":"m","started":1,"project_limit":limit});
+        let queued: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+        assert!(queued.waits_to_start() && queued.can_stop_group());
+        assert_eq!(queued.wait_status(), Some(project_wait(limit)));
+        assert_eq!(serde_json::to_value(queued).unwrap(), task);
+        task["needs"] = json!("unlock");
+        let blocked: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+        assert!(blocked.wait_status().unwrap().contains("Unlock"));
+        task["state"] = json!("stopped");
+        let stopped: TaskSummary = serde_json::from_value(task).unwrap();
+        assert!(stopped.unstarted() && !stopped.waits_to_start());
+        assert!(stopped.wait_status().is_none());
+    }
+}
+
+#[test]
+fn a_queued_copy_names_the_current_step_without_losing_its_project_limit() {
+    for limit in DelegationSettings::ACTIVE {
+        let mut row = json!({"access":"parent","mode":"full-access","id":"entry","group":"g","turn":1,"position":0,
+            "state":"starting","instance":"i","model":"m","started":1,"project_limit":limit,"copy":{}});
+        let waiting: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(waiting.wait_status(), Some(project_wait(limit)));
+        row["copy"]["preparing"] = json!(true);
+        let making: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(making.wait_status().as_deref(), Some("Preparing its copy"));
+        assert!(making.waits_to_start() && making.can_stop_group() && making.supersedes(&waiting));
+        assert_eq!(serde_json::to_value(&making).unwrap(), row);
+        row["needs"] = json!("unlock");
+        let blocked: TaskSummary = serde_json::from_value(row).unwrap();
+        assert!(blocked.wait_status().unwrap().contains("Unlock"));
+    }
 }
 
 #[test]

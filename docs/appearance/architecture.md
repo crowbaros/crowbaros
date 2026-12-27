@@ -8,9 +8,9 @@ There are two things, and each has one owner.
 
 - **The library** holds every theme the person can use. A theme is one
   design in one tone, dark or light: a palette, credits and wallpapers.
-- **The desktop** is one record: a copy of the applied theme, its wallpaper
-  and the person's preferences. It holds the desktop before the last change
-  too, for Undo.
+- **The desktop** is one record: a copy of the applied theme, its wallpaper,
+  the person's preferences and the lock screen's own wallpaper, if it has one.
+  It holds the desktop before the last change too, for Undo.
 
 Editing changes the library and never the desktop. Applying copies a theme
 from the library to the desktop and never changes the library. A theme that
@@ -48,6 +48,20 @@ it saves. The person's [other wallpapers](#wallpapers) are read from their
 folder each time. A built-in wallpaper must decode from the same asset the shell
 draws. Missing or damaged artwork leaves the pin in place.
 
+## The lock screen's wallpaper
+
+The [lock screen](../../libs/crowbar-theme/README.md#lock-screen) follows the
+desktop's wallpaper and its adjustments, or has its own. Its own is saved like a
+pinned one, with its own Fit, Dim and Tint, and no change of the desktop reaches
+it. The launcher sends its header and pixels beside the desktop's, also before
+anyone has unlocked. Its layout is a preference. Undo returns both with the
+desktop they were saved with. A damaged picture falls back to the desktop's
+wallpaper, because nothing about a picture may keep a person from unlocking.
+
+The [actions](../../libs/crowbar-actions/README.md#lock-screen) change it apart
+from the desktop's. An app that replaces or releases it checks that it is still
+the one the person saw.
+
 ## Wallpaper on each display
 
 The [shell](../../apps/shell/src/chrome/background.rs) opens one background
@@ -67,7 +81,8 @@ to, applied or not, resolves to
 the system collection and the bundled revision, selected file, dimensions
 and normalized pixels agree. It sends the theme ID, family and filename
 with the bounded picture. The catalog separately reports the family
-supplying the active artwork. The person's edit of a theme
+supplying the active artwork, and the one supplying the lock screen's own.
+The person's edit of a theme
 removes that family even when the picture revision stays the same. Theme packages contain
 data only.
 
@@ -118,6 +133,7 @@ theme. Every other choice is the person's and holds for all themes.
 | Fit, dim and tint of the wallpaper | The person's choice, for every wallpaper |
 | Style, density, corners, window borders, bar and dock size | The person's preferences. **By style** and **By density** follow the first two. The shadow belongs to the style |
 | Fonts, text size, icons, cursor | The person's preferences |
+| Lock screen | The person's layout. Its own wallpaper with its own fit, dim and tint, else the desktop's |
 | Reduced motion | The person's preference. A theme cannot turn motion back on |
 | Protected asks | Fulcrum. It takes only the canvas tone |
 
@@ -231,8 +247,8 @@ interruptions, concurrent readers and writers, restarts and damaged files.
 ## Apply, preview and recovery
 
 **Apply.** One operation, [`apply`](../../libs/crowbar-actions/src/appearance/change.rs),
-takes a theme, a wallpaper, preferences or any of them together. It decodes
-and checks pictures first, takes the lock, checks that the theme and its
+takes a theme, a wallpaper, preferences, the lock screen's wallpaper or any
+of them together. It decodes and checks pictures first, takes the lock, checks that the theme and its
 files are still the ones it read, merges the change into the latest desktop
 and saves one revision. Two callers changing different settings both
 succeed. One that must not act on a desktop the person has not seen passes
@@ -876,11 +892,11 @@ them.
 | [`theme artwork`](#agent-artwork) | No arguments to check, an offer with a prompt and optional reference to generate, or an offer with a picture to return | Availability, or a new theme |
 | `theme preview`, `theme cancel` | ID with an optional background, or a trial ID | Trial ID, sequence and base revision, or the current revision |
 | `theme apply` | ID with an optional background or trial ID | The saved desktop and the result for each app |
-| [`wallpaper list`](#wallpapers) | No arguments | The wallpaper on the desktop and every other with its ID and themes |
-| `wallpaper set`, `wallpaper next` | A background of the applied theme, an ID from the list or a solid color or gradient, or no arguments | The saved desktop |
-| `wallpaper adjust` | Any of fit, dim, tint and keep | The saved desktop |
+| [`wallpaper list`](#wallpapers) | No arguments | The wallpapers on the desktop and the lock screen, and every one with its ID and themes |
+| `wallpaper set`, `wallpaper next` | A background of the applied theme, an ID from the list or a solid color or gradient, or no arguments. `set` can target the lock screen | The saved desktop |
+| `wallpaper adjust` | Any of fit, dim, tint and keep, for the desktop or the lock screen | The saved desktop |
 | `wallpaper add`, `wallpaper remove` | A local image, or an ID of the person's own | The ID. The desktop stays |
-| `wallpaper pin`, `wallpaper follow` | A local image, or no arguments | The saved desktop with the picture pinned or released |
+| `wallpaper pin`, `wallpaper follow` | A local image, or nothing, for the desktop or the lock screen | The saved desktop with the picture pinned or released |
 | `theme validate` | A local bundle | Validation findings |
 | [`theme export`](#portable-export) | A theme and version or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |

@@ -121,6 +121,7 @@ impl Browser {
                     origin: info.as_ref().map(|info| info.origin),
                     plain: shown.plain.map(|plain| plain.kind),
                     keep: true,
+                    ..Status::default()
                 },
                 info,
             });

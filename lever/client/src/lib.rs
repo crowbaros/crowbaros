@@ -9,7 +9,9 @@ mod commands;
 mod connection;
 mod ended;
 mod files_before;
+mod fleet;
 mod home;
+mod integration;
 mod links;
 mod notes;
 mod onboarding;
@@ -41,6 +43,10 @@ pub fn run() -> ExitCode {
             println!("{}", home::USAGE);
             return ExitCode::SUCCESS;
         }
+        Ok(Command::FleetHelp) => {
+            println!("{}", fleet::USAGE);
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::Home { mut request, json }) => {
             if let Err(why) = home::input(&mut request) {
                 eprintln!("crowbar-agent: {why}");
@@ -55,10 +61,10 @@ pub fn run() -> ExitCode {
         Ok(Command::Login { instance }) => return onboarding::login(instance.as_deref()),
         Ok(asked) => asked,
         Err(why) => {
-            let usage = if args.first().is_some_and(|arg| arg == "home") {
-                home::USAGE
-            } else {
-                USAGE
+            let usage = match args.first().map(String::as_str) {
+                Some("home") => home::USAGE,
+                Some("fleet") => fleet::USAGE,
+                _ => USAGE,
             };
             eprintln!("crowbar-agent: {why}\n{usage}");
             return ExitCode::from(2);
@@ -123,6 +129,7 @@ pub fn run() -> ExitCode {
         Command::DefaultMode { mode } => commands::default_mode(&mut lever, mode.as_deref()),
         Command::DefaultStart { update } => commands::default_start(&mut lever, update.clone()),
         Command::Home { request, json } => home::execute(&mut lever, request, *json),
+        Command::Fleet(action) => fleet::execute(&mut lever, action),
         Command::HomeProjects => home::projects(&mut lever),
         Command::Harnesses => commands::harnesses(&mut lever),
         Command::HarnessesCheck { instance } => commands::harnesses_check(&mut lever, instance.as_deref()),
@@ -135,11 +142,16 @@ pub fn run() -> ExitCode {
         Command::Projects => commands::projects(&mut lever),
         Command::Notes(request) => notes::execute(&mut lever, request),
         Command::Copies(request) => places::copies(&mut lever, request),
+        Command::Integrate(request) => integration::run(&mut lever, request),
+        Command::RemoveCopy(target) => commands::remove_copy(&mut lever, target),
         Command::FilesBefore(request) => files_before::preview(&mut lever, request),
         Command::RestoreFiles(request) => files_before::restore(&mut lever, request),
+        Command::Goals(request) => talk::project::goals::execute(&mut lever, request),
+        Command::Project(request) => talk::project::open(&mut lever, request.clone()),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopRunning { thread, act } => commands::stop_command(&mut lever, thread, act),
+        Command::WithdrawTask { thread, task } => commands::withdraw_task(&mut lever, thread, task),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
@@ -161,14 +173,16 @@ pub fn run() -> ExitCode {
         Command::CapabilityStatus { json } => commands::capability_status(&mut lever, *json),
         Command::GenerateImage(args) => commands::generate_image(&mut lever, args),
         Command::Status => commands::status(&mut lever),
-        Command::Login { .. } | Command::Help | Command::HomeHelp | Command::Version => Ok(Ended::Done),
+        Command::Login { .. } | Command::Help | Command::HomeHelp | Command::FleetHelp | Command::Version => {
+            Ok(Ended::Done)
+        }
     };
     const {
         assert!(128 + libc::SIGINT == 130);
     }
     match ended {
         Ok(Ended::Done) => ExitCode::SUCCESS,
-        Ok(Ended::Failed | Ended::Refused) => ExitCode::FAILURE,
+        Ok(Ended::Failed | Ended::Refused | Ended::ProjectChanged) => ExitCode::FAILURE,
         // 128 + SIGINT: conventional exit status for Ctrl-C interruption.
         Ok(Ended::Stopped) => ExitCode::from(130),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => ExitCode::from(130),

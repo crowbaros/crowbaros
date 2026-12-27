@@ -1,5 +1,6 @@
 mod access_orders;
 mod antigravity;
+mod fleet;
 mod forks;
 mod groups;
 mod instances;
@@ -180,6 +181,7 @@ fn native_turns_stream_once_and_approvals_expire() {
         let (_, turn) = send(&mut peer, Some(&tid), "run");
         let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
         assert_eq!(req["state"], "waiting", "{req}");
+        assert!(req["act"].is_string(), "{req}");
         let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":choice});
         assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
         let events = turn_events(&mut peer, &tid, turn);
@@ -192,6 +194,119 @@ fn native_turns_stream_once_and_approvals_expire() {
     for key in ["never-persist", "native-", "CROWBAR_MCP", "turn/start"] {
         assert!(!record.contains(key));
     }
+}
+
+#[test]
+fn questions_keep_their_answers_and_subagent_without_creating_an_act() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    for (text, helper_asked) in [
+        ("Review questions", false),
+        ("Helper questions", true),
+        ("Reused helper questions", true),
+    ] {
+        for skip in [false, true] {
+            let (thread, turn) = send(&mut peer, None, text);
+            let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
+            assert_eq!(req["kind"], "question", "{req}");
+            assert!(req["act"].is_null(), "{req}");
+            assert_eq!(req["subagent"].is_string(), helper_asked);
+            let mut expected: Value = serde_json::from_str(include_str!(
+                "../../../libs/crowbar-protocol/tests/fixtures/codex-question.json"
+            ))
+            .unwrap();
+            expected["request"] = req["request"].clone();
+            if helper_asked {
+                expected["subagent"] = req["subagent"].clone();
+            }
+            let choice = if skip { "no" } else { "reply" };
+            let mut answer = json!({"op":"answer","thread":thread,"request":req["request"],"answer":choice});
+            if !skip {
+                answer["responses"] = json!({"draft":"choice-2","part":"Recovery"});
+            } else {
+                expected["answer"] = json!("no");
+                for q in expected["questions"].as_array_mut().unwrap() {
+                    q.as_object_mut().unwrap().remove("answer");
+                }
+            }
+            assert_eq!(call(&mut peer, answer)["reply"], "ok");
+            let events = turn_events(&mut peer, &thread, turn);
+            let result = if skip { "Skipped." } else { "Reviewed." };
+            let continuation = if helper_asked { "Checked." } else { result };
+            let kind = if helper_asked { "subagent-text" } else { "text" };
+            let live: String = events
+                .iter()
+                .filter(|e| e["event"] == kind)
+                .filter_map(|e| e["text"].as_str())
+                .collect();
+            assert_eq!(live, format!("\n\n{continuation}"));
+            let whole = format!("One detail.\n\n{continuation}");
+
+            let saved = resume(&mut peer, &thread);
+            let record = &saved["turns"][0];
+            assert_eq!(record["acts"], json!([]));
+            assert_eq!(record["requests"], json!([expected]));
+            assert_eq!(record["answer"], if helper_asked { result } else { &whole });
+            if helper_asked {
+                let helper = &record["subagents"][0];
+                assert_eq!(helper["messages"][0]["text"], whole);
+                assert_eq!(helper["subagent"], req["subagent"]);
+                assert_eq!(helper["acts"], json!([]));
+            }
+            check_older_question_links(&lever, &mut peer, &thread, record, helper_asked);
+        }
+    }
+}
+
+fn check_older_question_links(
+    lever: &RunningLever,
+    peer: &mut UnixStream,
+    thread: &str,
+    record: &Value,
+    helper_asked: bool,
+) {
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    let insert = if helper_asked {
+        "INSERT INTO subagent_acts (id,thread_id,subagent_id,harness_call_id,kind,title,state,seq)
+         SELECT 'act-'||id,thread_id,subagent_id,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
+    } else {
+        "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+         SELECT 'act-'||id,thread_id,turn_number,'ask',kind,'Codex has a question','pending',1 FROM requests WHERE thread_id=?1"
+    };
+    db.execute(insert, [thread]).unwrap();
+    db.execute(
+        "UPDATE requests SET act_id='act-'||id,title='Codex has a question' WHERE thread_id=?1",
+        [thread],
+    )
+    .unwrap();
+    let older = resume(peer, thread);
+    let old = &older["turns"][0];
+    assert_eq!(old["acts"], record["acts"]);
+    assert_eq!(old["subagents"], record["subagents"]);
+    assert_eq!(old["requests"], record["requests"]);
+    db.execute(
+        "INSERT INTO requests (id, thread_id, turn_number, act_id, subagent_id, kind, title, answers, state, answer, seq, questions)
+         SELECT 'repeat-'||id, thread_id, turn_number, act_id, subagent_id, kind, title, answers, state, 'never', seq+1, ?2
+         FROM requests WHERE thread_id=?1",
+        rusqlite::params![thread, r#"[{"id":"retry","prompt":"When?"}]"#],
+    ).unwrap();
+    let repeat = resume(peer, thread);
+    let second = &repeat["turns"][0]["requests"][1];
+    assert_eq!(second["answer"], "never");
+    assert_eq!(second["title"], "Question");
+    assert!(second["act"].is_null());
+    let table = if helper_asked { "subagent_acts" } else { "acts" };
+    db.execute(
+        &format!("UPDATE {table} SET kind='other',state='done',title='Read notes' WHERE thread_id=?1"),
+        [thread],
+    )
+    .unwrap();
+    let with_work = resume(peer, thread);
+    let turn = &with_work["turns"][0];
+    let owner = if helper_asked { &turn["subagents"][0] } else { turn };
+    assert_eq!(owner["acts"][0]["title"], "Read notes");
+    assert!(turn["requests"][0]["act"].is_null());
 }
 
 #[test]
@@ -742,10 +857,8 @@ fn a_fresh_read_only_session_must_confirm_its_folder_and_restrictions_before_the
     }
 }
 
-#[test]
-fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_directions() {
-    let dir = TempDir::new();
-    let script = dir.0.join("acp.json");
+fn different_access_policies(dir: &Path) -> RunningLever {
+    let script = dir.join("acp.json");
     std::fs::write(
         &script,
         json!({"modes":false,"models":[{"id":"other-model","name":"Other"}],
@@ -755,7 +868,71 @@ fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_dir
     .unwrap();
     let instance = json!({"id":"other","kind":"acp","name":"Other","enabled":true,
         "program":crate::common::stub_bin(),"args":["--script",script]});
-    let lever = start_with_instances(&dir.0, vec![instance]);
+    start_with_instances(dir, vec![instance])
+}
+
+#[test]
+fn a_project_receipt_survives_choose_access_without_authorizing_a_new_message() {
+    let dir = TempDir::new();
+    let lever = different_access_policies(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let folder = dir.0.join("Book");
+    let saved = call(&mut peer, json!({"op":"open-project","path":folder,"create":true}));
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let project = &saved["project"];
+    let mut message = json!({"op":"send","project":project,"conversation":project,"cwd":folder,
+        "draft_key":"index","instance":"other","text":"Check the index","expected_mode":"ask-first"});
+    let sent = call(&mut peer, message.clone());
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 1)), "other answer");
+    drop(peer);
+    let mut drawer = handshake(&lever.surface);
+    let moved = call(
+        &mut drawer,
+        json!({"op":"set-model","thread":thread,"instance":"fixture","model":"fixture"}),
+    );
+    assert_eq!(moved["reply"], "model-set", "{moved}");
+    let mut peer = handshake(&lever.person);
+    let pending = resume(&mut peer, thread);
+    assert_eq!(pending["mode"], "choose-access", "{pending}");
+
+    message["expected_mode"] = json!("choose-access");
+    message.as_object_mut().unwrap().remove("project");
+    message.as_object_mut().unwrap().remove("cwd");
+    message["thread"] = json!(thread);
+    let recovered = call(&mut peer, message.clone());
+    assert_eq!(recovered["reply"], "draft-resolved", "{recovered}");
+    assert_eq!(recovered["thread"], thread);
+    assert_eq!(recovered["key"], "index");
+    message["text"] = json!("Send new work");
+    assert_eq!(call(&mut peer, message.clone())["reply"], "error");
+    message["draft_key"] = json!("new");
+    for mode in [Value::Null, json!("ask-first")] {
+        message["mode"] = mode;
+        let refused = call(&mut peer, message.clone());
+        assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    }
+    let still = resume(&mut peer, thread);
+    assert_eq!(still["pending_move"], pending["pending_move"]);
+    assert_eq!(still["mode"], "choose-access");
+    assert_eq!(still["turns"].as_array().unwrap().len(), 1);
+    assert!(still["turns"][0].get("queued").is_none());
+    assert!(!dir.0.join("opened").exists());
+
+    message["instance"] = json!("fixture");
+    message["mode"] = json!("read-only");
+    message["expected_mode"] = json!("read-only");
+    let allowed = call(&mut peer, message);
+    assert_eq!(allowed["reply"], "sent", "{allowed}");
+    assert_eq!(text_of(&turn_events(&mut peer, thread, 2)), "answered");
+    assert_eq!(resume(&mut peer, thread)["mode"], "read-only");
+}
+
+#[test]
+fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_directions() {
+    let dir = TempDir::new();
+    let lever = different_access_policies(&dir.0);
     let mut peer = handshake(&lever.person);
     let initial = call(
         &mut peer,
@@ -995,6 +1172,7 @@ fn a_child_can_finish_its_request_after_the_parent_turn_ends() {
         .find(|v| v["event"] == "request" && v["state"] == "waiting")
         .unwrap_or_else(|| panic!("{events:?}"));
     assert!(req["subagent"].is_string(), "{req}");
+    assert!(req["act"].is_string(), "{req}");
     let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":"once"});
     assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
     read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "done");
@@ -2237,6 +2415,7 @@ fn a_surface_can_follow_the_parent_beside_a_delegate_and_only_answer_the_asking_
     let child_record = resume(&mut surface, child);
     let req = &child_record["turns"][0]["requests"][0];
     assert_eq!(req["questions"][0]["prompt"], "Which change should I check?");
+    assert!(req["act"].is_null(), "{req}");
     let context = json!({"op":"task-parent","thread":child});
     assert_eq!(call(&mut peer, context.clone())["code"], "unsupported");
     let beside = call(&mut surface, context.clone());

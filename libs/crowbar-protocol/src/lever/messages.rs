@@ -150,9 +150,13 @@ pub enum DelegateOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<Box<super::TaskCopy>>,
     },
-    /// Starts once the tasks named here have succeeded.
+    /// Admitted and waiting for prerequisites or a project place.
     Waits {
         after: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_limit: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needs: Option<super::StartNeed>,
         access: DelegateAccess,
         mode: String,
         /// Why the delegate gets less access than its parent although nobody
@@ -241,6 +245,8 @@ pub enum ClientRequest {
     },
     Resume {
         thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     SearchHistory(HistoryQuery),
     OpenHistory {
@@ -318,12 +324,17 @@ pub enum ClientRequest {
     },
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
         /// The client's own ID for this message. A refusal carries it back.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_start: Option<Box<ProjectStart>>,
+        /// The access shown for this project message. Reject a change before accepting it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_mode: Option<String>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry: Option<super::SendRetry>,
@@ -374,6 +385,10 @@ pub enum ClientRequest {
     StopCommand {
         thread: String,
         act: String,
+    },
+    WithdrawTask {
+        thread: String,
+        task: String,
     },
     StopGroup {
         thread: String,
@@ -457,6 +472,8 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    ProjectGoals(super::ProjectGoals),
+    ChangeGoal(Box<super::ChangeGoal>),
     ProjectNotes(super::FindNotes),
     KeepNote(super::KeepNote),
     ForgetNote(super::ForgetNote),
@@ -485,6 +502,9 @@ pub enum ClientRequest {
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
+    ReviewCopies(super::ReviewCopies),
+    IntegrateCopies(super::IntegrateCopies),
+    RemoveCopies(super::RemoveCopies),
     CheckWorkFolder(super::CheckWorkFolder),
     CancelProjectCopy(CancelProjectCopy),
     OpenProject {
@@ -641,6 +661,7 @@ pub enum ClientRequest {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeRequest),
+    Fleet(Box<super::FleetRequest>),
     Guidance(super::GuidanceTarget),
     CapabilityStatus,
     ThreadImageStatus {
@@ -725,7 +746,7 @@ pub enum ClientRequest {
 impl ClientRequest {
     /// Writes the request as one frame, wiping the encoded private answer after use.
     pub fn write_to(&self, stream: &mut impl std::io::Write) -> std::io::Result<()> {
-        if matches!(self, Self::AnswerSecret { .. }) {
+        if matches!(self, Self::AnswerSecret { .. } | Self::Fleet(_)) {
             crowbar_ipc::frames::write_private_frame(stream, self, 512 * 1024)
         } else {
             crowbar_ipc::frames::write_frame(stream, self)
@@ -821,6 +842,8 @@ pub enum Reply {
     DraftResolved {
         key: String,
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        retired: bool,
     },
     /// `switches` is what a thread this message began starts with.
     Sent {
@@ -900,6 +923,8 @@ pub enum Reply {
         project: String,
         revision: String,
     },
+    ProjectGoals(super::GoalPage),
+    GoalChanged(Box<super::GoalChanged>),
     ProjectNotes(super::FoundNotes),
     NoteKept {
         project: String,
@@ -934,6 +959,11 @@ pub enum Reply {
         copies: Vec<ProjectCopyStatus>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    CopyReview(Box<super::CopyReview>),
+    CopyIntegration(Box<super::IntegrationResult>),
+    CopiesRemoved {
+        copies: Vec<String>,
     },
     WorkFolder(Box<super::WorkFolder>),
     ProjectSaved {
@@ -1034,6 +1064,7 @@ pub enum Reply {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeReply),
+    Fleet(Box<super::FleetReply>),
     Guidance(super::Guidance),
     /// Lever could not say what applies to this target.
     GuidanceRefused {
@@ -1162,6 +1193,11 @@ pub enum Event {
         waiting: Vec<String>,
     },
     ProjectScript(Box<super::ProjectScriptRun>),
+    GoalsChanged {
+        version: u8,
+        project: String,
+        thread: String,
+    },
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {
         project: String,

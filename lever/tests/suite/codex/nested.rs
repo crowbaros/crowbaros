@@ -482,7 +482,7 @@ fn a_delegate_that_crashed_takes_the_results_it_asked_for_only_when_the_person_s
     for report in ["each", "group"] {
         let dir = TempDir::new();
         std::fs::write(dir.0.join("sums-up"), "").unwrap();
-        let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut two = give("two", &["part 1", "part 2"]);
         two["arguments"]["report"] = json!(report);
         plan(&dir.0, "crash", json!({"calls":[two],"then":"leave"}));
@@ -498,6 +498,14 @@ fn a_delegate_that_crashed_takes_the_results_it_asked_for_only_when_the_person_s
             rows(&mut peer, &child).iter().all(|row| row["state"] == "done")
         });
         assert_eq!(turns(&mut peer, &child).len(), 1, "{report}");
+        let terminal = promotion::terminal(&dir.0, &lever);
+        let (ok, listed) = terminal(&["--list"], "");
+        assert!(
+            ok && listed
+                .lines()
+                .any(|l| l.starts_with(&child) && l.contains("(result on hold)")),
+            "{listed}"
+        );
         let held = rows(&mut peer, &child)[0].clone();
         let bring = json!({"op":"recover-tasks","thread":child,"group":held["group"],
             "revision":held["recovery"]["revision"],"action":{"kind":"return-results"}});
@@ -505,6 +513,13 @@ fn a_delegate_that_crashed_takes_the_results_it_asked_for_only_when_the_person_s
         assert_eq!(reply["reply"], "ok", "{reply} {held}");
         let answer = answered(&mut peer, &child, 2);
         assert!(answer.contains("Finding 1") && answer.contains("Finding 2"), "{answer}");
+        let (ok, listed) = terminal(&["--list"], "");
+        assert!(
+            ok && listed
+                .lines()
+                .all(|l| !l.starts_with(&child) || !l.contains("(result on hold)")),
+            "{listed}"
+        );
         assert_eq!(row(&mut peer, &parent, &child)["state"], "interrupted");
         assert_eq!(turns(&mut peer, &parent).len(), 1, "its task had ended");
     }

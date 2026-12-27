@@ -52,8 +52,7 @@ across every subset of a five-child tree.
 ```sh
 cargo test --locked --all-features -p crowbar-lever --test in_process review_returns::sequences
 cargo test --locked --all-features -p crowbar-lever --lib store::tests::promotion
-cargo build --locked --all-features -p crowbar-lever --examples
-cargo test --locked --all-features -p crowbar-lever --test suite codex::groups::recovery
+python3 lever/suite.py codex::groups::recovery
 ```
 
 The service visits shorter event sequences first. For example, `[] then

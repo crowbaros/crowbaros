@@ -2,6 +2,7 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
+mod fleet;
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::delegation::TargetsQuery;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 pub(super) struct PeerState {
     surface_peers: HashMap<u64, Option<String>>,
     searches: search::Searches,
+    fleet: crate::fleet::Fleet,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_sender: Option<RequestSender>,
@@ -33,8 +35,8 @@ pub(super) struct PeerState {
 }
 
 impl PeerState {
-    pub(super) fn search_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
-        self.searches.fds()
+    pub(super) fn peer_fds(&self) -> impl Iterator<Item = std::os::fd::RawFd> {
+        self.searches.fds().chain(self.fleet.fds())
     }
 
     pub(super) fn event_seq(&self) -> u64 {
@@ -216,6 +218,14 @@ impl Service {
             Err(outcome) => outcome,
         };
         match op {
+            "project-goals" | "change-goal" => {
+                let mut outcome = outcome;
+                let field = if op == "change-goal" { "key" } else { "request" };
+                if let Some(key) = value[field].as_str().filter(|s| crate::project::copies::valid_id(s)) {
+                    outcome.reply = outcome.reply.map(|reply| reply.for_request(key.to_owned()));
+                }
+                outcome
+            }
             "archive" | "delete" => {
                 let mut outcome = outcome;
                 if let Some(thread) = value.get("thread").and_then(Value::as_str) {
@@ -278,6 +288,7 @@ impl Service {
             | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
             | ClientRequest::StopCommand { .. }
+            | ClientRequest::WithdrawTask { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
@@ -306,7 +317,11 @@ impl Service {
         if (is_person || from_thread)
             && matches!(
                 request,
-                ClientRequest::Send { draft_key: Some(_), .. } | ClientRequest::ResolveDraft { .. }
+                ClientRequest::Send {
+                    conversation: None,
+                    draft_key: Some(_),
+                    ..
+                } | ClientRequest::ResolveDraft { .. }
             )
         {
             return error_outcome(ErrorCode::Unauthorized, "Only the drawer can reconcile a draft.");
@@ -329,7 +344,13 @@ impl Service {
         if matches!(
             request,
             ClientRequest::ListProjects(_)
+                | ClientRequest::Send {
+                    conversation: Some(_),
+                    ..
+                }
                 | ClientRequest::UpdateProject(_)
+                | ClientRequest::ProjectGoals(_)
+                | ClientRequest::ChangeGoal(_)
                 | ClientRequest::ProjectNotes(_)
                 | ClientRequest::KeepNote(_)
                 | ClientRequest::ForgetNote(_)
@@ -344,6 +365,9 @@ impl Service {
                 | ClientRequest::ChooseForkCopy(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
+                | ClientRequest::IntegrateCopies(_)
+                | ClientRequest::ReviewCopies(_)
+                | ClientRequest::RemoveCopies(_)
                 | ClientRequest::CheckWorkFolder(_)
                 | ClientRequest::PreviewRecoveryPoint(_)
                 | ClientRequest::RestoreRecoveryPoint(_)
@@ -400,6 +424,29 @@ impl Service {
         if from_thread && let Some(refusal) = self.refuse_thread_history(&request) {
             return refusal;
         }
+        if let ClientRequest::Resume {
+            thread,
+            conversation: Some(project),
+        } = &request
+        {
+            return self.resume_conversation(project, thread);
+        }
+        if let ClientRequest::Resume { thread, .. } = &request
+            && let Err(error) = self.recorded().check_kept_copy(thread)
+        {
+            if error.code() == ErrorCode::StorageError {
+                return error_outcome(error.code(), error.message());
+            }
+            return self.resume_from_store(thread);
+        }
+        if let ClientRequest::Send {
+            thread: Some(thread), ..
+        }
+        | ClientRequest::Recheck { thread, .. } = &request
+            && let Err(error) = self.recorded().check_kept_copy(thread)
+        {
+            return error_outcome(error.code(), error.message());
+        }
         if matches!(request, ClientRequest::Waits { .. } | ClientRequest::EndWait { .. }) {
             self.load_later_waits(log);
         }
@@ -434,7 +481,9 @@ impl Service {
         }
         if !from_thread
             && let ClientRequest::Send {
-                thread: Some(thread), ..
+                thread: Some(thread),
+                conversation: None,
+                ..
             }
             | ClientRequest::Recheck { thread, .. } = &request
         {
@@ -516,6 +565,7 @@ impl Service {
                 self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
+            ClientRequest::Fleet(request) => self.handle_fleet(peer_id, *request),
             ClientRequest::AgentHome(request) => {
                 if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
                     return error_outcome(
@@ -595,6 +645,8 @@ impl Service {
                 request,
             } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.update_project(peer_id, is_person, change),
+            ClientRequest::ProjectGoals(query) => self.project_goals(query, log),
+            ClientRequest::ChangeGoal(request) => self.change_goal(&request, is_person, log),
             ClientRequest::ProjectNotes(query) => self.person_notes(query, log),
             ClientRequest::KeepNote(request) => self.keep_note(request, log),
             ClientRequest::ForgetNote(request) => self.forget_note(request, log),
@@ -605,6 +657,9 @@ impl Service {
             ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
+            ClientRequest::IntegrateCopies(request) => self.integrate_copies(peer_id, is_person, request),
+            ClientRequest::ReviewCopies(request) => self.review_copies(peer_id, request, None),
+            ClientRequest::RemoveCopies(request) => self.confirm_copy_removal(peer_id, &request.confirmation, log),
             ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),
             ClientRequest::PreviewRecoveryPoint(request) => self.preview_recovery_point(peer_id, request),
             ClientRequest::RestoreRecoveryPoint(request) => self.restore_recovery_point(peer_id, request),
@@ -725,6 +780,7 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopCommand { thread, act } => self.handle_stop_command(&thread, &act),
+            ClientRequest::WithdrawTask { thread, task } => self.withdraw_task(&thread, task),
             ClientRequest::StopGroup { thread, group } => {
                 match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),
@@ -832,6 +888,7 @@ impl Service {
     /// An in-flight `session/set_config_option` RPC keeps its thread locked
     /// until the harness answers, with `peer_id` cleared so no reply is sent.
     pub fn on_peer_gone(&mut self, peer_id: u64) {
+        self.peers.fleet.disconnect(peer_id);
         self.peers.searches.cancel(peer_id);
         let was_surface = self.peers.forget_surface_peer(peer_id);
         let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
@@ -875,6 +932,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
         "agent-home"
+        | "fleet"
         | "delegate"
         | "set-project-delegation"
         | "set-project-start"

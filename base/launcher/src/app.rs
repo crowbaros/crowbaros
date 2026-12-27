@@ -434,7 +434,7 @@ Exec=/usr/bin/true
 
         for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES
             .into_iter()
-            .chain([crowbar_protocol::settings::TIME_ZONE_PICKER])
+            .chain(crowbar_protocol::settings::SETTINGS_PAGE_PARTS)
         {
             let args = vec![page.uri.to_owned()];
             assert_eq!(validate_launch_args(&args), Ok(()), "{}", page.uri);

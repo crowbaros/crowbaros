@@ -34,6 +34,7 @@ fn only_a_matching_bundled_revision_can_select_a_painter() {
         themes: Vec::new(),
         shipped_backgrounds: Vec::new(),
         original_family: Some(art.family.clone()),
+        lock_original_family: None,
     };
     let mut picture = CustomWallpaper {
         info: Info {

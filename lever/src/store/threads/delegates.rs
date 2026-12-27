@@ -53,6 +53,16 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
+fn task_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnDelegate> {
+    Ok(TurnDelegate {
+        access: limited_to(row)?,
+        instance: row.get("instance")?,
+        name: String::new(),
+        model: row.get("model")?,
+        effort: row.get("effort")?,
+    })
+}
+
 fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
@@ -68,6 +78,8 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     copy: task.copy.clone(),
                 },
                 None if task.waits_to_start() => DelegateOutcome::Waits {
+                    project_limit: task.project_limit,
+                    needs: task.needs.clone(),
                     after: task.after.iter().map(|before| before.task.clone()).collect(),
                     access: task.access,
                     mode: task.mode.clone(),
@@ -76,7 +88,7 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                 },
                 None => DelegateOutcome::Refused {
                     refusal: task.error.clone().unwrap_or_else(|| {
-                        if task.after.is_empty() {
+                        if !task.unstarted() {
                             "The child that took this work was deleted.".into()
                         } else {
                             "This task was stopped before it started.".into()
@@ -313,11 +325,12 @@ impl Store {
         Ok(Some((self.receipt(request, group, &tasks)?, hash == request.digest()?)))
     }
 
-    pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
+    pub(crate) fn turn_has_other_group(&self, thread: &str, first: u64, turn: u64, key: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key!=?3)",
-                params![thread, turn as i64, key],
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn BETWEEN ?2 AND ?3
+                 AND (parent_turn!=?3 OR caller_key!=?4))",
+                params![thread, first as i64, turn as i64, key],
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
@@ -335,16 +348,7 @@ impl Store {
                 "t.id,t.instance,t.model,t.effort,t.limited_to AS limited_to",
             ))
             .map_err(failed)?
-            .query_map(params![thread, turn as i64], |row| {
-                let target = TurnDelegate {
-                    access: limited_to(row)?,
-                    instance: row.get(1)?,
-                    name: String::new(),
-                    model: row.get(2)?,
-                    effort: row.get(3)?,
-                };
-                Ok((row.get(0)?, target))
-            })
+            .query_map(params![thread, turn as i64], |row| Ok((row.get(0)?, task_target(row)?)))
             .map_err(failed)?
             .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
             .map_err(failed)?;
@@ -359,6 +363,48 @@ impl Store {
             }
         }
         Ok(chosen)
+    }
+
+    pub(crate) fn report_limits(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
+        let failed = |e| format!("could not read the access chosen for the report: {e}");
+        let mut query = self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE results(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND turn_number=?2 AND origin='task-result'
+                    UNION
+                    SELECT g.parent_turn FROM results r
+                    JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn<r.turn
+                    JOIN tasks t ON t.group_id=g.id AND (t.return_turn=r.turn OR t.read_turn=r.turn)),
+                 request(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
+                    ORDER BY turn_number DESC LIMIT 1)
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to
+                 FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
+                 JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
+                 JOIN tasks t ON t.group_id=g.id
+                 WHERE h.origin='harness' AND h.continuation_ref<>'' AND g.parent_turn IN results AND t.person_chose",
+            )
+            .map_err(failed)?;
+        let mut rows = query.query(params![thread, turn as i64]).map_err(failed)?;
+        let mut limits = Vec::new();
+        let mut source = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            source = Some(row.get::<_, i64>(0).map_err(failed)? as u64);
+            let target = task_target(row).map_err(failed)?;
+            if target.access.limited() {
+                limits.push(target);
+            }
+        }
+        if let Some(source) = source
+            && let Some(target) = self.turn_delegate(thread, source)?
+        {
+            limits.retain(|other| !target.matches_assignment(&other.instance, &other.model, &other.effort));
+            if target.access.limited() {
+                limits.push(target);
+            }
+        }
+        Ok(limits)
     }
 
     /// Whether the person chose the target of what the parent gives on this
@@ -487,6 +533,13 @@ impl Store {
     }
 
     pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+        self.all_or_none("record what the task started from", || {
+            self.check_assignment_project(thread, turn)?;
+            self.save_delegate_source(thread, turn, source)
+        })
+    }
+
+    fn save_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
             .execute(
@@ -726,7 +779,12 @@ impl Store {
         request: &DelegateGroup,
         folder: &CheckedFolder,
         plans: &[DelegatePlan],
-        Admission { by_person, limits, now }: Admission,
+        Admission {
+            by_person,
+            limits,
+            project_limit,
+            now,
+        }: Admission,
     ) -> Result<(DelegateReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
@@ -782,6 +840,7 @@ impl Store {
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
             }
+            let mut places = self.reserve_project_places(&request.thread, &group, project_limit)?;
             let mut given = Vec::new();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
@@ -789,6 +848,18 @@ impl Store {
                     && !matches!(plan, DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. })
                 {
                     return Err("A task with an order starts after the tasks it names.".into());
+                }
+                if choice.after.is_empty() && !matches!(plan, DelegatePlan::Refused { .. }) {
+                    let queued = matches!(plan, DelegatePlan::Waits { .. });
+                    if queued != (places == Some(0)) {
+                        return Err("The project’s available places changed. Check the task again.".into());
+                    }
+                    if queued && (request.messages || choice.continue_child.is_some()) {
+                        return Err("This assignment needs a project place before it can be given.".into());
+                    }
+                    if let Some(free) = &mut places {
+                        *free = free.saturating_sub(1);
+                    }
                 }
                 self.check_continued(request, folder, choice, plan, now)?;
                 let (child, turn) = self
@@ -836,6 +907,9 @@ impl Store {
                 self.save_own_mode(&request.thread, &id, choice, plan)?;
                 if let DelegatePlan::Waits { allowed, copy, .. } = plan {
                     self.save_waiting(&id, choice, (*allowed, copy.as_deref()), &given)?;
+                    if choice.after.is_empty() {
+                        self.note_project_wait(&id, project_limit)?;
+                    }
                 }
                 given.push((state != "refused").then_some(id));
             }
@@ -885,6 +959,11 @@ impl Store {
                     || self.own_copy(child)?.as_ref() != copy.as_ref().map(|taken| &taken.copy.id)
                 {
                     return Err(taken.into());
+                }
+                if choice.workspace.is_some() {
+                    let copy = &copy.as_ref().ok_or(taken)?.copy;
+                    self.update_task_copy(child, copy)
+                        .map_err(|error| error.message().to_owned())?;
                 }
                 self.set_thread_mode(child, mode, now)?;
             }
@@ -1028,7 +1107,7 @@ impl Store {
         };
         let copy = copy
             .as_ref()
-            .filter(|_| session_id.is_none())
+            .filter(|_| session_id.is_none() || choice.workspace.is_some())
             .map(|taken| taken.saved())
             .transpose()
             .map_err(|e| e.to_string())?;

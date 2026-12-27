@@ -1376,6 +1376,7 @@ calls—so live syncs and fresh disk images stay in lockstep.
 
 ```sh
 base/crowbar_dev.py setup                  # install Void build + VM packages, pinned Rust, subuid/subgid, kvm group
+base/crowbar_dev.py setup kani             # install the pinned verifier and its private Rust nightly
 base/crowbar_dev.py apply shell            # build crowbaros-shell natively (release) and restart crowbar-shell
 base/crowbar_dev.py apply --changed        # build and sync everything changed in git since the last sync
 base/crowbar_dev.py apply --all            # full live sync: all binaries, assets, skills, services, system, packages
@@ -1393,6 +1394,12 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   restart elevate through Base's root helper
   (`/run/crowbar-root-helper/socket`), raising one Fulcrum Ask on the desktop
   (or falling back to `sudo` off-desktop).
+- **Optional proofs.** For [formal verification](../docs/development/formal-verification.md#tooling-and-setup),
+  `setup kani` prepares the checkout and installs Kani beside the pinned Rust.
+  It skips VM tooling and asks for the Void build packages only if `gcc` or
+  `patch` is missing. Keep `~/.local/bin` first on `PATH`, as in a CrowbarOS
+  session. Setup checks `cargo`, `cargo fmt` and `cargo clippy` with and without
+  Cargo's own bin directory on `PATH`. It leaves rustup and its default alone.
 - **Disruptive services stay safe by default.** Applying `compositor` or
   `launcher` installs the binary and stages the restart so open Wayland apps
   are not closed unexpectedly; pass `--restart-now` to restart immediately, or

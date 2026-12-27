@@ -5,7 +5,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub(super) const SCHEMA_VERSION: u32 = 69;
+pub(super) const SCHEMA_VERSION: u32 = 70;
 
 pub(super) fn file_name(version: u32, schema: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(schema));
@@ -103,11 +103,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TABLE preparing_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE resting_task_copies (task TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE answer_waits (task TEXT PRIMARY KEY, project_limit INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TRIGGER forget_task_project AFTER DELETE ON main.task_groups
+         BEGIN
+             DELETE FROM meta WHERE key='task_project:'||OLD.id;
+         END;
+         CREATE TEMP TRIGGER forget_project_wait AFTER DELETE ON main.waiting_tasks
+         BEGIN
+             DELETE FROM meta WHERE key='task_queue:'||OLD.task;
+         END;
          CREATE TEMP TRIGGER wait_over AFTER UPDATE OF state ON main.tasks
          WHEN OLD.state='starting' AND NEW.state<>'starting'
          BEGIN
              INSERT INTO changed_waits VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
              DELETE FROM start_needs WHERE task=NEW.id;
+             DELETE FROM preparing_task_copies WHERE task=NEW.id;
+             DELETE FROM resting_task_copies WHERE task=NEW.id;
          END;
          CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
          WHEN NEW.state<>OLD.state
@@ -284,6 +297,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            OR NEW.cwd IS NOT OLD.cwd OR NEW.archived IS NOT OLD.archived OR NEW.finished IS NOT OLD.finished
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
+         END;
+         CREATE TEMP TRIGGER held_group_change AFTER UPDATE OF delivery,on_hold,needs_decision,recovery_version ON main.task_groups
+         WHEN OLD.delivery='held' OR NEW.delivery='held'
+         BEGIN
+             INSERT INTO changed_threads VALUES (NEW.parent_thread) ON CONFLICT(id) DO NOTHING;
+         END;
+         CREATE TEMP TRIGGER held_result_change AFTER UPDATE OF ended_at,read_turn,return_turn,decided ON main.tasks
+         BEGIN
+             INSERT INTO changed_threads
+             SELECT parent_thread FROM task_groups WHERE delivery='held' AND (id=NEW.group_id OR within_task=NEW.id)
+             ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER parent_activity AFTER UPDATE OF delivery ON main.task_groups
          WHEN OLD.delivery='collecting' AND NEW.delivery<>'collecting'
@@ -846,10 +870,64 @@ CREATE TABLE project_notes (
     revision INTEGER NOT NULL
 );
 CREATE INDEX notes_by_project ON project_notes(project,created_at,sequence);
+CREATE TABLE project_conversations (
+    project TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    thread TEXT NOT NULL UNIQUE REFERENCES threads(id) ON DELETE CASCADE,
+    UNIQUE(project,thread)
+);
+CREATE TABLE project_goals (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    project TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    turn INTEGER NOT NULL,
+    FOREIGN KEY(project,thread) REFERENCES project_conversations(project,thread) ON DELETE CASCADE,
+    FOREIGN KEY(thread,turn) REFERENCES turns(thread_id,turn_number) ON DELETE CASCADE
+);
+CREATE INDEX conversation_goals ON project_goals(project,thread,sequence);
+CREATE INDEX goals_by_turn ON project_goals(thread,turn);
+CREATE TABLE goal_keys (
+    key_hash BLOB PRIMARY KEY NOT NULL
+);
+CREATE TABLE goal_revisions (
+    goal TEXT NOT NULL REFERENCES project_goals(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK(revision>0),
+    text TEXT NOT NULL,
+    done_when TEXT,
+    stop_when TEXT,
+    state TEXT NOT NULL CHECK(state IN ('open','finished','stopped','awaiting-review')),
+    actor TEXT NOT NULL CHECK(actor IN ('drawer','terminal')),
+    action TEXT NOT NULL CHECK(action IN ('add','edit','finish','reopen')),
+    changed INTEGER NOT NULL,
+    key_hash BLOB NOT NULL UNIQUE REFERENCES goal_keys(key_hash),
+    digest BLOB NOT NULL,
+    PRIMARY KEY(goal,revision)
+);
+CREATE TRIGGER leave_project AFTER UPDATE OF project_id ON threads
+WHEN NEW.project_id IS NOT OLD.project_id
+BEGIN
+    DELETE FROM project_conversations WHERE thread=OLD.id;
+END;
 CREATE TABLE draft_sends (
     key TEXT PRIMARY KEY NOT NULL,
-    thread_id TEXT UNIQUE
+    thread_id TEXT,
+    conversation TEXT,
+    queued TEXT,
+    digest BLOB,
+    withdrawn INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX draft_thread ON draft_sends(thread_id);
+CREATE INDEX draft_queue ON draft_sends(queued) WHERE queued IS NOT NULL;
+CREATE TRIGGER withdraw_conversation_message AFTER UPDATE OF state ON queued
+WHEN NEW.state='dropped'
+BEGIN
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL,withdrawn=1 WHERE queued=NEW.id;
+END;
+CREATE UNIQUE INDEX first_draft ON draft_sends(thread_id) WHERE conversation IS NULL;
+CREATE TRIGGER retire_conversation AFTER DELETE ON project_conversations
+BEGIN
+    UPDATE draft_sends SET thread_id=NULL,queued=NULL,digest=NULL WHERE thread_id=OLD.thread AND conversation=OLD.project;
+END;
 CREATE TABLE turn_changes (
     turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::io::{Error, ErrorKind, IsTerminal, Read, Result, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
@@ -108,9 +108,10 @@ impl std::error::Error for FellBehind {}
 
 /// A message from Lever, unless it is the last frame of a connection Lever
 /// closes, which is given as the error it is.
-fn decoded(frame: &[u8]) -> Result<ServerMessage> {
-    let message: ServerMessage =
-        serde_json::from_slice(frame).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+fn decoded(mut frame: Vec<u8>) -> Result<ServerMessage> {
+    let parsed = serde_json::from_slice(&frame);
+    crowbar_ipc::secret::wipe(&mut frame);
+    let message: ServerMessage = parsed.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
     match message {
         ServerMessage::Event(Event::Closed {
             why: ClosedWhy::FellBehind,
@@ -167,7 +168,7 @@ impl Connection {
     fn over(stream: UnixStream, interrupts: RawFd) -> Connection {
         Connection {
             stream,
-            decoder: FrameDecoder::new(LARGE_MAX_FRAME),
+            decoder: FrameDecoder::new_private(LARGE_MAX_FRAME),
             events: VecDeque::new(),
             interrupts,
             input: 0,
@@ -196,7 +197,7 @@ impl Connection {
         loop {
             match self.next_raw_frame() {
                 Ok(frame) => {
-                    if let Err(why) = decoded(&frame) {
+                    if let Err(why) = decoded(frame) {
                         return why;
                     }
                 }
@@ -213,6 +214,7 @@ impl Connection {
             return Err(Error::new(ErrorKind::UnexpectedEof, "Lever closed the connection"));
         }
         self.decoder.push(&bytes[..count]);
+        crowbar_ipc::secret::wipe(&mut bytes[..count]);
         Ok(())
     }
 
@@ -240,7 +242,7 @@ impl Connection {
         else {
             return Ok(None);
         };
-        decoded(&frame).map(Some)
+        decoded(frame).map(Some)
     }
 
     /// The next message from Lever, waited for. Ctrl-C ends the wait, with an
@@ -248,7 +250,7 @@ impl Connection {
     /// does not, is still one the person can leave.
     fn message(&mut self) -> Result<ServerMessage> {
         let frame = self.next_raw_frame()?;
-        decoded(&frame)
+        decoded(frame)
     }
 
     /// Sends a request, and gives its reply. Events that come first are kept
@@ -328,6 +330,13 @@ impl Connection {
         crowbar_ipc::secret::wipe(&mut self.typed);
         self.typed.clear();
         self.typing_ended = true;
+    }
+
+    pub(crate) fn start_terminal_choice(&mut self) -> Result<()> {
+        crowbar_ipc::secret::wipe(&mut self.typed);
+        self.typed.clear();
+        rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush)?;
+        Ok(())
     }
 
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
@@ -416,6 +425,7 @@ impl Connection {
                 }
                 let mut bytes = [0u8; 4096];
                 match sys::read(self.input, &mut bytes)? {
+                    0 if std::io::stdin().is_terminal() => self.end_piped_input(),
                     0 => self.typing_ended = true,
                     count => self.typed.extend_from_slice(&bytes[..count]),
                 }
@@ -590,8 +600,10 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    conversation: None,
                     request: None,
                     draft_key: None,
+                    expected_mode: None,
                     expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),
@@ -635,8 +647,10 @@ mod tests {
         assert_eq!(
             lever
                 .request(&ClientRequest::Send {
+                    conversation: None,
                     request: None,
                     draft_key: None,
+                    expected_mode: None,
                     expected_start: None,
                     project: None,
                     thread: Some("t-1".into()),

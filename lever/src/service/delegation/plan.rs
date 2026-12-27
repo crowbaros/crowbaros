@@ -10,7 +10,7 @@ use super::{
     CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint, ProjectError,
     Service, ThreadMeta, factory, refused, storage, told_to_agent,
 };
-use crate::store::{ChosenCopy, DelegateGroup};
+use crate::store::{ChosenCopy, CopyRoot, DelegateGroup};
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateModel, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
     same_access,
@@ -31,7 +31,7 @@ const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges mes
 pub(in crate::service) enum DelegatePlans {
     CheckBindings,
     Copies(CopyOrders, usize),
-    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
+    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>, u8),
 }
 
 fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
@@ -138,9 +138,10 @@ impl Service {
                 let place = shown.and_then(|shown| shown.get(index)?.place());
                 let chosen = chosen
                     .iter()
-                    .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                    .map(|target| target.access);
-                match self.propose_one(&giving, parent, request, (choice, place), chosen) {
+                    .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
+                    .map(|target| target.access)
+                    .reduce(|one, other| if one.exceeds(other) { other } else { one });
+                match self.propose_one(&giving, parent, request, (index, place), chosen) {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
                         ..
@@ -169,9 +170,11 @@ impl Service {
         if let Some(target) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
             return Ok(vec![target]);
         }
-        Ok(record
-            .standing_choices(&request.thread, request.turn)
-            .map_or_default(|choices| choices.into_iter().map(|(_, target)| target).collect()))
+        let mut limits = record.report_limits(&request.thread, request.turn).map_err(storage)?;
+        if let Ok(choices) = record.standing_choices(&request.thread, request.turn) {
+            limits.extend(choices.into_iter().map(|(_, target)| target));
+        }
+        Ok(limits)
     }
 
     fn propose_one(
@@ -179,9 +182,10 @@ impl Service {
         giving: &Giving<'_>,
         parent: &ThreadMeta,
         request: &DelegateGroup,
-        (choice, shown): (&Assignment, Option<&Place>),
+        (member, shown): (usize, Option<&Place>),
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
+        let choice = &request.assignments[member];
         self.delegate_permission(&choice.instance, Some(&[]))
             .map_err(Refusal::Status)?;
         let inst = self
@@ -191,6 +195,7 @@ impl Service {
             return Err(Refusal::Status(DelegateStatus::Off));
         }
         let earlier = match &choice.continue_child {
+            Some(child) if self.review_reserved(child, self.slot(request, member)) => return Err(denied(BUSY)),
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
             None => None,
         };
@@ -256,11 +261,25 @@ impl Service {
         };
         let writes = given.writes();
         let copied = || {
-            let copied = self.copied_folder(&request.thread, parent, &giving.mode)?;
+            let copied = self.copied_folder(&request.thread, parent, &giving.mode, None)?;
             Ok(copied.root().to_owned())
         };
         let place = match (earlier, shown) {
-            (Some((child, _)), _) => self.own_place(child)?,
+            (Some((child, _)), _) => {
+                let place = self.own_place(child)?;
+                if choice.workspace.is_some() {
+                    if !writes {
+                        return Err(denied(ONLY_READS));
+                    }
+                    if !matches!(&place, Place::Own(copy) if copy.git.as_ref().is_some_and(|git| git.base_revision.is_some()))
+                    {
+                        return Err(denied(
+                            "This child has no copy with a Git commit to update. Start a fresh child in a new copy.",
+                        ));
+                    }
+                }
+                place
+            }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
@@ -319,6 +338,8 @@ impl Service {
             result,
             bindings_checked: check.targets.is_some(),
         };
+        let budget = self.checked_project_budget(&request.thread, planning.directory)?;
+        let mut places = budget.map_or(usize::MAX, |capacity| capacity.available());
         let until = self.time_for_copies(check);
         let mut orders = Vec::new();
         let mut plans = Vec::new();
@@ -330,24 +351,32 @@ impl Service {
             let why = member.why();
             if let Proposed::Start { given, place, .. } = member {
                 let planned = self.plan_delegate(&planning, choice, given).and_then(|mut plan| {
-                    if !choice.after.is_empty() {
+                    if places == 0 && (request.messages || choice.continue_child.is_some()) {
+                        return Err(Refusal::Request(refused(
+                            "This project has too few places to start this group. Wait for a place or give fresh tasks without messages.",
+                        )));
+                    }
+                    if places == 0 || !choice.after.is_empty() {
                         return Ok(DelegatePlan::Waits {
                             access: plan.access(),
                             mode: plan.mode(),
                             carries_tools: plan.carries_tools(),
                             allowed: check.allowed,
                             why,
-                            copy: self.later_copy((&request.thread, parent, folder), choice, place, &plan)?,
+                            copy: self.later_copy(check, index, parent, place, &plan, result)?,
                         });
                     }
                     match (self.taken(check, index, place, result)?, &mut plan) {
                         (Taken::Folder, _) => {}
                         (Taken::Copy(taken), DelegatePlan::Parent { copy, .. }) => *copy = Some(taken),
-                        (Taken::ToMake, DelegatePlan::Parent { .. }) => {
-                            if let Place::Copy { options, .. } = &*place {
-                                let order = self.copy_order(&request.thread, parent, folder, (choice, options), until);
-                                orders.push((index, order));
-                            }
+                        (Taken::ToMake(options, update), DelegatePlan::Parent { .. }) => {
+                            let order = self
+                                .copy_order(&request.thread, parent, folder, (choice, &options), until, None)
+                                .map(|mut order| {
+                                    order.update = update;
+                                    order
+                                });
+                            orders.push((index, order));
                         }
                         _ => return Err(denied(ONLY_READS)),
                     }
@@ -359,6 +388,7 @@ impl Service {
                         continue;
                     }
                     Ok(mut plan) => {
+                        places -= 1;
                         plan.explain(why);
                         if self.binding_needed(choice, &plan) {
                             targets.insert(choice.instance.clone());
@@ -381,8 +411,12 @@ impl Service {
         let count = starting(requester, request, &proposed)?;
         self.require_room(&request.thread, Some(request), count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
-        if let Some((original, expected)) = &check.targets {
-            if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
+        if let Some((original, expected)) = &mut check.targets {
+            if original == folder && !targets.is_subset(expected) {
+                expected.extend(targets);
+                return Ok(DelegatePlans::CheckBindings);
+            }
+            if original != folder || !result.bindings_current(self, &targets) {
                 return Err(requester.unavailable(UNVERIFIED));
             }
         } else if !targets.is_empty() {
@@ -392,24 +426,38 @@ impl Service {
         if !orders.is_empty() {
             return Ok(DelegatePlans::Copies(orders, count));
         }
-        Ok(DelegatePlans::Ready(plans, catalog))
+        let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
+        Ok(DelegatePlans::Ready(plans, catalog, limit))
     }
 
     fn later_copy(
         &self,
-        (thread, parent, folder): (&str, &ThreadMeta, &CheckedFolder),
-        choice: &Assignment,
+        check: &AssignmentCheck,
+        index: usize,
+        parent: &ThreadMeta,
         place: &Place,
         plan: &DelegatePlan,
+        result: &ProjectResult,
     ) -> Result<Option<Box<ChosenCopy>>, Refusal> {
         match (place, plan) {
             (Place::Folder, _) => Ok(None),
             (Place::Copy { options, why, .. }, DelegatePlan::Parent { .. }) => {
-                self.copy_order(thread, parent, folder, (choice, options), None)
-                    .map_err(|error| not_made(error.message(), why.is_some()))?;
+                let choice = &check.request.assignments[index];
+                let project = match self.taken(check, index, place, result)? {
+                    Taken::Copy(taken) => taken.copy.source,
+                    Taken::ToMake(_, None) => {
+                        self.copy_ready(&check.request.thread, parent, (choice, options), None)
+                            .map_err(|error| not_made(error.message(), why.is_some()))?
+                            .copied
+                            .source
+                    }
+                    _ => return Err(denied(UNVERIFIED)),
+                };
+                let managed = result.checked_copy.as_ref().map(|(copy, _)| copy.working.clone());
                 Ok(Some(Box::new(ChosenCopy {
                     options: (**options).clone(),
                     why: why.clone(),
+                    root: CopyRoot { project, managed },
                 })))
             }
             _ => Err(denied(ONLY_READS)),
@@ -487,6 +535,34 @@ impl Service {
             .ok_or_else(|| denied(NOT_CONTINUED))
     }
 
+    pub(in crate::service) fn can_update_copy(
+        &self,
+        parent: &str,
+        child: &str,
+        copy: &crowbar_protocol::lever::ProjectCopy,
+    ) -> bool {
+        let record = self.recorded();
+        self.idle_child(parent, child).is_ok()
+            && record
+                .thread_copy(child)
+                .is_ok_and(|found| found.as_deref() == Some(copy))
+            && record.copy_threads(copy).is_ok_and(|users| {
+                users.iter().all(|user| {
+                    let id = &user.thread;
+                    id == child
+                        || !(self.thread_busy(id)
+                            || self.has_work_to_stop(id)
+                            || self.checking_thread_send(id)
+                            || self.pending_discovery_send(id)
+                            || self.checking_automatic_start(id)
+                            || self.session_wait(id).is_some()
+                            || record.holds_work(id)
+                            || record.task_pending(id)
+                            || record.has_moved_command(id))
+                })
+            })
+    }
+
     fn idle_child(&self, parent: &str, child: &str) -> Result<DelegateAccess, Refusal> {
         let record = self.recorded();
         if child == parent
@@ -510,7 +586,7 @@ impl Service {
         {
             return Err(denied(NOT_CONTINUED));
         }
-        if task.ended.is_none() || !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+        if task.ended.is_none() || !self.free_for_assignment(child) || record.return_waits_for_work(child) {
             return Err(denied(BUSY));
         }
         Ok(task.access)

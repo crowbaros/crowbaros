@@ -570,6 +570,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Threads {
         threads: vec![
             ThreadSummary {
+                conversation: false,
+                result_on_hold: false,
                 finished: false,
                 copy: None,
                 side: None,
@@ -602,6 +604,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 closing: None,
             },
             ThreadSummary {
+                conversation: false,
+                result_on_hold: false,
                 finished: false,
                 copy: None,
                 side: None,
@@ -6459,6 +6463,8 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
+        conversation: false,
+        result_on_hold: false,
         finished: false,
         copy: None,
         side: None,
@@ -9714,6 +9720,47 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
     assert!(!ctrl.elapsed_time_running());
     assert!(!ctrl.state().can_stop());
+}
+
+#[test]
+fn a_late_withdrawal_never_turns_into_a_stop_of_a_running_task() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("parent".into()));
+    let mut task = json!({"access":"files-only","mode":"read-only+never","id":"queued","group":"review","position":0,
+        "turn":1,"instance":"work","model":"example","state":"starting","started":1,"project_limit":2});
+    ctrl.handle_event(
+        parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
+        {"turn":1,"message":"Check this","state":"done","tasks":[task]}]}))
+        .unwrap(),
+    );
+    let withdraw = |ctrl: &mut AgentController, parent: &str| {
+        ctrl.handle_intent(AgentIntent::WithdrawTask {
+            parent: parent.into(),
+            task: "queued".into(),
+        })
+        .into_iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(command) => Some(command),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    assert!(withdraw(&mut ctrl, "other").is_empty());
+    assert_eq!(
+        withdraw(&mut ctrl, "parent"),
+        [AgentCommand::WithdrawTask {
+            thread: "parent".into(),
+            task: "queued".into()
+        }]
+    );
+    task.as_object_mut().unwrap().remove("project_limit");
+    task["child"] = json!({"thread":"child","turn":1});
+    task["state"] = json!("working");
+    ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
+    assert!(withdraw(&mut ctrl, "parent").is_empty());
 }
 
 #[test]

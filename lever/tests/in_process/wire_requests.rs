@@ -51,6 +51,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
         | ClientRequest::StopCommand { .. }
+        | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -68,6 +69,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectGoals(_)
+        | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
@@ -82,6 +85,9 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::IntegrateCopies(_)
+        | ClientRequest::ReviewCopies(_)
+        | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
         | ClientRequest::RestoreRecoveryPoint(_)
@@ -124,6 +130,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AgentHome(_)
+        | ClientRequest::Fleet(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -185,7 +192,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             watch: false,
             archived: false,
         },
-        ClientRequest::Resume { thread: thread() },
+        ClientRequest::Resume {
+            thread: thread(),
+            conversation: None,
+        },
         ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
             request: 1,
             text: "summer".into(),
@@ -296,8 +306,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            conversation: None,
             request: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread()),
@@ -343,6 +355,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::StopCommand {
             thread: thread(),
             act: "a-1".into(),
+        },
+        ClientRequest::WithdrawTask {
+            thread: thread(),
+            task: "task-missing".into(),
         },
         ClientRequest::StopGroup {
             thread: thread(),
@@ -422,6 +438,27 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archive: "one".into(),
             request: None,
         },
+        ClientRequest::ProjectGoals(crowbar_protocol::lever::ProjectGoals {
+            version: 1,
+            project: "p-book".into(),
+            thread: thread(),
+            goal: None,
+            source_turn: Some(1),
+            after: None,
+            request: None,
+        }),
+        ClientRequest::ChangeGoal(Box::new(crowbar_protocol::lever::ChangeGoal {
+            version: 1,
+            project: "p-book".into(),
+            thread: thread(),
+            key: "1".repeat(32),
+            change: crowbar_protocol::lever::GoalChange::Add {
+                turn: 1,
+                text: "Check the references".into(),
+                done_when: None,
+                stop_when: None,
+            },
+        })),
         ClientRequest::ProjectNotes(FindNotes {
             project: "p-book".into(),
             search: Some("sqlite".into()),
@@ -460,6 +497,17 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             branch: None,
             exclude: vec![],
             compare_with: None,
+        }),
+        ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Copy {
+            project: "p-book".into(),
+            id: "c-draft".into(),
+        }),
+        ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
+            project: "project".into(),
+            action: crowbar_protocol::lever::IntegrationAction::History { before: None },
+        }),
+        ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
+            confirmation: "check".into(),
         }),
         ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
             project: "p-book".into(),
@@ -650,6 +698,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             titles: TitleModel::default(),
         },
         ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+        ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
         ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
@@ -794,9 +843,11 @@ fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
 }
 
 #[test]
-fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_open_the_agents_home() {
+fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_manage_the_agents_home_or_fleet() {
     let (_dir, mut service, mut log) = fixture();
     for request in [
+        json!({"op":"fleet","action":"list"}),
+        json!({"op":"fleet","action":"offer","name":"Other","listen":"127.0.0.1:0"}),
         json!({"op":"agent-home","action":"list"}),
         json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
         json!({"op":"guidance","project":"p-a"}),

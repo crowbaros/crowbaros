@@ -14,8 +14,9 @@ use crowbar_protocol::lever::{
     CapabilityResolvedTarget, CapabilityTarget, ClientRequest, CopyOffer, DelegateAccess, DelegateDepth, DelegateModel,
     DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget, ErrorCode, Event, GenerateImageRequest,
     HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot, LaunchThread,
-    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply,
-    SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState, ThreadSummary, WindowsClosing,
+    LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction,
+    RemoveCopies, Reply, ReviewCopies, SHARE_INSTEAD, TaskHistory, TaskOverlap, TaskSummary, ThreadState,
+    ThreadSummary, WindowsClosing, task_start_status,
 };
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
@@ -892,6 +893,37 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
+pub(crate) fn remove_copy(lever: &mut Connection, target: &ReviewCopies) -> Result<Ended> {
+    let mut reply = lever.request(&ClientRequest::ReviewCopies(target.clone()))?;
+    while let Reply::CopyReview(review) = reply {
+        let Some(confirmation) = review.confirmation.clone() else {
+            eprintln!("Review the copies again before removing them.");
+            return Ok(Ended::Refused);
+        };
+        if review.target != *target || review.copies.is_empty() || review.copies.iter().any(|row| row.blocked.is_some())
+        {
+            eprintln!("The copies changed. Check them again before removing them.");
+            return Ok(Ended::Refused);
+        }
+        for row in &review.copies {
+            eprintln!("{}", crate::places::review_lines(row));
+        }
+        eprintln!("\n{}", review.consequence());
+        if let Some(ended) = confirm(lever, review.question(), None)? {
+            return Ok(ended);
+        }
+        reply = lever.request(&ClientRequest::RemoveCopies(RemoveCopies { confirmation }))?;
+    }
+    let Reply::CopiesRemoved { copies } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    for id in copies {
+        println!("Removed {}", plain(&id));
+    }
+    Ok(Ended::Done)
+}
+
 pub(crate) fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>) -> Result<Option<Ended>> {
     eprint!("{question} Type yes to confirm: ");
     loop {
@@ -944,7 +976,10 @@ pub(crate) fn recover(
     action: &RecoveryAction,
 ) -> Result<Ended> {
     if matches!(action, RecoveryAction::SendAgain { .. }) {
-        let reply = lever.request(&ClientRequest::Resume { thread: thread.into() })?;
+        let reply = lever.request(&ClientRequest::Resume {
+            thread: thread.into(),
+            conversation: None,
+        })?;
         if !matches!(&reply, Reply::Resumed(record) if record.thread == thread) {
             refused(&reply);
             return Ok(Ended::Failed);
@@ -1037,6 +1072,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
+                if task.waits_to_start() {
+                    println!("    crowbar-agent withdraw-task {} {}", plain(thread), plain(&task.id));
+                }
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
                     println!("    {}", plain(activity));
                 }
@@ -1078,7 +1116,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     }
 }
 
-fn retry_key() -> Result<String> {
+pub(crate) fn retry_key() -> Result<String> {
     let mut bytes = [0; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
@@ -1261,16 +1299,23 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         }
         DelegateOutcome::Waits {
             after,
+            project_limit,
+            needs,
             access,
             mode,
             why,
-            ..
+            copy,
         } => {
             println!("{place} · {}", access_name(*access, mode));
             if let Some(line) = why {
                 println!("{}", plain(line));
             }
-            println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
+            let preparing = copy.as_ref().is_some_and(|copy| copy.preparing && copy.made.is_none());
+            if let Some(status) = task_start_status(needs.as_ref(), *project_limit, preparing) {
+                println!("{} · {status}", plain(&member.task));
+            } else {
+                println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
+            }
             Ok(Ended::Done)
         }
     }
@@ -1380,6 +1425,12 @@ pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&st
     }
     if let Some(capacity) = capacity {
         println!("{} of {} places free", capacity.available, capacity.limit);
+        if let Some(project) = capacity.project {
+            println!(
+                "Project · {} of {} working · {} waiting",
+                project.active, project.limit, project.queued
+            );
+        }
         if let (Some(branch), Some(depth)) = (capacity.branch, capacity.depth)
             && (depth.level > 0 || branch.active > 0)
         {
@@ -1603,6 +1654,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
     }
 }
 
+pub(crate) fn withdraw_task(lever: &mut Connection, thread: &str, task: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::WithdrawTask {
+        thread: thread.into(),
+        task: task.into(),
+    })?;
+    if refused(&reply).is_some() || !matches!(reply, Reply::Ok) {
+        return Ok(Ended::Failed);
+    }
+    eprintln!("Stopped task {} before it started.", plain(task));
+    Ok(Ended::Done)
+}
+
 pub(crate) fn stop_command(lever: &mut Connection, thread: &str, act: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::StopCommand {
         thread: thread.into(),
@@ -1745,8 +1808,18 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
         } else {
             ""
         };
+        let held = if thread.result_on_hold {
+            "  (result on hold)"
+        } else {
+            ""
+        };
+        let removed = if thread.copy.as_ref().is_some_and(|copy| copy.copy_removed) {
+            "  (copy removed)"
+        } else {
+            ""
+        };
         println!(
-            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{independent}",
+            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{held}{independent}{removed}",
             plain(&thread.thread),
             ago(now.saturating_sub(updated)),
             thread.turns,

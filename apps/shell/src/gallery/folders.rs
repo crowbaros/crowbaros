@@ -45,6 +45,8 @@ fn copy(id: &str, start: CopyStart, git: bool, exclusions: Vec<CopyExclusions>) 
             source_branch: Some("main".into()),
             source_revision: None,
             base_revision: None,
+            previous_revision: None,
+            start_revision: None,
             compared: None,
         }),
         created_at: unix_now() - 1800,

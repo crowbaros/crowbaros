@@ -46,6 +46,7 @@ pub(crate) use fetches::should_reset_offer_on_menu_close;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
+pub(crate) use project::{GoalEdit, GoalsPanel, goal_conversation, goal_message};
 pub(crate) use project::{NoteDrafts, NoteEdit, NotesPanel, notes_project};
 #[cfg(test)]
 pub(crate) use project::{browse_start_path, join_project_place};
@@ -125,6 +126,13 @@ impl AgentController {
     pub(crate) fn restore(drafts: DraftArchive, seed: u128) -> Self {
         let mut controller = Self::new(true);
         controller.in_hand.history.clone_from(&drafts.history);
+        if !drafts.listed
+            && drafts.active.is_none()
+            && let Some(Selection::Conversation { thread, project }) = &drafts.history.selected
+        {
+            controller.fetches.reading_history = true;
+            controller.in_hand.conversation = Some((thread.clone(), project.clone()));
+        }
         if let Some(active) = drafts
             .active
             .as_ref()
@@ -210,7 +218,7 @@ impl AgentController {
     pub(crate) fn selected_project(&self) -> Option<&str> {
         let id = if self.state.list_view() {
             match self.in_hand.history.selected.as_ref()? {
-                Selection::Thread(id) => id.as_str(),
+                Selection::Thread(id) | Selection::Conversation { thread: id, .. } => id.as_str(),
                 Selection::Draft(id) => {
                     return self
                         .composer
@@ -537,20 +545,62 @@ impl AgentController {
         self.composer.staged_quotes_for_key(key)
     }
 
+    fn in_project_conversation(&self) -> bool {
+        self.in_hand.conversation.is_some() || self.composer.in_conversation_draft()
+    }
+
+    fn matches_conversation(&self, id: &str, thread: &str) -> bool {
+        self.project
+            .get(id)
+            .and_then(|project| project.conversation(self.state.threads()))
+            .is_some_and(|row| !row.archived && row.thread == thread)
+    }
+
+    pub(crate) fn staged_conversation(&self, thread: &str) -> Option<&str> {
+        self.composer
+            .quotes
+            .get(thread)?
+            .iter()
+            .find_map(|quote| quote.conversation.as_deref())
+    }
+
+    fn quote_thread(&self, thread: &str) -> (QuoteTarget, String) {
+        let guard = self.in_hand.conversation_for(thread);
+        if let Some(id) = guard.as_deref().or_else(|| self.staged_conversation(thread)) {
+            let Some(project) = self.project.get(id).filter(|_| self.matches_conversation(id, thread)) else {
+                return (QuoteTarget::NewThread, "New thread".into());
+            };
+            return (
+                QuoteTarget::conversation(project, Some(thread.into())),
+                format!("Project conversation in {}", project.name),
+            );
+        }
+        (QuoteTarget::Thread(thread.into()), self.target_label(thread))
+    }
+
     /// Default target `(QuoteTarget, display_label)` when opening the global Quote popover.
     pub(crate) fn default_global_quote_target(&self) -> (QuoteTarget, String) {
         if let Some(sticky) = self.composer.sticky_quote_target.as_deref() {
-            if self.composer.unsent_threads.iter().any(|d| d.id == sticky) {
+            if self.visible_drafts().any(|d| d.id == sticky) {
                 return (QuoteTarget::Draft(sticky.to_string()), self.target_label(sticky));
             }
             if self.state.threads().iter().any(|t| t.thread == sticky) || self.state.thread() == Some(sticky) {
-                return (QuoteTarget::Thread(sticky.to_string()), self.target_label(sticky));
+                return self.quote_thread(sticky);
             }
         }
         if let Some(tid) = self.state.thread() {
-            return (QuoteTarget::Thread(tid.to_string()), self.target_label(tid));
+            return self.quote_thread(tid);
         }
         if let Some(did) = self.composer.active_unsent.as_deref() {
+            if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == did)
+                && self.composer.blank_conversation(draft)
+                && let Some(project) = draft.project.as_ref().and_then(|p| self.project.destination(p))
+            {
+                return (
+                    QuoteTarget::conversation(project, None),
+                    format!("Project conversation in {}", project.name),
+                );
+            }
             return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
         }
         if let Some(project) = self.state.draft_project().and_then(|p| self.project.destination(p)) {
@@ -564,7 +614,10 @@ impl AgentController {
 
     pub(crate) fn accepts_image_quote(&self, target: &QuoteTarget) -> bool {
         match target {
-            QuoteTarget::Thread(thread) => self.state.accepts_attachments(thread),
+            QuoteTarget::Thread(thread)
+            | QuoteTarget::Conversation {
+                thread: Some(thread), ..
+            } => self.state.accepts_attachments(thread),
             QuoteTarget::Draft(key) => {
                 !self
                     .composer
@@ -573,7 +626,9 @@ impl AgentController {
                     .any(|draft| &draft.id == key && draft.side.is_some())
                     && !(self.state.in_side() && self.composer.active_unsent.as_ref() == Some(key))
             }
-            QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
+            QuoteTarget::NewThread | QuoteTarget::NewInProject(_) | QuoteTarget::Conversation { thread: None, .. } => {
+                true
+            }
         }
     }
 
@@ -608,6 +663,12 @@ impl AgentController {
 
     pub(crate) fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
         &self.composer.unsent_threads
+    }
+
+    pub(crate) fn visible_drafts(&self) -> impl Iterator<Item = &UnsentThreadDraft> {
+        self.unsent_drafts()
+            .iter()
+            .filter(|draft| !self.composer.blank_conversation(draft))
     }
 
     /// Display title for a thread ID or unsent draft ID.

@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 const MAX_BRANCHES: usize = 4096;
 const SHOWN_BRANCHES: usize = 256;
-const MAX_REFS: u64 = 8 * 1024 * 1024;
-const MAX_INDEX: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_REFS: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_INDEX: u64 = 32 * 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 const LOCK_PAUSE: Duration = Duration::from_millis(20);
 pub(super) const OWN_RULES: (&str, &str) = ("# Too large to compare: start\n", "# Too large to compare: end\n");
@@ -47,7 +47,7 @@ pub(super) fn object_at(path: &Path, limit: u64) -> Result<Option<File>> {
     }
 }
 
-fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
+pub(super) fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
     let file = object_at(path, limit)?;
     if let Some(file) = &file {
         match file.metadata()?.nlink() {
@@ -59,7 +59,7 @@ fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
     Ok(file)
 }
 
-fn read(path: &Path, limit: u64) -> Result<Option<String>> {
+pub(super) fn read(path: &Path, limit: u64) -> Result<Option<String>> {
     let Some(file) = file_at(path, limit)? else {
         return Ok(None);
     };
@@ -70,7 +70,7 @@ fn read(path: &Path, limit: u64) -> Result<Option<String>> {
     Ok(Some(value))
 }
 
-fn line(path: &Path) -> Result<String> {
+pub(super) fn line(path: &Path) -> Result<String> {
     let raw = read(path, 4096)?.ok_or_else(bad_git)?;
     let value = raw.trim_end_matches(['\n', '\r']);
     if !text(value, 4096) {
@@ -92,7 +92,7 @@ fn resolve(parent: &Path, path: &str) -> Result<PathBuf> {
     Ok(result)
 }
 
-fn directories(root: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
+pub(super) fn directories(root: &Path) -> Result<Option<(PathBuf, PathBuf)>> {
     let marker = root.join(".git");
     match marker.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -127,7 +127,12 @@ pub(in crate::project) fn info_exclude(root: &Path) -> Result<Option<String>> {
 
 pub(in super::super) fn verify_branch(root: &Path, branch: &str) -> Result<()> {
     let marker = root.join(".git");
-    open_folder(&marker)?;
+    let admin = open_folder(&marker)?;
+    match openat(&admin, "lever-update", DIRECTORY, Mode::empty()).map(File::from) {
+        Err(Errno::NOENT) => {}
+        Ok(folder) if matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => {}
+        _ => return Err(invalid(super::super::INTERRUPTED_UPDATE)),
+    }
     if file_at(&marker.join("commondir"), 4096)?.is_some()
         || file_at(&marker.join("objects/info/alternates"), 4096)?.is_some()
         || line(&marker.join("HEAD"))? != format!("ref: refs/heads/{branch}")
@@ -170,7 +175,7 @@ fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     Err(bad_git())
 }
 
-fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
+pub(super) fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     if !text(name, 1024) || !Reference::is_valid_name(name) {
         return Err(invalid("Choose a valid Git branch name."));
     }
@@ -189,7 +194,7 @@ fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     Ok(None)
 }
 
-fn selection(admin: &Path, common: &Path, start: &CopyStart) -> Result<(Option<String>, Option<Oid>)> {
+pub(super) fn selection(admin: &Path, common: &Path, start: &CopyStart) -> Result<(Option<String>, Option<Oid>)> {
     let (branch, id) = match start {
         CopyStart::Revision(id) if id != "HEAD" => (None, Some(oid(id)?)),
         CopyStart::Current | CopyStart::Revision(_) => {
@@ -303,7 +308,7 @@ fn wait_for_lock(admin: &Path, progress: &Progress<'_>) -> Result<()> {
     }
 }
 
-fn without_own_rules(rules: &str) -> String {
+pub(super) fn without_own_rules(rules: &str) -> String {
     let (start, end) = OWN_RULES;
     match rules.split_once(start) {
         Some((before, rest)) => format!("{before}{}", rest.split_once(end).map_or("", |(_, after)| after)),

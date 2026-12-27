@@ -81,13 +81,20 @@ pub(crate) mod tests {
     use crowbar_ipc::secret::Secret;
 
     #[derive(Default)]
-    pub(super) struct FakeSettingsBridge {
+    pub(crate) struct FakeSettingsBridge {
         pub(super) cursor: AtomicBool,
         input: Mutex<InputSettings>,
         power: Mutex<PowerSettings>,
+        pub(crate) on_lock: Mutex<Option<OnLock>>,
     }
 
+    type OnLock = Box<dyn Fn() -> Result<(), FulcrumError> + Send>;
+
     impl FulcrumBridge for FakeSettingsBridge {
+        fn lock(&self) -> Result<(), FulcrumError> {
+            self.on_lock.lock().unwrap().as_ref().unwrap()()
+        }
+
         fn supports_cursor(&self) -> Result<bool, FulcrumError> {
             Ok(self.cursor.load(Ordering::Acquire))
         }
@@ -407,6 +414,7 @@ pub(crate) mod tests {
                 gpu: "VirtIO GPU".into(),
                 disk: "4.0 GiB / 32.0 GiB (btrfs)".into(),
             }),
+            person: "Alex".into(),
             default_apps_paths: Ok(crowbar_actions::apps::FolderApps {
                 home: root.path().to_owned(),
                 uid: crowbar_ipc::peer::current_euid(),
@@ -721,6 +729,7 @@ pub(crate) mod tests {
                         size: 40.try_into().unwrap(),
                     },
                     reduced_motion,
+                    lock_layout: crowbar_theme::lock_screen::LockScreenLayout::default(),
                 }
             );
             assert_eq!(current.identity(&store).selected_background(), Some("harbor-west.png"));

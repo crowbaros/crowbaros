@@ -137,6 +137,11 @@ A wallpaper that stays when the theme changes, because the person turned
 **Keep across theme changes** on or another program pinned a picture. The
 actions and other apps call it pinned.
 
+**Lock screen wallpaper**:
+What the lock screen shows behind the sign-in controls. It follows the
+desktop until the person gives it one of its own, which then stays when the
+theme or the desktop's wallpaper changes.
+
 **Hidden theme**:
 A shipped or installed theme the person deleted. It is no longer offered,
 and restoring it lists it again.
@@ -152,7 +157,8 @@ style instead.
 
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
-text size, icons, cursor, reduced motion and a kept wallpaper.
+text size, icons, cursor, reduced motion, the lock screen's layout and
+wallpaper, and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each
@@ -200,7 +206,7 @@ One stretch of work in a thread. The person's message, the harness or a wait can
 One thread handing part of its work to another through Lever. The thread giving the work is the parent. The thread taking it is the child. A child has its own harness session, record and access, and works in the parent's folder or in a copy of the project. A subagent works within its thread.
 
 **Task**:
-One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task. A task can wait for other tasks given in the same request. It has no child until they have succeeded, and takes a place among the delegates of its branch from the start.
+One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task. A task can wait for other tasks given in the same request or for a place in its project. While waiting it has no child and takes a place among the delegates of its parent and branch.
 
 **Delegate**:
 A child thread at work on a task from its parent. The brief says what the work is. It has the parent's access and never more. When the parent asks for less, or Lever can't match the two harnesses, it can only read. It can give part of its work to others.
@@ -228,6 +234,16 @@ A named set of roles and the choices of harness and Model for them, kept for reu
 
 **Project**:
 A named place for work with the Agent. It has a primary folder and can include other folders. A thread belongs to one project or none. A project can have many threads and lasts even when it has none.
+
+**Project conversation**
+
+The ordinary thread a person opens by project name in the drawer, launcher or terminal. Its first message starts it. Each local project has at most one.
+
+**Goal**
+
+A result the person wants in a project conversation. One message can be the source of several goals. Each keeps its identity, wording, optional completion and stopping conditions, and who changed it at each revision. It grants no access.
+
+A goal starts **open**. The person can correct it and, when the conversation is idle, mark it **finished** or reopen a finished goal. **Stopped** means work was halted. **Awaiting review** means a result needs a decision. Neither counts as finished. A turn ending or a thread being marked finished leaves the goal alone.
 
 **Project notes**:
 Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.

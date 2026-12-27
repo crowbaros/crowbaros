@@ -38,3 +38,21 @@ impl fmt::Debug for ShortName {
         fmt::Debug::fmt(self.as_str(), f)
     }
 }
+
+/// A name that is none of the known ones, for a built-in wallpaper or a lock screen layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidName(String);
+
+impl InvalidName {
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl fmt::Display for InvalidName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidName {}

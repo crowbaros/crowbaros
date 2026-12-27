@@ -217,5 +217,6 @@ If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
 Recovery restores Nullkeel Dark with the default wallpaper, fonts, text size,
-icons, cursor and style. It keeps reduced motion and every theme, and Undo
-returns to the desktop from before if its record could be read.
+icons, cursor and style, and a centered lock screen that follows the desktop.
+It keeps reduced motion and every theme, and Undo returns to the desktop from
+before if its record could be read.

@@ -43,6 +43,11 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
             Some("Waiting for its delegates"),
         ),
         (
+            json!({"working":0,"awaited":true,"project_limit":2}),
+            false,
+            Some("Waiting for a project place to answer. Limit of 2 delegates at once."),
+        ),
+        (
             json!({"working":0,"starting":1,"awaited":true}),
             false,
             Some("Waiting for 1 task to start"),
@@ -60,6 +65,7 @@ fn a_task_row_says_what_its_child_waits_for_at_every_width(cx: &mut TestAppConte
                 "Waiting for 2 delegates",
                 "Waiting for its delegates",
                 "Waiting for 1 task to start",
+                "Waiting for a project place to answer. Limit of 2 delegates at once.",
             ] {
                 assert_eq!(name.contains(text), said == Some(text), "{name}");
             }
@@ -175,7 +181,7 @@ fn the_list_and_the_choice_of_requests_name_a_thread_two_levels_down(cx: &mut Te
     );
     win.simulate_keystrokes("ctrl-l");
     win.run_until_parked();
-    super::click_drawer_control(&view, win, "project-heading:book");
+    super::click_drawer_control(&view, win, "project-disclosure:book");
     win.update(|_, cx| view.update(cx, |v, cx| v.toggle_details("parent", true, cx)));
     win.run_until_parked();
     let names = |win: &mut gpui::VisualTestContext| {
@@ -247,25 +253,26 @@ fn escape_returns_the_keyboard_to_the_row_opened_at_every_level(cx: &mut TestApp
                 win.update(gpui::Window::simulate_next_frame);
                 win.run_until_parked();
             };
-            let row_of = |win: &mut gpui::VisualTestContext, at: usize| {
-                let start = format!("Work {} · ", records[at]["thread"].as_str().unwrap());
+            let row_name = |at: usize| format!("Work {} · ", records[at]["thread"].as_str().unwrap());
+            let row_focused = |win: &mut gpui::VisualTestContext, at: usize| {
+                let start = row_name(at);
                 let tree = crowbar_ui::capture_window_tree(win).unwrap();
-                let (id, node) = tree
+                let (id, _) = tree
                     .nodes
                     .iter()
                     .find(|(_, node)| {
                         node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with(&start))
                     })
                     .unwrap();
-                (*id == tree.focus, node.label().unwrap().to_owned())
+                *id == tree.focus
             };
             show(win, 0);
             for (at, below) in records.iter().enumerate().skip(1) {
                 if by_pointer == below["thread"].as_str() {
                     super::click_drawer_control(&view, win, "task:disk");
                 } else {
-                    let (_, label) = row_of(win, at);
-                    super::focus_button(win, &label);
+                    let name = row_name(at);
+                    super::focus_button_matching(win, &name, |label| label.starts_with(&name));
                     win.simulate_keystrokes("enter");
                     win.run_until_parked();
                 }
@@ -276,7 +283,7 @@ fn escape_returns_the_keyboard_to_the_row_opened_at_every_level(cx: &mut TestApp
                 win.run_until_parked();
                 show(win, at);
                 let opened = records[at + 1]["thread"].as_str();
-                assert_eq!(row_of(win, at + 1).0, by_pointer != opened, "{width} {opened:?}");
+                assert_eq!(row_focused(win, at + 1), by_pointer != opened, "{width} {opened:?}");
             }
         }
     }

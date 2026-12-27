@@ -246,6 +246,7 @@ pub(in super::super) struct AssignmentCheck {
 }
 
 pub(in super::super) struct StartCheck {
+    pub(in super::super) policy_only: bool,
     pub(in super::super) task: String,
     pub(in super::super) parent: String,
     pub(in super::super) folders: FolderRules,
@@ -414,7 +415,7 @@ impl ProjectCheck {
         match self {
             Self::Destination { request, .. } => match request.as_ref() {
                 DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                    ClientRequest::Resume { thread }
+                    ClientRequest::Resume { thread, .. }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
                     | ClientRequest::SetEffort { thread, .. }
@@ -626,10 +627,21 @@ fn verify_copy_destination(
     Ok(())
 }
 
-fn check_task_copy(copy: &ProjectCopy, home: &Path, reserved: &[Folder], rules: &[PathBuf]) -> Option<CheckedTaskCopy> {
-    let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None)?;
-    let folders = check.launch_folders(home, reserved, Some(copy), rules)?;
-    Some(CheckedTaskCopy {
+fn check_task_copy(
+    copy: &ProjectCopy,
+    home: &Path,
+    reserved: &[Folder],
+    rules: &[PathBuf],
+) -> Result<CheckedTaskCopy, &'static str> {
+    let mut check = resolve(Some(copy.working.path.clone().into()), rules, true, None).ok_or(COPY_CHANGED)?;
+    let folders = check.verified_folders(home, reserved).ok_or(COPY_CHANGED)?;
+    verify_copy_destination(&folders, home, reserved, copy, true, rules, Some(&mut check.matches)).map_err(
+        |error| match error.message() {
+            crate::project::copies::INTERRUPTED_UPDATE => crate::project::copies::INTERRUPTED_UPDATE,
+            _ => COPY_CHANGED,
+        },
+    )?;
+    Ok(CheckedTaskCopy {
         folders,
         matches: check.matches,
     })
@@ -729,7 +741,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) other_working_folders: Option<BTreeSet<String>>,
     resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
-    copies: BTreeMap<String, CheckedTaskCopy>,
+    copies: BTreeMap<String, Result<CheckedTaskCopy, &'static str>>,
 }
 
 pub(in super::super) struct CheckedTaskCopy {
@@ -794,8 +806,12 @@ impl ProjectResult {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
     }
 
-    pub(in super::super) fn task_copy(&self, copy: &ProjectCopy) -> Option<&CheckedTaskCopy> {
-        self.copies.get(&copy.id)
+    pub(in super::super) fn task_copy(&self, copy: &ProjectCopy) -> Result<&CheckedTaskCopy, &'static str> {
+        self.copies
+            .get(&copy.id)
+            .ok_or(COPY_CHANGED)?
+            .as_ref()
+            .map_err(|error| *error)
     }
 
     pub(in super::super) fn folder(&self) -> Option<&CheckedFolder> {
@@ -987,14 +1003,11 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn checking_task_start(&self, task: &str) -> bool {
-        self.instances
-            .projects
-            .iter()
-            .any(|job| matches!(&job.request, Some((_, ProjectCheck::StartTask(check))) if check.task == task))
-            || self
-                .start_copy_of(task)
-                .is_some_and(|copy| matches!(copy.slot, Slot::Ordered(_)))
+    pub(in super::super) fn task_start_check(&self, task: &str) -> Option<&StartCheck> {
+        self.instances.projects.iter().find_map(|job| match &job.request {
+            Some((_, ProjectCheck::StartTask(check))) if check.task == task => Some(check),
+            _ => None,
+        })
     }
 
     pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
@@ -1742,10 +1755,10 @@ impl Service {
                     .unwrap_or_default();
                 let copies = task_copies.map_or_else(BTreeMap::new, |(copies, roots)| {
                     let checked = |copy: ProjectCopy| {
-                        let folders = check_task_copy(&copy, &home, &roots, &folders)?;
-                        Some((copy.id, folders))
+                        let folders = check_task_copy(&copy, &home, &roots, &folders);
+                        (copy.id, folders)
                     };
-                    copies.into_iter().filter_map(checked).collect()
+                    copies.into_iter().map(checked).collect()
                 });
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {

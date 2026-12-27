@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
+mod goals;
 mod navigation;
 mod notes;
 
 pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
+pub(crate) use goals::{GoalAction, GoalPasteErrors, GoalTarget, GoalWords};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -21,6 +23,12 @@ use crowbar_protocol::lever::{
     SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, Switches,
 };
 use crowbar_protocol::quote::{MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PasteFailure {
+    Incomplete,
+    TooLong,
+}
 
 #[derive(Debug)]
 pub(super) struct DiscardedDraft {
@@ -179,7 +187,32 @@ pub(crate) enum TaskPlace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IntegrationChoice {
+    Copy(String),
+    Compare,
+    Keep(String),
+    Preview,
+    Reselect,
+    Apply(String),
+    History(Option<String>),
+    Review(String),
+    Recover {
+        point: String,
+        preview: String,
+    },
+    Check {
+        point: String,
+        script: String,
+        revision: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
+    Integrate(IntegrationChoice),
+    Manage,
+    Review(crowbar_protocol::lever::ReviewCopies),
+    ConfirmRemoval { confirmation: String, discard: bool },
     Show,
     ShowFork,
     More,
@@ -246,6 +279,11 @@ pub(crate) enum ThreadAction {
     List,
     New,
     CheckDelivery(String),
+    ProjectConversation(String),
+    OpenConversation {
+        project: String,
+        thread: String,
+    },
     NewInProject(String),
     LauncherPrompt {
         text: String,
@@ -259,6 +297,7 @@ pub(crate) enum ThreadAction {
     RecentProjects,
     RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
+    Goal(GoalAction),
     Note(NoteAction),
     FindDestination {
         new_thread: bool,
@@ -847,6 +886,10 @@ pub(crate) enum QuoteTarget {
     Thread(String),
     Draft(String),
     NewThread,
+    Conversation {
+        project: Box<crowbar_protocol::lever::ProjectSummary>,
+        thread: Option<String>,
+    },
     NewInProject(Box<crowbar_protocol::lever::ProjectSummary>),
 }
 
@@ -897,6 +940,8 @@ pub(super) struct NewStagedQuote {
 /// One quoted excerpt paired with an optional comment, staged above the message box.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StagedQuote {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conversation: Option<String>,
     pub(crate) id: u64,
     pub(crate) preview: String,
     pub(crate) markdown: String,
@@ -919,6 +964,8 @@ pub(crate) struct SideQuote {
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UnsentThreadDraft {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) conversation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideSource>>,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
@@ -1155,6 +1202,10 @@ pub(crate) enum AgentIntent {
     StopParent {
         child: String,
         parent: String,
+    },
+    WithdrawTask {
+        parent: String,
+        task: String,
     },
     StopGroup {
         parent: String,

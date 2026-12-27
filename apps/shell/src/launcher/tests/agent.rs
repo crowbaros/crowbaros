@@ -965,6 +965,46 @@ fn the_launcher_keeps_the_list_number_and_withdraws_the_offer_to_answer_after_st
 }
 
 #[gpui::test]
+fn the_launcher_opens_the_bound_conversation_and_offers_new_thread_and_details_separately(cx: &mut TestAppContext) {
+    for keys in ["enter", "tab down enter", "tab d e t a i l s enter"] {
+        let (model, _, mut win) = opened(cx);
+        model.update(cx, |m, _| {
+            m.agent = agent::connected_controller();
+            for event in [
+                serde_json::json!({"event":"projects","projects":[
+                    {"id":"maps","name":"Atlas","primary":"/work/Atlas"}
+                ]}),
+                serde_json::json!({"event":"threads","threads":[
+                    {"thread":"newer","title":"Independent","project":"maps","cwd":"/work/Atlas"},
+                    {"thread":"main","title":"Index","project":"maps","cwd":"/work/Atlas","conversation":true}
+                ]}),
+            ] {
+                m.agent.handle_event(parse_agent_event(&event).unwrap());
+            }
+        });
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        win.simulate_input("@Atlas");
+        win.run_until_parked();
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(!m.agent.state().sending());
+            match keys {
+                "enter" => assert_eq!(m.agent.state().thread(), Some("main")),
+                "tab down enter" => {
+                    assert_eq!(m.agent.state().draft_project().unwrap().id, "maps");
+                    assert!(m.agent.state().thread().is_none());
+                    assert!(!m.agent.render_snapshot().conversation_draft);
+                }
+                _ => assert!(
+                    matches!(&m.agent.project().panel, agent::controller::ProjectPanel::Inspect(id) if id == "maps")
+                ),
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn a_new_title_cannot_take_enter_from_a_matching_thread_or_project(cx: &mut TestAppContext) {
     for (term, first, edit) in [
         ("Harbor", "crowbaros:thread/a", false),
@@ -1008,9 +1048,9 @@ fn a_new_title_cannot_take_enter_from_a_matching_thread_or_project(cx: &mut Test
         win.run_until_parked();
         model.read_with(cx, |m, _| {
             if term == "Atlas" {
-                assert!(
-                    matches!(&m.agent.project().panel, agent::controller::ProjectPanel::Inspect(id) if id == "maps")
-                );
+                assert_eq!(m.agent.state().draft_project().unwrap().id, "maps");
+                assert!(m.agent.render_snapshot().conversation_draft);
+                assert!(m.agent.state().thread().is_none());
             } else {
                 assert_eq!(m.agent.state().thread(), Some(if edit { "b" } else { "a" }));
             }

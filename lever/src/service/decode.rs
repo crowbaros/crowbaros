@@ -7,11 +7,11 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig,
-    ImageAttachmentWire, LastPick, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
-    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument,
-    SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
+    CHOOSE_ACCESS, ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode,
+    HarnessInstanceConfig, ImageAttachmentWire, LastPick, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES,
+    MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD,
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate,
+    SendDocument, SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -76,11 +76,13 @@ pub(super) enum DiscussionAction {
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) conversation: Option<crate::store::ConversationSend>,
     pub(super) queued_id: Option<String>,
     pub(super) sent_by: Option<i64>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
+    pub(super) expected_mode: Option<String>,
     pub(super) expected_start: Option<Box<crowbar_protocol::lever::ProjectStart>>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
@@ -112,10 +114,12 @@ impl SendRequest {
         catalog_folder: Option<crate::project::FolderFingerprint>,
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            conversation: None,
             draft_key: None,
             request: None,
             thread: None,
             retry: None,
+            expected_mode: None,
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
@@ -131,7 +135,7 @@ impl SendRequest {
             documents: Vec::new(),
             delegate: None,
         });
-        let mut request = send(&frame).map_err(|outcome| *outcome)?;
+        let mut request = send(&frame, None).map_err(|outcome| *outcome)?;
         request.catalog_folder = catalog_folder;
         Ok(request)
     }
@@ -140,8 +144,10 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            conversation: None,
             draft_key: None,
             request: None,
+            expected_mode: None,
             expected_start: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -159,7 +165,7 @@ impl SendRequest {
             documents: Vec::new(),
             delegate: None,
         });
-        send(&frame).map_err(|outcome| *outcome)
+        send(&frame, None).map_err(|outcome| *outcome)
     }
 
     pub(super) fn to_thread_with_attachments(
@@ -175,11 +181,13 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            conversation: None,
             sent_by: None,
             queued_id: None,
             catalog_folder: None,
             retry_folders: None,
             draft_key: None,
+            expected_mode: None,
             expected_start: None,
             recheck: None,
             project: None,
@@ -209,8 +217,10 @@ impl SendRequest {
 impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
+            conversation: request.conversation.map(|send| send.project),
             draft_key: request.draft_key,
             request: None,
+            expected_mode: request.expected_mode,
             expected_start: request.expected_start,
             project: match request.project {
                 Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
@@ -308,6 +318,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
         | ClientRequest::StopCommand { .. }
+        | ClientRequest::WithdrawTask { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -326,6 +337,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectGoals(_)
+        | ClientRequest::ChangeGoal(_)
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
@@ -339,6 +352,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::IntegrateCopies(_)
+        | ClientRequest::ReviewCopies(_)
+        | ClientRequest::RemoveCopies(_)
         | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::PreviewRecoveryPoint(_)
         | ClientRequest::RestoreRecoveryPoint(_)
@@ -362,6 +378,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
         | ClientRequest::AgentHome(_)
+        | ClientRequest::Fleet(_)
         | ClientRequest::Guidance(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
@@ -584,9 +601,9 @@ fn check_workspace(choice: &crowbar_protocol::lever::Assignment) -> Result<(), R
     let Some(workspace) = &choice.workspace else {
         return Ok(());
     };
-    if choice.continue_child.is_some() {
+    if choice.continue_child.is_some() && workspace.update_revision().is_none() {
         return invalid(
-            "A child stays in the folder it works in. Leave out workspace to continue it, or start a fresh one.",
+            "A child stays in the folder it works in. Leave out workspace, or give only copy and start.revision with a full commit ID to update its copy.",
         );
     }
     match workspace {
@@ -729,10 +746,17 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
+        "stop" | "stop-all" if value.get("task").is_some() => {
+            return refused("Use withdraw-task to stop a waiting task.");
+        }
         "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop" | "stop-all" if value.get("act").is_some() => return refused("Use stop-command to stop one command."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "fleet" => match ClientRequest::deserialize(value) {
+            Ok(request @ ClientRequest::Fleet(_)) => request,
+            _ => return refused("Check the machines, address and fleet action."),
+        },
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
@@ -821,7 +845,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 archived: value.get("archived").and_then(Value::as_bool).unwrap_or(false),
             }
         }
-        "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "resume" => ClientRequest::Resume {
+            thread: thread(value)?,
+            conversation: optional_filled(value, "conversation", "Expected the project ID for the conversation.")?,
+        },
         "search-history" => {
             let Ok(ClientRequest::SearchHistory(query)) = serde_json::from_value(value.clone()) else {
                 return refused("Enter text to find in saved messages.");
@@ -975,8 +1002,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "send" => {
             let key = request_key(value)?;
-            let mut request = ClientRequest::from(send(value)?);
-            if let ClientRequest::Send { request, .. } = &mut request {
+            let project = optional_filled(value, "conversation", "Expected the project ID for the conversation.")?;
+            let mut request = ClientRequest::from(send(value, project.as_deref())?);
+            if let ClientRequest::Send {
+                request, conversation, ..
+            } = &mut request
+            {
+                *conversation = project;
                 *request = key;
             }
             request
@@ -988,6 +1020,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::StopCommand {
                 thread: thread(value)?,
                 act: act.into(),
+            }
+        }
+        "withdraw-task" => {
+            let Some(task) = filled(value, "task").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one waiting task and its parent thread.");
+            };
+            ClientRequest::WithdrawTask {
+                thread: thread(value)?,
+                task: task.into(),
             }
         }
         "stop-group" => {
@@ -1181,11 +1222,71 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
+        "project-goals" | "change-goal" => {
+            if value["version"].as_u64() != Some(crowbar_protocol::lever::GOAL_VERSION.into()) {
+                return refused("Check the version of the goal request.");
+            }
+            if op == "change-goal" {
+                operation_key(&value["key"], "Expected a goal key of 32 hexadecimal digits.")?;
+            } else {
+                request_key(value)?;
+            }
+            let valid = |name: &str| {
+                value
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::project::copies::valid_id)
+            };
+            if !valid("project") || !valid("thread") {
+                return refused("Choose a project conversation.");
+            }
+            let number = |n: u64| (1..=i64::MAX as u64).contains(&n);
+            match serde_json::from_value(value.clone()) {
+                Ok(ClientRequest::ProjectGoals(query))
+                    if query.after.is_none_or(number)
+                        && query.source_turn.is_none_or(number)
+                        && query.goal.as_deref().is_none_or(crate::project::copies::valid_id) =>
+                {
+                    ClientRequest::ProjectGoals(query)
+                }
+                Ok(ClientRequest::ChangeGoal(request)) => {
+                    use crowbar_protocol::lever::GoalChange;
+                    let valid = match &request.change {
+                        GoalChange::Add { turn, .. } => number(*turn),
+                        GoalChange::Edit {
+                            goal,
+                            expected_revision,
+                            ..
+                        }
+                        | GoalChange::Finish {
+                            goal,
+                            expected_revision,
+                        }
+                        | GoalChange::Reopen {
+                            goal,
+                            expected_revision,
+                        } => crate::project::copies::valid_id(goal) && number(*expected_revision),
+                    };
+                    if !valid {
+                        return refused("Choose a message or the current revision of a goal.");
+                    }
+                    ClientRequest::ChangeGoal(request)
+                }
+                _ => return refused("Check the goal, its source and its revision."),
+            }
+        }
         "project-notes" | "keep-note" | "forget-note" => match serde_json::from_value(value.clone()) {
             Ok(request) => request,
             Err(_) => return refused("Check the project, the note and its revision."),
         },
-        "create-project-copy" | "project-copies" | "check-work-folder" | "cancel-project-copy" | "choose-fork-copy" => {
+        "create-project-copy"
+        | "project-copies"
+        | "integrate-copies"
+        | "review-copies"
+        | "remove-copies"
+        | "check-work-folder"
+        | "cancel-project-copy"
+        | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");
             };
@@ -1609,14 +1710,18 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-pub(super) fn draft_key(value: &Value) -> Decoded<String> {
+fn operation_key(value: &Value, message: &str) -> Decoded<String> {
     match value.as_str() {
         Some(key) if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(key.to_owned()),
-        _ => refused("Expected a draft key of 32 hexadecimal digits."),
+        _ => refused(message),
     }
 }
 
-fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
+pub(super) fn draft_key(value: &Value) -> Decoded<String> {
+    operation_key(value, "Expected a draft key of 32 hexadecimal digits.")
+}
+
+fn send_retry(value: &Value, continuing: bool) -> Decoded<Option<SendRetry>> {
     let Some(raw) = value.get("retry").filter(|raw| !raw.is_null()) else {
         return Ok(None);
     };
@@ -1629,11 +1734,15 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
         Value::Array(list) => list.is_empty(),
         _ => false,
     };
-    let changed = value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .find(|(name, field)| !matches!(name.as_str(), "op" | "thread" | "retry") && !says_nothing(field));
+    let changed = value.as_object().into_iter().flatten().find(|(name, field)| {
+        if continuing && name.as_str() == "workspace" {
+            return false;
+        }
+        !matches!(
+            name.as_str(),
+            "op" | "thread" | "retry" | "conversation" | "request" | "expected_mode"
+        ) && !says_nothing(field)
+    });
     if let Some((name, _)) = changed {
         return refused(&format!(
             "Retry sends the message as it was, so it cannot carry `{name}`."
@@ -1642,8 +1751,24 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
     Ok(Some(retry))
 }
 
-fn send(value: &Value) -> Decoded<SendRequest> {
-    let retry = send_retry(value)?;
+fn expected_workspace(raw: &Value) -> Decoded<LaunchWorkspace> {
+    let path = |folder: &str| Path::new(folder).is_absolute() && !folder.contains(char::is_control);
+    if let Ok(workspace) = serde_json::from_value::<LaunchWorkspace>(raw.clone()) {
+        match &workspace {
+            LaunchWorkspace::Root { folder: Some(folder) } if path(folder) => return Ok(workspace),
+            LaunchWorkspace::ExistingCopy {
+                id: Some(id),
+                path: Some(folder),
+            } if crate::project::copies::valid_id(id) && path(folder) => return Ok(workspace),
+            _ => {}
+        }
+    }
+    refused("Include the displayed working folder or the copy ID and its working path.")
+}
+
+fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
+    let continuing = conversation.is_some() && filled(value, "thread").is_some();
+    let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
     let delegate = send_delegate(value)?;
@@ -1686,13 +1811,31 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let draft_key = value
         .get("draft_key")
         .filter(|v| !v.is_null())
-        .map(draft_key)
+        .map(|key| match key.as_str() {
+            Some(key)
+                if conversation.is_some()
+                    && !key.trim().is_empty()
+                    && key.len() <= MAX_REQUEST_KEY_BYTES
+                    && !key.contains(char::is_control) =>
+            {
+                Ok(key.to_owned())
+            }
+            _ => draft_key(key),
+        })
         .transpose()?;
-    if draft_key.is_some() && thread.is_some() {
+    if let Some(id) = conversation {
+        if thread.is_none() && (project.as_deref() != Some(id) || draft_key.is_none()) {
+            return refused("Start the project conversation with its project ID, folder and message key.");
+        }
+        if thread.is_some() && cwd.is_some() {
+            return refused("An existing conversation keeps its working folder.");
+        }
+    } else if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
-    let workspace = match value.get("workspace").filter(|v| !v.is_null()) {
-        None => None,
+    let workspace = match value.get("workspace") {
+        Some(raw) if continuing => Some(expected_workspace(raw)?),
+        None | Some(Value::Null) => None,
         Some(raw) if project.is_some() => match serde_json::from_value(raw.clone()) {
             Ok(LaunchWorkspace::Copy(_)) => {
                 return refused("Prepare the copy with create-project-copy, then send the message there.");
@@ -1705,6 +1848,13 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         },
         Some(_) => return refused("Choose where to work only on a first message in a project."),
     };
+    let expected_mode = optional_filled(value, "expected_mode", "Expected an access mode or null.")?;
+    if let Some(mode) = &expected_mode {
+        let receipt_only = mode == CHOOSE_ACCESS && thread.is_some() && draft_key.is_some();
+        if conversation.is_none() || !receipt_only && !crate::harness::is_mode(mode) {
+            return refused("Check the access shown for the project conversation.");
+        }
+    }
     let expected_start = match value.get("expected_start") {
         None => None,
         Some(raw) if thread.is_none() && cwd.is_some() => match serde_json::from_value(raw.clone()) {
@@ -1714,8 +1864,10 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         Some(_) => return refused("Check project preferences only for a first message in a folder."),
     };
     Ok(SendRequest {
+        conversation: None,
         queued_id: None,
         sent_by: None,
+        expected_mode,
         expected_start,
         catalog_folder: None,
         retry_folders: None,
@@ -1950,8 +2102,19 @@ mod tests {
     }
 
     fn every_request_with_every_field_and_with_the_fewest() -> Vec<ClientRequest> {
+        use crowbar_protocol::lever::{ChangeGoal, GOAL_VERSION, GoalChange, ProjectGoals};
+
         let thread = || "t-1".to_string();
         let some = |text: &str| Some(text.to_string());
+        let change_goal = |change| {
+            ClientRequest::ChangeGoal(Box::new(ChangeGoal {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                key: "0123456789abcdef0123456789abcdef".into(),
+                change,
+            }))
+        };
         vec![
             ClientRequest::Status,
             ClientRequest::Watch,
@@ -1963,7 +2126,10 @@ mod tests {
                 watch: false,
                 archived: false,
             },
-            ClientRequest::Resume { thread: thread() },
+            ClientRequest::Resume {
+                thread: thread(),
+                conversation: None,
+            },
             ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
                 request: 1,
                 text: "summer".into(),
@@ -2109,8 +2275,10 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                conversation: None,
                 draft_key: None,
                 request: some("send-1"),
+                expected_mode: None,
                 expected_start: None,
                 project: None,
                 thread: some("t-1"),
@@ -2172,8 +2340,10 @@ mod tests {
             }),
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
+                conversation: None,
                 draft_key: Some("a".repeat(32)),
                 request: None,
+                expected_mode: None,
                 expected_start: None,
                 project: some("p-book"),
                 thread: None,
@@ -2226,6 +2396,10 @@ mod tests {
             ClientRequest::StopCommand {
                 thread: thread(),
                 act: "a-1".into(),
+            },
+            ClientRequest::WithdrawTask {
+                thread: thread(),
+                task: "task-missing".into(),
             },
             ClientRequest::StopGroup {
                 thread: thread(),
@@ -2332,6 +2506,58 @@ mod tests {
                 trusted_setup: None,
                 icon: None,
             }),
+            ClientRequest::ProjectGoals(ProjectGoals {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                goal: some("g-map"),
+                source_turn: Some(2),
+                request: some("goals-1"),
+                after: Some(1),
+            }),
+            ClientRequest::ProjectGoals(ProjectGoals {
+                version: GOAL_VERSION,
+                project: "p-book".into(),
+                thread: thread(),
+                goal: None,
+                source_turn: None,
+                request: None,
+                after: None,
+            }),
+            change_goal(GoalChange::Add {
+                turn: 2,
+                text: "Check the map".into(),
+                done_when: some("Check every label"),
+                stop_when: some("Before printing"),
+            }),
+            change_goal(GoalChange::Add {
+                turn: 2,
+                text: "Check the map".into(),
+                done_when: None,
+                stop_when: None,
+            }),
+            change_goal(GoalChange::Edit {
+                goal: "g-map".into(),
+                expected_revision: 1,
+                text: "Check the grid".into(),
+                done_when: some("Check every square"),
+                stop_when: some(""),
+            }),
+            change_goal(GoalChange::Edit {
+                goal: "g-map".into(),
+                expected_revision: 2,
+                text: "Check the legend".into(),
+                done_when: None,
+                stop_when: None,
+            }),
+            change_goal(GoalChange::Finish {
+                goal: "g-map".into(),
+                expected_revision: 3,
+            }),
+            change_goal(GoalChange::Reopen {
+                goal: "g-map".into(),
+                expected_revision: 4,
+            }),
             ClientRequest::ProjectNotes(crowbar_protocol::lever::FindNotes {
                 project: "p-book".into(),
                 search: some("sqlite"),
@@ -2400,6 +2626,29 @@ mod tests {
                 project: "p-book".into(),
                 before: some("c-one"),
                 id: None,
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Project {
+                project: "p-book".into(),
+                before: None,
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Project {
+                project: "p-book".into(),
+                before: some("c-one"),
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Copy {
+                project: "p-book".into(),
+                id: "c-one".into(),
+            }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Group { group: "team".into() }),
+            ClientRequest::ReviewCopies(crowbar_protocol::lever::ReviewCopies::Task { task: "one".into() }),
+            ClientRequest::IntegrateCopies(crowbar_protocol::lever::IntegrateCopies {
+                project: "project".into(),
+                action: crowbar_protocol::lever::IntegrationAction::Compare {
+                    copies: vec!["first".into()],
+                },
+            }),
+            ClientRequest::RemoveCopies(crowbar_protocol::lever::RemoveCopies {
+                confirmation: "choice".into(),
             }),
             ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
                 project: "p-book".into(),
@@ -2659,6 +2908,7 @@ mod tests {
                 titles: TitleModel::default(),
             },
             ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+            ClientRequest::Fleet(Box::new(crowbar_protocol::lever::FleetRequest::List {})),
             ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },
