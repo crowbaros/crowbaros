@@ -1243,6 +1243,8 @@ for line in sys.stdin:
     elif method == "turn/interrupt":
         with (home / "interrupts").open("a") as interrupts:
             print("helper" if params["threadId"] == "worker" else "parent", file=interrupts)
+        while (home / "hold-interrupt").exists():
+            time.sleep(.01)
         if params["threadId"] == "worker":
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
         else:

@@ -75,6 +75,21 @@ impl Store {
         Ok((scope != GoalScope::default()).then(|| Box::new(scope)))
     }
 
+    pub(super) fn pending_goal_stops(&self, goal: &str) -> Result<Vec<String>, ProjectError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT g.parent_thread FROM goal_turns w JOIN task_groups g
+                   ON g.parent_thread=w.thread AND g.parent_turn=w.turn
+                 JOIN tasks t ON t.group_id=g.id JOIN fleet_outbox f ON f.task=t.id
+                 WHERE w.goal=?1 AND t.ended_at IS NULL AND NOT (f.summary->>'$.independent')
+                   AND (t.stop_scope IS NOT NULL OR f.summary->>'$.state'='stopping')
+                 ORDER BY g.parent_thread",
+            )?
+            .query_map([goal], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(super) fn stop_goal_work(&self, goal: &str, revision: u64, now: i64) -> Result<GoalStop, ProjectError> {
         let turns = self
             .conn
@@ -91,8 +106,7 @@ impl Store {
             .prepare_cached(&format!("{WORK} SELECT parent_thread,id FROM groups"))?
             .query_map(params![goal, revision as i64], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
-        let mut tasks = Vec::new();
-        for (owner, group) in &groups {
+        for (_, group) in &groups {
             self.conn.execute(
                 "UPDATE task_groups SET delivery='suppressed',stopped=1,needs_decision=0
                  WHERE id=?1 AND delivery<>'delivered'",
@@ -100,6 +114,9 @@ impl Store {
             )?;
             self.stop_group_assignments(group, false, now)
                 .map_err(ProjectError::Storage)?;
+        }
+        let mut tasks = Vec::new();
+        for (owner, group) in &groups {
             for task in self.group_tasks(owner, group).map_err(ProjectError::Storage)? {
                 tasks.push((owner.clone(), task));
             }

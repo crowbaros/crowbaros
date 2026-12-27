@@ -140,7 +140,7 @@ impl Service {
                 };
                 if saved.stopped
                     || saved.ended
-                    || !self.allows_machine_turns(&thread)
+                    || !self.allows_paired_work(&thread)
                     || !ticket.comes_from(&saved.pair)
                     || !matches!(&saved.summary, FleetTaskView::Outgoing {
                         state:FleetTaskState::Question, child:Some(child), unconfirmed:false, independent:false, limits:Some(known), ..

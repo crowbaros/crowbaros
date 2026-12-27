@@ -17,7 +17,7 @@ impl Service {
         let check = || {
             super::super::decode::validate_group(&request)?;
             let parent = self.admit_group(&request, false)?;
-            if !self.allows_machine_turns(&request.thread) {
+            if !self.allows_paired_work(&request.thread) {
                 return Err(refused(
                     "This thread stopped. Send a new message before assigning work.",
                 ));
@@ -64,7 +64,7 @@ impl Service {
         if !access.limited() || exceeds_giver(&giving.giver(), access) {
             return Err(refused("Choose read-only access within this parent’s limits."));
         }
-        if !self.allows_machine_turns(thread)
+        if !self.allows_paired_work(thread)
             || self.recorded().stop_caught(thread, turn)
             || self.delegation_settings().is_none()
         {

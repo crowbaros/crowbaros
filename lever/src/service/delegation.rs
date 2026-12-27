@@ -669,7 +669,7 @@ impl Service {
                 broadcasts: Vec::new(),
             });
         }
-        if !request.from_peer()
+        if !request.is_from_peer()
             && record.goal_turn(&request.thread, request.turn).map_err(storage)? == crate::store::GoalTurn::Closed
         {
             return Err(error_outcome(

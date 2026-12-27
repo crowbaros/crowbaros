@@ -137,6 +137,46 @@ fn goal_ordering_terminal_retry_uses_the_offered_message_after_a_newer_report() 
 }
 
 #[test]
+fn goal_shutdown_terminal_names_each_thread_that_can_confirm_a_paired_stop() {
+    for receipt in [false, true] {
+        let lab = Lab::empty();
+        let mut args = vec!["project", "Book"];
+        if receipt {
+            args.extend(["--stop-goal", "g-book", "--expect", "1"]);
+        } else {
+            args.push("--status");
+        }
+        let (mut client, mut peer) = project_connection(&lab, &args);
+        project_list(
+            &mut peer,
+            json!([{"thread":"t-book","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+        );
+        let query = read_framed(&mut peer);
+        let mut goal = json!({"goal":"g-book","revision":2,"turn":1,"source":"Read","text":"Check the draft",
+            "state":"stopped","actor":"terminal","change":"stop","changed":2});
+        let pending = json!(["t-book", "t-reader"]);
+        let reply = if receipt {
+            assert_eq!(query["op"], "change-goal");
+            json!({"reply":"goal-changed","version":1,"key":query["key"],"project":"book","thread":"t-book",
+                "goal":goal,"replayed":false,"pending_stops":pending})
+        } else {
+            assert_eq!(query["op"], "project-goals");
+            goal["pending_stops"] = pending;
+            json!({"reply":"project-goals","version":1,"project":"book","thread":"t-book","idle":false,"goals":[goal]})
+        };
+        write_framed(&mut peer, &reply);
+        assert_eq!(client.ended(), 0);
+        let shown = client.out.lock().unwrap();
+        for thread in ["t-book", "t-reader"] {
+            assert!(
+                shown.contains(&format!("crowbar-agent tasks {thread} and use fleet sync")),
+                "{shown}"
+            );
+        }
+    }
+}
+
+#[test]
 fn goal_ordering_terminal_names_the_report_and_waiting_message_under_one_stop() {
     let lab = Lab::empty();
     let (mut client, mut peer) = project_connection(&lab, &["project", "Book", "--status"]);

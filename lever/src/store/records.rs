@@ -249,7 +249,7 @@ impl From<DelegateRequest> for DelegateGroup {
 }
 
 impl DelegateGroup {
-    pub(crate) fn from_peer(&self) -> bool {
+    pub(crate) fn is_from_peer(&self) -> bool {
         matches!(self.fleet, Some(FleetGroup::Incoming { .. }))
     }
 

@@ -152,7 +152,7 @@ proptest! {
                     let expected = GoalRevision {
                         goal: saved.goal.goal, turn: 1, source: MESSAGE.into(), revision: 1, text,
                         done_when: Some("Printed".into()), stop_when: None, state: GoalState::Open,
-                        actor, change: GoalChangeKind::Add, changed: now, scope: None,
+                        actor, change: GoalChangeKind::Add, changed: now, scope: None, pending_stops: Vec::new(),
                     };
                     accepted.push((change, expected.clone()));
                     histories.push(vec![expected]);

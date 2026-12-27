@@ -44,6 +44,7 @@ fn revision(row: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRevision> {
         change: GoalChangeKind::from(row.get::<_, String>(9)?),
         changed: row.get(10)?,
         scope: None,
+        pending_stops: Vec::new(),
     })
 }
 
@@ -130,6 +131,7 @@ fn change(
                     change: GoalChangeKind::Add,
                     changed: now,
                     scope: None,
+                    pending_stops: Vec::new(),
                 };
                 conn.execute(
                     "INSERT INTO project_goals(id,project,thread,turn) VALUES(?1,?2,?3,?4)",
@@ -253,6 +255,7 @@ impl Store {
         rows.truncate(PAGE);
         if query.goal.is_none() {
             for (_, goal) in &mut rows {
+                goal.pending_stops = self.pending_goal_stops(&goal.goal)?;
                 if goal.state == GoalState::Open {
                     goal.scope = self.goal_scope(&goal.goal, goal.revision)?;
                 }
@@ -324,9 +327,11 @@ impl Store {
         } else {
             GoalStop::default()
         };
+        let pending_stops = self.pending_goal_stops(&goal.goal)?;
         tx.commit()?;
         Ok((
             GoalChanged {
+                pending_stops,
                 version: GOAL_VERSION,
                 project: request.project.clone(),
                 thread: request.thread.clone(),

@@ -7018,6 +7018,14 @@ passed while held can no longer run and drops out of the count. Read
 the current listing again when work changes. History and receipts
 omit live counts.
 
+A paired assignment can keep running until the other machine gets
+Stop. A current listing includes `pending_stops` on each affected goal.
+The field names the local threads where a person can send or confirm
+Stop with `fleet sync`. A change receipt gives the same current list
+outside the saved revision, including on replay. The list survives
+Resume and is omitted when no Stop needs confirmation. Use the task
+record to check the outcome, including any lost contact.
+
 When `session_jobs` is true, the conversation has jobs scheduled in
 its Claude Code session. They continue after Stop goal. Stop thread
 ends them. The field is omitted when there are no scheduled jobs.

@@ -1,4 +1,5 @@
 use super::{ClientRequest, Connection, Ended, Reply, Result, plain, refused, resolve, retry_key};
+use crate::commands::pending_stop_notice;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
     ChangeGoal, ForkMessage, ForkPoint, GOAL_VERSION, GoalChange, GoalRevision, GoalState, GoalWork, LaunchThread,
@@ -191,6 +192,9 @@ fn show(thread: &str, goal: &GoalRevision, current: bool) {
     );
     println!("{}", plain(&goal.text));
     if current {
+        for source in &goal.pending_stops {
+            println!("{}", pending_stop_notice(source));
+        }
         match goal.state {
             GoalState::Open => {
                 println!("Stop scope  {}", goal.stop_scope());
@@ -363,6 +367,9 @@ pub(crate) fn execute(lever: &mut Connection, command: &GoalCommand) -> Result<E
                 eprintln!("Already saved. This is the original receipt. Use --status for current goals.");
             }
             show(&row.thread, &saved.goal, false);
+            for source in &saved.pending_stops {
+                println!("{}", pending_stop_notice(source));
+            }
             if !saved.replayed {
                 match change {
                     GoalChange::Stop { .. } => println!(

@@ -103,6 +103,9 @@ pub struct GoalRevision {
     pub changed: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Box<GoalScope>>,
+    /// Local threads with an unconfirmed paired Stop, only in a current listing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_stops: Vec<String>,
 }
 
 impl GoalRevision {
@@ -230,4 +233,7 @@ pub struct GoalChanged {
     pub key: String,
     pub goal: GoalRevision,
     pub replayed: bool,
+    /// Current paired Stops, separate from the original revision on replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_stops: Vec<String>,
 }

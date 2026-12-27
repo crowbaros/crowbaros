@@ -249,6 +249,13 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   took effect before you send another message. Resume opens a new
   revision and starts nothing. Earlier waits and reports stay held.
   To work on it again, send a fresh message for the new revision.
+
+  Work on another machine may still be running. If Stop is pending,
+  the receipt and `--status` name each local thread to check. Run
+  `crowbar-agent tasks THREAD` for each one. Use `fleet sync` on each
+  task marked “Stop requested” to send Stop and check the outcome.
+  Resume leaves these requests in place.
+
   To check a lost reply to a message, repeat the same send with its
   printed `--key` before the message.
 

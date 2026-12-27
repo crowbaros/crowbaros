@@ -705,6 +705,16 @@ impl Service {
         !self.machine_turns_stopped(thread) && self.store.waits_allowed(thread).unwrap_or(false)
     }
 
+    pub(super) fn allows_paired_work(&self, thread: &str) -> bool {
+        !self.later.stopped.contains(thread)
+            && !self.turns.stop_held(thread)
+            && self
+                .turns
+                .working_turn(thread)
+                .is_none_or(|active| active.stop_asked.is_none() || self.recorded().goal_closed(thread, active.turn))
+            && self.store.waits_allowed(thread).unwrap_or(false)
+    }
+
     pub(super) fn machine_turns_stopped(&self, thread_id: &str) -> bool {
         self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id)
     }

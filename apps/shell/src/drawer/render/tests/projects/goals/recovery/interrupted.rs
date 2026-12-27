@@ -353,7 +353,17 @@ fn stop_and_resume_show_the_selected_work_while_busy_and_reject_stale_controls(c
     let mut result = page(&query, 3);
     result["idle"] = json!(false);
     result["goals"][1] = goal;
+    result["goals"][1]["pending_stops"] = json!(["t-reader", "t-index"]);
     deliver(&d.view, d.win, result);
+    for thread in ["t-reader", "t-index"] {
+        assert!(has(
+            d.win,
+            Role::Status,
+            &format!(
+                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
+            )
+        ));
+    }
     assert!(has(d.win, Role::Button, "Resume goal"));
     assert!(has(
         d.win,

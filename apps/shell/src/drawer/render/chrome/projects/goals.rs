@@ -190,7 +190,10 @@ fn row(
     let select = GoalAction::Select(GoalTarget::from(goal));
     let id = select.control();
     let scroll = surface.project_review_scroll();
-    let label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    let mut label = format!("{} · Revision {}", goal.state.label(), goal.revision);
+    if !goal.pending_stops.is_empty() {
+        label.push_str(" · Stop pending");
+    }
     let mut item = div()
         .id(SharedString::from(id.clone()))
         .role(Role::ListItem)
@@ -226,6 +229,17 @@ fn row(
             .on_click(cx.listener(move |this, _, w, cx| this.action(ThreadAction::Goal(select.clone()), w, cx)));
     }
     if goals.history.is_none() {
+        for thread in &goal.pending_stops {
+            let notice = format!(
+                "Stop is pending on another machine. Run crowbar-agent tasks {thread} and use fleet sync for each task marked “Stop requested”."
+            );
+            item = item.child(
+                line(notice.clone(), p.text, p)
+                    .id(SharedString::from(format!("goal-stop-pending-{thread}")))
+                    .role(Role::Status)
+                    .aria_label(notice),
+            );
+        }
         let description = match goal.state {
             GoalState::Open => Some(format!(
                 "Stop scope · {}\nOther work continues. Actions may already have taken effect.",

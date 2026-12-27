@@ -915,7 +915,7 @@ impl Store {
             .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
         self.all_or_none("record the tasks", || {
-            if !request.from_peer() {
+            if !request.is_from_peer() {
                 self.check_goal_turn(&request.thread, request.turn)?;
             }
             let within = self.open_task(&request.thread, request.turn)?;
