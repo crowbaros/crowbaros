@@ -460,3 +460,20 @@ fn disk_use_counts_hard_links_once_and_removal_leaves_links_in_other_folders_alo
     assert_eq!(fs::read(fixture.root.join("keep")).unwrap(), b"original");
     fixture.empty();
 }
+
+#[test]
+fn an_interrupted_review_update_keeps_its_only_backups_even_after_removal_was_approved() {
+    let fixture = Fixture::repository();
+    fixture.commit("start");
+    let copy = made(&fixture);
+    let decision = approved(&[&copy]);
+    put(at(&copy), ".git/lever-update/0", "draft");
+    let check = inspect(plan(&[&copy]).review);
+    let blocked = &check.review.copies[0].blocked;
+    assert!(
+        blocked.as_ref().is_some_and(|reason| reason.contains("review update")),
+        "{blocked:?}"
+    );
+    assert!(matches!(remove(&decision).as_slice(), [Outcome::Kept(_)]));
+    assert_eq!(fs::read(at(&copy).join(".git/lever-update/0")).unwrap(), b"draft");
+}
