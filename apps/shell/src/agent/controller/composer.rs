@@ -678,6 +678,13 @@ impl Composer {
         draft
     }
 
+    pub(super) fn in_conversation_draft(&self) -> bool {
+        self.active_unsent
+            .as_deref()
+            .and_then(|id| self.conversation_project(id))
+            .is_some()
+    }
+
     pub(super) fn conversation_project(&self, id: &str) -> Option<&str> {
         self.unsent_threads
             .iter()

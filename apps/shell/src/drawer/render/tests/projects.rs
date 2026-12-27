@@ -846,6 +846,56 @@ fn the_project_name_opens_its_conversation_and_keeps_disclosure_and_new_thread_s
 }
 
 #[gpui::test]
+fn a_project_conversation_shows_folder_access_before_sending_the_first_message(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(760.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"instances","instances":[
+            {"kind":"codex","id":"fixture","name":"Fixture","program":"harness","enabled":true,"state":"signed-in"}
+        ]}),
+    );
+    deliver(&view, win, projects());
+    win.simulate_keystrokes("ctrl-l home enter");
+    win.simulate_input("Check the map");
+    assert_send_action(win, "Check access", true, "Check folder and access · Enter");
+    assert!(control_bounds(&view, win, "mode").is_none());
+    win.simulate_keystrokes("enter");
+    assert_send(win, false, "Checking choices for this folder…");
+    let scope = model.read_with(win, |m, _| m.agent.state().catalog_scope());
+    assert_eq!(scope.cwd.as_deref(), Some("/work/Books"));
+    let reply = parse_agent_event(&json!({
+        "reply":"models","instance":"fixture","supported":true,
+        "models":[{"id":"fixture/model","name":"Fixture"}],"default":"fixture/model",
+        "modes":[{"id":"unrestricted","name":"Full access"},{"id":"read-only","name":"Read only"}]
+    }))
+    .unwrap();
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::Catalog {
+            scope,
+            instance: Some("fixture".into()),
+            reply: Box::new(reply),
+        },
+    );
+    assert!(has(win, Role::Button, "Full access"));
+    assert!(control_bounds(&view, win, "mode").is_some());
+    assert_send(win, true, "Send message · Enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Check the map");
+        assert!(m.agent.state().thread().is_none());
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
 fn folded_projects_start_focused_drafts_by_pointer_and_keyboard(cx: &mut TestAppContext) {
     assert!(gpui::AssetSource::load(&crate::ui::Assets, "plus").unwrap().is_some());
     bind(cx);

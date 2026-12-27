@@ -90,6 +90,70 @@ fn the_project_name_keeps_its_own_draft_across_summon_restart_and_fresh_threads(
 }
 
 #[test]
+fn a_project_message_only_continues_after_a_folder_check_with_access_already_in_view() {
+    for selected in [None, Some("read-only")] {
+        let mut ctrl = restored();
+        let opened = act(&mut ctrl, conversation());
+        no_replay(&opened);
+        assert!(!has_command(&opened, |c| matches!(c, AgentCommand::FetchModes { .. })));
+        assert!(has_command(&opened, |c| matches!(c, AgentCommand::FetchInstances)));
+        ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+            instances: vec![crate::agent::tests::harness_instance("fixture", "codex", "Fixture")],
+            ..Default::default()
+        }));
+        if let Some(mode) = selected {
+            ctrl.handle_intent(AgentIntent::Pick(Run::PickMode(mode.into())));
+        }
+        ctrl.handle_intent(AgentIntent::DraftChanged("Check the map".into()));
+        assert_eq!(ctrl.state().shown_mode().as_deref(), selected);
+        let check = ctrl.handle_intent(AgentIntent::Enter);
+        no_replay(&check);
+        assert!(has_command(&check, |c| matches!(c,
+            AgentCommand::FetchModes { instance: Some(id), scope, .. }
+                if id == "fixture" && scope.cwd.as_deref() == Some("/work/Books")
+        )));
+        let mut offer = sample_offer();
+        offer.instance = Some("fixture".into());
+        offer.modes = vec![
+            ModeInfo {
+                id: "unrestricted".into(),
+                name: "Full access".into(),
+            },
+            ModeInfo {
+                id: "read-only".into(),
+                name: "Read only".into(),
+            },
+        ];
+        let checked = ctrl.handle_event(AgentEvent::Catalog {
+            scope: ctrl.state().catalog_scope(),
+            instance: offer.instance.clone(),
+            reply: Box::new(AgentEvent::Offer(offer)),
+        });
+        let pending = if selected.is_some() {
+            archive(&checked)
+        } else {
+            no_replay(&checked);
+            assert!(
+                !checked
+                    .iter()
+                    .any(|e| matches!(e, AgentEffect::SaveDrafts(saved) if saved.key().is_some()))
+            );
+            assert!(!ctrl.state().sending());
+            assert_eq!(ctrl.state().shown_mode().as_deref(), Some("unrestricted"));
+            assert_eq!(ctrl.current_draft(), "Check the map");
+            assert_eq!(ctrl.render_snapshot().send_blocker(), None);
+            ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("read-only".into())));
+            archive(&ctrl.handle_intent(AgentIntent::Enter))
+        };
+        let sent = ctrl.handle_event(saved_event(&pending, true));
+        assert!(has_command(&sent, |cmd| matches!(cmd,
+            AgentCommand::Send { conversation: Some(project), mode: Some(mode), text, .. }
+                if project == "one" && mode == "read-only" && text == "Check the map"
+        )));
+    }
+}
+
+#[test]
 fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorded_thread() {
     let mut ctrl = restored();
     no_replay(&act(&mut ctrl, conversation()));

@@ -49,7 +49,8 @@ impl AgentController {
         }
 
         self.fetches.catalog_changed(&self.state);
-        self.fetches.ask_for_thread_instances(&self.state, effects);
+        self.fetches
+            .ask_for_thread_instances(&self.state, self.composer.in_conversation_draft(), effects);
 
         let menu = self.menu();
         let menu_kind = menu.as_ref().map(|m| m.kind);

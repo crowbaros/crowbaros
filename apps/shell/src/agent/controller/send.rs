@@ -572,7 +572,7 @@ impl AgentController {
             effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             return;
         }
-        if self.state.needs_access_choice() {
+        if self.state.needs_access_choice(self.composer.in_conversation_draft()) {
             self.refuse("Choose access from the available modes before sending.".into(), effects);
             return;
         }

@@ -199,7 +199,7 @@ impl AgentRenderSnapshot {
             Some("Check the choices for this folder")
         } else if state.side_draft().is_none()
             && (!state.destination_chosen() || state.offer_known())
-            && state.needs_access_choice()
+            && state.needs_access_choice(self.conversation_draft)
         {
             Some("Choose access before sending")
         } else {
@@ -304,12 +304,7 @@ impl AgentController {
             attachment_notice: self.composer.notices.visible().cloned(),
             draft_save_failed: self.composer.save_failed,
             draft_threads: self.composer.draft_thread_ids(),
-            conversation_draft: self
-                .composer
-                .active_unsent
-                .as_deref()
-                .and_then(|id| self.composer.conversation_project(id))
-                .is_some(),
+            conversation_draft: self.composer.in_conversation_draft(),
             unsent_threads,
             focused_project: self.in_hand.history.focused.clone(),
             selected_thread: match (self.state.list_view(), &self.in_hand.history.selected) {

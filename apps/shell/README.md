@@ -1911,8 +1911,10 @@ exercise the choices and verify which prompts reach the harness.
 - Click a project's name or focus it with `Ctrl+L` and the arrow keys
   and press Enter. The **Project conversation** opens in its own folder
   or copy. Check the location and access before sending. When there's
-  no conversation yet, you can write a draft. Only sending the first
-  message starts the thread. The [terminal](../../lever/client/README.md)
+  no conversation yet, you can write a draft. If the drawer offers
+  **Check access**, click it or press Enter to see the access available
+  in this folder. Review it, then send. Only sending the first message
+  starts the thread. The [terminal](../../lever/client/README.md)
   opens that same conversation with `crowbar-agent project PROJECT`.
   A newer thread, a matching title or a shared folder never replaces it.
   Summoning the drawer restores the place and draft you left. A link,

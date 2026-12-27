@@ -714,7 +714,7 @@ impl AgentController {
         {
             return Vec::new();
         }
-        let mut resume_start = false;
+        let mut resume_start = None;
         match &event {
             AgentEvent::Catalog { scope, .. } if *scope != self.state.catalog_scope() || !self.state.connected() => {
                 return Vec::new();
@@ -1147,7 +1147,12 @@ impl AgentController {
                 "The available choices changed. Check them and send again.".into(),
                 &mut effects,
             );
-        } else if resume_start && self.drawer_up && self.state.destination_chosen() && !self.state.list_view() {
+        } else if let Some(check) = resume_start
+            && self.drawer_up
+            && self.state.destination_chosen()
+            && !self.state.list_view()
+            && (!self.composer.in_conversation_draft() || check.access_unchanged(&self.state))
+        {
             self.send(&mut effects);
         }
         if history && self.state.connected() {
