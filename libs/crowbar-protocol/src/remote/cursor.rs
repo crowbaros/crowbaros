@@ -40,5 +40,6 @@ impl Cursor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Resume {
+    #[serde(default, deserialize_with = "super::optional_record")]
     pub after: Option<Cursor>,
 }

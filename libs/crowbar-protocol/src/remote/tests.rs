@@ -155,3 +155,28 @@ fn a_read_includes_deltas_through_its_cursor_only() {
     assert_eq!(delta.is_after(&read("9")), Some(false));
     assert_eq!(delta.is_after(&Cursor::start().unwrap()), None);
 }
+
+#[test]
+fn nested_request_objects_cannot_be_positional_arrays() {
+    assert!(decode::<Resume>(br#"{"after":["1123456789abcdef0123456789abcdef","7"]}"#).is_err());
+    assert!(decode::<auth::ProofHeader>(br#"{"typ":"dpop+jwt","alg":"ES256","jwk":["EC","P-256","x","y"]}"#).is_err());
+    for message in [
+        r#"{"type":"send","target":["thread","t1"],"text":"Hi"}"#,
+        r#"{"type":"answer_secret","thread":"t","prompt":"p","answer":["decline"]}"#,
+        r#"{"type":"read_text","thread":"t","turn":"1","source":["message"],"offset":0}"#,
+    ] {
+        assert!(decode::<lever::Request>(message.as_bytes()).is_err(), "{message}");
+    }
+}
+
+#[test]
+fn nested_records_in_responses_and_streams_keep_their_field_names() {
+    let mut auth = serde_json::from_str::<Value>(include_str!("../../fixtures/remote/v1/auth.json")).unwrap();
+    auth["pairing_grant"]["machine"] = json!(["0123456789abcdef0123456789abcdef", "Desktop"]);
+    auth["session"]["cnf"] = json!(["thumbprint"]);
+    assert!(serde_json::from_value::<auth::PairingGrant>(auth["pairing_grant"].take()).is_err());
+    assert!(serde_json::from_value::<auth::Session>(auth["session"].take()).is_err());
+    let mut frame = serde_json::from_str::<Value>(GOLDEN).unwrap()["resync"].take();
+    frame["snapshot"]["projects"] = json!([["p1", "Demo"]]);
+    assert!(serde_json::from_value::<Frame>(frame).is_err());
+}

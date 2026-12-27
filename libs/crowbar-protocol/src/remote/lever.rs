@@ -26,6 +26,7 @@ pub enum Request {
     ReadText {
         thread: String,
         turn: TurnId,
+        #[serde(deserialize_with = "super::object")]
         source: TextSource,
         offset: u32,
     },
@@ -38,6 +39,7 @@ pub enum Request {
         image: String,
     },
     Send {
+        #[serde(deserialize_with = "super::object")]
         target: Target,
         text: String,
     },
@@ -54,6 +56,7 @@ pub enum Request {
     AnswerSecret {
         thread: String,
         prompt: String,
+        #[serde(deserialize_with = "super::object")]
         answer: SecretAnswer,
     },
     Seen {
@@ -171,33 +174,46 @@ pub enum Reply {
         state: QueuedState,
     },
     Projects {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
         projects: Vec<Project>,
     },
     Threads {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
         threads: Vec<Thread>,
     },
     Turns {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
         turns: Vec<Turn>,
         more: bool,
     },
     Choices {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
+        #[serde(deserialize_with = "super::records")]
         instances: Vec<Instance>,
     },
     Text {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
         text: String,
         next_offset: Option<u32>,
     },
     TurnChanges {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
+        #[serde(deserialize_with = "super::object")]
         summary: Changes,
+        #[serde(deserialize_with = "super::records")]
         files: Vec<ChangedFile>,
     },
     Image {
+        #[serde(deserialize_with = "super::object")]
         cursor: Cursor,
         mime_type: String,
         data_base64: String,
@@ -209,13 +225,16 @@ pub enum Reply {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
     Projects {
+        #[serde(deserialize_with = "super::records")]
         projects: Vec<Project>,
     },
     Threads {
+        #[serde(deserialize_with = "super::records")]
         threads: Vec<Thread>,
         removed: Vec<String>,
     },
     Turn {
+        #[serde(deserialize_with = "super::object")]
         turn: Box<Turn>,
     },
     AnswerDelta {
@@ -226,6 +245,7 @@ pub enum Event {
     TurnChanges {
         thread: String,
         turn: TurnId,
+        #[serde(deserialize_with = "super::object")]
         summary: Changes,
     },
 }
@@ -233,8 +253,11 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
+    #[serde(deserialize_with = "super::records")]
     pub projects: Vec<Project>,
+    #[serde(deserialize_with = "super::records")]
     pub threads: Vec<Thread>,
+    #[serde(deserialize_with = "super::records")]
     pub turns: Vec<Turn>,
 }
 
@@ -250,7 +273,9 @@ pub struct Project {
 pub struct Instance {
     pub id: String,
     pub name: String,
+    #[serde(deserialize_with = "super::records")]
     pub models: Vec<Model>,
+    #[serde(deserialize_with = "super::records")]
     pub modes: Vec<Choice>,
 }
 
@@ -259,6 +284,7 @@ pub struct Instance {
 pub struct Model {
     pub id: String,
     pub name: String,
+    #[serde(deserialize_with = "super::records")]
     pub efforts: Vec<Choice>,
 }
 
@@ -277,6 +303,7 @@ pub struct Thread {
     pub archived: bool,
     pub unread: bool,
     pub working: bool,
+    #[serde(deserialize_with = "super::records")]
     pub pending: Vec<Prompt>,
     pub desktop_waiting: Vec<DesktopWait>,
 }
@@ -296,15 +323,18 @@ pub enum Prompt {
         id: String,
         title: String,
         detail: Option<String>,
+        #[serde(deserialize_with = "super::records")]
         answers: Vec<Choice>,
     },
     Questions {
         id: String,
+        #[serde(deserialize_with = "super::records")]
         questions: Vec<Question>,
     },
     Secret {
         id: String,
         reason: String,
+        #[serde(deserialize_with = "super::records")]
         fields: Vec<SecretField>,
     },
 }
@@ -322,6 +352,7 @@ pub struct Question {
     pub id: String,
     pub prompt: String,
     pub multi_select: bool,
+    #[serde(deserialize_with = "super::records")]
     pub options: Vec<Choice>,
 }
 
@@ -342,10 +373,14 @@ pub struct Turn {
     pub message: String,
     pub answer: String,
     pub error: Option<String>,
+    #[serde(deserialize_with = "super::records")]
     pub rows: Vec<Row>,
+    #[serde(deserialize_with = "super::records")]
     pub queued: Vec<Queued>,
+    #[serde(deserialize_with = "super::records")]
     pub cut: Vec<TextSource>,
     pub images: Vec<String>,
+    #[serde(default, deserialize_with = "super::optional_record")]
     pub changes: Option<Changes>,
 }
 
@@ -374,6 +409,7 @@ pub enum Row {
     },
     Work {
         at: u32,
+        #[serde(deserialize_with = "super::object")]
         work: Work,
     },
     Subagent {
@@ -381,6 +417,7 @@ pub enum Row {
         id: String,
         title: String,
         state: State,
+        #[serde(deserialize_with = "super::records")]
         items: Vec<SubagentItem>,
     },
 }
@@ -397,8 +434,14 @@ pub struct Work {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubagentItem {
-    Message { role: String, text: String },
-    Work { work: Work },
+    Message {
+        role: String,
+        text: String,
+    },
+    Work {
+        #[serde(deserialize_with = "super::object")]
+        work: Work,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -59,7 +59,8 @@ after its cursor. Keep newer cached records over a stale reply. A partial
 read never advances the whole stream's cursor or skips unrelated events.
 Resync on an epoch mismatch.
 
-Sort threads by `updated` (Unix seconds) and then `order`, signed decimal
+Show newest threads first. Compare `updated` (Unix seconds), then `order`,
+both in descending numeric order with null last. Both are signed decimal
 strings. A `queued` reply means Lever holds the message. Show its state
 from the turn's queue without sending it again. The `cut` list names
 truncated texts available through `read_text`. Preserve subagent item

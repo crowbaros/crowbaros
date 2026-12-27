@@ -11,9 +11,15 @@ pub use scopes::{Scope, Scopes};
 
 use serde::{Deserialize, Serialize};
 
-/// Decode one HTTP payload, DPoP object or WebSocket message. Reject positional arrays.
+/// Decode one JSON object at the HTTP, DPoP or WebSocket boundary.
 pub fn decode<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> serde_json::Result<T> {
-    use serde::Deserializer;
+    let mut json = serde_json::Deserializer::from_slice(bytes);
+    let message = object(&mut json)?;
+    json.end()?;
+    Ok(message)
+}
+
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
     use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
     use std::marker::PhantomData;
 
@@ -31,10 +37,24 @@ pub fn decode<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> serde_json::Result<
         }
     }
 
-    let mut json = serde_json::Deserializer::from_slice(bytes);
-    let message = json.deserialize_map(Object(PhantomData))?;
-    json.end()?;
-    Ok(message)
+    deserializer.deserialize_map(Object(PhantomData))
+}
+
+#[derive(Deserialize)]
+#[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+struct Record<T>(#[serde(deserialize_with = "object")] T);
+
+fn records<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Vec<T>, D::Error> {
+    Ok(Vec::<Record<T>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|item| item.0)
+        .collect())
+}
+
+fn optional_record<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<Record<T>>::deserialize(deserializer)?.map(|item| item.0))
 }
 
 pub mod routes {
@@ -119,6 +139,7 @@ impl Negotiate {
 #[serde(tag = "version", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Capabilities {
     V1 {
+        #[serde(deserialize_with = "object")]
         machine: Machine,
         #[serde(with = "scopes::v1")]
         scopes: Scopes,
@@ -129,8 +150,18 @@ pub enum Capabilities {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Frame {
-    Event { cursor: Cursor, event: lever::Event },
-    Resync { cursor: Cursor, snapshot: lever::Snapshot },
+    Event {
+        #[serde(deserialize_with = "object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "object")]
+        event: lever::Event,
+    },
+    Resync {
+        #[serde(deserialize_with = "object")]
+        cursor: Cursor,
+        #[serde(deserialize_with = "object")]
+        snapshot: lever::Snapshot,
+    },
 }
 
 mod decimal {

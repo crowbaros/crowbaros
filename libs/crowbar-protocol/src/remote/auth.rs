@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairingGrant {
+    #[serde(deserialize_with = "super::object")]
     pub machine: Machine,
     pub origin: String,
     pub grant: Secret,
@@ -65,6 +66,7 @@ pub struct PublicKey {
 pub struct ProofHeader {
     pub typ: ProofType,
     pub alg: Algorithm,
+    #[serde(deserialize_with = "super::object")]
     pub jwk: PublicKey,
 }
 
@@ -99,6 +101,7 @@ pub struct Session {
     pub device_id: String,
     pub token_type: TokenType,
     pub access_token: Secret,
+    #[serde(deserialize_with = "super::object")]
     pub cnf: Confirmation,
     #[serde(with = "super::scopes::v1")]
     pub scopes: Scopes,
@@ -109,6 +112,7 @@ pub struct Session {
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub ticket: Secret,
+    #[serde(deserialize_with = "super::object")]
     pub cnf: Confirmation,
     pub expires_at: u64,
 }
@@ -127,6 +131,7 @@ pub struct Device {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceList {
+    #[serde(deserialize_with = "super::records")]
     pub devices: Vec<Device>,
 }
 
