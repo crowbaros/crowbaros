@@ -369,7 +369,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         documents: Vec<SendDocument>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        delegate: Option<SendDelegate>,
+        delegate: Option<Box<SendDelegate>>,
     },
     OpenGeneratedImage(super::OpenGeneratedImage),
     ReadViewedImage(super::ViewedImageRequest),

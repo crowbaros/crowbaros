@@ -101,7 +101,7 @@ pub(super) struct SendRequest {
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
-    pub(super) delegate: Option<SendDelegate>,
+    pub(super) delegate: Option<Box<SendDelegate>>,
     pub(super) resolved_delegate: Option<TurnDelegate>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
     pub(super) pre_saved_documents: Vec<DocumentAttachmentWire>,
@@ -1809,7 +1809,7 @@ fn send(value: &Value, conversation: Option<&str>) -> Decoded<SendRequest> {
     let retry = send_retry(value, continuing)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
-    let delegate = send_delegate(value)?;
+    let delegate = send_delegate(value)?.map(Box::new);
     let text = match value.get("text").and_then(Value::as_str) {
         text if retry.is_some() => text.unwrap_or_default(),
         Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
@@ -2355,12 +2355,12 @@ mod tests {
                     path: "/tmp/notes.pdf".into(),
                     name: some("notes.pdf"),
                 }],
-                delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
+                delegate: Some(Box::new(crowbar_protocol::lever::SendDelegate::Exact {
                     access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
-                }),
+                })),
             },
             ClientRequest::ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy {
                 thread: "t-one".into(),

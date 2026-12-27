@@ -1620,7 +1620,7 @@ impl Service {
             && client.caller == SendCaller::Person
         {
             match self.recorded().retried_turn(thread.as_deref(), *retry) {
-                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate),
+                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate).map(Box::new),
                 Err(outcome) => return outcome,
             }
         }

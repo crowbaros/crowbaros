@@ -131,6 +131,19 @@ fn status_reply_accepts_object_partial_object_and_string_harnesses() {
 }
 
 #[test]
+fn a_goal_and_a_delegate_keep_their_own_fields_on_a_send() {
+    let wire = json!({
+        "op":"send", "conversation":"p-book", "thread":"t-1", "draft_key":"check-map",
+        "text":"Check the map", "expected_mode":"ask-first",
+        "workspace":{"type":"root","folder":"/work/Book"},
+        "goal":{"goal":"g-map","expected_revision":7},
+        "delegate":{"kind":"named","name":"Proofreader"}
+    });
+    let request = serde_json::from_value::<ClientRequest>(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), wire);
+}
+
+#[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
         goal: None,

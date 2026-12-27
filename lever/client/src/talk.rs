@@ -165,7 +165,7 @@ fn build_send_request(
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
-        delegate,
+        delegate: delegate.map(Box::new),
     }
 }
 
@@ -2068,9 +2068,9 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                delegate: Some(SendDelegate::Named {
+                delegate: Some(Box::new(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
-                }),
+                })),
             }
         );
     }
@@ -2255,9 +2255,9 @@ mod tests {
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
-                delegate: Some(SendDelegate::Named {
+                delegate: Some(Box::new(SendDelegate::Named {
                     name: "codex/gpt-5.4/high".into(),
-                }),
+                })),
             }]
         );
 

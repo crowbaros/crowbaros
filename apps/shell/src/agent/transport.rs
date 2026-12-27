@@ -884,7 +884,7 @@ pub(super) fn start_with_stream_clone(
                     shares,
                     images,
                     documents,
-                    delegate,
+                    delegate: delegate.map(Box::new),
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel {
