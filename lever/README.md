@@ -725,9 +725,9 @@ stopped has gone.
 
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
-`/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`),
-with `CROWBAR_THREAD_ID=<thread_id>` in its environment (removed on thread-less
-probe harnesses), so
+`/sys/fs/cgroup/crowbar-lever`), as the leader of its own session and POSIX
+process group (`setsid`), with `CROWBAR_THREAD_ID=<thread_id>` in its
+environment (removed on thread-less probe harnesses), so
 every process that harness starts — and every process those start — stays in
 that thread's control group and carries its thread ID (unless it deliberately
 moves itself within the person's delegated subtree or clears the variable;
@@ -737,7 +737,7 @@ the person's session bus start is no child of the harness. It runs in the
 buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
 end it with the thread. Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
-harness process and POSIX process group of its own. Archiving a thread,
+harness process with a session and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
 harness exit ends every process in that thread's control group (via
 `cgroup.kill`, with a `cgroup.freeze` / `cgroup.procs` and POSIX process-group
@@ -4089,6 +4089,7 @@ These belong to the whole request:
 | `purpose` | A label for the group | The group's ID |
 | `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
 | `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
+| `alternatives` | `true` gives two or three [versions](#versions) separate writable copies with the same starting files | Each assignment can start on its own |
 | `report` | `"group"` wakes the parent once, when all have ended | `"each"`: [each result](#when-results-return) wakes it |
 
 A label is one line of up to 96 characters with no surrounding spaces or
@@ -4238,6 +4239,52 @@ The new task has its own ID, assigned turn, answer and return.
 
 **Selected context.** Lever quotes `context` as untrusted JSON after the brief.
 Open the child to read the whole message and the answer.
+
+##### Trying alternatives
+
+Ask for two or three endings to try, each in its own copy. The Agent passes
+`alternatives: true` to `delegate`. The person can use
+[`crowbar-agent alternatives`](client/README.md#comparing-versions).
+Both use the same assignments, approvals, project limits and retry key.
+
+```json
+{"op":"delegate","thread":"t-book","turn":2,"key":"endings","purpose":"Try two endings","alternatives":true,"report":"group","assignments":[
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Version 1","brief":"Close with a picture of the harbor.","files":["chapter.txt"],"workspace":{"type":"copy"}},
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Version 2","brief":"Close with the last ferry time.","files":["chapter.txt"],"workspace":{"type":"copy"}}
+]}
+```
+
+Each assignment gets a fresh writable thread. Leave out `workspace` for a
+copy of current work. For another starting point use the same `copy` start
+and exclusions throughout. Leave out `after` and `continue_child`. Sharing
+the project folder and accepting less access would change the work. If
+the project lacks room for all the versions together, Lever refuses the
+group before ordering copies. Try again when places open. An ordinary
+assignment can still [wait for its place](#waiting-for-a-project-place).
+
+Lever checks all the prepared copies before giving out a single brief.
+It compares the paths, file modes and bytes of every copied file, including
+untracked files and any ignored settings the harness needs. For Git it also
+checks the source revision, branch tip, starting reference and staged files.
+The copies have distinct identities and can have different branch names.
+Each file check has 20 seconds per version, separate from the
+[copy deadline](#what-refuses-a-copy). If any version cannot start,
+a check times out or the checks disagree, no assignment starts and
+Lever releases the unused copies. For a large project,
+try leaving generated folders out of every copy with `exclude`.
+Ordinary copy exclusions and access rules still hold. A copy keeps edits
+apart. A child with Full access can still reach the original.
+
+The receipt and task rows keep `copy.alternative` with the project,
+source and working folder identities, the common `basis`, observation time
+and, for Git when available, `source_revision` and `start_revision`. Lever
+keeps the observation of the source with each assignment. It saves a
+fingerprint of each starting path, including directories, with the group
+in its own database.
+
+To revise one version, send a message in that child or continue it in a
+new assignment without `workspace`. Its starting point stays fixed. A
+different starting commit needs a fresh copy.
 
 ##### Where a delegate works
 
@@ -4459,8 +4506,9 @@ starting the answer. Both clients show the limit while the delegate waits.
 Lever checks the request and gets any required approval before it records
 work. A fresh assignment that fits its parent and branch can wait for a
 project place. It has a task ID and no child yet. It never enters the queue
-of messages to a thread. A group that exchanges messages needs places for
-all its members together. A request to continue a child needs a place for
+of messages to a thread. A group that exchanges messages or
+[tries alternatives](#trying-alternatives) needs places for all its
+members together. A request to continue a child needs a place for
 that child right away.
 
 As places open, Lever considers ready tasks in the order it saved the groups,
@@ -6952,6 +7000,8 @@ Lever starts `/bin/sh` in the chosen directory. The command can affect
 files outside that folder with the account's normal access. Protected
 actions still require their usual Asks. Lever requires a working control
 group and stops remaining processes when the command ends.
+Each run leads a session and process group of its own, also when the same
+thread runs the action again.
 
 Through the bridge, `run_project_script` uses only the calling thread.
 An optional `thread_id` must identify that thread. With no `copy_path`,
@@ -7428,6 +7478,69 @@ If Lever itself ends while it copies, its next start removes that folder. No
 operation falls back to working in the original. A copy can't start from an
 earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
+
+#### `versions`
+
+Compare an [alternatives group](#trying-alternatives) in the parent that
+gave the work. The drawer and terminal use the person’s connection.
+
+```json
+{"op":"versions","thread":"t-book","group":"g-endings"}
+```
+
+The `versions` reply repeats `thread` and `group` and returns a `review`
+and the `versions` in assignment order. Each names the task, copy, starting
+point and assigned outcome. `child.turn` identifies the assigned turn.
+`latest` gives the most recent attached turn, its outcome, answer excerpt,
+what its harness reported, what else changed, the scope of the comparison
+and the number of paths left out. Open the thread for the full evidence.
+The file lists describe the turn. The `revision` identifies the working
+files at comparison time, including later edits. Lever skips new output
+ignored by `.gitignore`. In ordinary folders it also skips generated output
+such as `target` and `node_modules`. In Git copies it honors
+`.git/info/exclude` and always checks paths in the index, current commit
+or starting snapshot. In both kinds of copy, every path present at the
+start still counts, even if a later rule ignores a whole folder. Lever
+checks the ignore rules themselves too. Rebuilding ignored output leaves
+a choice current.
+
+Only successful work in a verified, idle copy can be chosen. If an
+assignment stops while waiting for another thread, its finished turn
+doesn’t make it successful. Ask for a revision in the same child. A
+successful later revision can be chosen and the assignment keeps its
+original outcome. If the assignment was interrupted, choosing that
+revision leaves the group on hold. Resolve the group before removing
+the interrupted copy.
+
+A `blocked` row explains what needs attention. Comparing and saving each
+allow 20 seconds per version. Check the folder for new
+links, mounted folders, special files or output beyond the
+[copy limits](#what-refuses-a-copy) if Lever cannot verify all the files.
+Wait for writes to finish before checking again. A failure or interruption
+keeps its explanation in `error` and leaves the work available to inspect or
+revise. A thread made independent keeps its later work private to that
+thread. A removed copy keeps its assignment’s record.
+
+Send the returned `review` and the complete list of task IDs to save the
+choice. Use `"selected":[]` to clear it.
+
+```json
+{"op":"versions","thread":"t-book","group":"g-endings","review":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","selected":["task-quiet","task-practical"]}
+```
+
+Lever checks the group and its files again. A changed review requires a
+fresh comparison. The drawer and terminal confirm a save only when the
+reply names exactly the requested choices at their current revisions. A
+saved choice records the reviewed turn, outcome, file
+revision and time in `alternative.chosen`. The group’s `decision` advances
+together on all rows. If work continues, the earlier choice still names
+the version the person saw. Check again before relying on it.
+
+Choosing changes no files and grants no permission to apply changes or
+discard anything. Every other copy stays available. Use
+[`review-copies`](#review-copies-remove-copies) to remove one or more.
+A removal review identifies a chosen copy. Changing that choice can
+invalidate the review. Unique work still needs its own confirmation.
 
 #### `integrate-copies`
 

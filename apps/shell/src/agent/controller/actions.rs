@@ -513,6 +513,35 @@ impl AgentController {
                 };
                 self.in_hand.forks.begin(request, Some(text), &self.state, effects);
             }
+            ThreadAction::WorkFolder(FolderAction::OpenVersion { review, task }) => {
+                let Some(versions) = self
+                    .composer
+                    .folder_picker(&self.state)
+                    .filter(|picker| !picker.busy())
+                    .and_then(|picker| picker.versions.as_ref())
+                    .and_then(|versions| versions.review.as_ref())
+                    .filter(|r| r.review == review && self.state.thread() == Some(&r.thread) && !self.state.in_side())
+                else {
+                    return false;
+                };
+                let Some(row) = versions
+                    .versions
+                    .iter()
+                    .find(|row| row.task == task && row.latest.is_some())
+                else {
+                    return false;
+                };
+                let Some(child) = &row.child else { return false };
+                if !self.state.tasks().any(|current| {
+                    current.id == task
+                        && !current.independent
+                        && current.child == row.child
+                        && current.copy.as_ref().and_then(|copy| copy.made.as_ref()) == Some(&row.copy)
+                }) {
+                    return false;
+                }
+                return self.apply_action(ThreadAction::Open(child.thread.clone()), effects);
+            }
             ThreadAction::WorkFolder(action) => return self.folder_action(action, effects),
             ThreadAction::List => {
                 let previous = self.current_destination();

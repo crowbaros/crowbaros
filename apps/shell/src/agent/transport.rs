@@ -449,6 +449,7 @@ pub(super) fn start_with_stream_clone(
                     confirmation: Some(_), ..
                 } => "remove-copies",
                 AgentCommand::ManageCopies { .. } => "review-copies",
+                AgentCommand::Versions { .. } => "versions",
                 AgentCommand::ProjectCopies(_) | AgentCommand::FindCopy { .. } => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
                 AgentCommand::CancelProjectCopy(_) => "cancel-project-copy",
@@ -576,6 +577,15 @@ pub(super) fn start_with_stream_clone(
                     let events = events_for_cmds.clone();
                     std::thread::spawn(move || {
                         let result = projects.manage_copies(target, confirmation);
+                        let _ = events.send(AgentEvent::CopiesChecked { key, result });
+                    });
+                    continue;
+                }
+                AgentCommand::Versions { key, request } => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let result = projects.versions(request);
                         let _ = events.send(AgentEvent::CopiesChecked { key, result });
                     });
                     continue;

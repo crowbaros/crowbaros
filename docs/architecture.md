@@ -1115,6 +1115,11 @@ that takes no other program's word for who is asking.
 - **Each thread's processes are in a control group of the thread's own**,
   `threads/<thread ID>` under the subtree Base hands Lever
   ([`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
+- **Each harness and each run of a project action leads a session of its own**
+  (`setsid`, in [`lever/src/sys/spawn.rs`](../lever/src/sys/spawn.rs)). An app
+  can remember a yes by the session of the process that asked: 1Password does,
+  for its command line. In a session that threads share, a yes to one would
+  count for all of them.
 - **The root helper and Fulcrum read a caller's control group** to learn which
   thread it belongs to: the root helper to mark an ask as that thread's, and
   Fulcrum to hold a caller on the person's actions socket to that thread's
@@ -1264,10 +1269,10 @@ outside service where the machine is, with nobody asking it to.
 
 - **Fulcrum starts locked**, and while it is locked it shows the shell's lock
   screen and nothing else, and gives input to the lock screen alone
-  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The lock screen may
-  have a layer surface on each display. A display without one is blank. The
+  ([`compositor/src/lock.rs`](../compositor/src/lock.rs)). The shell gives
+  each display a layer surface of its own. A display without one is blank. The
   keyboard goes to one that asks for exclusive keyboard interactivity, or to
-  nobody.
+  nobody, and only the surface with the sign-in controls asks.
 - **Only the unlock authority unlocks.** The unlock helper takes the
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The
@@ -2613,8 +2618,8 @@ today from the deliveries that establish these guarantees.
   and the Agent reach the same [Lever worker](../lever/src/actions/project.rs)
   through [`PendingActions`](../lever/src/service/action_worker.rs).
   Lever resolves the action by ID. It runs the saved command with
-  `/bin/sh` in an open, verified directory, in its own process group
-  under the caller's control group. A standalone run gets a fresh group.
+  `/bin/sh` in an open, verified directory, in its own session and process
+  group under the caller's control group. A standalone run gets a fresh group.
   Refuse a start if placement fails. Use only the thread's own display
   and keep bridge credentials out. OS actions within a command still
   go through `crowbar` and the usual Asks. A project definition grants
@@ -3004,6 +3009,27 @@ from what [Lever supports today](../lever/README.md#delegate).
   copies over for removal. The child's folder comes from the copy it was
   given. If that copy can't be made or verified, refuse
   the assignment. Never fall back to the shared folder.
+- **Alternatives start together and a choice belongs to the person.**
+  [Two or three versions](../lever/README.md#trying-alternatives) use the
+  same delegation checks, one new writable copy and one attached thread
+  each. Count waiting project work first. If the whole group cannot start,
+  refuse it before ordering copies. Recheck room at admission. Compare the
+  prepared working trees and Git state in the folder worker before saving
+  any assignment. Require the same observed starting files, project, source
+  and exclusions. Save the starting path fingerprints once with the group.
+  A later ignore rule cannot hide a copied file, including settings left
+  out of Git. Keep the source observation and the identities of each copy
+  and its starting point with its task, including after a revision.
+  Visits change no ownership or permissions. The [comparison](../lever/README.md#versions)
+  keeps assigned outcomes separate from later work. A successful revision
+  of interrupted work can be chosen while the group remains on hold. The
+  hold still prevents removal. Comparison stops at a promoted child.
+  Verify ownership, outcomes and working files again before saving a
+  choice. Save the entire selection together, naming the exact turn and
+  revision of each version. An older event cannot reverse the decision.
+  Selecting grants no authority to integrate or discard. Use the existing
+  review and confirmation for removal, including a separate decision for
+  unique work.
 - **Only an explicit revision updates a returning child's copy.** Use the
   same copy worker and folder checks as for new work. Verify the saved branch
   and commit, the index and the working files. Keep ignored output, the

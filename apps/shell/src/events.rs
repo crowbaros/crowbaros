@@ -76,7 +76,7 @@ pub(crate) enum Event {
     FolderLaunch(u64, Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
-    Unlock(Result<(), String>),
+    Unlock(crate::unlock::Answer),
     /// An event from Lever on the surface socket.
     Agent(Box<crate::agent::AgentEvent>),
     /// Fulcrum's active thread allowances or active window uses changed.
@@ -200,7 +200,7 @@ impl From<crate::recorder::Event> for Event {
 
 impl From<crate::unlock::Answer> for Event {
     fn from(answer: crate::unlock::Answer) -> Self {
-        Event::Unlock(answer.0)
+        Event::Unlock(answer)
     }
 }
 

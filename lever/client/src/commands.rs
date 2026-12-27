@@ -2,6 +2,8 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
+mod versions;
+
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::places::Folders;
@@ -22,6 +24,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Result};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+pub(crate) use versions::versions;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct GenerateImageArgs {
@@ -1069,9 +1072,18 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 print!(" · {choice}");
             }
             println!();
+            if first.alternative().is_some() {
+                println!("  Compare with crowbar-agent versions {} {group}", plain(thread));
+            }
             for task in tasks {
                 let shared = folders.as_ref().and_then(|folders| folders.of_task(task, thread));
                 println!("  {}", task_line_in(task, status, shared));
+                if let Some(choice) = task.alternative().and_then(|version| version.chosen.as_ref()) {
+                    println!(
+                        "    Chosen at turn {} · compare again to check for later edits",
+                        choice.turn
+                    );
+                }
                 if task.waits_to_start() {
                     println!("    crowbar-agent withdraw-task {} {}", plain(thread), plain(&task.id));
                 }
@@ -1219,12 +1231,19 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
     let copies = |choice: &Assignment| matches!(choice.workspace, Some(LaunchWorkspace::Copy(_)));
     let copying = request.assignments.iter().any(copies);
     let thread = request.thread.clone();
+    let count = request.assignments.len();
+    let turn = request.turn;
+    let alternatives = request.alternatives;
     if copying {
         let folders = Folders::read(lever)?;
         let of = folders
             .of(&thread)
             .map_or_else(String::new, |works| format!(" of {}", plain(works.root())));
-        eprintln!("Preparing a copy{of}. Ctrl-C cancels.");
+        if alternatives {
+            eprintln!("Preparing {count} copies{of} from the same starting files. Ctrl-C cancels.");
+        } else {
+            eprintln!("Preparing a copy{of}. Ctrl-C cancels.");
+        }
     }
     let (answered, waits) = mpsc::channel::<()>();
     let tells = std::thread::spawn(move || {
@@ -1256,10 +1275,36 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         }
         return Ok(Ended::Failed);
     };
-    let [member] = receipt.tasks.as_slice() else {
-        eprintln!("Expected a receipt for one task.");
+    if receipt.tasks.len() != count || receipt.thread != thread || receipt.turn != turn {
+        eprintln!(
+            "This receipt doesn’t match the requested work. Check crowbar-agent tasks {}.",
+            plain(&thread)
+        );
         return Ok(Ended::Failed);
-    };
+    }
+    let mut ended = Ended::Done;
+    for (i, member) in receipt.tasks.iter().enumerate() {
+        if alternatives {
+            println!("Version {}", i + 1);
+        }
+        if show_member(&receipt, member) != Ended::Done {
+            ended = Ended::Failed;
+        }
+    }
+    if alternatives {
+        println!(
+            "Compare with crowbar-agent versions {} {}",
+            plain(&thread),
+            plain(&receipt.group)
+        );
+    }
+    Ok(ended)
+}
+
+fn show_member(
+    receipt: &crowbar_protocol::lever::DelegateReceipt,
+    member: &crowbar_protocol::lever::DelegateMember,
+) -> Ended {
     let place = format!(
         "{} · turn {} · {} · {}",
         plain(&receipt.thread),
@@ -1272,7 +1317,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             let (said, ways) = in_the_terminals_words(refusal);
             eprintln!("{place}\n{}", plain(said));
             ways.iter().for_each(|line| eprintln!("{line}"));
-            Ok(Ended::Failed)
+            Ended::Failed
         }
         DelegateOutcome::Started {
             child,
@@ -1295,7 +1340,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
                 println!("{}", plain(&line));
             }
             println!("Open the task with crowbar-agent --resume {}", plain(child));
-            Ok(Ended::Done)
+            Ended::Done
         }
         DelegateOutcome::Waits {
             after,
@@ -1316,7 +1361,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             } else {
                 println!("{} waits for {}", plain(&member.task), plain(&after.join(" and ")));
             }
-            Ok(Ended::Done)
+            Ended::Done
         }
     }
 }

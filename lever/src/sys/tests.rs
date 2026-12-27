@@ -52,6 +52,32 @@ fn wait_until_gone(pid: u32) {
 }
 
 #[test]
+fn each_harness_and_each_workers_child_leads_a_session_of_its_own() {
+    let hold = || {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60");
+        cmd
+    };
+    let mut harnesses = [0, 1].map(|_| spawn_harness("sleep", &["60".into()], &[], &[]).unwrap());
+    let mut workers = [0, 1].map(|_| WorkerChild::spawn(hold()).unwrap());
+    let pids: Vec<u32> = harnesses
+        .iter()
+        .map(std::process::Child::id)
+        .chain(workers.iter_mut().map(|worker| worker.child().id()))
+        .collect();
+    let families: Vec<_> = pids.iter().map(|&pid| parent_group_session(pid)).collect();
+    for harness in &mut harnesses {
+        let _ = harness.kill();
+        let _ = harness.wait();
+    }
+    let own = std::process::id();
+    assert_eq!(
+        families,
+        pids.iter().map(|&pid| Some((own, pid, pid))).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn killing_one_harness_leaves_another_harness_and_its_children_alive() {
     let mut child_a = spawn_harness("sh", &["-c".into(), "sleep 60 & wait".into()], &[], &[]).unwrap();
     let mut child_b = spawn_harness("sh", &["-c".into(), "sleep 60 & wait".into()], &[], &[]).unwrap();

@@ -3,6 +3,7 @@
 use super::harness::{DelegateModel, DelegateStatus};
 use serde::{Deserialize, Serialize};
 
+pub const MAX_ACTIVE_DELEGATES: usize = 3;
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
 
 /// What a delegate can do: everything its parent can, or only read, with the

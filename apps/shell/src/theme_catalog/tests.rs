@@ -1583,7 +1583,13 @@ fn recovery_shows_nullkeel_dark_and_keeps_the_motion_choice_before_the_launcher_
 
 #[gpui::test]
 fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx: &mut gpui::TestAppContext) {
-    use crate::{apply_appearance, events::Event, handle_events, lock::set_lock_screen, tests::test_model};
+    use crate::{
+        apply_appearance,
+        events::Event,
+        handle_events,
+        lock::{set_lock_screen, sign_in_screen},
+        tests::test_model,
+    };
     use crowbar_theme::wallpaper::{self, Info};
     let made = |mark: u8| {
         let bytes = wallpaper::encode(1, 1, [mark; 16], &[mark, 60, 90, 255]).unwrap();
@@ -1684,7 +1690,7 @@ fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx:
         assert_eq!(shown(cx), None);
         settle(cx, queued, 3);
         assert_eq!(shown(cx), None, "own: {own}, locked before: {locked_before}");
-        let window = model.read_with(cx, |m, _| m.lock.unwrap());
+        let window = cx.update(|cx| sign_in_screen(&model, cx)).unwrap().into();
         cx.simulate_window_resize(window, gpui::size(gpui::px(1920.), gpui::px(1080.)));
         let quads = cx.update(|cx| {
             let draw = |_, window: &mut gpui::Window, cx: &mut gpui::App| {

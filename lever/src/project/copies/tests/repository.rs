@@ -957,7 +957,7 @@ fn a_committed_link_or_submodule_brings_nothing_of_a_folder_that_the_copy_leaves
         &mut progress,
     )
     .unwrap();
-    assert!(progress.entries < 50, "{}", progress.entries);
+    assert!(progress.visited.entries < 50, "{}", progress.visited.entries);
     drop(stage);
     let copy = fixture.given();
     let names: Vec<_> = files(at(&copy)).into_keys().collect();

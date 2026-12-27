@@ -154,9 +154,9 @@ fn prepare_cgroup_exec(cgroup_procs: Option<File>) -> Result<Option<PreparedCgro
     Ok(Some(PreparedCgroup { procs, err_pipe }))
 }
 
-/// Spawns `cmd` in its own POSIX process group, arranged so the kernel sends
-/// `SIGTERM` to the child if Lever dies unexpectedly, and optionally placed
-/// into `cgroup` before `exec`.
+/// Spawns `cmd` as the leader of its own session and POSIX process group,
+/// arranged so the kernel sends `SIGTERM` to the child if Lever dies
+/// unexpectedly, and optionally placed into `cgroup` before `exec`.
 fn spawn_command_with_cgroup(
     mut cmd: Command,
     cgroup: Option<PreparedCgroup>,
@@ -167,7 +167,7 @@ fn spawn_command_with_cgroup(
     let procs_fd = cgroup.as_ref().map(|cg| cg.procs.as_raw_fd());
     let err_write_fd = cgroup.as_ref().map(|cg| cg.err_pipe.1.as_raw_fd());
 
-    // SAFETY: `prctl`, `getppid`, `_exit`, `setpgid`, `write`, and
+    // SAFETY: `prctl`, `getppid`, `_exit`, `setsid`, `write`, and
     // `__errno_location` are async-signal-safe.
     unsafe {
         cmd.pre_exec(move || {
@@ -178,7 +178,7 @@ fn spawn_command_with_cgroup(
             if libc::getppid() != parent_pid {
                 libc::_exit(128 + libc::SIGTERM);
             }
-            if libc::setpgid(0, 0) != 0 {
+            if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             if let Some(fd) = procs_fd {
@@ -242,7 +242,7 @@ fn spawn_command_with_cgroup(
 }
 
 /// Spawns a harness child with piped stdin, stdout, and stderr, in its own
-/// POSIX process group, optionally placed before `exec` in the control group
+/// session and POSIX process group, optionally placed before `exec` in the control group
 /// whose opened `cgroup.procs` is `cgroup_procs`, and arranged so the kernel
 /// sends `SIGTERM` to the child if Lever dies unexpectedly.
 pub fn spawn_harness_in_cgroup(
@@ -336,7 +336,7 @@ impl WorkerChild {
         })
     }
 
-    /// Starts `cmd` as a worker's child in its own POSIX process group,
+    /// Starts `cmd` as a worker's child in its own session and process group,
     /// optionally placed before `exec` in the control group whose opened
     /// `cgroup.procs` is `cgroup_procs`, and arranged so the child ends when
     /// Lever does.

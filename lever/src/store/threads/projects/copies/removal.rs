@@ -123,9 +123,9 @@ impl Store {
                AND parent.cwd=t.cwd AND NOT parent.archived AND child.copy_id=?6 AND child.cwd=?7
                AND child.project_id=?8 AND l.folder_identity=?9 AND t.copy->>'$.copy_id'=?6
                AND t.copy->>'$.copy_path'=?7 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=child.id)
-               AND EXISTS(SELECT 1 FROM tasks first JOIN task_groups original ON original.id=first.group_id
-                 WHERE first.child_thread=child.id AND first.child_turn=1 AND first.copy->>'$.copy_id'=?6
-                   AND original.parent_thread=parent.id))",
+               AND (SELECT first.copy->>'$.copy_id'=?6 AND original.parent_thread=parent.id
+                    FROM tasks first JOIN task_groups original ON original.id=first.group_id
+                    WHERE first.child_thread=child.id ORDER BY original.seq,first.position LIMIT 1))",
             params![
                 task,
                 group,
@@ -145,7 +145,14 @@ impl Store {
         Ok(())
     }
 
-    fn uses_copy(&self, copy: &ProjectCopy, users: &[String], group: Option<&str>) -> Result<Option<String>> {
+    fn uses_copy(
+        &self,
+        copy: &ProjectCopy,
+        users: &[String],
+        group: Option<&str>,
+        revision: Option<(&str, u64)>,
+    ) -> Result<Option<String>> {
+        let (original, turn) = revision.unzip();
         let reason: Option<i64> = self.conn.query_row(
             "WITH users AS (SELECT value AS id FROM json_each(?1))
              SELECT CASE
@@ -156,7 +163,10 @@ impl Store {
                WHEN EXISTS(SELECT 1 FROM acts WHERE state='background' AND thread_id IN users)
                  OR EXISTS(SELECT 1 FROM subagent_acts WHERE state='background' AND thread_id IN users) THEN 3
                WHEN EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                  WHERE (t.ended_at IS NULL OR t.state='interrupted' AND g.delivery='held')
+                  WHERE (t.ended_at IS NULL OR t.state='interrupted' AND g.delivery='held' AND NOT EXISTS(
+                      SELECT 1 FROM tasks first JOIN task_groups origin ON origin.id=first.group_id
+                      WHERE first.id=?5 AND origin.parent_thread=g.parent_thread AND t.copy->>'$.copy_id'=?2
+                        AND t.child_thread=first.child_thread AND t.child_turn>=first.child_turn AND t.child_turn<?6))
                     AND (t.child_thread IN users OR t.copy->>'$.copy_id'=?2 OR g.parent_thread IN users
                       OR t.cwd=?3 OR (t.cwd>?3||'/' AND t.cwd<?3||'0') OR g.id=?4 AND t.state='starting'))
                  OR EXISTS(SELECT 1 FROM task_groups WHERE parent_thread IN users AND delivery IN ('collecting','held','ready'))
@@ -167,7 +177,7 @@ impl Store {
                WHEN EXISTS(SELECT 1 FROM waits WHERE thread_id IN users) THEN 5
                WHEN EXISTS(SELECT 1 FROM queued WHERE thread_id IN users AND state IN ('queued','steering','confirming')) THEN 6
              END",
-            params![encode(&users)?,copy.id,copy.working.path,group], |row| row.get(0)
+            params![encode(&users)?,copy.id,copy.working.path,group,original,turn.map(|n| n as i64)], |row| row.get(0)
         )?;
         Ok(reason.map(|reason| {
             match reason {
@@ -183,6 +193,18 @@ impl Store {
     }
 
     pub(crate) fn removal_plan(&self, target: ReviewCopies, caller: Option<&str>) -> Result<Plan> {
+        self.review_plan(target, caller, None)
+    }
+
+    pub(crate) fn version_plan(&self, parent: &str, task: &str, revised: Option<u64>) -> Result<Plan> {
+        self.review_plan(
+            ReviewCopies::Task { task: task.into() },
+            Some(parent),
+            revised.map(|turn| (task, turn)),
+        )
+    }
+
+    fn review_plan(&self, target: ReviewCopies, caller: Option<&str>, revision: Option<(&str, u64)>) -> Result<Plan> {
         let (copies, before) = self.copies_to_review(&target)?;
         let mut parents = BTreeSet::new();
         let mut rows = Vec::new();
@@ -195,7 +217,7 @@ impl Store {
             let threads = self.copy_threads(&copy)?;
             let ids = threads.iter().map(|user| user.thread.clone()).collect::<Vec<_>>();
             let mut groups = self.conn.prepare_cached(
-                "SELECT DISTINCT g.parent_thread,g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                "SELECT DISTINCT g.parent_thread,g.id,t.copy->>'$.alternative.chosen' FROM tasks t JOIN task_groups g ON g.id=t.group_id
                  WHERE t.copy->>'$.copy_id'=?1 ORDER BY g.seq",
             )?;
             let mut groups = groups.query([&copy.id])?;
@@ -203,8 +225,12 @@ impl Store {
                 ReviewCopies::Group { group } => Some(group.clone()),
                 _ => None,
             };
+            let mut chosen = None;
             while let Some(row) = groups.next()? {
                 parents.insert(row.get::<_, String>(0)?);
+                if let Some(saved) = row.get::<_, Option<String>>(2)? {
+                    chosen = Some(serde_json::from_str(&saved).map_err(|_| invalid(UNAVAILABLE))?);
+                }
                 if group.is_none() {
                     group = Some(row.get(1)?);
                 }
@@ -219,6 +245,7 @@ impl Store {
                         ReviewCopies::Group { group } => Some(group),
                         _ => None,
                     },
+                    revision,
                 )?,
                 Some(CopySetup::Removed) => return Err(invalid(COPY_REMOVED)),
                 Some(CopySetup::Removing(_)) => Some(REMOVING.into()),
@@ -226,6 +253,7 @@ impl Store {
             };
             rows.push(ReviewedCopy {
                 copy,
+                chosen,
                 used_by: threads.into_iter().next(),
                 group,
                 bytes: None,
