@@ -142,15 +142,19 @@ impl ProjectPreferences {
             return Err("Choose a project name, icon and starting preferences without machine-specific paths.");
         }
         let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
         if self.actions.iter().any(|action| {
             !label(&action.id)
                 || !ids.insert(&action.id)
                 || !label(&action.name)
+                || !names.insert(&action.name)
                 || action.icon.as_deref().is_some_and(|icon| !label(icon))
                 || !reusable(&action.command)
         }) || !ProjectScript::fit(&self.actions.iter().map(ProjectScript::from).collect::<Vec<_>>())
         {
-            return Err("Save only simple commands with relative paths, unique IDs and no private arguments.");
+            return Err(
+                "Use unique action names and IDs. Save only simple commands with relative paths and no private arguments.",
+            );
         }
         Ok(())
     }
@@ -159,11 +163,13 @@ impl ProjectPreferences {
         self.validate()?;
         let mut scripts = project.scripts.clone();
         for action in self.actions.iter().map(ProjectScript::from) {
-            if let Some(existing) = scripts.iter().find(|s| s.id == action.id) {
-                if existing != &action {
-                    return Err("An action with this ID already exists here. Review the two commands first.");
-                }
-            } else {
+            if scripts
+                .iter()
+                .any(|s| (s.id == action.id || s.name == action.name) && s != &action)
+            {
+                return Err("An action with this name or ID already exists here. Review the two commands first.");
+            }
+            if !scripts.contains(&action) {
                 scripts.push(action);
             }
         }
