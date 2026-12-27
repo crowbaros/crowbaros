@@ -2817,14 +2817,25 @@ from what [Lever supports today](../lever/README.md#delegate).
   that place is still possible. The card comes first, then a check of the
   folder, the copies, a second check of folders, limits and settings, and one
   transaction that saves the task and gives the child its copy. Before that
-  transaction there is no task, child or brief, so a failure, a Stop or a
-  restart leaves only copies to remove. A task that waits for others has its place
+  transaction no new child or task has started. A failure, Stop or restart
+  can leave unused new copies to remove. A task that waits for others has its place
   decided with its request, and takes the other steps when it is due. [One
   entry](../lever/src/service/instances/projects/preparing.rs) for each request
   holds its copies and its places until then, and one way of giving it up
   answers the caller and hands the copies over for removal. The child's folder
   comes from the copy it was given. No path leads from a chosen copy to the
   shared folder: one that can't be made or verified refuses its assignment.
+- **Only an explicit revision updates a returning child's copy.** Use the
+  same copy worker and folder checks as for new work. Verify the saved branch
+  and commit, the index and the working files. Keep ignored output, the
+  original comparison commit and untouched files in place. The worker
+  [keeps the old files](../lever/src/project/copies/git/review.rs) until
+  the task and updated copy details are saved together. Giving up an update
+  restores the files it replaced and never removes the child's copy. The child
+  and the copy stay reserved through acceptance or rollback. Shutdown waits
+  for the worker to finish. If the process dies and leaves the update folder
+  in Git without its live lock, Lever refuses that copy and keeps its files
+  for inspection. Use a new copy for further work.
 - **A copy lifts no limit and adds none.** It keeps edits apart. It is no
   boundary, so with Full access a child can still reach the original. The
   original project folder stays the source of a copy at any depth, and a copy

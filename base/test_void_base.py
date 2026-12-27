@@ -1212,6 +1212,10 @@ class Desktop(BuildFixture):
             ):
                 self.assertIn(phrase, told)
             self.assertNotIn('Delegates share this folder', told)
+        second = council.split('## Check the fixes', 1)[1].split('## ', 1)[0]
+        for phrase in ('`continue_child`', '"start":{"revision":', 'git diff lever-previous lever-start --',
+                       'git diff lever-base lever-start --', 'fresh independent', 'new copy'):
+            self.assertIn(phrase, ' '.join(second.split()))
         told = ' '.join(council.split())
         for phrase in (
             'Give each reviewer that can change files a copy',

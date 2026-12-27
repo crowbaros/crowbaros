@@ -2773,6 +2773,12 @@ impl Service {
             })));
         };
 
+        if self.updating_review(tid) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Lever is updating this reviewer’s copy. Send the message after the update finishes.",
+            ));
+        }
         if self.ending_process_group(tid) {
             return Err(error_outcome(
                 ErrorCode::Working,
@@ -4286,6 +4292,13 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
+        for (member, plan) in plans.iter().enumerate() {
+            if plan.copy().is_some()
+                && let Some(super::instances::Slot::Updated(review)) = self.slot(request, member)
+            {
+                review.accept();
+            }
+        }
         for (launch, turn) in launches.into_iter().zip(turns) {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
         }

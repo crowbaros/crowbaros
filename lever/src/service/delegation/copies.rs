@@ -14,7 +14,8 @@ use crate::project::copies::{CopyPlan, CopySource, CopyTask};
 use crate::settings::to_harness_config;
 use crate::store::{CheckedFolder, DelegateGroup, PlacesTaken, TakenCopy};
 use crowbar_protocol::lever::{
-    Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, ProjectCopy,
+    Assignment, CopyFolder, CreateProjectCopy, DelegateStatus, HarnessInstanceConfig, LaunchCopy, LaunchWorkspace,
+    ProjectCopy,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use std::time::Instant;
 pub(super) enum Taken {
     Folder,
     Copy(Box<TakenCopy>),
-    ToMake,
+    ToMake(Box<LaunchCopy>, Option<(String, Box<ProjectCopy>)>),
 }
 
 pub(super) struct Copied {
@@ -49,8 +50,12 @@ impl Copied {
     }
 }
 
-fn preparing(copies: usize, project: &str) -> String {
-    if copies == 1 {
+fn preparing(copies: usize, project: &str, updating: bool) -> String {
+    if updating && copies == 1 {
+        format!("Updating the delegate’s copy of {project}.")
+    } else if updating {
+        format!("Updating {copies} copies of {project} for the delegates.")
+    } else if copies == 1 {
         format!("Preparing a copy of {project} for the delegate.")
     } else {
         format!("Preparing {copies} copies of {project} for the delegates.")
@@ -63,6 +68,12 @@ pub(super) fn no_copy(reason: &str, lever_chose: bool) -> String {
         format!("A copy could not be made. {reason}{stop} Nothing was sent."),
         lever_chose,
     )
+}
+
+fn update_refused(reason: &str) -> Refusal {
+    denied(format!(
+        "The child’s copy could not be updated. {reason} This child did not get the assignment. Start a fresh child in a new copy."
+    ))
 }
 
 pub(super) fn not_made(reason: &str, lever_chose: bool) -> Refusal {
@@ -193,6 +204,7 @@ impl Service {
             },
             state,
             launch: None,
+            update: None,
             until,
         }))
     }
@@ -210,6 +222,7 @@ impl Service {
         };
         let mut slots = BTreeMap::new();
         let mut being_made = 0;
+        let mut updating = true;
         let project = orders
             .iter()
             .find_map(|(_, order)| Some(order.as_ref().ok()?.request.project.clone()));
@@ -217,11 +230,13 @@ impl Service {
             let slot = match order {
                 Ok(order) => {
                     let key = order.request.key.clone();
+                    let update = order.update.is_some();
                     let started = self.start_copy(None, *order);
                     match started.reply.as_ref().and_then(ReplyFrame::refusal_message) {
                         Some(reason) => Slot::Failed(ProjectError::Invalid(reason.into())),
                         None => {
                             being_made += 1;
+                            updating &= update;
                             Slot::Ordered(key)
                         }
                     }
@@ -240,7 +255,7 @@ impl Service {
         let told = project
             .filter(|_| being_made > 0)
             .and_then(|project| self.recorded().action_project(&project).ok())
-            .map(|project| entry.tell(preparing(being_made, &project.name)));
+            .map(|project| entry.tell(preparing(being_made, &project.name, updating)));
         self.prepare(entry);
         RequestOutcome {
             broadcasts: told.into_iter().collect(),
@@ -265,29 +280,52 @@ impl Service {
         match place {
             Place::Folder => Ok(Taken::Folder),
             Place::Own(copy) => {
-                let holds = |child: &str, checked: &CheckedTaskCopy| {
-                    self.recorded().catalog_folder_matches(child, &checked.folders)
-                };
+                let child = choice.continue_child.as_ref().ok_or_else(|| denied(UNVERIFIED))?;
                 let checked = result
                     .task_copy(copy)
-                    .filter(|checked| {
-                        choice
-                            .continue_child
-                            .as_deref()
-                            .is_some_and(|child| holds(child, checked))
+                    .and_then(|checked| {
+                        self.recorded()
+                            .catalog_folder_matches(child, &checked.folders)
+                            .then_some(checked)
+                            .ok_or(COPY_CHANGED)
                     })
-                    .ok_or_else(|| denied(COPY_CHANGED))?;
+                    .map_err(|reason| {
+                        if reason == crate::project::copies::INTERRUPTED_UPDATE {
+                            return denied(reason);
+                        }
+                        if choice.workspace.is_some() {
+                            update_refused(reason)
+                        } else {
+                            denied(reason)
+                        }
+                    })?;
                 self.allowed_in(&check.folders, choice, checked)?;
+                let (copy, read) = if let Some(LaunchWorkspace::Copy(options)) = &choice.workspace {
+                    match self.slot(&check.request, member) {
+                        None if !check.prepared => {
+                            let mut options = options.clone();
+                            options.exclude.clone_from(&copy.requested_exclusions);
+                            return Ok(Taken::ToMake(options, Some((child.clone(), copy.clone()))));
+                        }
+                        Some(Slot::Updated(review)) if review.copy.id == copy.id => {
+                            (review.copy.clone(), review.read.clone())
+                        }
+                        Some(Slot::Failed(error)) => return Err(update_refused(error.message())),
+                        _ => return Err(denied(UNVERIFIED)),
+                    }
+                } else {
+                    ((**copy).clone(), None)
+                };
                 Ok(Taken::Copy(Box::new(TakenCopy {
-                    copy: (**copy).clone(),
+                    copy,
                     folder: FolderFingerprint::checked(&checked.folders),
-                    read: None,
+                    read,
                     why: None,
                 })))
             }
-            Place::Copy { why, .. } => match self.slot(&check.request, member) {
-                None if !check.prepared => Ok(Taken::ToMake),
-                None | Some(Slot::Ordered(_)) => Err(denied(UNVERIFIED)),
+            Place::Copy { why, options, .. } => match self.slot(&check.request, member) {
+                None if !check.prepared => Ok(Taken::ToMake(options.clone(), None)),
+                None | Some(Slot::Ordered(_) | Slot::Updated(_)) => Err(denied(UNVERIFIED)),
                 Some(Slot::Failed(error)) => Err(not_made(error.message(), why.is_some())),
                 Some(Slot::Made(copy, read)) => self
                     .take(&check.folders, choice, (copy, read), why.clone(), result)
@@ -306,7 +344,7 @@ impl Service {
     ) -> Result<Box<TakenCopy>, Refusal> {
         let checked = result
             .task_copy(copy)
-            .ok_or_else(|| not_made(COPY_CHANGED, why.is_some()))?;
+            .map_err(|reason| not_made(reason, why.is_some()))?;
         self.allowed_in(folders, choice, checked)?;
         Ok(Box::new(TakenCopy {
             copy: copy.clone(),

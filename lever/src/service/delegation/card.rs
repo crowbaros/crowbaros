@@ -125,7 +125,16 @@ impl Service {
                 Given::Limited(access, _) => (access.label().to_owned(), access.description().to_owned()),
             };
             let place = place.line(&parent.cwd, separate, !choice.after.is_empty());
-            let _ = write!(text, "{place}\nAccess: {access}\n{allows}");
+            let _ = write!(text, "{place}");
+            if choice.continue_child.is_some()
+                && let Some(id) = choice.workspace.as_ref().and_then(|place| place.update_revision())
+            {
+                let _ = write!(
+                    text,
+                    "\nUpdates the copy to commit {id} and keeps ignored build output."
+                );
+            }
+            let _ = write!(text, "\nAccess: {access}\n{allows}");
             if let Some(why) = member.why() {
                 let _ = write!(text, "\n{why}");
             }

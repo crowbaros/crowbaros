@@ -37,6 +37,7 @@ impl RequestKey {
 pub(in crate::service) enum Slot {
     Ordered(String),
     Made(Box<ProjectCopy>, Option<Observation>),
+    Updated(std::sync::Arc<crate::project::copies::Review>),
     Failed(ProjectError),
 }
 
@@ -199,6 +200,16 @@ impl Service {
             .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
     }
 
+    pub(super) fn update_is_wanted(&self, key: &str) -> bool {
+        self.instances.preparing.iter().any(|entry| {
+            entry
+                .slots
+                .values()
+                .any(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key))
+                && !self.preparing_is_over(entry)
+        })
+    }
+
     pub(super) fn made_for_tasks(&self) -> impl Iterator<Item = &ProjectCopy> {
         self.instances
             .preparing
@@ -208,24 +219,19 @@ impl Service {
             .chain(&self.instances.unused_copies)
     }
 
-    pub(in crate::service) fn task_copy_ended(
-        &mut self,
-        key: &str,
-        result: Result<(Box<ProjectCopy>, Option<Observation>), ProjectError>,
-        log: &mut Log,
-    ) {
+    pub(in crate::service) fn task_copy_ended(&mut self, key: &str, result: Result<Slot, ProjectError>, log: &mut Log) {
         let starts = self.instances.start_copies.iter_mut().map(|copy| &mut copy.slot);
         let requests = self.instances.preparing.iter_mut();
         let mut slots = requests.flat_map(|entry| entry.slots.values_mut()).chain(starts);
         let slot = slots.find(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key));
         match (slot, result) {
-            (Some(slot), Ok((copy, read))) => *slot = Slot::Made(copy, read),
+            (Some(slot), Ok(done)) => *slot = done,
             (Some(slot), Err(error)) => {
                 *slot = Slot::Failed(error);
                 let _ = log.write(Event::Error, &format!("copy {key} for a delegate was not made"));
             }
-            (None, Ok((copy, _))) => self.remove_unstarted_copy(&copy, log),
-            (None, Err(_)) => {}
+            (None, Ok(Slot::Made(copy, _))) => self.remove_unstarted_copy(&copy, log),
+            (None, _) => {}
         }
     }
 
@@ -271,7 +277,7 @@ impl Service {
             match slot {
                 Slot::Ordered(key) => self.cancel_task_copy(&key),
                 Slot::Made(copy, _) => self.instances.unused_copies.push(*copy),
-                Slot::Failed(_) => {}
+                Slot::Failed(_) | Slot::Updated(_) => {}
             }
         }
     }

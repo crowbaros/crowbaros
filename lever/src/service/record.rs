@@ -32,8 +32,8 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, StartNeed, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CopyFolder, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin,
-    ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
+    ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch,
+    ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary,
     SetProjectStart,
 };
 use crowbar_protocol::lever::{
@@ -304,6 +304,10 @@ impl<'a> Recorded<'a> {
         cwd: &str,
     ) -> Result<Option<(String, CopyFolder)>, ProjectError> {
         self.store.project_folder_around(thread, cwd)
+    }
+
+    pub(super) fn copy_threads(&self, copy: &ProjectCopy) -> Result<Vec<CopyUser>, ProjectError> {
+        self.store.copy_threads(copy)
     }
 
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
