@@ -770,8 +770,9 @@ names the packages that are the app, and leaves what they need to XBPS.
   `/usr/share/applications/blender.desktop`, the launcher and a thread starting
   its own app give `gio launch` `ORIGINAL_XDG_CURRENT_DESKTOP=CrowbarOS`. This
   lets Fulcrum draw the frame. Blender 5.0 otherwise sees GNOME in
-  `XDG_CURRENT_DESKTOP` and draws too early on Wayland. The app's page says
-  that Void's build can render with Cycles only on the CPU.
+  `XDG_CURRENT_DESKTOP` and draws too early on Wayland. Void ships the source
+  of the Cycles kernels for graphics cards without the compiled kernels. The
+  app's page says that rendering on a graphics card requires extra tools.
 - **LibreOffice** is a package for each of its programs. Void's `libreoffice` package
   has no file and only needs the others. The [recipe](libreoffice.toml) names them
   instead. `libreoffice-gnome` is what draws its windows on Wayland. The three

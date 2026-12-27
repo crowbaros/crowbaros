@@ -3,7 +3,7 @@ description = "3D modeling and animation"
 [app]
 name = "Blender"
 group = "create"
-notes = ["Void ships an older version. Its Cycles renderer can use only the CPU."]
+notes = ["Void ships an older version. Cycles renders on the CPU. Using a graphics card for Cycles requires extra tools."]
 words = ["3d", "modeling", "animation", "rendering", "sculpting"]
 homepage = "https://www.blender.org/"
 
