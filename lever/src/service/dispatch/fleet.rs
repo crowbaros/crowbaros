@@ -114,6 +114,7 @@ impl Service {
             }
             FleetRequest::Assign { .. }
             | FleetRequest::TaskTargets { .. }
+            | FleetRequest::TaskQuestion { .. }
             | FleetRequest::SyncTask { .. }
             | FleetRequest::CloseTask { .. }
             | FleetRequest::AnswerTask { .. } => {

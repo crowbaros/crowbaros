@@ -66,13 +66,16 @@ Removing the pairing or pairing the same machines again cannot redirect
 old work. Check the child on its owner if that pairing is gone.
 
 On a terminal attached to the parent machine, run
-`crowbar-agent fleet decide PARENT TASK IP:PORT`. Check the machine, current
+`crowbar-agent fleet decide PARENT TASK IP:PORT`. This checks for a question
+without starting or retrying the assignment. Check the machine, current
 limits and question before answering. This works when the destination
 has no display. A changed limit, ticket or route leaves the question for
 another check. A protected request stays on the owning machine. If an
 answer has no receipt, check the request again before trying to answer.
 
 Use `crowbar-agent fleet stop PARENT TASK IP:PORT` for just that assignment.
+Only the person can request Stop for a single paired assignment. The
+parent Agent can ask to stop its whole group with `cancel_task`.
 Stop a whole group in the drawer or with
 `crowbar-agent stop-group PARENT GROUP`. Stopping the parent also suppresses
 the automatic report. Stop ends any unsent members in scope locally, even
@@ -142,6 +145,14 @@ each member to start it. The terminal does this as part of `fleet assign`.
 
 ```json
 {"op":"fleet","action":"sync-task","thread":"t-a","task":"task-1","address":"127.0.0.1:4200","stop":false}
+```
+
+To check for a question without sending an assignment, use `TaskQuestion`.
+It refuses a member that has never been sent. After an unconfirmed contact
+it requests status only, even if the destination has no receipt.
+
+```json
+{"op":"fleet","action":"task-question","thread":"t-a","task":"task-1","address":"127.0.0.1:4200"}
 ```
 
 `Received` echoes the selected destination and contains a task report.

@@ -5470,17 +5470,22 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    when a character crosses the first cut. The offset counts UTF-8 bytes
    from zero. The last page has `"truncated":false` and no continuation.
 
-   Repeating a call reads the same text, even after the child takes
+   Repeating a call reads the same local text, even after the child takes
    another assignment. Lever rechecks the live main session and turn,
    task ownership, folder identity and effective access on each call.
-   It refuses a missing or archived child and offsets inside a character
-   or past the answer. Reading starts no turn and leaves Stop in effect.
+   It refuses a missing or archived local child and offsets inside a character
+   or past the answer. For a [paired assignment](fleet-tasks.md), the saved
+   receipt supplies the answer. A later deletion or withholding notice
+   replaces that text. Reading starts no turn and leaves Stop in effect.
    Once the parent has read a finished task's result, no report repeats it.
-4. To stop one assignment, call `cancel_task` with `{"task":"task-a"}`,
+4. To stop one local assignment, call `cancel_task` with `{"task":"task-a"}`,
    also while it waits to start. Its outcome still returns. This also stops the
    work given under it. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
    cancels the group's pending automatic return. Give exactly one ID.
+   The person uses `fleet stop` to cancel a single paired assignment.
+   A group Stop remains pending for work already sent to another machine
+   until the person uses `fleet sync` and that machine confirms the outcome.
    Lever checks the live main session, parent and folder. It leaves
    independent threads alone, even when every child is independent and
    only the report can be cancelled. A question the person queued for a child

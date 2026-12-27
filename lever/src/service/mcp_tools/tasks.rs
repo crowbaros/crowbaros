@@ -5,7 +5,7 @@ use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage, TaskStop};
-use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, FleetTaskView, TaskState};
+use crowbar_protocol::lever::{DelegateOutcome, DelegateStatus, ErrorCode, FleetTaskState, FleetTaskView, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -232,6 +232,26 @@ impl Service {
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
+                    if let Some(state) = result.task.fleet.as_deref().and_then(FleetTaskView::status) {
+                        match state {
+                            FleetTaskState::Stopping => {
+                                return Err(bad_request(
+                                    "Stop is pending. Ask the person to use fleet sync to check with the assigned machine.",
+                                ));
+                            }
+                            FleetTaskState::OutcomeUnknown => {
+                                return Err(bad_request(
+                                    "The local wait ended. Work may still be running on the assigned machine.",
+                                ));
+                            }
+                            _ if result.task.ended.is_none() => {
+                                return Err(bad_request(
+                                    "This paired assignment is still open. Ask the person to use fleet stop for this task.",
+                                ));
+                            }
+                            _ => (),
+                        }
+                    }
                     if result.task.waits_to_start() {
                         return Ok((caller, TaskTool::StopWaiting(result.task.id)));
                     }
@@ -419,7 +439,33 @@ impl Service {
             }
             TaskTool::Stop(stop) => self.cancel_delegate(stop, log),
             TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),
-            TaskTool::StopGroup(stop) => self.stop_group(stop, log),
+            TaskTool::StopGroup(stop) => {
+                let group = stop.group.clone();
+                let mut outcome = self.stop_group(stop, log);
+                if matches!(
+                    outcome.reply.as_ref().and_then(ReplyFrame::as_reply),
+                    Some(WireReply::Ok)
+                ) {
+                    let message = match self.recorded().group_tasks(thread, &group) {
+                        Err(_) => Some("Group Stop saved. Check the assignments before reporting what stopped."),
+                        Ok(tasks)
+                            if tasks.iter().any(|task| {
+                                task.fleet.as_deref().and_then(FleetTaskView::status) == Some(FleetTaskState::Stopping)
+                            }) =>
+                        {
+                            Some(
+                                "Group Stop saved. Stop on a paired machine is pending. Ask the person to use fleet sync for each pending task.",
+                            )
+                        }
+                        Ok(_) => None,
+                    };
+                    if let Some(message) = message {
+                        outcome.reply = Some(tool_json(&serde_json::json!({"reply":"ok","message":message})));
+                        return outcome;
+                    }
+                }
+                outcome
+            }
             TaskTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

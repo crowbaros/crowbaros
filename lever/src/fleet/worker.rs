@@ -118,6 +118,7 @@ impl Worker {
             FleetRequest::AcceptTasks { pair, thread, listen } => tasks::serve(self, pair, thread, listen),
             FleetRequest::TaskTargets { .. }
             | FleetRequest::Assign { .. }
+            | FleetRequest::TaskQuestion { .. }
             | FleetRequest::SyncTask { .. }
             | FleetRequest::CloseTask { .. }
             | FleetRequest::AnswerTask { .. } => Err(Failure::Step),

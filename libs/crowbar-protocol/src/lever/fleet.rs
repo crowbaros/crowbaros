@@ -216,6 +216,11 @@ pub enum FleetRequest {
         purpose: Option<String>,
         assignments: Vec<FleetAssignment>,
     },
+    TaskQuestion {
+        thread: String,
+        task: String,
+        address: SocketAddr,
+    },
     SyncTask {
         thread: String,
         task: String,

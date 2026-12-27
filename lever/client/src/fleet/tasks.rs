@@ -283,11 +283,19 @@ fn sync(
     stop: bool,
     decide: bool,
 ) -> io::Result<Ended> {
-    let action = FleetRequest::SyncTask {
-        thread: thread.into(),
-        task: task.into(),
-        address,
-        stop,
+    let action = if decide {
+        FleetRequest::TaskQuestion {
+            thread: thread.into(),
+            task: task.into(),
+            address,
+        }
+    } else {
+        FleetRequest::SyncTask {
+            thread: thread.into(),
+            task: task.into(),
+            address,
+            stop,
+        }
     };
     let reply = request(lever, action)?;
     if let Some(FleetReply::StoppedBeforeSending { pair, receipt }) = &reply {
@@ -307,6 +315,10 @@ fn sync(
         response: FleetReport::Task(report),
     }) = reply
     else {
+        if decide {
+            eprintln!("Could not check the question. No assignment or answer was sent.");
+            return Ok(Ended::Failed);
+        }
         let action = if stop { "Stop" } else { "Assignment" };
         eprintln!(
             "{action} unconfirmed. For an open assignment use fleet sync {} {} IP:PORT with the same machine.",

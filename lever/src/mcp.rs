@@ -858,7 +858,7 @@ fn task_tools(unread_target: &str) -> Vec<Value> {
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
-            "description":format!("Stop one attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. This also stops the work given under it. A group Stop also cancels its pending automatic return. Completed answers and independent threads stay available. {TASK_TURNS}"),
+            "description":format!("Stop one local attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. This also stops the work given under it. A group Stop cancels its pending automatic return. For one paired assignment ask the person to use fleet stop. Only the assigned machine can confirm a remote Stop. Completed answers and independent threads stay available. {TASK_TURNS}"),
             "inputSchema":{"type":"object","properties":{"task":name,"group":name},
                 "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}

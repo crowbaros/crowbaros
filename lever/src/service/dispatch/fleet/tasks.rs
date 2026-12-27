@@ -57,6 +57,23 @@ impl Service {
                 }
                 outcome
             }
+            FleetRequest::TaskQuestion { thread, task, address } => {
+                let saved = match self.saved_member(&thread, &task) {
+                    Ok(saved) => saved,
+                    Err(outcome) => return outcome,
+                };
+                if saved.contact == 0 {
+                    return refused("This assignment was never sent. There is no question to answer.");
+                }
+                if saved.ended
+                    || saved.stopped
+                    || matches!(saved.summary, FleetTaskView::Outgoing { independent: true, .. })
+                {
+                    return refused("Only an open, attached assignment can have a question here.");
+                }
+                let id = saved.id.clone();
+                self.contact_member(peer, saved, address, FleetTaskCall::Status { id })
+            }
             FleetRequest::SyncTask {
                 thread,
                 task,
