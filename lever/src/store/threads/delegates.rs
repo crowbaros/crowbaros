@@ -365,25 +365,41 @@ impl Store {
 
     pub(crate) fn report_limits(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
         let failed = |e| format!("could not read the access chosen for the report: {e}");
-        self.conn
+        let mut query = self
+            .conn
             .prepare_cached(
                 "WITH RECURSIVE results(turn) AS (
                     SELECT turn_number FROM turns WHERE thread_id=?1 AND turn_number=?2 AND origin='task-result'
                     UNION
                     SELECT g.parent_turn FROM results r JOIN tasks t ON t.return_turn=r.turn
-                    JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1 AND g.parent_turn<r.turn)
-                 SELECT t.instance,t.model,t.effort,t.limited_to FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                    JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1 AND g.parent_turn<r.turn),
+                 request(turn) AS (
+                    SELECT turn_number FROM turns WHERE thread_id=?1 AND from_person AND turn_number<=?2
+                    ORDER BY turn_number DESC LIMIT 1)
+                 SELECT DISTINCT request.turn,t.instance,t.model,t.effort,t.limited_to
+                 FROM request JOIN task_groups g ON g.parent_thread=?1 AND g.parent_turn>request.turn
                  JOIN turns h ON h.thread_id=g.parent_thread AND h.turn_number=g.parent_turn
-                 WHERE g.parent_thread=?1 AND h.origin='harness' AND t.return_turn IN results
-                   AND t.person_chose AND t.state='done' AND t.limited_to<>'parent'
-                   AND NOT EXISTS (SELECT 1 FROM turns p WHERE p.thread_id=?1 AND p.from_person
-                     AND p.turn_number>g.parent_turn AND p.turn_number<=?2)",
+                 JOIN tasks t ON t.group_id=g.id
+                 WHERE h.origin='harness' AND g.parent_turn IN results AND t.person_chose",
             )
-            .map_err(failed)?
-            .query_map(params![thread, turn as i64], task_target)
-            .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .map_err(failed)?;
+        let mut rows = query.query(params![thread, turn as i64]).map_err(failed)?;
+        let mut limits = Vec::new();
+        let mut source = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            source = Some(row.get::<_, i64>(0).map_err(failed)? as u64);
+            let target = task_target(row).map_err(failed)?;
+            if target.access.limited() {
+                limits.push(target);
+            }
+        }
+        if let Some(source) = source
+            && let Some(target) = self.turn_delegate(thread, source)?
+            && target.access.limited()
+        {
+            limits.push(target);
+        }
+        Ok(limits)
     }
 
     /// Whether the person chose the target of what the parent gives on this

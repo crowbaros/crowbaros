@@ -217,19 +217,18 @@ impl ParentCalls {
         {
             self.finish(other);
         }
+        let report_mode_changed = matches!(self.prompt, Prompt::Reporting(_))
+            && !self
+                .reports
+                .as_ref()
+                .is_some_and(|reports| reports.mode_matches(&input["permission_mode"]));
         if let Some(Call::Observed(tool, arguments)) = self.calls.remove(id)
             && main
             && req["callback_id"] == CALL
             && input["hook_event_name"] == "PreToolUse"
             && match &self.prompt {
                 Prompt::Active(prompt) => input["prompt_id"] == *prompt,
-                Prompt::Reporting(prompt) => {
-                    input["prompt_id"] == *prompt
-                        && self
-                            .reports
-                            .as_ref()
-                            .is_some_and(|reports| reports.mode_matches(&input["permission_mode"]))
-                }
+                Prompt::Reporting(prompt) => input["prompt_id"] == *prompt && !report_mode_changed,
                 _ => false,
             }
             && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
@@ -241,7 +240,9 @@ impl ParentCalls {
             self.calls.insert(id.into(), Call::Verified(tool, arguments));
             return (json!({}), None);
         }
-        let reason = if main && matches!(self.prompt, Prompt::Idle | Prompt::Submitted(_)) {
+        let reason = if main && report_mode_changed {
+            "Claude Code’s access no longer matches the request that started this work. Ask the person to send a new message to continue."
+        } else if main && matches!(self.prompt, Prompt::Idle | Prompt::Submitted(_)) {
             mcp::UNVERIFIED_REPORT
         } else {
             DENIED

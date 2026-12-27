@@ -5140,8 +5140,10 @@ When Lever starts a turn to return delegate results, the main session
 can give work again without a new message. If a Claude Code report
 gave work to a target the person chose with less access, that limit
 still applies to the same target as Lever returns the results of that
-work and any further rounds. More access needs confirmation. A new
-message from the person ends that limit.
+work and any further rounds. Reading one result early or receiving the
+results separately keeps the same limit. Approval for more access
+covers that assignment alone. A new message from the person ends
+that limit.
 
 Antigravity names the calling conversation, its root and any parent in each
 call's `_meta`. Lever accepts a call only when the conversation is its own
