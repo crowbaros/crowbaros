@@ -43,6 +43,10 @@ pub(crate) struct LinkedSubmission {
 }
 
 impl LinkedDraft {
+    pub(in crate::agent::controller) fn has_content(&self) -> bool {
+        self.submitted.is_some() || self.require_images || !self.text.is_empty()
+    }
+
     pub(crate) fn belongs_to(&self, link: &crowbar_protocol::lever::LinkedProject) -> bool {
         self.local == link.local && self.place == link.place && self.pairing == link.destination.pair.pairing
     }

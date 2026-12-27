@@ -75,6 +75,7 @@ impl LinkedView {
                         }
                         peer.start = Some(start);
                         peer.searched = Some(query.clone());
+                        peer.incomplete = None;
                         for row in threads {
                             peer.rows.retain(|old| old.target != row.target);
                             peer.rows.push(row);
@@ -178,12 +179,13 @@ impl LinkedProjects {
                     && let Operation::Open { target, .. } = operation.as_ref()
                     && let LinkedPage::Threads(peer) = &mut view.page
                     && &peer.link == link
-                    && peer.record.is_none()
+                    && (peer.record.is_none() || (peer.composing && peer.can_revise()))
                     && self
                         .drafts
                         .iter()
                         .any(|draft| draft.belongs_to(link) && draft.thread.as_ref() == Some(&target.thread))
                 {
+                    peer.record = None;
                     peer.saved_reply = Some(target.clone());
                     peer.composing = true;
                     focus(&mut effects);

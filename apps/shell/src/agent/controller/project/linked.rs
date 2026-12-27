@@ -48,12 +48,14 @@ pub(crate) struct PeerThreads {
     pub(crate) link: LinkedProject,
     pub(crate) query: String,
     pub(crate) searched: Option<String>,
+    incomplete: Option<String>,
     pub(crate) rows: Vec<LinkedThread>,
     pub(crate) next: Option<u32>,
     pub(crate) start: Option<ProjectStart>,
     pub(crate) record: Option<PeerRecord>,
     pub(crate) accepted: Option<OwnedThread>,
     pub(crate) composing: bool,
+    pub(crate) confirming_discard: bool,
     saved_reply: Option<OwnedThread>,
     receipt: Receipt,
 }
@@ -96,12 +98,14 @@ impl PeerThreads {
             link,
             query: String::new(),
             searched: None,
+            incomplete: None,
             rows: Vec::new(),
             next: None,
             start: None,
             record: None,
             accepted: None,
             composing: false,
+            confirming_discard: false,
             saved_reply: None,
             receipt: Receipt::Unchecked,
         }
@@ -203,20 +207,28 @@ impl LinkedView {
         self.notice = None;
     }
 
+    fn incomplete_search(&mut self, message: String) {
+        let warning = if message.contains("incomplete") {
+            message
+        } else {
+            format!("Results are incomplete. {message}")
+        };
+        if let LinkedPage::Threads(peer) = &mut self.page {
+            peer.start = None;
+            peer.searched = None;
+            peer.rows.clear();
+            peer.next = None;
+            peer.incomplete = Some(warning.clone());
+        }
+        self.error = Some(warning);
+    }
+
     fn fail(&mut self, request: &Request, message: String) {
-        self.error = Some(match request {
-            Request::Visit { operation, .. } if matches!(**operation, Operation::Threads { .. }) => {
-                if let LinkedPage::Threads(peer) = &mut self.page {
-                    peer.start = None;
-                }
-                if message.contains("incomplete") {
-                    message
-                } else {
-                    format!("Results are incomplete. {message}")
-                }
-            }
-            _ => message,
-        });
+        if matches!(request, Request::Visit { operation, .. } if matches!(**operation, Operation::Threads { .. })) {
+            self.incomplete_search(message);
+        } else {
+            self.error = Some(message);
+        }
     }
 
     fn begin(&mut self, serial: u64, request: Request, saving: bool, effects: &mut Vec<AgentEffect>) {
@@ -248,6 +260,7 @@ impl LinkedView {
                     address: destination.address.to_string(),
                 };
             }
+            LinkedPage::Threads(peer) if peer.confirming_discard => peer.confirming_discard = false,
             LinkedPage::Threads(peer) if peer.composing => {
                 peer.composing = false;
                 peer.saved_reply = None;
@@ -255,6 +268,12 @@ impl LinkedView {
             }
             LinkedPage::Threads(peer) if peer.record.is_some() => peer.record = None,
             _ => self.page = LinkedPage::Machines,
+        }
+        if let LinkedPage::Threads(peer) = &self.page
+            && !peer.composing
+            && peer.record.is_none()
+        {
+            self.error.clone_from(&peer.incomplete);
         }
         true
     }
@@ -362,7 +381,7 @@ impl LinkedProjects {
         self.cancel_save();
         let Some(view) = &mut self.view else { return false };
         view.pending = None;
-        view.error = Some("Lever is offline. Results are incomplete. Check the owner when it reconnects.".into());
+        view.incomplete_search("Lever is offline. Results are incomplete. Check the owner when it reconnects.".into());
         true
     }
 
@@ -421,6 +440,7 @@ impl LinkedProjects {
         view.reset_message();
         if view.composer().is_some() {
             view.compose(action, key, self.serial, &mut self.drafts, effects);
+            self.drafts.retain(LinkedDraft::has_content);
         } else if let Some(request) = view.pick(action, &mut self.drafts, effects) {
             view.begin(self.serial, request, false, effects);
         } else if view.error.is_none() {

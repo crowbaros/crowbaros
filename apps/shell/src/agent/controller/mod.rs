@@ -146,6 +146,7 @@ impl AgentController {
             controller.state.enter_list_view();
         }
         controller.project.linked.drafts.clone_from(&drafts.linked);
+        controller.project.linked.drafts.retain(LinkedDraft::has_content);
         controller.composer.restore(drafts, seed);
         controller
     }

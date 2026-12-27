@@ -59,6 +59,8 @@ Enter makes a new line in the message. Ctrl+Enter sends it. Use **Refresh**
 to read progress and **Earlier turns** for older text. Answer requests for
 access, credentials, Shares or a decision on the owner. Escape goes back
 one step. Closing the project menu returns to the original local draft.
+If a search fails, its results stay incomplete even after you open a
+draft and go back. Search again when the owner is reachable.
 
 Send plain text up to 16 KiB. A message can start with a path such as
 `/etc/hosts`. Use harness slash commands on the owning machine. Remove
@@ -107,15 +109,20 @@ use `resolve` with the original key, including after restarting. If the
 request or receipt check times out, the owner may still be checking the
 harness or processing the message. Wait and check the same receipt again.
 
-A missing receipt means no acceptance was found yet. Retry only that message with
-the same key. An explicit edit as a new message is a separate operation.
+A missing receipt means no acceptance was found yet. Retry only that
+message with the same key.
 A retired key means the owner accepted the message and the thread is no
 longer available at this destination. Check the original machine. Use
 **Edit as new** only if you intend to submit a separate message. The
 drawer checks the owner's current choices first. If the check fails,
-it keeps the message and its original key. A saved reply opens for local
-editing even while the owner is offline. Reopen its original thread
-when the owner returns to send the reply.
+it keeps the message and its original key.
+
+After a missing or retired receipt, choose **Copy text** to keep the
+message elsewhere, even if the original thread is gone. **Discard…**
+asks for confirmation and removes only the local draft. Press Escape
+to keep it. To send the text somewhere else, choose the destination
+and paste it into a new message. An unsent reply stays editable while
+the owner is offline. Reopen its original thread to send it.
 
 If a link is removed, the pairing changes or you link a replacement
 folder, open **Paired machines** in the original local project. Choose

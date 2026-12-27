@@ -14,6 +14,7 @@ pub(super) fn title(view: &LinkedView) -> String {
         LinkedPage::Unlink(_) => "Unlink these folders?".into(),
         LinkedPage::SavedDraft { confirming: true, .. } => "Discard this draft?".into(),
         LinkedPage::SavedDraft { .. } => "Saved draft".into(),
+        LinkedPage::Threads(peer) if peer.confirming_discard => "Discard this draft?".into(),
         LinkedPage::Threads(peer) => {
             let name = &peer.link.destination.pair.peer.name;
             match (peer.composing, &peer.record) {
@@ -241,6 +242,29 @@ impl Panel<'_, '_> {
         body.child(actions().child(self.button("machines", "Refresh", Pick::Machines)))
     }
 
+    fn recover_controls(&mut self, draft: &LinkedDraft) -> Div {
+        let mut controls = actions();
+        if !draft.text.is_empty() {
+            controls = controls.child(self.button("copy-draft", "Copy text", Pick::CopyDraft));
+        }
+        controls.child(self.button("discard-draft", "Discard…", Pick::ReviewDiscard))
+    }
+
+    fn confirm_discard(&mut self) -> Div {
+        let p = self.p;
+        group()
+            .child(line(
+                "Discarding removes the saved draft here. Work on the owner continues.",
+                p.text,
+                p,
+            ))
+            .child(
+                actions()
+                    .child(self.button("confirm-discard", "Discard draft", Pick::DiscardDraft))
+                    .child(self.button("keep-draft", "Keep draft", Pick::Back)),
+            )
+    }
+
     fn saved_draft(&mut self, draft: &LinkedDraft, confirming: bool) -> Div {
         let p = self.p;
         let mut body = group()
@@ -260,29 +284,15 @@ impl Panel<'_, '_> {
                 ));
         }
         if confirming {
-            return body
-                .child(line(
-                    "Discarding removes the saved draft here. Work on the owner continues.",
-                    p.text,
-                    p,
-                ))
-                .child(
-                    actions()
-                        .child(self.button("confirm-discard", "Discard draft", Pick::DiscardDraft))
-                        .child(self.button("keep-draft", "Keep draft", Pick::Back)),
-                );
+            return body.child(self.confirm_discard());
         }
         body = body.child(line(
             "This draft stays here. Sending requires the original pairing and folder.",
             p.text,
             p,
         ));
-        let mut controls = actions();
-        if !draft.text.is_empty() {
-            controls = controls.child(self.button("copy-draft", "Copy text", Pick::CopyDraft));
-        }
-        controls = controls.child(self.button("discard-draft", "Discard…", Pick::ReviewDiscard));
-        body.child(controls).child(line(draft.text.clone(), p.text, p))
+        body.child(self.recover_controls(draft))
+            .child(line(draft.text.clone(), p.text, p))
     }
 
     fn page(&mut self) -> Div {
@@ -463,25 +473,32 @@ impl Panel<'_, '_> {
         } else if let Some(target) = peer.target() {
             body = body.child(heading(format!("Draft reply to {}", target.thread), p));
         }
-        if let Some(sent) = draft.and_then(|draft| draft.submitted.as_ref()) {
+        if let Some(draft) = draft
+            && let Some(sent) = &draft.submitted
+        {
             body = body.child(line(choices(&sent.expected), p.muted, p)).child(line(
                 format!("Message key · {}", sent.key),
                 p.muted,
                 p,
             ));
-            if !self.view.busy() {
-                let controls = if peer.can_revise() {
-                    actions()
-                        .when(peer.can_retry(), |g| {
-                            g.child(self.button("retry", "Retry message", Pick::Send))
-                        })
-                        .child(self.button("revise", "Edit as new", Pick::Revise))
+            if peer.confirming_discard {
+                body = body.child(self.confirm_discard());
+            } else if !self.view.busy() {
+                if peer.can_revise() {
+                    body = body
+                        .child(
+                            actions()
+                                .when(peer.can_retry(), |g| {
+                                    g.child(self.button("retry", "Retry message", Pick::Send))
+                                })
+                                .child(self.button("revise", "Edit as new", Pick::Revise)),
+                        )
+                        .child(self.recover_controls(draft));
                 } else {
-                    actions().child(self.button("resolve", "Check receipt", Pick::Resolve))
-                };
-                body = body.child(controls);
+                    body = body.child(actions().child(self.button("resolve", "Check receipt", Pick::Resolve)));
+                }
             }
-            return body.child(line(draft.map_or_default(|d| d.text.clone()), p.text, p));
+            return body.child(line(draft.text.clone(), p.text, p));
         }
         if let Some(start) = peer.start() {
             body = body.child(line(choices(start), p.muted, p));

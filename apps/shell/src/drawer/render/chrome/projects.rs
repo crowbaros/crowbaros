@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{CloneStep, GoalsPanel, ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, GoalsPanel, LinkedView, ProjectFormState, ProjectPanel};
 use crate::drawer::{ProjectCursor, review_gate::Reading, run_output::stay_at_end};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
@@ -1591,7 +1591,15 @@ impl AgentSurface {
             );
         }
         let shortcuts: &[&str] = match step {
-            _ if linked.is_some_and(|v| v.composer().is_some()) => &["Tab next", "Ctrl+Enter send", "Esc back"],
+            _ if linked.and_then(LinkedView::composer).is_some_and(|peer| {
+                peer.start().is_some()
+                    && peer
+                        .draft(&proj.linked.drafts)
+                        .is_none_or(|draft| draft.submitted.is_none())
+            }) =>
+            {
+                &["Tab next", "Ctrl+Enter send", "Esc back"]
+            }
             _ if linked.is_some() => &["Tab next", "Enter choose", "Esc back"],
             ProjectStep::Sources
                 if matches!(

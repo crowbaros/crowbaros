@@ -95,6 +95,19 @@ impl LinkedView {
         let LinkedPage::Threads(peer) = &mut self.page else {
             return;
         };
+        if peer.confirming_discard {
+            if action == LinkedAction::DiscardDraft
+                && peer.can_revise()
+                && let Some(index) = drafts.iter().position(|d| peer.here(d) && d.submitted.is_some())
+            {
+                drafts.remove(index);
+                peer.confirming_discard = false;
+                self.previous();
+                self.notice = Some("Draft discarded on this machine.".into());
+                focus(effects);
+            }
+            return;
+        }
         let draft = peer.draft_mut(drafts);
         let mut saving = false;
         let operation = match action {
@@ -104,11 +117,20 @@ impl LinkedView {
                 } else {
                     self.error = Some("Shorten the message to 16 KiB before sending.".into());
                 }
-                drafts.retain(|d| !peer.here(d) || d.require_images || !d.text.is_empty());
                 return;
             }
             LinkedAction::Images if draft.submitted.is_none() && draft.thread.is_none() => {
                 draft.require_images = !draft.require_images;
+                return;
+            }
+            LinkedAction::CopyDraft if peer.can_revise() && draft.submitted.is_some() => {
+                effects.push(AgentEffect::Copy(draft.text.clone()));
+                self.notice = Some("Draft text copied.".into());
+                return;
+            }
+            LinkedAction::ReviewDiscard if peer.can_revise() && draft.submitted.is_some() => {
+                peer.confirming_discard = true;
+                focus(effects);
                 return;
             }
             LinkedAction::Resolve => {
