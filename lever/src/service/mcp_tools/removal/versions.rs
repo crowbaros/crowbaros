@@ -77,7 +77,6 @@ fn owned_copy(
     let unsuccessful_revision = continuation.as_ref().is_some_and(|(_, task)| {
         task.child.as_ref().is_some_and(|assigned| assigned.turn == latest.turn) && task.state != TaskState::Done
     });
-    let interrupted = continuation.as_ref().map_or(&row.assigned, |(_, task)| &task.state) == &TaskState::Interrupted;
     let revised = (latest.turn > child.turn && latest.outcome == TurnState::Done && !unsuccessful_revision)
         .then_some(latest.turn);
     let mut plan = record.version_plan(parent, &row.task, revised).map_err(|_| NO_COPY)?;
@@ -94,16 +93,17 @@ fn owned_copy(
     {
         return Err(NO_COPY);
     }
-    let needs_revision = interrupted && revised.is_none() && latest.outcome != TurnState::Working;
+    let running = latest.outcome == TurnState::Working
+        || row.assigned.is_active()
+        || continuation.as_ref().is_some_and(|(_, task)| task.state.is_active());
     row.latest = Some(latest);
-    if needs_revision {
-        return Err("The assignment was interrupted. Ask for another pass in the child thread before choosing it.");
+    if !running && (!row.successful() || unsuccessful_revision) {
+        return Err(
+            "This version needs a successful result. Ask for another pass in the child thread before choosing it.",
+        );
     }
-    if owner.blocked.is_some() || row.assigned.is_active() {
+    if running || owner.blocked.is_some() {
         return Err("This copy is in use. Finish or stop the work before choosing it.");
-    }
-    if !row.successful() || unsuccessful_revision {
-        return Err("Only a finished, successful version can be chosen.");
     }
     Ok(copy)
 }
