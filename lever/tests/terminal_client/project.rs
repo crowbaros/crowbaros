@@ -532,6 +532,50 @@ fn a_project_receipt_in_a_reopened_copy_uses_the_copy_id_after_replacing_a_refus
 }
 
 #[test]
+fn a_project_send_refused_on_a_harness_change_only_suggests_resend_after_access_changed() {
+    for (mode, resend) in [("ask-first", false), ("full-access", true), ("choose-access", false)] {
+        let lab = Lab::empty();
+        let (mut client, mut connection) =
+            project_connection(&lab, &["project", "Book", "--harness", "fixture", "--key", "index"]);
+        project_list(
+            &mut connection,
+            json!([{"thread":"t-1","project":"book","conversation":true,"cwd":"/book","mode":"ask-first"}]),
+        );
+        let resume = |connection: &mut UnixStream, mode: &str| {
+            assert_eq!(
+                read_framed(connection),
+                json!({"op":"resume","thread":"t-1","conversation":"book"})
+            );
+            write_framed(
+                connection,
+                &json!({"reply":"resumed","thread":"t-1","mode":mode,
+                    "turns":[{"turn":1,"message":"Check","answer":"Ready."}]}),
+            );
+        };
+        resume(&mut connection, "ask-first");
+        client.wait_for_out("Ready.");
+        let mut input = client.child.stdin.take().unwrap();
+        writeln!(input, "Read it").unwrap();
+        let send = read_framed(&mut connection);
+        assert_eq!(send["expected_mode"], "ask-first");
+        assert_eq!(send["draft_key"], "index");
+        write_framed(
+            &mut connection,
+            &json!({"reply":"error","code":"invalid-mode","message":"Check access."}),
+        );
+        resume(&mut connection, mode);
+        drop(input);
+        assert_eq!(client.ended(), 1);
+        let err = client.err.lock().unwrap();
+        assert_eq!(err.contains("/resend"), resend, "{mode}: {err}");
+        assert_eq!(err.contains("--mode"), !resend, "{mode}: {err}");
+        if !resend {
+            assert!(err.contains("--key index"), "{err}");
+        }
+    }
+}
+
+#[test]
 fn a_project_receipt_survives_a_pending_choice_of_access_without_selecting_a_mode() {
     let lab = Lab::empty();
     let (mut client, mut connection) = project_connection(&lab, &["project", "Book", "--key", "index", "Read it"]);
