@@ -1770,15 +1770,18 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         .collect();
     let [request, continued] = <[Value; 2]>::try_from(requests).unwrap();
     let both = find_reply("delegated");
-    let member = |position: usize| {
+    let member = |position: usize, sent: &Value| {
         let mut receipt = both.clone();
+        for field in ["thread", "turn", "key"] {
+            receipt[field] = sent[field].clone();
+        }
         receipt["tasks"] = json!([both["tasks"][position]]);
         receipt
     };
-    let mut receipt = member(0);
+    let mut receipt = member(0, &request);
     receipt["tasks"][0]["overlaps"] = json!([{"thread":"t-abcdef012349","title":"Restart\u{1b}[2J",
         "evidence":"expected","files":["src/jobs.rs"],"count":1}]);
-    let refused_receipt = member(1);
+    let refused_receipt = member(1, &continued);
     let source = receipt["tasks"][0].clone();
     let reply_targets = find_reply("delegate-targets");
     let reply_free_models = find_reply("free-models");
