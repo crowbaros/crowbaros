@@ -43,8 +43,10 @@ sends for one known state:
   with `mode: "app_default"` and no rectangle. Clear by app ID, or pass
   `all: true` to clear the whole configuration before replay.
 
-The `lock` exchange is the [shell's own](../shell-control/README.md): the reply
-comes once the lock screen shows. The bridge has no `unlock`.
+The `lock` exchange is the [shell's own](../shell-control/README.md). The reply
+says that the session is locked. It comes once every display shows that, or
+after a second. The shell sends Fulcrum a `lock` from the person's own programs
+alone and refuses everyone else's itself. The bridge has no `unlock`.
 
 The `frame_capabilities` exchange is shared with the [shell's control
 channel](../shell-control/README.md#window-frames). The tests

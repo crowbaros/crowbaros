@@ -8,13 +8,13 @@ use std::{
     io::Write,
     os::unix::net::UnixStream,
     sync::{Mutex, MutexGuard, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingEvent,
-    IncomingMessage, IncomingReply, LaunchingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest,
-    SharesPayload, SharesSnapshot, Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingMessage,
+    IncomingReply, LaunchingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot,
+    Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -31,7 +31,6 @@ pub(crate) struct Compositor {
     frame_capabilities: OnceLock<Option<FrameCapabilities>>,
     /// Where unsolicited compositor events are delivered.
     events: Option<Sender<Event>>,
-    unlocked_at: Mutex<Option<Instant>>,
 }
 
 struct Channel {
@@ -85,7 +84,6 @@ impl Compositor {
             channel: Mutex::new(stated.ok().map(|()| channel)),
             frame_capabilities: OnceLock::new(),
             events,
-            unlocked_at: Mutex::new(None),
         })
     }
 
@@ -159,7 +157,7 @@ impl Compositor {
 
     fn exchange(&self, guard: &mut Option<Channel>, request: &ControlRequest<'_>) -> Result<IncomingReply> {
         let channel = guard.as_mut().context("The compositor channel is closed")?;
-        match channel.exchange(request, &|event| self.deliver(event)) {
+        match channel.exchange(request, self.events.as_ref()) {
             Ok(reply) => Ok(reply),
             Err(Failure::Late) if channel.owed < Self::MAX_OWED => {
                 channel.owed += 1;
@@ -176,16 +174,7 @@ impl Compositor {
         }
     }
 
-    fn deliver(&self, event: IncomingEvent) {
-        if let Some(locked) = event.changes_lock()
-            && let Ok(mut unlocked_at) = self.unlocked_at.lock()
-        {
-            *unlocked_at = (!locked).then(Instant::now);
-        }
-        deliver_compositor_event(self.events.as_ref(), event);
-    }
-
-    fn lock_and_wait_until_shown(&self) -> Result<()> {
+    fn lock_and_wait(&self) -> Result<()> {
         let mut guard = self.lock_channel()?;
         let channel = guard.as_ref().context("The compositor channel is closed")?;
         let socket = channel.writer.try_clone()?;
@@ -204,7 +193,7 @@ impl Channel {
     fn exchange(
         &mut self,
         request: &ControlRequest<'_>,
-        deliver: &dyn Fn(IncomingEvent),
+        events: Option<&Sender<Event>>,
     ) -> Result<IncomingReply, Failure> {
         self.writer
             .write_all(&frame(request))
@@ -220,7 +209,9 @@ impl Channel {
                 if late { Failure::Late } else { Failure::Broken(error) }
             })?;
             match serde_json::from_str::<IncomingMessage>(&text)? {
-                IncomingMessage::Event(event) => deliver(event),
+                IncomingMessage::Event(event) => {
+                    deliver_compositor_event(events, event);
+                }
                 IncomingMessage::Reply(reply) => {
                     if self.owed > 0 {
                         self.owed -= 1;
@@ -347,14 +338,10 @@ impl Adapter for Compositor {
 
     fn lock(&self, locked: bool) -> Result<()> {
         if locked {
-            self.lock_and_wait_until_shown()
+            self.lock_and_wait()
         } else {
             self.request(&ControlRequest::Unlock).map(drop)
         }
-    }
-
-    fn unlocked_for(&self) -> Option<Duration> {
-        self.unlocked_at.lock().ok()?.map(|at| at.elapsed())
     }
 
     fn agent_keyboard(&self, to_surface: bool) -> Result<()> {
@@ -504,7 +491,7 @@ impl Adapter for Compositor {
         let (waiting, broken) = channel.reader.waiting();
         for text in waiting {
             match serde_json::from_str::<IncomingMessage>(&text) {
-                Ok(IncomingMessage::Event(event)) => self.deliver(event),
+                Ok(IncomingMessage::Event(event)) => deliver_compositor_event(self.events.as_ref(), event),
                 Ok(IncomingMessage::Reply(_)) if channel.owed > 0 => channel.owed -= 1,
                 Ok(IncomingMessage::Reply(_) | IncomingMessage::Unexpected) => {}
                 Err(e) => log::warn!("Compositor: {e}"),

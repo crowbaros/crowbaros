@@ -52,7 +52,7 @@ pub enum Op {
     PowerConfig,
     /// Sets the lock and suspend timers.
     ConfigurePower,
-    /// Locks the desktop. The reply comes once the lock screen shows.
+    /// Locks the desktop, for the person's own programs alone. The reply says that the session is locked.
     Lock,
     /// Asks which frame and cursor choices Fulcrum supports.
     FrameCapabilities,

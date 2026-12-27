@@ -101,15 +101,9 @@ fn same_user(stream: &UnixStream) -> bool {
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
-const NO_AGENT_LOCK_AFTER_SIGN_IN: Duration = Duration::from_secs(60);
-
 fn lock(from_person: bool, adapter: &dyn Adapter) -> Result<serde_json::Value> {
-    adapter.pump();
-    let just_signed_in = adapter
-        .unlocked_for()
-        .is_some_and(|since| since < NO_AGENT_LOCK_AFTER_SIGN_IN);
-    if just_signed_in && !from_person {
-        bail!("The person signed in less than a minute ago, so only they can lock the desktop now");
+    if !from_person {
+        bail!("Only the person's own programs can lock the desktop");
     }
     adapter.lock(true)?;
     Ok(serde_json::json!(Reply::Ok))
@@ -696,34 +690,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_person_can_lock_the_desktop_again_right_after_they_sign_in() {
+    fn a_lock_from_anyone_but_the_person_never_reaches_fulcrum_locked_or_not() {
         const LOCK: &str = contract!("../shell-control/lock.request");
         let (ours, mut theirs) = UnixStream::pair().unwrap();
-        let mut events = theirs.try_clone().unwrap();
         let peer = std::thread::spawn(move || {
             exchange_versions(&mut theirs);
-            for _ in 0..3 {
-                assert_eq!(read_frame(&mut theirs), r#"{"op":"lock"}"#);
-                theirs
-                    .write_all(&[framed(r#"{"event":"locked"}"#), framed(r#"{"reply":"ok"}"#)].concat())
-                    .unwrap();
-            }
             theirs
         });
         let compositor = patient(ours, None);
-        let ok = serde_json::json!({"reply": "ok"});
-
-        for _ in 0..2 {
-            assert_eq!(handle_display_request_from(false, LOCK, &compositor), ok);
-        }
-        events.write_all(&framed(r#"{"event":"unlocked"}"#)).unwrap();
-        for _ in 0..2 {
+        let mut theirs = peer.join().unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        for state in ["unlocked", "locked", "unlocked"] {
+            theirs.write_all(&framed(&format!(r#"{{"event":"{state}"}}"#))).unwrap();
+            compositor.pump();
             assert_eq!(
                 handle_display_request_from(false, LOCK, &compositor),
-                refusal("The person signed in less than a minute ago, so only they can lock the desktop now")
+                refusal("Only the person's own programs can lock the desktop"),
+                "{state}"
             );
+            let sent = theirs.read(&mut [0; 1]).unwrap_err();
+            assert_eq!(sent.kind(), std::io::ErrorKind::WouldBlock, "{state}");
         }
-        assert_eq!(handle_display_request_from(true, LOCK, &compositor), ok);
+        theirs.set_nonblocking(false).unwrap();
+        let peer = std::thread::spawn(move || {
+            assert_eq!(read_frame(&mut theirs), r#"{"op":"lock"}"#);
+            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs
+        });
+        assert_eq!(
+            handle_display_request_from(true, LOCK, &compositor),
+            serde_json::json!({"reply": "ok"})
+        );
         let _peer_end = peer.join().unwrap();
     }
 
@@ -995,7 +992,6 @@ mod tests {
 
         for disallowed in [
             r#"{"op":"snapshot"}"#,
-            r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
             r#"{"op":"focus_workspace","id":2}"#,
             r#"{"op":"focus_window","id":"0x1"}"#,
@@ -1011,8 +1007,12 @@ mod tests {
             r#"{"op":"configure_power","evil":true}"#,
             r#"{"op":"configure_power","lock_after_secs":-5}"#,
         ] {
-            let reply = handle_display_request(disallowed, &compositor);
-            assert_eq!(reply["reply"], "error", "expected refusal for {disallowed}");
+            let unreadable = Request::read(disallowed).unwrap_err();
+            assert_eq!(
+                handle_display_request(disallowed, &compositor),
+                refusal(&refusal_text(&unreadable)),
+                "{disallowed}"
+            );
         }
 
         peer.join().unwrap();

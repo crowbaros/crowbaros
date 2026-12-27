@@ -1270,10 +1270,12 @@ outside service where the machine is, with nobody asking it to.
   shell's word does not unlock the desktop.
 - **The person's programs may lock and never unlock.** `crowbar power lock`
   and **Lock Now** in Studio Settings send `lock` over the settings bridge,
-  which carries no `unlock`. An Agent can lock the desktop too, but not in the
-  first minute after the person signs in. A thread that locks it over and over
-  then leaves them time for Super+Escape, which does nothing while the desktop
-  is locked. The shell tells the two apart by the caller's control group.
+  which carries no `unlock`. The shell goes by the caller's control group and
+  refuses `lock` to an Agent's thread, to Lever, to a program that a bus
+  started and to a caller it cannot identify. A thread that could lock the
+  desktop over and over would keep the person from stopping it, since
+  Super+Escape does nothing while the desktop is locked. The catalog names
+  `power lock` in `person_only`, so Lever makes no tool of it.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 

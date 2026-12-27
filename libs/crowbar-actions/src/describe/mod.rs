@@ -538,7 +538,8 @@ impl ActionId {
     pub fn is_the_persons_alone(self) -> bool {
         matches!(
             self,
-            Self::RecordStart
+            Self::PowerLock
+                | Self::RecordStart
                 | Self::RecordStop
                 | Self::RecordStatus
                 | Self::RecordPause

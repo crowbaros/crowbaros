@@ -79,7 +79,8 @@ pub trait FulcrumBridge: Send + Sync {
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError>;
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError>;
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError>;
-    /// Locks the desktop and returns once the lock screen shows. Only the person's password unlocks it.
+    /// Locks the desktop, for the person's own programs alone, and returns once the session is locked.
+    /// Only the person's password unlocks it.
     fn lock(&self) -> Result<(), FulcrumError> {
         Err(FulcrumError::NotConfigured(LOCK_UNAVAILABLE.into()))
     }

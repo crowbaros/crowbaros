@@ -140,8 +140,8 @@ conventions:
        applies live via Fulcrum's settings bridge when configured, and saves
        `power.json` atomically under `power.lock`.
      - `power lock` (`mutates: true`, `needs_root: false`) — [locks the
-       desktop](#locking-the-desktop) now and returns once the lock screen
-       shows. No action unlocks it.
+       desktop](#locking-the-desktop) now, for the person alone. No action
+       unlocks it.
      - `power restart`, `power off`, and `power sleep` (`mutates: true`,
        `needs_root: true`) — run Void's `reboot`, `poweroff`, or `zzz` through
        Base's root helper behind Fulcrum's ask. `power sleep` locks the desktop
@@ -380,8 +380,8 @@ conventions:
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `record_start`, `record_stop`, `record_status`,
      `record_pause`, `record_resume`, `record_discard`,
-     `input_get`, `input_set`, `power_get`, `power_set`, `power_lock`,
-     `power_restart`, `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
+     `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
+     `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
      `software_install`, `software_remove`,
      `software_update`, `software_check`, `software_update_everything`,
@@ -952,7 +952,7 @@ atomically under `input.lock` / `power.lock`).
 ### Locking the desktop
 
 `crowbar power lock` locks the desktop, as **Lock** in the bar and the launcher
-does, and returns `{"locked": true}` once the lock screen shows. It takes no
+does, and returns `{"locked": true}` once the session is locked. It takes no
 arguments. Locking a locked desktop changes nothing. Locking ends a recording,
 which is saved, and clears the clipboard history. With no desktop to lock it
 fails with `unavailable`. **Lock Now** in [Studio
@@ -963,9 +963,10 @@ The request is `lock` on the settings bridge above. The bridge has no `unlock`,
 and neither has this library: only the person's password on the lock screen
 unlocks the desktop.
 
-In the first minute after the person signs in, an Agent's `power lock` is
-refused with `unavailable`. A thread that keeps locking the desktop then cannot
-keep the person from stopping it. The person's own programs are never refused.
+Locking is the person's alone. The catalog names `power lock` in `person_only`,
+so Lever makes no tool of it, and the shell refuses it to an Agent's thread, to
+Lever, to a program that a bus started and to a caller it cannot identify, with
+`unavailable`.
 
 ## Sound
 
@@ -1276,10 +1277,9 @@ A start while the Agent records ends that recording, saves it and then begins.
 A second start of the person's own, or a stop with nothing recording, is
 `conflict`. So is a start that the person stopped before it began. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
-disk or a missing service is `unavailable`. The catalog has no mark for an
-action only the person may take, so Lever lists these six to the Agent. The
-recorder refuses every one from a thread as `permission-denied`, and their
-summaries say so. It refuses a program that the session bus started the same way,
+disk or a missing service is `unavailable`. The catalog names these six in
+`person_only`, so Lever makes no tools of them. The recorder refuses every one
+from a thread as `permission-denied`. It refuses a program that the session bus started the same way,
 in a terminal the portal opened for the person too, since the bus does not say
 who asked for it.
 

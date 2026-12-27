@@ -806,7 +806,7 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
 }
 
 #[test]
-fn the_catalog_keeps_recording_for_the_person() {
+fn the_catalog_keeps_recording_and_locking_for_the_person() {
     assert_eq!(
         super::describe().person_only,
         [
@@ -815,7 +815,8 @@ fn the_catalog_keeps_recording_for_the_person() {
             "record status",
             "record pause",
             "record resume",
-            "record discard"
+            "record discard",
+            "power lock"
         ]
     );
 }

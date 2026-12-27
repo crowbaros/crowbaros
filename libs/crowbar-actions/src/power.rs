@@ -283,7 +283,7 @@ pub struct PowerLocked {
     pub locked: bool,
 }
 
-/// Locks the desktop now (`power lock`) and returns once the lock screen shows. A desktop that is
+/// Locks the desktop now (`power lock`) and returns once the session is locked. A desktop that is
 /// locked stays so. There is no action that unlocks it.
 pub fn lock_with(bridge: &dyn FulcrumBridge) -> Result<PowerLocked, ActionError> {
     bridge.lock().map_err(FulcrumError::into_action_error)?;
