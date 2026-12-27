@@ -695,6 +695,57 @@ fn check_says_a_lookup_failed_and_ends_well_for_the_rest() {
     );
 }
 
+fn installed_with_a_launcher_step() -> Person {
+    let person = Person::new();
+    let recipe = person.recipe()
+        + "\n[install]\nrun = [\"bin/codex\", \"install\"]\ncreates = [\".local/share/applications/codex.desktop\"]\n";
+    person.write_recipe(&person.person_recipes(), &recipe);
+    let script = r#"#!/bin/sh
+set -e
+if [ "$1" = install ]; then
+    mkdir -p "$HOME/.local/share/applications"
+    cat > "$HOME/.local/share/applications/codex.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Codex
+Exec=codex %u
+MimeType=x-scheme-handler/codex;
+EOF
+fi
+echo 'codex-cli 0.1.0'
+"#;
+    person.stand_in.publish_package("0.1.0", script, None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    person
+}
+
+#[test]
+fn the_launcher_cache_tracks_an_entry_an_install_step_makes_then_retires() {
+    let person = installed_with_a_launcher_step();
+    let cache = person.home().join(".local/share/applications/mimeinfo.cache");
+    let registered = || {
+        std::fs::read_to_string(&cache)
+            .unwrap()
+            .contains("x-scheme-handler/codex=codex.desktop;")
+    };
+    assert!(registered());
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.2.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    assert!(!registered());
+}
+
+#[test]
+fn removing_an_install_steps_entry_clears_it_from_the_launcher_cache() {
+    let person = installed_with_a_launcher_step();
+    let entries = person.home().join(".local/share/applications");
+    let cache = entries.join("mimeinfo.cache");
+    std::fs::write(&cache, "[MIME Cache]\nx-scheme-handler/codex=codex.desktop;\n").unwrap();
+    person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(!entries.join("codex.desktop").exists());
+    assert!(!std::fs::read_to_string(cache).unwrap().contains("codex.desktop"));
+}
+
 #[test]
 fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
     let person = Person::new();

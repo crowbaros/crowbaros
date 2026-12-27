@@ -102,8 +102,8 @@ fn put_in_place(
         for path in record.desktop.iter().chain(&old).chain(recipe) {
             journal.take(&path.to_string_lossy())?;
         }
-        launcher::write(&cx.home, &own_recipe, out)?;
-        launcher::write(&cx.home, &files, out)?;
+        launcher::write(&cx.home, &own_recipe)?;
+        launcher::write(&cx.home, &files)?;
         journal.commit(&mut record)
     };
     put().map_err(ActionError::io)?;

@@ -92,7 +92,10 @@ fn an_update_that_drops_the_launcher_unregisters_its_links() {
     let out = Output::Discard;
     let entry = "[Desktop Entry]\nType=Application\nName=Codex\nExec=codex %u\nMimeType=x-scheme-handler/codex;\n";
     let files = crate::launcher::files(&home, "codex", entry.into(), vec![]);
-    crate::launcher::write(&home, &files, &out).unwrap();
+    let mut first = install(&home, &lock, "1", &out);
+    first.take(".local/share/applications/codex.desktop").unwrap();
+    crate::launcher::write(&home, &files).unwrap();
+    first.commit(&mut record("1")).unwrap();
     let registered = || {
         fs::read_to_string(home.applications().join("mimeinfo.cache"))
             .unwrap()

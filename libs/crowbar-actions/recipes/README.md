@@ -66,12 +66,16 @@ crowbar vendor-apps discard localsend        # move a custom recipe of an app th
 - **An app with a window.** An AppImage, or a Debian package or a tarball
   whose recipe has a `[desktop]`, gets a launcher entry in the home and icons
   when available. The shell lists the app through the launcher
-  service's `launcher_entries` request (#459). When the installer writes,
-  removes or restores an entry, it runs `update-desktop-database` in
-  `~/.local/share/applications`. This keeps the links GTK apps can open
-  through GIO in step with the entries there. It leaves the person's
-  default apps alone. If the cache cannot be refreshed, the command says
-  how to try again and the install or removal goes on. See
+  service's `launcher_entries` request (#459). When the installer adds,
+  removes or restores an entry, including one named in `install.creates`,
+  it runs `update-desktop-database` in `~/.local/share/applications`.
+  This keeps the links GTK apps can open through GIO in step with the
+  entries there. The installer never edits `mimeapps.list` or changes
+  the person's chosen defaults. For a file type with no chosen default,
+  [Open With](../README.md#open-with) can fall back to the first app in
+  the refreshed cache. For example, installing Zed can make it the app
+  that opens `.rs` files. If the cache cannot be refreshed, the command
+  says how to try again and the install or removal goes on. See
   [An AppImage](#an-appimage), [A Debian package](#a-debian-package) and
   [A tarball](#a-tarball).
 - **List.** Every recipe, CrowbarOS's and the person's own, with the app's

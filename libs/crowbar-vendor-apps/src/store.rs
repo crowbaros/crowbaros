@@ -220,13 +220,15 @@ impl Home {
     /// leads to, and nothing beneath a folder on the way that is a link.
     /// The path must be one a step may make (`check_creates`), whatever a
     /// record says. Whether there was anything.
-    pub(crate) fn remove(&self, path: &str) -> Result<bool, String> {
+    pub(crate) fn remove(&self, path: &str, links: &mut crate::launcher::Links) -> Result<bool, String> {
         crowbar_actions::vendor_apps::recipe::check_creates(path)?;
         let (folder, name) = self.in_home(path)?;
         let Some(dir) = beneath::dir(&self.home, folder, false)? else {
             return Ok(false);
         };
-        dir.remove_all(name)
+        let removed = dir.remove_all(name)?;
+        links.changed(Path::new(path), dir);
+        Ok(removed)
     }
 
     /// A path as the person reads it, with `~` for their home.
@@ -766,13 +768,14 @@ mod tests {
         fs::create_dir_all(dir.path().join("home/.local/bin")).unwrap();
         std::os::unix::fs::symlink(&kept, dir.path().join("home/.local/bin/tool")).unwrap();
         assert!(home.exists(".local/bin/tool").unwrap());
-        assert!(home.remove(".local/bin/tool").unwrap());
-        assert!(home.remove(".local/share/tool").unwrap());
-        assert!(!home.remove(".local/share/tool").unwrap());
+        let mut links = crate::launcher::Links::default();
+        assert!(home.remove(".local/bin/tool", &mut links).unwrap());
+        assert!(home.remove(".local/share/tool", &mut links).unwrap());
+        assert!(!home.remove(".local/share/tool", &mut links).unwrap());
         assert!(!home.exists(".local/share/tool").unwrap());
         assert!(kept.join("file").is_file());
         for outside in ["../kept", "/tmp", "", ".local/../../kept"] {
-            assert!(home.remove(outside).is_err(), "{outside}");
+            assert!(home.remove(outside, &mut links).is_err(), "{outside}");
         }
         assert!(kept.join("file").is_file());
     }

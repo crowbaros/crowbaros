@@ -21,6 +21,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
+use crate::launcher;
 use crate::output::Output;
 use crate::store::{BACKUP, DOWNLOAD, Home, Lock, Record, UNPACKED};
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
@@ -445,23 +446,31 @@ fn split(path: &str) -> (&Path, &OsStr) {
 /// What cannot be removed is said, and the journal kept.
 fn clean_up(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
-    for entry in entries.iter().filter(|e| e.had) {
+    let mut links = launcher::Links::default();
+    for entry in entries
+        .iter()
+        .filter(|e| e.had || launcher::is_entry(Path::new(&e.path)))
+    {
         let Some(kind) = entry.taken() else {
             continue;
         };
         let (folder, name) = split(&entry.path);
         if let Err(e) = beneath::dir(home.root(), folder, false).and_then(|dir| match dir {
             Some(dir) => {
-                if kind == Taken::Launcher && dir.kind(name).is_none() {
-                    crate::launcher::refresh_links(Path::new(&entry.path), &dir, out);
+                if entry.had {
+                    remove(kind, &dir, &backup_name(name))?;
                 }
-                remove(kind, &dir, &backup_name(name)).map(|_| ())
+                if matches!(dir.kind(name), None | Some(beneath::Kind::File)) {
+                    links.changed(Path::new(&entry.path), dir);
+                }
+                Ok(())
             }
             None => Ok(()),
         }) {
             problems.push(e);
         }
     }
+    links.refresh(out);
     if let Err(e) = home.drop_backup(app) {
         problems.push(e);
     }
@@ -480,6 +489,7 @@ fn clean_up(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<
 /// returned, and the journal is then kept for the next run.
 fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<String> {
     let mut problems = Vec::new();
+    let mut links = launcher::Links::default();
     for entry in entries.iter().rev() {
         let shown = format!("~/{}", entry.path);
         let Some(kind) = entry.taken() else {
@@ -519,9 +529,10 @@ fn undo(home: &Home, app: &str, entries: &[Entry], out: &Output<'_>) -> Vec<Stri
         if let Err(e) = result {
             problems.push(e);
         } else {
-            crate::launcher::refresh_links(Path::new(&entry.path), &dir, out);
+            links.changed(Path::new(&entry.path), dir);
         }
     }
+    links.refresh(out);
     // Keep the backup and journal until every taken path has been restored cleanly.
     if problems.is_empty()
         && let Err(e) = home.put_back(app)

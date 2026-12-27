@@ -536,7 +536,7 @@ pub(super) fn put_in_place(
     for path in &desktop_paths {
         journal.take(&path.to_string_lossy())?;
     }
-    launcher::write(&cx.home, &desktop, out)?;
+    launcher::write(&cx.home, &desktop)?;
     if let Some(old) = &replacing {
         for link in old.links.keys().filter(|link| !links.contains_key(*link)) {
             // Leave any path the user replaced with their own command; only remove links owned by this app.

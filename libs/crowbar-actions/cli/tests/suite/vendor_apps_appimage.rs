@@ -377,6 +377,23 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
 }
 
 #[test]
+fn retrying_removal_refreshes_the_launcher_cache_even_when_the_entry_is_gone() {
+    let person = Person::new();
+    person.stand_in.publish(appimage("0.1.13"), None);
+    person.ok(&["vendor-apps", "install", "t3-code"]);
+    std::fs::remove_file(person.at(ENTRY)).unwrap();
+    let registered = || {
+        std::fs::read_to_string(person.at(CACHE))
+            .unwrap()
+            .contains("t3-code.desktop")
+    };
+    assert!(registered());
+    let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
+    assert!(out.contains("Removed its launcher entry and icons, 2 files."), "{out}");
+    assert!(!registered());
+}
+
+#[test]
 fn removing_the_app_never_offers_to_delete_or_stop_what_is_in_the_person_s_worktrees() {
     let person = Person::new();
     person.stand_in.publish(appimage("0.1.13"), None);

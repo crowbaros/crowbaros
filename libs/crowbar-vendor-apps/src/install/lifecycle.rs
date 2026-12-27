@@ -690,6 +690,7 @@ pub(crate) fn remove_app(
         }
     }
     let mut removed_creates = Vec::new();
+    let mut links = launcher::Links::default();
     for path in &record.creates {
         // A record that names more than a step may make is not followed.
         if let Err(e) = crowbar_actions::vendor_apps::recipe::check_creates(path) {
@@ -698,12 +699,13 @@ pub(crate) fn remove_app(
             ));
             continue;
         }
-        if cx.home.remove(path).map_err(ActionError::io)? {
+        if cx.home.remove(path, &mut links).map_err(ActionError::io)? {
             out.out_line(&format!("Removed ~/{path}, which {name}'s install step made."));
             removed_creates.push(path.clone());
         }
     }
-    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop, out).map_err(ActionError::io)?;
+    let removed_desktop_files = launcher::remove(&cx.home, &record.desktop, &mut links).map_err(ActionError::io)?;
+    links.refresh(out);
     if removed_desktop_files > 0 {
         out.out_line(&format!(
             "Removed its launcher entry and icons, {removed_desktop_files} files."

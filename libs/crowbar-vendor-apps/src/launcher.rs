@@ -83,12 +83,11 @@ fn split(relative: &Path) -> Result<(&Path, &std::ffi::OsStr), String> {
 
 /// Writes each file, each in one step, in place of the app's own, with no
 /// link followed on the way to it.
-pub(crate) fn write(home: &Home, files: &Files, out: &Output<'_>) -> Result<(), String> {
+pub(crate) fn write(home: &Home, files: &Files) -> Result<(), String> {
     for (relative, bytes) in files {
         let (folder, name) = split(relative)?;
         let dir = beneath::ensure_dir(home.root(), folder)?;
         dir.write(name, bytes, 0o644)?;
-        refresh_links(relative, &dir, out);
     }
     Ok(())
 }
@@ -96,7 +95,7 @@ pub(crate) fn write(home: &Home, files: &Files, out: &Output<'_>) -> Result<(), 
 /// Removes each file a record names, and returns how many there were. A
 /// path outside the launcher's two folders is never touched, whatever the
 /// record says, nor is a folder.
-pub(crate) fn remove(home: &Home, recorded: &[PathBuf], out: &Output<'_>) -> Result<usize, String> {
+pub(crate) fn remove(home: &Home, recorded: &[PathBuf], links: &mut Links) -> Result<usize, String> {
     let mut removed = 0;
     for relative in recorded {
         let path = home.join(relative);
@@ -112,20 +111,39 @@ pub(crate) fn remove(home: &Home, recorded: &[PathBuf], out: &Output<'_>) -> Res
             continue;
         };
         // The app's file alone: a link or a folder put there since is someone's.
-        if dir.kind(name) == Some(beneath::Kind::File) && dir.remove_file(name)? {
-            removed += 1;
-            refresh_links(relative, &dir, out);
+        match dir.kind(name) {
+            Some(beneath::Kind::File) => removed += usize::from(dir.remove_file(name)?),
+            None => {}
+            Some(_) => continue,
         }
+        links.changed(relative, dir);
     }
     Ok(removed)
 }
 
-pub(crate) fn refresh_links(relative: &Path, dir: &beneath::Dir, out: &Output<'_>) {
-    if relative.parent() != Some(Path::new(PERSONAL_APPLICATIONS))
-        || relative.extension().is_none_or(|ext| ext != "desktop")
-    {
-        return;
+pub(crate) fn is_entry(relative: &Path) -> bool {
+    relative.parent() == Some(Path::new(PERSONAL_APPLICATIONS))
+        && relative.extension().is_some_and(|ext| ext == "desktop")
+}
+
+#[derive(Default)]
+pub(crate) struct Links(Option<beneath::Dir>);
+
+impl Links {
+    pub(crate) fn changed(&mut self, relative: &Path, dir: beneath::Dir) {
+        if is_entry(relative) {
+            self.0 = Some(dir);
+        }
     }
+
+    pub(crate) fn refresh(self, out: &Output<'_>) {
+        if let Some(dir) = self.0 {
+            refresh_links(&dir, out);
+        }
+    }
+}
+
+fn refresh_links(dir: &beneath::Dir, out: &Output<'_>) {
     let mut command = Command::new("/usr/bin/update-desktop-database");
     command
         .env_clear()
@@ -194,14 +212,18 @@ mod tests {
         .unwrap();
         let files = files(&home, "notes", entry, vec![]);
         assert!(!open().status.success());
-        write(&home, &files, &Output::Discard).unwrap();
+        let lock = home.lock().unwrap();
+        let mut journal = crate::journal::Journal::begin(&home, "notes", &lock, &Output::Discard).unwrap();
+        fs::create_dir(home.app("notes")).unwrap();
+        journal.take(files[0].0.to_str().unwrap()).unwrap();
+        write(&home, &files).unwrap();
+        journal.commit(&mut crate::store::Record::default()).unwrap();
         let opened = open();
         assert!(opened.status.success(), "{opened:?}");
         assert_eq!(opened.stdout, format!("{link}\n").as_bytes());
-        assert_eq!(
-            remove(&home, std::slice::from_ref(&files[0].0), &Output::Discard).unwrap(),
-            1
-        );
+        let mut links = Links::default();
+        assert_eq!(remove(&home, std::slice::from_ref(&files[0].0), &mut links).unwrap(), 1);
+        links.refresh(&Output::Discard);
         assert!(!open().status.success());
         let cache = fs::read_to_string(home.applications().join("mimeinfo.cache")).unwrap();
         assert!(!cache.contains("notes.desktop"), "{cache}");
@@ -226,7 +248,7 @@ mod tests {
             ]
         );
         check_free(&home, &files, &[]).unwrap();
-        write(&home, &files, &Output::Discard).unwrap();
+        write(&home, &files).unwrap();
         let top = super::files(&home, "t3-code", String::new(), vec![icon("")]);
         assert_eq!(top[1].0, PathBuf::from(".local/share/icons/t3-code.png"));
         assert_eq!(
@@ -239,8 +261,8 @@ mod tests {
                 .unwrap_err()
                 .contains("is not this app's")
         );
-        assert_eq!(remove(&home, &paths, &Output::Discard).unwrap(), 2);
-        assert_eq!(remove(&home, &paths, &Output::Discard).unwrap(), 0);
+        assert_eq!(remove(&home, &paths, &mut Links::default()).unwrap(), 2);
+        assert_eq!(remove(&home, &paths, &mut Links::default()).unwrap(), 0);
     }
 
     #[test]
@@ -260,8 +282,8 @@ mod tests {
         );
         let recorded: Vec<_> = files.iter().map(|(p, _)| p.clone()).collect();
         for error in [
-            write(&home, &files, &Output::Discard).unwrap_err(),
-            remove(&home, &recorded, &Output::Discard).unwrap_err(),
+            write(&home, &files).unwrap_err(),
+            remove(&home, &recorded, &mut Links::default()).unwrap_err(),
             check_free(&home, &files, &recorded).unwrap_err(),
         ] {
             assert!(error.contains("is a symbolic link"), "{error}");
@@ -284,7 +306,7 @@ mod tests {
             PathBuf::from(".local/share/applications"),
             dir.path().join(".bashrc"),
         ];
-        assert_eq!(remove(&home, &recorded, &Output::Discard).unwrap(), 0);
+        assert_eq!(remove(&home, &recorded, &mut Links::default()).unwrap(), 0);
         assert!(dir.path().join(".bashrc").exists());
         assert!(dir.path().join(".local/share/applications").is_dir());
     }
