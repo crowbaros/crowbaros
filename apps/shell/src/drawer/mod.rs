@@ -516,7 +516,6 @@ pub(crate) struct AgentSurface {
     pub(crate) rename_blur: Option<Subscription>,
     /// Timer that auto-advances after selecting a single-choice Q&A option.
     pub(crate) question_advance_task: Option<Task<()>>,
-    workspace_feedback: WorkspaceFeedback,
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
@@ -809,7 +808,6 @@ impl AgentSurface {
             _rename_sub: rename_sub,
             rename_blur: None,
             question_advance_task: None,
-            workspace_feedback: WorkspaceFeedback::default(),
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             quotes,
             _input_sub: input_sub,
@@ -1487,10 +1485,10 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) {
         const CHANGED: &str = "The window or workspace changed. Check the task and try again.";
-        if self.workspace_feedback.notice.take().is_some() {
+        if self.scroll.workspace_feedback.notice.take().is_some() {
             cx.notify();
         }
-        self.workspace_feedback.waiting = Some(cx.spawn(async move |this, cx| {
+        self.scroll.workspace_feedback.waiting = Some(cx.spawn(async move |this, cx| {
             let message = match pending {
                 None => CHANGED,
                 Some((action, reply)) => match reply.recv().await {
@@ -1505,19 +1503,19 @@ impl AgentSurface {
                 },
             };
             let _ = this.update(cx, |this, cx| {
-                this.workspace_feedback.notice = Some(message);
+                this.scroll.workspace_feedback.notice = Some(message);
                 cx.notify();
             });
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let _ = this.update(cx, |this, cx| {
-                this.workspace_feedback.notice = None;
+                this.scroll.workspace_feedback.notice = None;
                 cx.notify();
             });
         }));
     }
 
     fn workspace_notice(&self) -> Option<&'static str> {
-        self.workspace_feedback.notice
+        self.scroll.workspace_feedback.notice
     }
 
     fn desktop<'a>(&'a self, cx: &'a App) -> &'a compositor::Snapshot {
@@ -2277,7 +2275,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workspace_feedback = WorkspaceFeedback::default();
+        self.scroll.workspace_feedback = WorkspaceFeedback::default();
         let held = self
             .take_lightbox(window, cx)
             .is_some_and(|lightbox| lightbox.holds_focus(window));
