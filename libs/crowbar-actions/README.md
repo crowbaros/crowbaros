@@ -953,7 +953,8 @@ atomically under `input.lock` / `power.lock`).
 
 `crowbar power lock` locks the desktop, as **Lock** in the bar and the launcher
 does, and returns `{"locked": true}` once the lock screen shows. It takes no
-arguments. Locking a locked desktop changes nothing. With no desktop to lock it
+arguments. Locking a locked desktop changes nothing. Locking ends a recording,
+which is saved, and clears the clipboard history. With no desktop to lock it
 fails with `unavailable`. **Lock Now** in [Studio
 Settings](../../apps/studio-settings/README.md#the-lock-screen) calls the same
 function, `power::lock_with`.
@@ -961,6 +962,10 @@ function, `power::lock_with`.
 The request is `lock` on the settings bridge above. The bridge has no `unlock`,
 and neither has this library: only the person's password on the lock screen
 unlocks the desktop.
+
+In the first minute after the person signs in, an Agent's `power lock` is
+refused with `unavailable`. A thread that keeps locking the desktop then cannot
+keep the person from stopping it. The person's own programs are never refused.
 
 ## Sound
 

@@ -476,7 +476,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Lock the desktop now.".to_string(),
-            description: "Lock the desktop now and show the lock screen on every display. Returns once it shows. Apps keep running, but nothing can use the desktop until the person signs in again, and no action unlocks it. Locking a locked desktop changes nothing.".to_string(),
+            description: "Lock the desktop now and show the lock screen on every display. Returns once it shows. Apps keep running, but nothing can use the desktop until the person signs in again, and no action unlocks it. Locking ends a recording, which is saved, and clears the clipboard history. Locking a locked desktop changes nothing. An Agent cannot lock it in the first minute after the person signs in.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
