@@ -1,3 +1,4 @@
+mod access;
 mod progress;
 mod settle;
 mod target;
@@ -617,12 +618,8 @@ impl Restore<'_> {
             if places.integration && !places.keeps_layout(file, &self.wanted) {
                 return Err(lost(GIT_LAYOUT).into());
             }
-            let mut place = if places.integration && file.then.is_none() {
-                target::deletion(book, places, &self.id, &file.path)?
-            } else {
-                places.place(&file.path, file.then.is_some().then_some(&mut *made))?
-            }
-            .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
+            let mut place = access::stage(book, places, self, file, made)?
+                .ok_or_else(|| lost("A folder went away. Look again before restoring. Nothing was changed."))?;
             place.progress.original = progress::at(&place, &place.name)?;
             let expected_group = file.group();
             if expected_group.is_some() && expected_group != place.inherited_group() {
@@ -768,14 +765,11 @@ impl Restore<'_> {
                 .map_err(uncertain)?;
         }
         remove_empty(&made);
-        if places.integration {
-            made.retain(|folder| {
-                done.restored
-                    .iter()
-                    .any(|path| Path::new(path).starts_with(&folder.path))
-            });
+        if !places.integration {
+            self.open_up(&made);
+        } else if !self.folders.is_empty() {
+            access::open_created(book, places, &self.id, &done)?;
         }
-        self.open_up(&made);
         if finish(book, &self.id, &done, &beside_kept, Ended::Whole, places.integration).is_err() && places.integration
         {
             return Err(lost(UNCONFIRMED));

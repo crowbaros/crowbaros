@@ -1,80 +1,6 @@
+use super::access::{Folder, Saved, recovered_folders, saved_folders};
 use super::*;
-use crate::project::entries::group_id;
-use rusqlite::params;
 use rustix::fs::Dir;
-
-#[derive(Debug, PartialEq, Eq)]
-struct Folder {
-    identity: String,
-    mode: u32,
-    group: u32,
-    ordinary: bool,
-}
-
-impl Folder {
-    fn read(dir: &File) -> Result<Self, Trouble> {
-        let meta = dir.metadata()?;
-        Ok(Self {
-            identity: DirectoryIdentity::of(dir)?.0,
-            mode: meta.mode() & 0o7777,
-            group: group_id(&meta),
-            ordinary: meta.uid() == crate::sys::current_uid() && meta.mode() & 0o4000 == 0 && plain(dir),
-        })
-    }
-
-    fn made_here(&self, name: &str, made: &[Made]) -> bool {
-        self.ordinary
-            && matches!(self.mode, 0o700 | 0o2700)
-            && made.iter().any(|entry| {
-                entry.path == name && DirectoryIdentity::of(&entry.folder).is_ok_and(|id| id.0 == self.identity)
-            })
-    }
-}
-
-pub(super) fn deletion(book: &Book, places: &Places<'_>, point: &str, path: &str) -> Result<Option<Place>, Trouble> {
-    let tx = book.conn.unchecked_transaction()?;
-    let place = places.walk(path, None, |name, dir| {
-        if !name.is_empty() {
-            let folder = Folder::read(dir)?;
-            tx.prepare_cached(
-                "INSERT INTO restore_access(point,path,folder,identity,mode,group_id) VALUES (?1,?2,?3,?4,?5,?6)",
-            )?
-            .execute(params![
-                point,
-                path,
-                name,
-                folder.identity,
-                folder.ordinary.then_some(folder.mode),
-                folder.group
-            ])?;
-        }
-        Ok(())
-    })?;
-    tx.commit()?;
-    Ok(place)
-}
-
-struct Saved {
-    identity: String,
-    mode: Option<u32>,
-    group: u32,
-}
-
-fn saved_folders(book: &Book, point: &str, path: &str) -> rusqlite::Result<BTreeMap<String, Saved>> {
-    book.conn
-        .prepare_cached("SELECT folder,identity,mode,group_id FROM restore_access WHERE point=?1 AND path=?2")?
-        .query_map([point, path], |row| {
-            Ok((
-                row.get(0)?,
-                Saved {
-                    identity: row.get(1)?,
-                    mode: row.get(2)?,
-                    group: row.get(3)?,
-                },
-            ))
-        })?
-        .collect()
-}
 
 fn empty(place: &Place) -> bool {
     Dir::read_from(&place.folder).is_ok_and(|mut entries| {
@@ -111,6 +37,7 @@ impl Target {
         place: Option<&Place>,
         inherited: Option<u32>,
         saved: &BTreeMap<String, Saved>,
+        recovered: &BTreeMap<String, String>,
     ) -> bool {
         let path = Path::new(path);
         for parent in path.ancestors().skip(1).take_while(|p| !p.as_os_str().is_empty()) {
@@ -120,11 +47,13 @@ impl Target {
                 if original.identity == now.identity {
                     continue;
                 }
-                if path.parent() != Some(parent)
-                    || !now.ordinary
-                    || now.group != original.group
-                    || !place.is_some_and(empty)
-                {
+                if !now.ordinary || now.group != original.group {
+                    return false;
+                }
+                if recovered.get(name) == Some(&now.identity) {
+                    continue;
+                }
+                if path.parent() != Some(parent) || !place.is_some_and(empty) {
                     return false;
                 }
                 self.recreated = true;
@@ -168,6 +97,7 @@ impl Target {
                         place.as_ref(),
                         places.inherited_group(path),
                         &saved_folders(book, point, path)?,
+                        &recovered_folders(book, point)?,
                     ))
             {
                 return Ok(None);

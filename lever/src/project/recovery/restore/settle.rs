@@ -128,6 +128,9 @@ fn settle_one(
             Err(_) => ended = Ended::NotYet,
         }
     }
+    if places.integration && !applying {
+        access::open_created(book, &places, &point.id, &done)?;
+    }
     finish(book, &point.id, &done, &kept, ended, places.integration)?;
     Ok(())
 }
