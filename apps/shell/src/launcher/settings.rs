@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_protocol::settings::{ALL_SETTINGS_PAGES, SettingsPageEntry, TIME_ZONE_PICKER};
+use crowbar_protocol::settings::{ALL_SETTINGS_PAGES, SETTINGS_PAGE_PARTS, SettingsPageEntry};
 use crowbar_ui::Icon;
 
 pub(super) fn pages() -> impl Iterator<Item = &'static SettingsPageEntry> {
-    ALL_SETTINGS_PAGES.iter().chain([&TIME_ZONE_PICKER])
+    ALL_SETTINGS_PAGES.iter().chain(&SETTINGS_PAGE_PARTS)
 }
 
 pub(super) fn matches_intent(page: &SettingsPageEntry, phrase: &str) -> bool {
     matches!(
         (page.slug, phrase),
-        ("displays", "display") | ("power", "wake on mouse")
+        ("displays", "display") | ("power", "lock" | "wake on mouse") | ("input", "layout")
     )
 }
 
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn every_settings_registry_entry_maps_to_its_exact_icon_and_setting_domain() {
         let items = settings_items();
-        assert_eq!(items.len(), ALL_SETTINGS_PAGES.len() + 1);
+        assert_eq!(items.len(), ALL_SETTINGS_PAGES.len() + SETTINGS_PAGE_PARTS.len());
         for (item, entry) in items.iter().zip(pages()) {
             assert_eq!(item.kind.domain(), Domain::Setting);
             assert_eq!(item.kind.label(), "Setting");
@@ -85,7 +85,7 @@ mod tests {
         ));
 
         let scoped = ranked(&items, &Query::parse(":"), &Default::default(), 0);
-        assert_eq!(scoped.len(), ALL_SETTINGS_PAGES.len() + 1);
+        assert_eq!(scoped.len(), ALL_SETTINGS_PAGES.len() + SETTINGS_PAGE_PARTS.len());
         assert!(
             scoped
                 .iter()
@@ -101,6 +101,12 @@ mod tests {
             ("bluetooth", "crowbar-studio-settings://bluetooth"),
             ("wallpaper", "crowbar-studio-settings://wallpapers"),
             ("theme", "crowbar-studio-settings://appearance"),
+            ("lock", "crowbar-studio-settings://power"),
+            ("lock screen", "crowbar-studio-settings://lock-screen"),
+            ("lock screen layout", "crowbar-studio-settings://lock-screen"),
+            ("login", "crowbar-studio-settings://lock-screen"),
+            ("layout", "crowbar-studio-settings://input"),
+            ("clock", "crowbar-studio-settings://date-time"),
             (":screensaver", "crowbar-studio-settings://power"),
             ("wake on mouse", "crowbar-studio-settings://power"),
             ("mouse", "crowbar-studio-settings://input"),
@@ -122,6 +128,16 @@ mod tests {
                 items[hits[0].index].id, expected_uri,
                 "query {query:?} returned {} instead of {expected_uri}",
                 items[hits[0].index].id
+            );
+        }
+        for query in ["lock", ":layout", "lock scr"] {
+            let hits = ranked(&items, &Query::parse(query), &Default::default(), 0);
+            let first = hits.iter().take(2).map(|hit| items[hit.index].id.as_str());
+            assert!(
+                first
+                    .into_iter()
+                    .any(|id| id == "crowbar-studio-settings://lock-screen"),
+                "{query}"
             );
         }
     }
