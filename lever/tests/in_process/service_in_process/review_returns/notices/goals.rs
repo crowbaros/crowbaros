@@ -100,6 +100,30 @@ fn goal_review_a_working_coordinator_hears_its_own_results_across_an_edit() {
     assert!(scene.reports().is_empty());
 }
 
+fn correction_scene(dir: &TempDir, steers: bool) -> (Scene, Value) {
+    let mut scene = Scene::idle(dir, "each", 1, steers);
+    let cwd: String = scene
+        .db
+        .query_row("SELECT cwd FROM threads WHERE id=?1", [&scene.children[0]], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    scene
+        .db
+        .execute("UPDATE threads SET cwd=?1 WHERE id='parent'", [&cwd])
+        .unwrap();
+    scene.db.execute("UPDATE tasks SET cwd=?1", [&cwd]).unwrap();
+    scene
+        .db
+        .execute(
+            "UPDATE task_groups SET folder_id=?1",
+            [folder_identity(std::path::Path::new(&cwd))],
+        )
+        .unwrap();
+    let goal = attached(&mut scene);
+    (scene, goal)
+}
+
 fn correct(scene: &mut Scene) -> Value {
     let send = json!({"op":"send","thread":scene.children[0],"text":"Only check chapter two"});
     let reply = person(scene, send);
@@ -131,8 +155,7 @@ fn end_child(scene: &mut Scene, queued: &Value) {
 #[test]
 fn goal_review_a_correction_steers_the_assignment_and_a_late_refusal_cannot_revive_it() {
     let dir = TempDir::new();
-    let mut scene = Scene::idle(&dir, "each", 1, true);
-    let goal = attached(&mut scene);
+    let (mut scene, goal) = correction_scene(&dir, true);
     let correction = correct(&mut scene);
     assert_eq!(correction["state"], "steering", "{correction}");
     let steer = scene
@@ -156,8 +179,7 @@ fn goal_review_a_correction_steers_the_assignment_and_a_late_refusal_cannot_revi
 #[test]
 fn goal_review_a_queued_correction_cannot_restart_a_stopped_child() {
     let dir = TempDir::new();
-    let mut scene = Scene::idle(&dir, "each", 1, false);
-    let goal = attached(&mut scene);
+    let (mut scene, goal) = correction_scene(&dir, false);
     let correction = correct(&mut scene);
     assert_eq!(correction["state"], "queued", "{correction}");
     stop(&mut scene, &goal);
@@ -165,10 +187,20 @@ fn goal_review_a_queued_correction_cannot_restart_a_stopped_child() {
 }
 
 #[test]
+fn goal_review_a_queued_correction_stays_with_the_assignment_when_it_starts() {
+    let dir = TempDir::new();
+    let (mut scene, goal) = correction_scene(&dir, false);
+    assert_eq!(correct(&mut scene)["state"], "queued");
+    scene.finish(0);
+    wait_for_project_prompt(&mut scene.svc, &scene.handle, &mut scene.log, &scene.children[0], 2);
+    stop(&mut scene, &goal);
+    assert!(task_cancellations(&scene.handle).iter().any(|s| s == "s-review"));
+}
+
+#[test]
 fn goal_review_a_promoted_child_keeps_its_queued_message() {
     let dir = TempDir::new();
-    let mut scene = Scene::idle(&dir, "each", 1, false);
-    let goal = attached(&mut scene);
+    let (mut scene, goal) = correction_scene(&dir, false);
     let correction = correct(&mut scene);
     let promote = json!({"op":"promote","thread":scene.children[0],"task":TASKS[0]});
     let promoted = person(&mut scene, promote);
