@@ -3,7 +3,7 @@
 use crate::{
     model::Model,
     theme::Wallpaper,
-    theme_catalog::Recovery,
+    theme_catalog::{Recovery, SavedLook},
     ui::asset,
     wallpaper::{
         RenderedWallpaper,
@@ -13,7 +13,7 @@ use crate::{
 use crowbar_theme::{
     ActiveTheme,
     style::SurfaceStyle,
-    wallpaper::{Ground, Setup, Veil},
+    wallpaper::{Ground, Info, Setup, Veil},
 };
 use crowbar_ui::{
     SampleWallpaper, UiPalette,
@@ -23,22 +23,34 @@ use gpui::{App, DevicePixels, DisplayId, Entity, ImgResourceLoader, PlatformDisp
 use std::{rc::Rc, sync::Arc};
 
 struct Choice {
-    picture: Picture,
+    pictures: Vec<Picture>,
+    artwork: Option<Wallpaper>,
     wallpaper: SampleWallpaper,
 }
 
+fn picture(supplied: Option<&Info>, ground: Option<Ground>, artwork: Wallpaper) -> Picture {
+    match (supplied, ground) {
+        (Some(info), _) => Picture::Supplied(info.clone()),
+        (None, Some(_)) => Picture::Plain,
+        (None, None) => Picture::Builtin(artwork),
+    }
+}
+
+fn pictures(active: &ActiveTheme, desktop: Option<&Info>, own: Option<&Info>) -> Vec<Picture> {
+    let set = active.lock_screen.wallpaper.as_ref();
+    let own = set.map(|set| picture(own, set.ground(&active.colors), set.builtin));
+    let desktop = picture(desktop, active.ground(), active.builtin_wallpaper);
+    own.into_iter().chain([desktop]).collect()
+}
+
 fn choice(
+    pictures: &[Picture],
     supplied: Option<&RenderedWallpaper>,
     native: Option<Arc<RenderImage>>,
     (ground, artwork): (Option<Ground>, Wallpaper),
     (setup, veil): (&Setup, Option<Veil>),
     physical: Size<DevicePixels>,
 ) -> Choice {
-    let picture = match (supplied, ground) {
-        (Some(supplied), _) => Picture::Supplied(supplied.info.clone()),
-        (None, Some(_)) => Picture::Plain,
-        (None, None) => Picture::Builtin(artwork),
-    };
     let image = supplied.map(|picture| {
         native.map_or_else(
             || (picture.image.clone(), picture.info.own_size()),
@@ -47,7 +59,8 @@ fn choice(
     });
     let ground = ground.filter(|_| image.is_none());
     Choice {
-        picture,
+        pictures: pictures.to_vec(),
+        artwork: (image.is_none() && ground.is_none()).then_some(artwork),
         wallpaper: SampleWallpaper {
             image,
             ground,
@@ -63,6 +76,7 @@ fn choices(m: &Model, physical: Size<DevicePixels>) -> Vec<Choice> {
     let Some(active) = m.themes.as_ref().map(|catalog| &catalog.active) else {
         return Vec::new();
     };
+    let pictures = pictures(active, m.wallpaper_info.as_ref(), m.lock_wallpaper_info.as_ref());
     let picture = m.lock_wallpaper.as_ref();
     let own = active.lock_screen.wallpaper.as_ref().filter(|own| {
         own.setup.plain.is_some() || m.lock_wallpaper_info.as_ref() == picture.map(|picture| &picture.info)
@@ -73,6 +87,7 @@ fn choices(m: &Model, physical: Size<DevicePixels>) -> Vec<Choice> {
                 && picture.is_some_and(|picture| picture.original == desktop.original)
         });
         choice(
+            &pictures[..1],
             picture,
             m.lock_native
                 .image(physical)
@@ -83,6 +98,7 @@ fn choices(m: &Model, physical: Size<DevicePixels>) -> Vec<Choice> {
         )
     });
     let desktop = choice(
+        &pictures,
         m.wallpaper.as_ref(),
         m.native.image(physical),
         (active.ground(), active.builtin_wallpaper),
@@ -93,8 +109,9 @@ fn choices(m: &Model, physical: Size<DevicePixels>) -> Vec<Choice> {
 }
 
 fn load(choices: Vec<Choice>, cx: &mut App) -> Result<Choice, Wallpaper> {
+    let mut pictures = Vec::new();
     for mut choice in choices {
-        let Picture::Builtin(artwork) = choice.picture else {
+        let Some(artwork) = choice.artwork else {
             return Ok(choice);
         };
         let loaded = cx.fetch_asset::<ImgResourceLoader>(&asset(artwork.asset_name()).into());
@@ -103,9 +120,11 @@ fn load(choices: Vec<Choice>, cx: &mut App) -> Result<Choice, Wallpaper> {
             choice.wallpaper.image = Some((image, (size.width.0 as u32, size.height.0 as u32)));
             return Ok(choice);
         }
+        pictures = choice.pictures;
     }
     Ok(Choice {
-        picture: Picture::Plain,
+        pictures,
+        artwork: None,
         wallpaper: SampleWallpaper::default(),
     })
 }
@@ -137,12 +156,11 @@ fn style(active: &ActiveTheme) -> SurfaceStyle {
 }
 
 pub(crate) fn plain(m: &Model, display: (f32, f32), cx: &App) -> Face {
-    let active = if m.trial_sequence.is_some() && cx.has_global::<Recovery>() {
-        m.committed_appearance(cx).saved.catalog.active
-    } else {
-        let shown = m.themes.as_ref().map(|catalog| catalog.active.clone());
-        shown.unwrap_or_else(ActiveTheme::fallback)
-    };
+    let shown = || m.themes.as_ref().filter(|_| m.trial_sequence.is_none());
+    let active = saved_look(cx)
+        .map(|saved| saved.active)
+        .or_else(|| shown().map(|catalog| catalog.active.clone()))
+        .unwrap_or_else(ActiveTheme::fallback);
     Face::plain(
         geometry(&active, m, display),
         UiPalette::from_active(&active),
@@ -150,16 +168,20 @@ pub(crate) fn plain(m: &Model, display: (f32, f32), cx: &App) -> Face {
     )
 }
 
+fn saved_look(cx: &App) -> Option<SavedLook> {
+    cx.try_global::<Recovery>().and_then(Recovery::saved_look)
+}
+
 pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
+    let saved = saved_look(cx);
     let m = model.read(cx);
-    if m.trial_sequence.is_some() {
-        if cx.has_global::<Recovery>() {
-            let saved = [
-                m.committed_appearance(cx).saved.wallpaper,
-                m.lock_wallpaper_info.clone(),
-            ];
-            let gone = model.update(cx, |m, _| m.lock_faces.keep(&saved));
-            redraw(model, gone, cx);
+    let behind = |saved: &SavedLook| saved.revision != m.appearance_revision;
+    if m.trial_sequence.is_some() || saved.as_ref().is_some_and(behind) {
+        if let Some(saved) = saved {
+            let pictures = pictures(&saved.active, saved.wallpaper.as_ref(), saved.lock_wallpaper.as_ref());
+            if let Some(gone) = model.update(cx, |m, _| m.lock_faces.keep(&pictures)) {
+                redraw(model, gone, cx);
+            }
         }
         return;
     }
@@ -168,7 +190,11 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
     }
     let (mut wanted, mut waiting) = (Vec::new(), None);
     for screen in screens(model.read(cx), cx) {
-        let Choice { picture, mut wallpaper } = match load(choices(model.read(cx), screen.physical), cx) {
+        let Choice {
+            pictures,
+            mut wallpaper,
+            ..
+        } = match load(choices(model.read(cx), screen.physical), cx) {
             Ok(choice) => choice,
             Err(artwork) => {
                 waiting = Some(artwork);
@@ -181,7 +207,7 @@ pub(crate) fn prepare(model: &Entity<Model>, cx: &mut App) {
             return;
         };
         wanted.push(Wanted {
-            picture,
+            pictures,
             geometry: geometry(active, m, screen.logical),
             palette: UiPalette::from_active(active),
             style: style(active),

@@ -5,7 +5,7 @@ mod previews;
 mod recovery;
 pub(crate) use locks::LockReporter;
 pub(crate) use previews::Preview;
-pub(crate) use recovery::{Recovery, reset};
+pub(crate) use recovery::{Recovery, SavedLook, reset};
 #[cfg(test)]
 pub(crate) use recovery::{fallback, showing};
 
@@ -173,6 +173,7 @@ struct Delivery {
 pub(crate) enum News {
     IconPacks,
     Fonts,
+    Saved,
 }
 
 struct Installed {
@@ -260,6 +261,9 @@ impl Delivery {
             if saved.revision < revision || self.older(saved.revision) {
                 self.clear_trial();
                 return Ok(());
+            }
+            if self.recovery.learn(&saved) {
+                (self.installed.hear)(News::Saved);
             }
             if !self.recovery.published(&saved) {
                 return Ok(());

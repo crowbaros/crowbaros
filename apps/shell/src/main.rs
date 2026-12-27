@@ -106,6 +106,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::FontsChanged => crowbar_ui::FontBook::look_again(cx),
+            Event::AppearanceSaved => lock::prepare(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
                 if m.agent.state().yolo_mode() == on
@@ -730,13 +731,14 @@ fn run() -> anyhow::Result<()> {
     let unlock_client = UnlockClient::from_env();
 
     let frames = compositor.clone();
-    let (entries, found, fonts) = (launcher_client.clone(), tx.carrying(), tx.clone());
+    let (entries, found, news_tx) = (launcher_client.clone(), tx.carrying(), tx.clone());
     let appearance = theme_catalog::watch(
         launcher_client.clone(),
         move |theme| frames.set_frames(theme),
         move |news| match news {
             theme_catalog::News::IconPacks => catalog::refresh(entries.clone(), found.clone()),
-            theme_catalog::News::Fonts => drop(fonts.send(Event::FontsChanged)),
+            theme_catalog::News::Fonts => drop(news_tx.send(Event::FontsChanged)),
+            theme_catalog::News::Saved => drop(news_tx.send(Event::AppearanceSaved)),
         },
     )
     .unwrap_or_else(|error| {

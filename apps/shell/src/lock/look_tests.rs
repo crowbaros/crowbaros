@@ -119,10 +119,8 @@ fn own_artwork() -> (RenderedWallpaper, Update) {
 }
 
 fn show(model: &Entity<Model>, update: &Update, cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        apply_appearance(model, update.clone(), cx);
-        cx.refresh_windows();
-    });
+    apply(model, update, cx);
+    cx.update(gpui::App::refresh_windows);
     cx.run_until_parked();
 }
 
@@ -430,7 +428,12 @@ fn its_own_original_artwork_is_drawn_at_the_displays_size(cx: &mut TestAppContex
 }
 
 fn apply(model: &Entity<Model>, update: &Update, cx: &mut TestAppContext) {
-    cx.update(|cx| apply_appearance(model, update.clone(), cx));
+    cx.update(|cx| {
+        if let Some(recovery) = cx.try_global::<Recovery>() {
+            recovery.learn(&update.saved);
+        }
+        apply_appearance(model, update.clone(), cx);
+    });
 }
 
 fn ground(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<gpui::Hsla> {
@@ -679,4 +682,68 @@ fn the_room_for_the_clock_follows_the_digits_of_its_hour(cx: &mut TestAppContext
         let expected = Geometry::new(LockScreenLayout::Left, DISPLAY, format).saying(&time);
         assert_eq!(ready(&model, cx).geometry, expected);
     }
+}
+
+fn preview(saved: &Update, desktop: &RenderedWallpaper) -> Update {
+    let mut trial = saved.clone();
+    trial.saved.trial_sequence = Some(7);
+    trial.saved.wallpaper = Some(desktop.info.clone());
+    trial.image = Some(desktop.clone());
+    trial.saved.catalog.active.colors = builtin_theme("nullkeel-light").unwrap().colors;
+    trial
+}
+
+#[gpui::test]
+fn a_save_that_keeps_the_picture_keeps_it_in_view_during_a_preview(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| cx.set_global(Recovery::default()));
+    let (desktop, own) = (picture(1, [12, 16, 24]), picture(2, [90, 20, 20]));
+    let warm = builtin_theme("warm-paper").unwrap().colors;
+    let mut follows = update(Some(desktop.clone()), None);
+    active(&mut follows).colors = warm.clone();
+    let mut its_own = update(Some(desktop.clone()), Some(own.clone()));
+    active(&mut its_own).colors = warm.clone();
+    active(&mut its_own).lock_screen.wallpaper = Some(LockWallpaper::default());
+    let mut unreadable = its_own.clone();
+    unreadable.lock_image = None;
+    for (saved, seen) in [(follows, &desktop), (its_own, &own), (unreadable, &desktop)] {
+        let mut saved = saved;
+        saved.saved.revision += model.read_with(cx, |m, _| m.appearance_revision);
+        show(&model, &saved, cx);
+        assert_eq!(shown(&ready(&model, cx)), Some(seen.image.id));
+        let mut trial = preview(&saved, &picture(3, [250, 250, 245]));
+        show(&model, &trial, cx);
+        active(&mut trial).lock_screen.layout = LockScreenLayout::Split;
+        show(&model, &trial, cx);
+        assert_eq!(shown(&ready(&model, cx)), Some(seen.image.id));
+        let plain = model.read_with(cx, |m, cx| super::look::plain(m, (640., 360.), cx));
+        assert_eq!(plain.palette.canvas, warm.canvas);
+        let (format, time) = model.read_with(cx, |m, _| (m.time_format, m.lock_time.clone()));
+        let split = Geometry::new(LockScreenLayout::Split, (640., 360.), format).saying(&time);
+        assert_eq!(plain.geometry, split);
+    }
+}
+
+#[gpui::test]
+fn built_in_artwork_still_loading_when_a_preview_starts_does_not_wake_the_lock_screen(cx: &mut TestAppContext) {
+    let model = start(cx);
+    cx.update(|cx| cx.set_global(Recovery::default()));
+    show(&model, &update(Some(picture(1, [12, 16, 24])), None), cx);
+    let mut builtin = update(None, None);
+    active(&mut builtin);
+    apply(&model, &builtin, cx);
+    assert!(model.read_with(cx, |m, _| m.lock_faces.waiting().is_some()));
+    apply(&model, &preview(&builtin, &picture(3, [250, 250, 245])), cx);
+    cx.run_until_parked();
+    let window = lock(&model, cx);
+    let wakes = cx.frame_wake_count(window);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(cx.frame_wake_count(window), wakes);
+    active(&mut builtin);
+    show(&model, &builtin, cx);
+    show(&model, &builtin, cx);
+    cx.update(|cx| super::prepare(&model, cx));
+    cx.run_until_parked();
+    assert!(shown(&ready(&model, cx)).is_some());
 }

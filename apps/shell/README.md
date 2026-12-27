@@ -2535,11 +2535,13 @@ exercise the choices and verify which prompts reach the harness.
   and scale its wallpaper layer has, on a background thread. It does so when
   the appearance, a display, its scale, the time format or the number of
   digits in the hour changes, so the lock screen opens finished. Theme
-  previews never reach it. A picture that was replaced never shows again:
-  until the next one is ready, and until the launcher sends the first
-  appearance, the controls stand on the plain canvas color. A new color,
-  dimming or layout for the same picture keeps the last look until the new
-  one is ready. If its own picture cannot be read, it shows the desktop's.
+  previews never reach it. A picture that was replaced leaves the lock
+  screen as soon as the shell reads the new choice, before the next
+  picture's pixels arrive. Until the next one is ready, and until the
+  launcher sends the first appearance, the controls stand on the plain
+  canvas color of the saved theme. A new color, dimming or layout for the
+  same picture keeps the last look until the new one is ready, also during
+  a preview. If its own picture cannot be read, it shows the desktop's.
 
   ![The Centered layout over Signal Feather in Nullkeel Dark](docs/assets/lock-centered.webp)
 

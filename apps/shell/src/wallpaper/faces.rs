@@ -31,7 +31,7 @@ pub(crate) enum Picture {
 
 #[derive(Clone)]
 pub(crate) struct Wanted {
-    pub(crate) picture: Picture,
+    pub(crate) pictures: Vec<Picture>,
     pub(crate) geometry: Geometry,
     pub(crate) palette: UiPalette,
     pub(crate) style: SurfaceStyle,
@@ -41,7 +41,7 @@ pub(crate) struct Wanted {
 impl Wanted {
     pub(crate) fn finished(self) -> Finished {
         Finished {
-            picture: self.picture,
+            pictures: self.pictures,
             face: Face::new(self.geometry, self.palette, self.style, self.wallpaper),
         }
     }
@@ -51,11 +51,11 @@ impl Wanted {
     }
 
     fn replaces(&self, old: &Finished) -> bool {
-        self.picture == old.picture && self.fits(&old.face.geometry, &old.face.wallpaper)
+        self.pictures == old.pictures && self.fits(&old.face.geometry, &old.face.wallpaper)
     }
 
-    fn is(&self, Finished { picture, face }: &Finished) -> bool {
-        self.picture == *picture
+    fn is(&self, Finished { pictures, face }: &Finished) -> bool {
+        self.pictures == *pictures
             && self.geometry == face.geometry
             && self.palette == face.palette
             && self.style == face.style
@@ -68,7 +68,7 @@ fn near(one: (f32, f32), other: (f32, f32)) -> bool {
 }
 
 pub(crate) struct Finished {
-    picture: Picture,
+    pictures: Vec<Picture>,
     face: Face,
 }
 
@@ -116,14 +116,14 @@ impl Faces {
         gone
     }
 
-    pub(crate) fn keep(&mut self, saved: &[Option<Info>]) -> Vec<Arc<RenderImage>> {
-        let stays = |picture: &Picture| match picture {
-            Picture::Supplied(info) => saved.iter().flatten().any(|saved| saved == info),
-            Picture::Builtin(_) | Picture::Plain => true,
-        };
-        self.wanted.retain(|wanted| stays(&wanted.picture));
-        let gone = self.ready.extract_if(.., |old| !stays(&old.picture)).collect();
-        self.unused(gone)
+    pub(crate) fn keep(&mut self, saved: &[Picture]) -> Option<Vec<Arc<RenderImage>>> {
+        self.waiting = None;
+        self.wanted.retain(|wanted| saved.starts_with(&wanted.pictures));
+        let gone: Vec<_> = self
+            .ready
+            .extract_if(.., |old| !saved.starts_with(&old.pictures))
+            .collect();
+        (!gone.is_empty()).then(|| self.unused(gone))
     }
 
     pub(crate) fn waiting(&self) -> Option<Wallpaper> {

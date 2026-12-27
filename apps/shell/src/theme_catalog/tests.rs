@@ -1580,3 +1580,113 @@ fn recovery_shows_nullkeel_dark_and_keeps_the_motion_choice_before_the_launcher_
     });
     write_json_line(&mut reset, &json!({"ok":false,"error":"Unavailable"})).unwrap();
 }
+
+#[gpui::test]
+fn a_replaced_picture_leaves_the_lock_screen_before_the_next_one_has_arrived(cx: &mut gpui::TestAppContext) {
+    use crate::{apply_appearance, events::Event, handle_events, lock::set_lock_screen, tests::test_model};
+    use crowbar_theme::wallpaper::{self, Info};
+    let made = |mark: u8| {
+        let bytes = wallpaper::encode(1, 1, [mark; 16], &[mark, 60, 90, 255]).unwrap();
+        (wallpaper::decode(&bytes).unwrap().0, bytes)
+    };
+    let (private, next) = (made(1), made(2));
+    for (own, locked_before, last) in [
+        (false, false, 4),
+        (false, true, 4),
+        (true, false, 4),
+        (true, true, 4),
+        (false, false, 0),
+    ] {
+        let service = Service::new();
+        let (heard, news) = mpsc::channel();
+        let watcher = watch(
+            service.client.clone(),
+            |_| Ok(()),
+            move |news| heard.send(news).unwrap(),
+        );
+        let watcher = watcher.unwrap().unwrap();
+        let mut stream = service.request(Request::WatchAppearance {});
+        let model = test_model(service.client.clone(), cx);
+        model.update(cx, |m, _| m.snapshot.connected = true);
+        cx.update(|cx| cx.set_global(watcher.recovery.clone()));
+        let ask = |info: &Info| {
+            service.request(Request::WallpaperPixels {
+                revision: info.revision.clone(),
+            })
+        };
+        let shown = |cx: &gpui::TestAppContext| {
+            model.read_with(cx, |m, _| {
+                let image = m.lock_faces.face((1920., 1080.), 1920.)?.wallpaper.image.clone();
+                Some(image?.0.as_bytes(0).unwrap()[2])
+            })
+        };
+        let settle = |cx: &mut gpui::TestAppContext, update: Update, revision: u64| {
+            assert_eq!(update.saved.revision, revision);
+            cx.update(|cx| {
+                assert!(apply_appearance(&model, update, cx));
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+        };
+        let mut selection = choice(1, nullkeel_light());
+        if own {
+            selection.catalog.active.lock_screen.wallpaper = Some(crowbar_theme::lock_screen::LockWallpaper::default());
+        }
+        let select = |selection: &mut Appearance, info: &Info| {
+            selection.revision += 1;
+            *(if own {
+                &mut selection.lock_wallpaper
+            } else {
+                &mut selection.wallpaper
+            }) = Some(info.clone());
+        };
+        select(&mut selection, &private.0);
+        event(&mut stream, 1, 2);
+        service.reply(&selection);
+        picture(&mut ask(&private.0), &private.1);
+        settle(cx, take(&watcher), 2);
+        assert_eq!(shown(cx), Some(1));
+        if locked_before {
+            cx.update(|cx| set_lock_screen(&model, true, cx));
+            cx.run_until_parked();
+        }
+        selection.revision = 3;
+        selection.preferences.reduced_motion = false;
+        event(&mut stream, 2, 3);
+        service.reply(&selection);
+        assert_eq!(news.recv_timeout(TIMEOUT).unwrap(), News::Saved);
+        let queued = take(&watcher);
+        select(&mut selection, &next.0);
+        selection.revision = last;
+        selection.catalog.active.colors = warm_paper().colors;
+        event(&mut stream, 3, last);
+        service.reply(&selection);
+        let mut held = ask(&next.0);
+        assert_eq!(news.recv_timeout(TIMEOUT).unwrap(), News::Saved);
+        cx.update(|cx| {
+            if locked_before {
+                handle_events(&model, vec![Event::AppearanceSaved], cx);
+            } else {
+                set_lock_screen(&model, true, cx);
+            }
+        });
+        assert_eq!(shown(cx), None);
+        settle(cx, queued, 3);
+        assert_eq!(shown(cx), None, "own: {own}, locked before: {locked_before}");
+        let window = model.read_with(cx, |m, _| m.lock.unwrap());
+        cx.simulate_window_resize(window, gpui::size(gpui::px(1920.), gpui::px(1080.)));
+        let quads = cx.update(|cx| {
+            let draw = |_, window: &mut gpui::Window, cx: &mut gpui::App| {
+                window.draw(cx).clear(cx);
+                window.painted_quads()
+            };
+            window.update(cx, draw).unwrap()
+        });
+        let canvas = gpui::rgb(warm_paper().colors.canvas).into();
+        assert_eq!(quads[0].background.as_solid(), Some(canvas));
+        picture(&mut held, &next.1);
+        settle(cx, take(&watcher), last);
+        assert_eq!(shown(cx), Some(2));
+        cx.update(|cx| set_lock_screen(&model, false, cx));
+    }
+}

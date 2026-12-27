@@ -3,7 +3,7 @@
 use super::previews::{Preview, Previews};
 use super::{LauncherClient, LockReporter, Subscription, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
-use crowbar_theme::ActiveTheme;
+use crowbar_theme::{ActiveTheme, wallpaper::Info};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 enum Outcome {
@@ -12,11 +12,38 @@ enum Outcome {
     Unconfirmed,
 }
 
+#[derive(Clone)]
+pub(crate) struct SavedLook {
+    pub(crate) revision: u64,
+    pub(crate) active: ActiveTheme,
+    pub(crate) wallpaper: Option<Info>,
+    pub(crate) lock_wallpaper: Option<Info>,
+}
+
+impl SavedLook {
+    fn next(last: Option<&Self>, read: &Appearance) -> Option<Self> {
+        let mut next = Self {
+            revision: read.revision,
+            active: read.catalog.active.clone(),
+            wallpaper: read.wallpaper.clone(),
+            lock_wallpaper: read.lock_wallpaper.clone(),
+        };
+        if read.trial_sequence.is_some() {
+            let last = last?;
+            next.active = last.active.clone();
+            next.active.follow_saved(&read.catalog.active);
+            next.wallpaper.clone_from(&last.wallpaper);
+        }
+        Some(next)
+    }
+}
+
 #[derive(Default)]
 struct State {
     watch: Option<Weak<Subscription>>,
     trials: Arc<Previews>,
     committed: Option<Update>,
+    look: Option<SavedLook>,
     latest: u64,
     retired_through: Option<u64>,
     generation: u64,
@@ -74,6 +101,23 @@ impl Recovery {
 
     pub(crate) fn accepts_trial(&self, sequence: u64, requires_receipt: bool) -> bool {
         self.state().trials.accepts(sequence, requires_receipt)
+    }
+
+    pub(crate) fn learn(&self, read: &Appearance) -> bool {
+        let mut state = self.state();
+        let last = state.look.as_ref();
+        let revision = last.map(|last| last.revision);
+        if !state.accepts(read.revision) || revision.is_some_and(|last| read.revision != 0 && read.revision < last) {
+            return false;
+        }
+        if let Some(next) = SavedLook::next(last, read) {
+            state.look = Some(next);
+        }
+        revision.is_some_and(|last| last != read.revision)
+    }
+
+    pub(crate) fn saved_look(&self) -> Option<SavedLook> {
+        self.state().look.clone()
     }
 
     pub(crate) fn remember(&self, update: &Update) {
@@ -168,6 +212,7 @@ impl Recovery {
         state.retired_through = Some(state.latest);
         state.generation = state.generation.wrapping_add(1);
         state.pending = true;
+        state.look = None;
         true
     }
 
@@ -305,6 +350,51 @@ mod tests {
             assert!(gate.start_transfer(next, 7));
             assert!(gate.accepts(7));
         }
+    }
+
+    #[test]
+    fn a_preview_or_an_older_read_never_hides_what_was_saved_last() {
+        let info = |mark: u8| Info {
+            revision: format!("{mark:02x}").repeat(16),
+            width: 1,
+            height: 1,
+            origin: crowbar_theme::wallpaper::Origin::Personal,
+            reduced_from: None,
+        };
+        let read = |revision, trial_sequence, desktop, own| {
+            let mut read = fallback(true, None).saved;
+            read.revision = revision;
+            read.trial_sequence = trial_sequence;
+            read.wallpaper = Some(info(desktop));
+            read.lock_wallpaper = Some(info(own));
+            read
+        };
+        let gate = Recovery::default();
+        assert!(!gate.learn(&read(4, Some(1), 9, 9)));
+        assert!(gate.saved_look().is_none());
+        for (next, newer, desktop, own) in [
+            (read(5, None, 1, 2), false, 1, 2),
+            (read(5, Some(2), 9, 2), false, 1, 2),
+            (read(6, Some(2), 9, 3), true, 1, 3),
+            (read(5, None, 8, 8), false, 1, 3),
+            (read(6, None, 1, 3), false, 1, 3),
+            (read(7, None, 4, 3), true, 4, 3),
+        ] {
+            assert_eq!(gate.learn(&next), newer);
+            let look = gate.saved_look().unwrap();
+            assert_eq!(
+                (look.wallpaper, look.lock_wallpaper),
+                (Some(info(desktop)), Some(info(own)))
+            );
+        }
+        assert!(gate.begin());
+        assert!(!gate.learn(&read(8, None, 5, 5)));
+        assert!(gate.saved_look().is_none());
+        gate.finish(Outcome::Refused(8));
+        assert!(!gate.learn(&read(8, None, 5, 5)));
+        assert!(gate.saved_look().is_none());
+        assert!(!gate.learn(&read(9, None, 6, 6)));
+        assert_eq!(gate.saved_look().unwrap().wallpaper, Some(info(6)));
     }
 
     #[test]

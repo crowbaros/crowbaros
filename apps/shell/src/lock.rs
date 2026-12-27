@@ -49,6 +49,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     quick_settings::close_osd(model, cx);
     notification_cards::close_all(model, cx);
     log::info!("SHELL lock open=true");
+    prepare(model, cx);
     let screen = model.clone();
     let result = cx.open_window(
         layer(
@@ -68,10 +69,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
         },
     );
     match result {
-        Ok(w) => {
-            model.update(cx, |m, _| m.lock = Some(w.into()));
-            prepare(model, cx);
-        }
+        Ok(w) => model.update(cx, |m, _| m.lock = Some(w.into())),
         Err(e) => log::error!("Opening the lock screen: {e}"),
     }
 }
