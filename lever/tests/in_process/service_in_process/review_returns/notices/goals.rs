@@ -24,6 +24,8 @@ fn attached(scene: &mut Scene) -> Value {
          UPDATE threads SET project_id='book',project_state='chosen',project_choices=NULL WHERE id='parent';
          INSERT INTO project_conversations(project,thread) VALUES ('book','parent');
          UPDATE turns SET from_person=1 WHERE thread_id='parent' AND turn_number=1;
+         UPDATE threads SET cwd=(SELECT cwd FROM tasks WHERE child_thread=threads.id)
+           WHERE id IN (SELECT child_thread FROM tasks);
          UPDATE tasks SET access='ask-first',limited_to='parent';",
         )
         .unwrap();
