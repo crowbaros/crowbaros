@@ -1600,10 +1600,12 @@ of the caller as the person, with no root and no ask:
   repository sync) when any configured repository lacks a local index (`-1`).
   Both pass `--` before the query or package operand so a leading hyphen never
   parses as an option.
-- When XBPS succeeds but reports that it could not open a repository, both
-  keep what the others returned. The command says that a repository did not
-  answer and the JSON includes `"incomplete": true` only in this case. An
-  empty search then means no match in the repositories that answered.
+- When XBPS cannot open a repository or a local repository has no index,
+  both keep what the others returned. The command says that a repository did
+  not answer and includes `"incomplete": true` in JSON. An empty search then
+  means no match in the repositories that answered. If only the local package
+  database knows the package, `software show` gives the installed version.
+  Otherwise a lookup that cannot establish absence reports unavailable.
   Both report `unavailable` (exit `4`) if no repositories are configured,
   the query fails or XBPS reports another error.
 - `software search` returns `{"query", "packages", "total", "truncated"}`,

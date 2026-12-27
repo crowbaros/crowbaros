@@ -554,6 +554,27 @@ esac
 }
 
 #[test]
+fn a_missing_local_repository_can_be_silent() {
+    let dir = temp_dir();
+    let script = write_fake_xbps_query(
+        dir.path(),
+        r#"
+case "$1" in
+  -L) printf '%s\n' '-1 /media/repo (RSA maybe-signed)' '1 https://repo.example.org' ;;
+  -l) ;;
+  -MRs) echo '[-] tree-2_1 Recursive directory listing' ;;
+  -MR) [ "$3" = tree ] || exit 2; echo 'pkgver: tree-2_1' ;;
+  --) exit 2 ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    assert!(search_with(&script, "tree", None).unwrap().incomplete);
+    assert!(show_with(&script, "tree").unwrap().incomplete);
+    assert_eq!(show_with(&script, "absent").unwrap_err().kind, ErrorKind::Unavailable);
+}
+
+#[test]
 fn an_unreachable_repository_does_not_hide_other_query_errors() {
     let dir = temp_dir();
     let script = write_fake_xbps_query(

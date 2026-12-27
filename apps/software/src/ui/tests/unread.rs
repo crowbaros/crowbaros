@@ -135,7 +135,9 @@ fn a_partial_list_keeps_the_packages_that_answered_and_never_proves_one_is_absen
     use crowbaros_software::model::search::NOT_FOUND;
 
     let mut page = shown(Opening::At(Route::Discover(None)), cx);
-    page.reads(Part::Void, Reading::PartialVoid(sample::void()));
+    page.app.update_in(page.win, |app, w, cx| {
+        app.take(Reading::PartialVoid(sample::void()), w, cx);
+    });
     page.keys("ctrl-l");
     page.win.simulate_input("calibre");
     page.win.run_until_parked();
@@ -156,11 +158,26 @@ fn a_partial_list_keeps_the_packages_that_answered_and_never_proves_one_is_absen
     let tree = page.tree();
     tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
     assert!(tree.find(Role::Status, NOT_FOUND).is_none());
+    tree.assert_visible(Role::Button, "Ask the Agent to find it");
     page.click(Role::Button, "Try again");
-    page.reads(Part::Void, Reading::Void(Loaded::Ready(sample::void())));
     let tree = page.tree();
     tree.assert_visible(Role::Status, NOT_FOUND);
     assert!(tree.find(Role::Alert, INCOMPLETE_RESULTS).is_none());
+}
+
+#[gpui::test]
+fn all_of_void_explains_both_missing_repositories_and_unread_installations(cx: &mut TestAppContext) {
+    let mut page = shown(Opening::At(Route::System(Listed::AllOfVoid)), cx);
+    page.reads(Part::Void, Reading::PartialVoid(sample::void()));
+    page.reads(Part::Packages, Reading::Packages(Loaded::Failed(CANNOT.into())));
+    let tree = page.tree();
+    tree.assert_visible(Role::Alert, INCOMPLETE_RESULTS);
+    tree.assert_visible(Role::Alert, CANNOT);
+    page.app.update_in(page.win, |app, w, cx| {
+        app.act(Act::Retry(Part::Void), w, cx);
+        assert_eq!(app.shelf.full_index(), Loaded::Loading);
+        assert!(app.shelf.void.ready().is_some());
+    });
 }
 
 #[gpui::test]

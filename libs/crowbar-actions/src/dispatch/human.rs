@@ -1575,7 +1575,7 @@ fn format_software_search(res: &SoftwareSearchResult) -> String {
         .iter()
         .map(|[id, state, desc]| format!("{id:<id_w$}\t{state:<st_w$}\t{desc}").trim_end().to_string())
         .collect();
-    if res.packages.is_empty() {
+    if res.total == 0 {
         lines.push(if res.incomplete {
             "No matches in the repositories that answered.".into()
         } else if res.query.is_empty() {

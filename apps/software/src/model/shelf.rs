@@ -31,6 +31,7 @@ pub struct Shelf {
     pub packages: Loaded<Vec<SystemRow>>,
     pub void: Loaded<Vec<VoidRow>>,
     pub void_incomplete: bool,
+    retrying_void: bool,
     pub updates: ReadyUpdates,
     /// The job for one app that runs, or the last one until its result is left.
     pub job: Option<JobView>,
@@ -255,6 +256,7 @@ impl Default for Shelf {
             packages: Loaded::Loading,
             void: Loaded::Loading,
             void_incomplete: false,
+            retrying_void: false,
             updates: ReadyUpdates::default(),
             job: None,
             asked: None,
@@ -339,12 +341,14 @@ impl Shelf {
         self.of_void = places(read.ready().into_iter().flatten().map(|row| &row.name));
         self.void = read;
         self.void_incomplete = incomplete;
+        self.retrying_void = false;
     }
 
     /// Whether every repository was read, even when some gave usable rows.
     pub fn full_index(&self) -> Loaded<()> {
         match &self.void {
             Loaded::Loading => Loaded::Loading,
+            Loaded::Ready(_) if self.retrying_void => Loaded::Loading,
             Loaded::Ready(_) if self.void_incomplete => Loaded::Failed(INCOMPLETE_RESULTS.into()),
             Loaded::Ready(_) => Loaded::Ready(()),
             Loaded::Failed(why) => Loaded::Failed(why.clone()),
@@ -356,6 +360,7 @@ impl Shelf {
     pub fn try_again(&mut self, part: Part) {
         match part {
             Part::Packages if matches!(self.packages, Loaded::Failed(_)) => self.packages = Loaded::Loading,
+            Part::Void if self.void_incomplete => self.retrying_void = true,
             Part::Void if matches!(self.void, Loaded::Failed(_)) => self.void = Loaded::Loading,
             _ => {}
         }

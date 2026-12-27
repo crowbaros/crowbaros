@@ -1862,13 +1862,17 @@ fn software_search_and_show_keep_the_packages_of_repositories_that_answered() {
 case "$1" in
   -L) printf '%s\n' '-1 https://away.example.org' '1 https://repo.example.org' ;;
   -l) echo 'ii tree-1_1 Recursive directory listing' ;;
-  --) printf 'pkgver: tree-1_1\nstate: installed\n' ;;
+  --) case "$2" in
+    tree|local-only) printf 'pkgver: %s-1_1\nstate: installed\n' "$2" ;;
+    *) exit 2 ;;
+  esac ;;
   -MRs|-MR)
     echo 'ERROR: failed to open repository: https://away.example.org: I/O error' >&2
     case "$1 $3" in
       '-MRs tree') echo '[*] tree-2_1 Recursive directory listing' ;;
       '-MR tree') echo 'pkgver: tree-2_1' ;;
       '-MRs absent') ;;
+      '-MR local-only'|'-MR absent') exit 2 ;;
       *) exit 2 ;;
     esac ;;
   *) exit 1 ;;
@@ -1890,6 +1894,17 @@ esac
         );
         let json: Value = serde_json::from_str(&said(&["software", action, "tree", "--json"])).unwrap();
         assert_eq!(json["incomplete"], true);
+        let catalog = crowbar_actions::describe();
+        let entry = catalog
+            .actions
+            .iter()
+            .find(|a| a.thing == "software" && a.act == action)
+            .unwrap();
+        let fields = &entry.output_schema["properties"];
+        assert_eq!(fields["incomplete"]["type"], "boolean");
+        for key in json.as_object().unwrap().keys() {
+            assert!(fields.get(key).is_some(), "{action} omits {key} from its schema");
+        }
         let package = if action == "search" {
             assert_eq!(json["total"], 1);
             assert_eq!(json["truncated"], false);
@@ -1901,6 +1916,11 @@ esac
         assert_eq!(package["version"], "2_1");
         assert_eq!(package["installed_version"], "1_1");
     }
+    let local: Value = serde_json::from_str(&said(&["software", "show", "local-only", "--json"])).unwrap();
+    assert_eq!(local["incomplete"], true);
+    assert_eq!(local["installed_version"], "1_1");
+    let unknown = home.run_with_env(&["software", "show", "absent"], None, &env);
+    assert_eq!(unknown.status.code(), Some(4));
     let empty = said(&["software", "search", "absent"]);
     assert!(empty.contains("repository didn't answer"), "{empty}");
 }

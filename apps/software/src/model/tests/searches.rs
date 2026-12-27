@@ -14,6 +14,23 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+#[test]
+fn a_retry_keeps_partial_results_visible_while_it_looks_again() {
+    use crate::model::shelf::Part;
+    let mut shelf = shelf();
+    shelf.take(Reading::PartialVoid(sample::void()));
+    let rows = found(&shelf, "calibre");
+    assert!(!rows.1.is_empty());
+    shelf.try_again(Part::Void);
+    assert_eq!(shelf.full_index(), Loaded::Loading);
+    assert_eq!(found(&shelf, "calibre"), rows);
+    shelf.take(Reading::PartialVoid(sample::void()));
+    assert!(matches!(shelf.full_index(), Loaded::Failed(_)));
+    shelf.try_again(Part::Void);
+    shelf.take(Reading::Void(Loaded::Ready(sample::void())));
+    assert_eq!(shelf.full_index(), Loaded::Ready(()));
+}
+
 fn found(shelf: &Shelf, query: &str) -> (Vec<String>, Vec<String>) {
     let found = search(shelf, query, 50);
     (
