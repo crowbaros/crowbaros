@@ -9,6 +9,8 @@ use crowbar_protocol::lever::{
     ThreadState,
 };
 
+const INCOMPLETE: &str = "Results are incomplete. Search again.";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LinkedProjects {
     pub(crate) view: Option<Box<LinkedView>>,
@@ -207,19 +209,23 @@ impl LinkedView {
         self.notice = None;
     }
 
-    fn incomplete_search(&mut self, message: String) {
+    fn incomplete_search(&mut self, message: String, received_reply: bool) {
         let warning = if message.contains("incomplete") {
             message
         } else {
             format!("Results are incomplete. {message}")
         };
         if let LinkedPage::Threads(peer) = &mut self.page {
-            peer.incomplete = Some(warning.clone());
+            peer.incomplete = Some(if received_reply {
+                warning.clone()
+            } else {
+                INCOMPLETE.into()
+            });
         }
         self.error = Some(warning);
     }
 
-    fn fail(&mut self, request: &Request, message: String) {
+    fn fail(&mut self, request: &Request, message: String, received_reply: bool) {
         if let Request::Visit { operation, .. } = request
             && let Operation::Threads { offset, .. } = operation.as_ref()
         {
@@ -231,7 +237,7 @@ impl LinkedView {
                 peer.rows.clear();
                 peer.next = None;
             }
-            self.incomplete_search(message);
+            self.incomplete_search(message, received_reply);
         } else {
             self.error = Some(message);
         }
@@ -388,7 +394,7 @@ impl LinkedProjects {
         let Some(view) = &mut self.view else { return false };
         view.pending = None;
         if let LinkedPage::Threads(peer) = &mut view.page {
-            peer.incomplete = Some("Results are incomplete. Search again.".into());
+            peer.incomplete = Some(INCOMPLETE.into());
         }
         view.error = Some("Lever went offline. Results are incomplete. Check the owner after reconnecting.".into());
         true

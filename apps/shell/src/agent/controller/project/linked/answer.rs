@@ -167,6 +167,7 @@ impl LinkedProjects {
             return Vec::new();
         };
         let mut effects = vec![AgentEffect::NotifyDrawer];
+        let received_reply = outcome.is_ok();
         let result = outcome.and_then(|answer| view.answer(&pending.request, *answer, &mut self.drafts, &mut effects));
         match result {
             Ok(Some(request)) => {
@@ -190,7 +191,7 @@ impl LinkedProjects {
                     peer.composing = true;
                     focus(&mut effects);
                 }
-                view.fail(&pending.request, message);
+                view.fail(&pending.request, message, received_reply);
             }
         }
         effects

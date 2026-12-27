@@ -197,7 +197,7 @@ impl Service {
         let Some(matched) = result.image_matches.as_deref() else {
             return false;
         };
-        if self.instances.provider_keys.writing()
+        if self.capabilities().provider_keys_busy()
             || matched.len() != self.instances.settings().project_capabilities.len()
         {
             return false;
