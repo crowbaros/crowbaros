@@ -159,6 +159,7 @@ impl AgentController {
                 | AgentEvent::ThreadChanges { .. }
                 | AgentEvent::Connected { .. }
                 | AgentEvent::Sent { .. }
+                | AgentEvent::DraftRetired(_)
                 | AgentEvent::DraftResolved { .. }
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
@@ -311,7 +312,8 @@ impl AgentController {
                 effects
             }
             AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
-            AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
+            AgentEvent::DraftRetired(key) => self.resolve_draft(&key, None, true),
+            AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread, false),
             AgentEvent::Error {
                 request: Some(ref key), ..
             } if self.composer.checking_receipt && self.composer.pending_key() == Some(key.as_str()) => {
@@ -573,7 +575,7 @@ impl AgentController {
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
     }
 
-    fn resolve_draft(&mut self, key: &str, thread: Option<String>) -> Vec<AgentEffect> {
+    fn resolve_draft(&mut self, key: &str, thread: Option<String>, retired: bool) -> Vec<AgentEffect> {
         if self.composer.pending_key() != Some(key) || self.composer.waiting_for_save.is_some() {
             return Vec::new();
         }
@@ -600,6 +602,16 @@ impl AgentController {
                 && text != &self.composer.current_draft
             {
                 self.composer.set_composer_text_only(text.clone(), &mut effects);
+            }
+        } else if retired {
+            let next = self.composer.acknowledge(None, None, false);
+            if active {
+                if let Some(text) = next {
+                    self.composer.set_composer_text_only(text, &mut effects);
+                }
+                self.state.show_error(
+                    "Lever accepted your message. The conversation was moved or deleted. Open the project again.",
+                );
             }
         } else if let Some(submitted) = self.composer.forget_submission(None) {
             self.composer.prune_unsent_if_empty(&submitted.owner);

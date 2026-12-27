@@ -2074,13 +2074,16 @@ impl Service {
     }
 
     pub(super) fn resolve_draft(&mut self, key: String) -> RequestOutcome {
-        match self.record().resolve_draft(&key) {
-            Ok(thread) => RequestOutcome {
-                reply: Some(WireReply::DraftResolved { key, thread }.into()),
-                subscribe: None,
-                broadcasts: Vec::new(),
-            },
-            Err(error) => super::wire::error_outcome_for_request(ErrorCode::StorageError, &error, &key),
+        use crate::store::DraftReceipt;
+        let (thread, retired) = match self.record().resolve_draft(&key) {
+            Ok(DraftReceipt::Sent(thread)) => (Some(thread), false),
+            Ok(DraftReceipt::Unsent) => (None, false),
+            Ok(DraftReceipt::Retired) => (None, true),
+            Err(error) => return super::wire::error_outcome_for_request(ErrorCode::StorageError, &error, &key),
+        };
+        RequestOutcome {
+            reply: Some(WireReply::DraftResolved { key, thread, retired }.into()),
+            ..Default::default()
         }
     }
 
@@ -2219,6 +2222,7 @@ impl Service {
         {
             outcome.reply = Some(
                 WireReply::DraftResolved {
+                    retired: false,
                     key: key.clone(),
                     thread: Some(thread.clone()),
                 }

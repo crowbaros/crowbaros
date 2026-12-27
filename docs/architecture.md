@@ -2236,7 +2236,9 @@ today from the deliveries that establish these guarantees.
   archive or restore keeps it. Restore sends nothing. A message that names
   a thread must still match the association at commit. Deleting the thread
   or changing its project drops the association and retires its keys
-  atomically. Moving the thread back leaves it independent. Keep goal
+  atomically. A [retired receipt](../lever/README.md#resolve-draft)
+  confirms acceptance without a destination, so the drawer keeps only
+  later edits. Moving the thread back leaves it independent. Keep goal
   tracking separate from conversation identity, turn state and access.
 - **Visibility controls new destinations.** Lever keeps the folder registrations,
   preferences and existing thread membership of a hidden project. Verified

@@ -1364,6 +1364,13 @@ pub(crate) struct LaunchFolder {
     pub(crate) configured_access: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DraftReceipt {
+    Unsent,
+    Sent(String),
+    Retired,
+}
+
 pub(crate) struct CopyLaunch {
     pub(crate) caller: Option<String>,
     pub(crate) request: crowbar_protocol::lever::LaunchThread,

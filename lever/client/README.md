@@ -139,9 +139,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Concurrent first messages with compatible choices go to one thread
   in the order Lever accepts them. If another client chose a different
   folder or access, reopen the project to check the destination. Restore
-  archived work in the drawer first. Deleting the thread or moving it to
-  another project leaves the next conversation empty. A fresh key starts
-  it on the next send.
+  archived work in the drawer first. If the conversation is archived or
+  its working folder changes, the open terminal leaves the conversation.
+  Open the project again to check its destination. Deleting the thread
+  or moving it to another project leaves the next conversation empty.
+  A fresh key starts it on the next send.
 - **Project notes.** `crowbar-agent notes "My book"` prints all the
   [notes](../README.md#project-notes) of a project as Markdown, newest
   first, with each note's ID and revision. `--search` finds notes that have

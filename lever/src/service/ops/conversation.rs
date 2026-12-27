@@ -69,6 +69,7 @@ impl Service {
             return Err(RequestOutcome {
                 reply: Some(
                     WireReply::DraftResolved {
+                        retired: false,
                         key: key.clone(),
                         thread: Some(thread),
                     }

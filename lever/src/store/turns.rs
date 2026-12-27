@@ -158,13 +158,19 @@ impl Store {
             .map_err(|e| format!("could not read the draft receipt: {e}"))
     }
 
-    pub(crate) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+    pub(crate) fn resolve_draft(&self, key: &str) -> Result<DraftReceipt, String> {
         self.conn
             .query_row(
                 "INSERT INTO draft_sends(key) VALUES(?1)
-                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id",
+                 ON CONFLICT(key) DO UPDATE SET key=excluded.key RETURNING thread_id,conversation IS NOT NULL",
                 [key],
-                |r| r.get(0),
+                |row| {
+                    Ok(match row.get(0)? {
+                        Some(thread) => DraftReceipt::Sent(thread),
+                        None if row.get(1)? => DraftReceipt::Retired,
+                        None => DraftReceipt::Unsent,
+                    })
+                },
             )
             .map_err(|e| format!("could not settle the draft send: {e}"))
     }

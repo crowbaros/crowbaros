@@ -30,7 +30,7 @@ impl AgentController {
         {
             self.in_hand.conversation = Some((thread.to_owned(), id.to_owned()));
         }
-        self.composer.acknowledge(from, thread, open)
+        self.composer.acknowledge(from, Some(thread), open)
     }
 
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {

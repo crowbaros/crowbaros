@@ -218,6 +218,7 @@ pub(crate) enum AgentEvent {
         key: Option<String>,
         saved: bool,
     },
+    DraftRetired(String),
     DraftResolved {
         key: String,
         thread: Option<String>,

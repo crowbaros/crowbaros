@@ -1063,12 +1063,13 @@ impl Composer {
         before != self.unsent_threads.len() || was_active
     }
 
-    pub(super) fn acknowledge(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
+    pub(super) fn acknowledge(&mut self, from: Option<&str>, destination: Option<&str>, open: bool) -> Option<String> {
         let sent = self.forget_submission(from)?;
         if sent.key.is_some() {
             self.checking_receipt = false;
         }
         let owner = sent.owner;
+        let thread = destination.unwrap_or(&owner);
         self.rechecks.remove(&owner);
         self.ignored.remove(&owner);
         self.workspaces.remove(&owner);
@@ -1078,7 +1079,12 @@ impl Composer {
         reconcile_staged_delegate_on_sent(&mut self.delegates, &owner, thread, sent.delegate.as_ref());
         let input = open.then_some(self.current_draft.as_str());
         let next = reconcile_draft_on_sent(&mut self.drafts, &owner, thread, &sent.text, input);
-        self.finish_sent_unsent(&owner, thread);
+        if let Some(thread) = destination {
+            self.finish_sent_unsent(&owner, thread);
+        } else if let Some(draft) = self.unsent_threads.iter_mut().find(|draft| draft.id == owner) {
+            draft.text = self.drafts.get(&owner).cloned().unwrap_or_default();
+            return Some(draft.text.clone());
+        }
         next
     }
 

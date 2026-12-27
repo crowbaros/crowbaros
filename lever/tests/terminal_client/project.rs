@@ -210,3 +210,36 @@ fn a_terminal_retry_after_a_lost_reply_follows_the_original_turn_until_it_finish
     let list = person(&lab)(json!({"op":"list"}));
     assert_eq!(list["threads"][0]["turns"], 1);
 }
+
+#[test]
+fn a_terminal_leaves_the_conversation_when_its_thread_moves_away() {
+    use crowbar_protocol::lever::DirectoryIdentity;
+    let lab = books();
+    let mut query = person(&lab);
+    let mut place = |folder: &str| {
+        let path = lab.directory.join("home").join(folder);
+        let opened = query(json!({"op":"open-project","path":path}));
+        assert_eq!(opened["reply"], "project-saved", "{opened}");
+        json!({"project":opened["project"], "cwd":path, "folder_identity":DirectoryIdentity::at(&path).unwrap()})
+    };
+    let from = place("Notes");
+    let to = place("one/Book");
+    let sent = lab.run(&["project", "Notes", "--key", "review", "the title"], "");
+    assert_eq!(sent.status, 0, "{sent:?}");
+    let thread = only_thread(&lab);
+    let mut reading = Running::start(lab.agent(&["project", "Notes"]));
+    reading.wait_for_out("Read the title");
+    let moved = query(json!({"op":"move-to-project","thread":thread,"turns":1,"from":from,"to":to}));
+    assert_eq!(moved["reply"], "project-saved", "{moved}");
+    reading.wait_for_err("Open the project again");
+    assert_eq!(reading.ended(), 0);
+    for name in ["Notes", "Book"] {
+        let read = lab.run(&["project", name], "");
+        assert_eq!(read.status, 0, "{read:?}");
+        assert!(read.out.is_empty(), "{read:?}");
+    }
+    let old = lab.run(&["project", "Notes", "--key", "review", "the title"], "");
+    assert_eq!(old.status, 1, "{old:?}");
+    assert!(old.out.is_empty(), "{old:?}");
+    assert_eq!(only_thread(&lab), thread);
+}

@@ -7933,12 +7933,14 @@ Lever returns the same key and the result of the attempt.
 {"reply":"draft-resolved","key":"0123456789abcdef0123456789abcdef","thread":"t-01a2b3c4d5e6"}
 ```
 
-The thread ID means Lever saved the message. A `null` thread means
-the attempt did not commit or the project conversation was deleted
-or moved away. Keep the draft for review. It does not look in [another
-database](#which-databases-lever-opens). Either answer closes the key against
-late delivery, including a pending folder check.
-A retired key stays closed and yields no destination. A storage error leaves
+The thread ID means Lever saved the message. A `null` thread on its own
+means the attempt did not commit. Keep the draft for review. When Lever
+accepted the message and the project conversation was then deleted or
+moved, it returns a `null` thread and `"retired":true`. Clear the accepted
+message, keep later edits and leave the old thread closed. The lookup
+never checks [another database](#which-databases-lever-opens). Every
+answer closes the key against late delivery, including a pending folder
+check. A storage error leaves
 the outcome unknown. Retry the lookup before allowing a fresh send.
 The lookup starts no harness, sends no prompt and grants no access.
 

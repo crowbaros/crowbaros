@@ -1541,6 +1541,19 @@ fn lines(
                             Event::Note { note, .. } => {
                                 show_note(&mut answer, &note)?;
                             }
+                            Event::ThreadUpdated {
+                                thread: tid,
+                                cwd: Some(_),
+                                ..
+                            }
+                            | Event::Archived {
+                                thread: tid,
+                                archived: true,
+                            } if project.is_some() && thread.as_deref() == Some(tid.as_str()) => {
+                                answer.end()?;
+                                eprintln!("The conversation changed. Open the project again to check its destination.");
+                                return Ok(left(last));
+                            }
                             Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
                                 show_move(&mut answer, &moved)?;
                             }

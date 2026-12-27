@@ -2652,7 +2652,7 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
-    pub(super) fn resolve_draft(&self, key: &str) -> Result<Option<String>, String> {
+    pub(super) fn resolve_draft(&self, key: &str) -> Result<crate::store::DraftReceipt, String> {
         self.store.resolve_draft(key)
     }
 

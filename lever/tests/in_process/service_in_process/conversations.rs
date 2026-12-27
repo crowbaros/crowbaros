@@ -313,7 +313,11 @@ fn moving_a_conversation_leaves_both_projects_unbound_even_if_the_move_is_undone
             let stale = json!({"op":"send","conversation":target["project"],"thread":id,"text":"Do not follow"});
             assert_eq!(book.call(stale)["reply"], "error");
         }
-        assert_eq!(book.call(book.first(1, "Read the index"))["reply"], "error");
+        let first = book.first(1, "Read the index");
+        assert_eq!(book.call(first.clone())["reply"], "error");
+        let receipt = book.call(json!({"op":"resolve-draft","key":first["draft_key"]}));
+        assert_eq!(receipt["retired"], true, "{receipt}");
+        assert!(receipt["thread"].is_null());
     }
     book.assert_no_work();
     let start = book.call(book.first(2, "New work"));
@@ -337,7 +341,9 @@ fn deleting_an_idle_conversation_retires_its_receipts_and_next_send_begins_an_em
     assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
     let old = book.first(1, "Read the index");
     assert_eq!(book.call(old.clone())["reply"], "error");
-    assert!(book.call(json!({"op":"resolve-draft","key":old["draft_key"]}))["thread"].is_null());
+    let retired = book.call(json!({"op":"resolve-draft","key":old["draft_key"]}));
+    assert!(retired["thread"].is_null());
+    assert_eq!(retired["retired"], true);
     assert!(book.rows().is_empty());
     book.assert_no_work();
     let sent = book.call(book.first(2, "Begin again"));
@@ -405,7 +411,9 @@ fn a_conversation_never_adopts_an_ordinary_thread_or_a_thread_outside_the_projec
 fn a_first_message_cannot_follow_a_different_access_choice_or_claim_a_settled_draft_key() {
     let mut book = Book::open();
     let key = format!("{:032x}", 7);
-    assert!(book.call(json!({"op":"resolve-draft","key":key}))["thread"].is_null());
+    let unsent = book.call(json!({"op":"resolve-draft","key":key}));
+    assert!(unsent["thread"].is_null());
+    assert_ne!(unsent["retired"], true);
     assert_eq!(book.call(book.first(7, "Closed"))["reply"], "error");
     let mut winner = book.first(1, "Start");
     winner["mode"] = json!("full-access");

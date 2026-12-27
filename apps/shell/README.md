@@ -1924,6 +1924,9 @@ exercise the choices and verify which prompts reach the harness.
   move it back. If another client sends first, Lever checks the folder,
   copy and choices before accepting your message there. A refusal keeps
   your draft. Reopen the project to check the destination.
+  If a move or deletion happened after Lever accepted your first message
+  but before the drawer received its reply, the drawer keeps later edits
+  and leaves the old thread closed.
 - Open **…** beside a project name, right-click the name or press Menu or
   `Shift+F10` on the heading. **Pin project** keeps the project above unpinned
   projects. **Move up** and **Move down** set a manual order within those

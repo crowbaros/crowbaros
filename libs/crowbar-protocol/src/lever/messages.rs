@@ -827,6 +827,8 @@ pub enum Reply {
     DraftResolved {
         key: String,
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        retired: bool,
     },
     /// `switches` is what a thread this message began starts with.
     Sent {

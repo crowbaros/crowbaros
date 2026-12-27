@@ -288,3 +288,45 @@ fn a_staged_project_selection_stays_guarded_when_its_thread_moves_before_review(
     assert!(ctrl.state().error().is_some_and(|e| e.contains("staged selection")));
     assert_eq!(ctrl.staged_quotes_for_key("main"), 1);
 }
+
+#[test]
+fn a_receipt_after_a_move_or_deletion_clears_the_accepted_message_and_keeps_only_later_edits() {
+    let mut ctrl = restored();
+    no_replay(&act(&mut ctrl, conversation()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review the index".into()));
+    let pending = archive(&ctrl.handle_intent(AgentIntent::Enter));
+    let owner = active(&ctrl);
+    let mut ctrl = AgentController::restore(pending.clone(), 40);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    let reconnect = ctrl.handle_event(connected(true));
+    assert!(has_command(
+        &reconnect,
+        |cmd| matches!(cmd, AgentCommand::ResolveDraft { key } if Some(key.as_str()) == pending.key())
+    ));
+    ctrl.handle_event(names());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Review the index\nKeep this thought".into()));
+    ctrl.handle_intent(quote_for(QuoteTarget::Draft(owner.clone())));
+    let reply = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"draft-resolved","key":pending.key(),"thread":null,"retired":true
+    }))
+    .unwrap();
+    let settled = ctrl.handle_event(reply.clone());
+    no_replay(&settled);
+    assert!(!has_command(&settled, |cmd| matches!(
+        cmd,
+        AgentCommand::SelectConversation { .. } | AgentCommand::Select { thread: Some(_) }
+    )));
+    let saved = archive(&settled);
+    assert!(saved.pending.is_none());
+    assert_eq!(
+        saved.drafts.iter().find(|d| d.id == owner).unwrap().text,
+        "Keep this thought"
+    );
+    assert_eq!(saved.quotes[&owner].len(), 1);
+    assert!(saved.followups.is_empty());
+    assert_eq!(ctrl.current_draft(), "Keep this thought");
+    assert!(ctrl.state().error().is_some_and(|s| s.contains("accepted")));
+    no_replay(&ctrl.handle_event(reply));
+    assert_eq!(ctrl.current_draft(), "Keep this thought");
+}
