@@ -927,25 +927,24 @@ mod tests {
     }
 
     #[test]
-    fn the_launcher_can_still_bring_a_personal_window_from_another_numbered_workspace() {
-        let desktop = |visit| snapshot(3, visit, vec![window("0x2", "foot", 2, None)]);
-        assert_eq!(
-            super::bring_here("0x2".into(), &desktop(None)),
-            vec![Request::Move {
-                window: "0x2".into(),
-                workspace: 3
-            }]
-        );
-        assert_eq!(
-            super::bring_here("0x2".into(), &desktop(Some("t-a"))),
-            vec![
-                Request::Move {
+    fn the_launcher_can_bring_a_personal_window_or_a_picker_over_a_childs_window() {
+        for (title, workspace) in [("foot", 2), ("Picker", AGENT_WORKSPACE)] {
+            for visiting in [None, Some("t-a")] {
+                let desktop = snapshot(3, visiting, vec![window("0x2", title, workspace, None)]);
+                let mut expected = vec![Request::Move {
                     window: "0x2".into(),
-                    workspace: 3
-                },
-                Request::FocusWorkspace(3),
-            ]
-        );
+                    workspace: 3,
+                }];
+                if visiting.is_some() {
+                    expected.push(Request::FocusWorkspace(3));
+                }
+                assert_eq!(
+                    super::bring_here("0x2".into(), &desktop),
+                    expected,
+                    "{title}, {visiting:?}"
+                );
+            }
+        }
     }
 
     #[test]
