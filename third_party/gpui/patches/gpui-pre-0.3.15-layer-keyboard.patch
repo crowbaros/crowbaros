@@ -1,0 +1,135 @@
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -4,7 +4,8 @@
+     PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+     PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
+     TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
+-    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
++    WindowBounds, WindowControlArea, WindowInsets, WindowKind, WindowParams, WindowVisibility,
++    layer_shell::KeyboardInteractivity,
+ };
+ use gpui_util::ResultExt as _;
+ #[cfg(any(test, feature = "test-support"))]
+@@ -72,6 +73,7 @@
+     layer_mapped: bool,
+     presentations: usize,
+     layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
++    layer_keyboard: Option<KeyboardInteractivity>,
+ }
+ 
+ #[derive(Clone)]
+@@ -107,6 +109,10 @@
+             Some(r) => r.sprite_atlas(),
+             None => Arc::new(HeadlessAtlas::default()),
+         };
++        let layer_keyboard = match &params.kind {
++            WindowKind::LayerShell(options) => Some(options.keyboard_interactivity),
++            _ => None,
++        };
+         Self(Rc::new(Mutex::new(TestWindowState {
+             bounds: params.bounds,
+             display,
+@@ -161,6 +167,7 @@
+             layer_mapped: true,
+             presentations: 0,
+             layer_margin: None,
++            layer_keyboard,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -814,6 +821,14 @@
+         self.0.lock().layer_margin
+     }
+ 
++    fn set_layer_keyboard_interactivity(&self, keyboard: KeyboardInteractivity) {
++        self.0.lock().layer_keyboard = Some(keyboard);
++    }
++
++    fn layer_keyboard_interactivity(&self) -> Option<KeyboardInteractivity> {
++        self.0.lock().layer_keyboard
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         self.0.lock().layer_mapped = mapped;
+     }
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1512,6 +1512,10 @@
+     fn layer_margin(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
+         None
+     }
++    fn set_layer_keyboard_interactivity(&self, _keyboard: layer_shell::KeyboardInteractivity) {}
++    fn layer_keyboard_interactivity(&self) -> Option<layer_shell::KeyboardInteractivity> {
++        None
++    }
+     fn set_layer_mapped(&self, _mapped: bool) {}
+     fn is_layer_mapped(&self) -> bool {
+         true
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2911,6 +2911,25 @@
+         self.platform_window.layer_margin()
+     }
+ 
++    /// Change how keyboard events are delivered to an open Wayland layer-shell
++    /// window.
++    /// (Wayland layer-shell windows only)
++    pub fn set_layer_keyboard_interactivity(
++        &self,
++        keyboard: crate::layer_shell::KeyboardInteractivity,
++    ) {
++        self.platform_window
++            .set_layer_keyboard_interactivity(keyboard);
++    }
++
++    /// The keyboard interactivity of a Wayland layer-shell window as it was
++    /// set last. `None` for other windows.
++    pub fn layer_keyboard_interactivity(
++        &self,
++    ) -> Option<crate::layer_shell::KeyboardInteractivity> {
++        self.platform_window.layer_keyboard_interactivity()
++    }
++
+     /// Show or hide a Wayland layer-shell window without destroying its
+     /// surface or GPU renderer. Unmapping attaches no buffer and drops
+     /// keyboard interactivity; mapping again restores keyboard interactivity
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -2405,6 +2405,33 @@
+         ))
+     }
+ 
++    fn set_layer_keyboard_interactivity(&self, keyboard: KeyboardInteractivity) {
++        let mut state = self.borrow_mut();
++        let state = &mut *state;
++        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
++            return;
++        };
++        if layer.keyboard_interactivity == keyboard {
++            return;
++        }
++        layer.keyboard_interactivity = keyboard;
++        if layer.mapped {
++            layer.layer_surface.set_keyboard_interactivity(
++                super::layer_shell::wayland_keyboard_interactivity(keyboard),
++            );
++            // Commit to apply it immediately, otherwise it only takes effect
++            // on the next frame.
++            state.surface.commit();
++        }
++    }
++
++    fn layer_keyboard_interactivity(&self) -> Option<KeyboardInteractivity> {
++        match &self.borrow().surface_state {
++            WaylandSurfaceState::LayerShell(layer) => Some(layer.keyboard_interactivity),
++            _ => None,
++        }
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;

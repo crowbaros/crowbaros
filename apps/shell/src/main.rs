@@ -406,7 +406,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Notification(number, message) => notification_cards::receive(model, number, message, cx),
             Event::NotificationsEnded => notification_cards::connection_ended(model, cx),
-            Event::Unlock(result) => lock::answered(model, result, cx),
+            Event::Unlock(answer) => lock::answered(model, answer, cx),
             Event::AgentLaunch(result) => {
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
@@ -848,6 +848,7 @@ fn run() -> anyhow::Result<()> {
             follow_appearance(model.clone(), appearance, cx);
         }
         chrome::open_backgrounds(&model, cx);
+        cx.set_quit_mode(QuitMode::Explicit);
 
         #[expect(
             clippy::expect_used,
@@ -867,9 +868,11 @@ fn run() -> anyhow::Result<()> {
                 |_, cx| cx.new(|_| chrome::Bar { model: model.clone() }),
             )
             .expect("Bar layer");
+        model.update(cx, |m, _| m.bar = Some(bar.into()));
+        let locked = model.clone();
         cx.on_window_closed(move |cx, id| {
             if id == bar.window_id() {
-                cx.quit();
+                lock::once_nothing_is_lost(&locked, |cx| cx.quit(), cx);
             }
         })
         .detach();
@@ -973,7 +976,7 @@ mod tests {
         }
     }
 
-    pub(super) fn test_model(launcher_client: LauncherClient, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+    pub(super) fn test_model(launcher_client: LauncherClient, cx: &mut impl AppContext) -> Entity<Model> {
         let (tx, _rx) = events::channel();
         let controller = AgentController::new(false);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {

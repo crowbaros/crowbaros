@@ -99,7 +99,7 @@ fn starting(
             Proposed::Refused { .. } => {}
         }
     }
-    if count > 0 {
+    if count > 0 && (!request.alternatives || count == request.assignments.len()) {
         return Ok(count);
     }
     let denials = denials.join("\n");
@@ -125,6 +125,22 @@ impl Service {
         request: &DelegateGroup,
         shown: Option<&[Proposed]>,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
+        let needed = request.assignments.len();
+        if request.alternatives
+            && let Some(budget) = self.project_budget(&request.thread)?
+            && budget.available() < needed
+        {
+            let next = if usize::from(budget.limit) < needed {
+                "Choose fewer versions or check this project’s limit."
+            } else {
+                "Try again when enough places are free."
+            };
+            return Err(refused(&format!(
+                "This project has {} of {} places free. The {needed} versions need to start together. Nothing was sent. {next}",
+                budget.available(),
+                budget.limit
+            )));
+        }
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
             DelegateRequester::Person => Vec::new(),
@@ -273,6 +289,11 @@ impl Service {
             (Some((child, _)), _) => {
                 let place = self.own_place(child)?;
                 if choice.workspace.is_some() {
+                    if self.recorded().has_alternative(child).map_err(storage)? {
+                        return Err(denied(
+                            "This version keeps its starting files for comparison. Omit workspace to revise it or start a new copy.",
+                        ));
+                    }
                     if !writes {
                         return Err(denied(ONLY_READS));
                     }
@@ -286,6 +307,11 @@ impl Service {
                 place
             }
             (None, Some(shown)) => still_possible(shown, writes, copied)?,
+            (None, None) if request.alternatives && choice.workspace.is_none() => chosen_place(
+                Some(&crowbar_protocol::lever::LaunchWorkspace::Copy(Box::default())),
+                writes,
+                copied,
+            )?,
             (None, None) => chosen_place(choice.workspace.as_ref(), writes, copied)?,
         };
         let gets = given.access();
@@ -436,6 +462,11 @@ impl Service {
         }
         if !orders.is_empty() {
             return Ok(DelegatePlans::Copies(orders, count));
+        }
+        if !request.matching_alternatives(&plans) {
+            return Err(refused(
+                "The versions didn’t start alike. No brief was sent. Check the starting point and exclusions, then try again when the project is still.",
+            ));
         }
         let limit = budget.map_or_else(|| self.assignment_limit(None), |capacity| capacity.limit);
         Ok(DelegatePlans::Ready(plans, catalog, limit))

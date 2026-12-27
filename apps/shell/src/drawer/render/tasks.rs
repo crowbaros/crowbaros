@@ -1121,7 +1121,45 @@ impl AgentSurface {
             );
         }
         let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
+        if let Some(thread) = parent.thread().filter(|thread| Some(*thread) == state.thread())
+            && first.alternative().is_some()
+            && !state.in_side()
+        {
+            let action = crate::agent::controller::FolderAction::Compare {
+                thread: thread.into(),
+                group: first.group.clone(),
+            };
+            let chosen = tasks
+                .iter()
+                .filter(|task| task.alternative().is_some_and(|v| v.chosen.is_some()))
+                .map(task_title)
+                .collect::<Vec<_>>();
+            let button = self
+                .button(
+                    SharedString::from(format!("compare-versions:{}", first.group)),
+                    "Compare versions",
+                    ThreadAction::WorkFolder(action),
+                    state.connected(),
+                    p,
+                    cx,
+                )
+                .aria_label(format!("Compare versions for {label}"));
+            col = col.child(div().flex().items_center().flex_wrap().gap(px(6.)).child(button).when(
+                !chosen.is_empty(),
+                |line| {
+                    line.child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_size(p.interface.px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(format!("Saved choice · {}", chosen.join(", "))),
+                    )
+                },
+            ));
+        }
         if parent.thread() == state.thread()
+            && !(first.alternative().is_some() && tasks.iter().any(|t| t.independent))
             && tasks.iter().any(|task| {
                 task.copy
                     .as_deref()

@@ -6,7 +6,7 @@ use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint};
 use crate::store::{
     CheckedFolder, ChosenCopy, CopyAdmission, CopyRoot, DelegateGroup, DelegatePlan, DiscussionScope, NewTaskMessage,
-    PostResult, TakenCopy, TaskEvidence,
+    PostResult, TakenAlternative, TakenCopy, TaskEvidence,
 };
 use crowbar_protocol::lever::{
     CopyFolder, CreateProjectCopy, DelegateAccess, DelegateOutcome, LaunchCopy, LaunchWorkspace, ProjectCopies,
@@ -51,6 +51,7 @@ fn folders(copy: &ProjectCopy) -> [Folder; 1] {
 
 fn taken(copy: &ProjectCopy, why: &str, at: i64) -> TakenCopy {
     TakenCopy {
+        alternative: None,
         copy: copy.clone(),
         folder: FolderFingerprint::checked(&folders(copy)),
         read: Some(Observation::take(std::path::Path::new("/"), None, at)),
@@ -160,6 +161,77 @@ impl Copies {
         );
         let (found, whole) = store.copy_for_thread(thread).unwrap().unwrap();
         assert_eq!((&*found, whole), (copy, true), "{thread}");
+    }
+}
+
+#[test]
+fn no_alternative_begins_if_one_copy_has_a_different_basis_or_shares_a_folder() {
+    let copies = Copies::new("compare-bases");
+    let mut request = copies.tree.request("top", 3, &TaskReport::Group);
+    request.alternatives = true;
+    for member in &mut request.assignments {
+        member.access = Some(DelegateAccess::Parent);
+    }
+    let drafts = ["c-a", "c-b", "c-c"].map(|id| copies.made(id, "top"));
+    let version = |index: usize, draft: &ProjectCopy, basis: &str| {
+        let mut copy = taken(draft, "", 7);
+        let details = crowbar_protocol::lever::Alternative {
+            project: draft.project.clone(),
+            source_identity: draft.source.identity.clone(),
+            working_identity: draft.working.identity.clone(),
+            basis: basis.into(),
+            observed: 7,
+            source_revision: None,
+            start_revision: None,
+            decision: 0,
+            chosen: None,
+        };
+        copy.alternative = Some(Box::new(TakenAlternative {
+            details,
+            paths: Default::default(),
+        }));
+        plan(&format!("child-{index}"), None, Some(copy))
+    };
+    for changed in 0..3 {
+        let plans = [0, 1, 2].map(|i| version(i, &drafts[i], if changed == i { "edited" } else { "original" }));
+        assert!(copies.begin(&request, &folder(), &plans).is_err());
+        let repeated = [0, 1, 2].map(|i| version(i, &drafts[if changed == i { (i + 1) % 3 } else { i }], "original"));
+        assert!(!request.matching_alternatives(&repeated));
+        assert!(copies.begin(&request, &folder(), &repeated).is_err());
+        assert_eq!(copies.count("tasks"), 0);
+        assert_eq!(copies.count("task_groups"), 0);
+        assert_eq!(copies.count("threads WHERE id LIKE 'child-%'"), 0);
+    }
+    let plans = [0, 1, 2].map(|i| version(i, &drafts[i], "original"));
+    let store = &copies.tree.store;
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER full BEFORE INSERT ON task_version_paths BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    assert!(copies.begin(&request, &folder(), &plans).is_err());
+    assert_eq!(copies.count("task_groups"), 0);
+    assert_eq!(copies.count("tasks"), 0);
+    store.conn.execute_batch("DROP TRIGGER full").unwrap();
+    let tasks = copies.begin(&request, &folder(), &plans).unwrap();
+    assert_eq!(tasks.len(), 3);
+    assert_eq!(copies.count("task_version_paths"), 1);
+    let group = &tasks[0].group;
+    assert!(
+        store
+            .version_paths("top", group, "original")
+            .unwrap()
+            .bytes()
+            .is_empty()
+    );
+    assert!(store.version_paths("other", group, "original").is_err());
+    assert!(store.version_paths("top", group, "different").is_err());
+    for (task, draft) in tasks.iter().zip(&drafts) {
+        let alternative = task.alternative().unwrap();
+        assert_eq!(alternative.basis, "original");
+        assert_eq!(alternative.working_identity, draft.working.identity);
+        assert!(alternative.chosen.is_none());
     }
 }
 
@@ -552,6 +624,7 @@ fn a_task_that_waited_starts_in_its_copy_or_goes_on_waiting() {
     let plans = [plan("a", None, None), later(Some(chosen))];
     let begun = copies.begin(&request, &folder(), &plans).unwrap().remove(1);
     let decided = TaskCopy {
+        alternative: None,
         preparing: false,
         made: None,
         why: Some("Because.".into()),

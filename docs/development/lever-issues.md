@@ -896,14 +896,14 @@ approaches or likely overlaps.
 
 [#1081](https://github.com/crowbaros/crowbaros/issues/1081) · **Needs** [L29](#l29-visit-a-childs-workspace-from-its-row), [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Up to three delegates of one request can each have [their own
-copy](../../lever/README.md#where-a-delegate-works), made while the parent
-waits. Nothing yet guarantees that the copies are identical, since another
-thread can edit between two of them.
-
-Give each alternative an independent writable copy and workspace. Let the
-person compare working versions, inspect changes and evidence, ask for
-another iteration or discard the alternatives.
+[Alternatives](../../lever/README.md#trying-alternatives) start together
+in separate writable copies of the same files. If the starting points
+disagree or the project has too few places, Lever gives out no briefs.
+The drawer and terminal [record a choice](../../lever/README.md#versions)
+of one or more versions with the reviewed turns, outcomes, starting points
+and working revisions. Applying the choice belongs to L35. The
+[scripted desktop route](../../lab/void/README.md#compare-versions)
+covers the visits, revision, choice, restart and removal.
 
 - Run three versions from the same starting state. Visit each one and revise
   one without changing the others or the original. Record the selection for

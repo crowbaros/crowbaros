@@ -398,6 +398,23 @@ fn a_layer_moves_once_its_margin_is_set() {
     assert!(place(".set_margin(top, right, bottom, left);") < place("state.surface.commit();"));
 }
 
+/// `patches/gpui-pre-0.3.15-layer-keyboard.patch`: a layer that is open takes
+/// the keyboard or lets go of it.
+#[test]
+fn a_layer_asks_for_the_keyboard_once_its_interactivity_is_set() {
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn set_layer_keyboard_interactivity("));
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let set = between(
+        &wayland,
+        "fn set_layer_keyboard_interactivity(",
+        "fn layer_keyboard_interactivity(",
+    );
+    let place = |what: &str| set.find(what).unwrap_or_else(|| panic!("{what} is missing"));
+    assert!(place("layer.keyboard_interactivity = keyboard;") < place("if layer.mapped {"));
+    assert!(place("wayland_keyboard_interactivity(keyboard)") < place("state.surface.commit();"));
+}
+
 /// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
 /// renderer gave it to the compositor, and one it could not present does not.
 #[test]

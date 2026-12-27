@@ -19,6 +19,7 @@ mod overlaps;
 mod places;
 mod removal;
 mod starts;
+mod versions;
 
 const PERSON: u64 = 5;
 const MODEL: &str = "example";

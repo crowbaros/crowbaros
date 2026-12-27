@@ -5,6 +5,7 @@
 //! that draws it, so the views are above this module and it names none.
 
 mod dock_apps;
+pub(crate) mod lock;
 pub(crate) mod motion;
 mod scripts;
 
@@ -218,7 +219,8 @@ pub(crate) struct Model {
     /// The link to the person's notification service, if the shell has one.
     pub(crate) notify_link: Option<notifications::Link>,
     pub(crate) timer: quick_timer::QuickTimer,
-    pub(crate) lock: Option<AnyWindowHandle>,
+    pub(crate) bar: Option<AnyWindowHandle>,
+    pub(crate) lock: Option<Entity<lock::Session>>,
     /// The Agent's surface, while it is up.
     pub(crate) agent_window: Option<AnyWindowHandle>,
     pub(crate) hidden_drawer: Option<(String, AnyWindowHandle)>,
@@ -330,6 +332,7 @@ impl Model {
             notify_window: None,
             notify_link: init.notify_link,
             timer: quick_timer::QuickTimer::default(),
+            bar: None,
             lock: None,
             agent_window: None,
             hidden_drawer: None,

@@ -1085,6 +1085,7 @@ fn group(key: &str) -> DelegateGroup {
         purpose: None,
         messages: false,
         earlier_turns: false,
+        alternatives: false,
         history: None,
         report: crowbar_protocol::lever::TaskReport::Each,
         assignments: Vec::new(),

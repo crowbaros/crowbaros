@@ -167,6 +167,11 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                     }
                 }
                 FolderAction::Manage => "manage-copies".into(),
+                FolderAction::Compare { group, .. } => format!("compare-versions:{group}"),
+                FolderAction::RefreshVersions => "check-versions".into(),
+                FolderAction::ToggleVersion { task, .. } => format!("choose-version:{task}"),
+                FolderAction::OpenVersion { task, .. } => format!("open-version:{task}"),
+                FolderAction::SaveVersions { .. } => "save-versions".into(),
                 FolderAction::Review(target) => match target {
                     crowbar_protocol::lever::ReviewCopies::Project { .. } => "review-copies".into(),
                     crowbar_protocol::lever::ReviewCopies::Copy { id, .. } => format!("review-copy:{id}"),
@@ -916,7 +921,7 @@ impl AgentSurface {
         } = spec;
         let control = control_id(&action);
         let in_thread = !matches!(&action, ThreadAction::WorkFolder(choice)
-            if *choice != crate::agent::controller::FolderAction::ShowFork)
+            if !matches!(choice, crate::agent::controller::FolderAction::ShowFork | crate::agent::controller::FolderAction::Compare { .. }))
             && !matches!(
                 action,
                 ThreadAction::FocusProject(_)
