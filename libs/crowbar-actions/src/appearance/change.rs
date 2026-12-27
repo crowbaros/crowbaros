@@ -113,9 +113,8 @@ pub(super) fn apply_as(
 /// Return to the desktop before the last change. A second Undo brings the change back.
 pub fn undo(paths: &AppearancePaths, expected_revision: Option<u64>) -> Result<SaveResult, ActionError> {
     let mut lock = revision::lock_at(paths, expected_revision)?;
-    let before = lock.current().clone();
     lock.undo().map_err(revision::store_error)?;
-    Ok(finish(paths, lock, Some(&before), true, false))
+    Ok(finish(paths, lock, true, false))
 }
 
 /// Show the theme's next background.
@@ -183,12 +182,12 @@ fn replace(
     change: DesktopChange<'_>,
 ) -> Result<SaveResult, ActionError> {
     let mut lock = revision::lock(paths)?;
-    let (shown, before) = (expected.choice(), lock.current().clone());
-    if !is_same(shown, &before) || shown.last_reset() != before.last_reset() {
+    let (shown, saved) = (expected.choice(), lock.current());
+    if !is_same(shown, saved) || shown.last_reset() != saved.last_reset() {
         return Err(replaced());
     }
     let changed = lock.publish(change).map_err(revision::store_error)?;
-    Ok(finish(paths, lock, Some(&before), changed, false))
+    Ok(finish(paths, lock, changed, false))
 }
 
 /// Release the pinned wallpaper the person saw and return to the theme's own background.

@@ -39,20 +39,13 @@ pub fn get(paths: &AppearancePaths) -> Result<Appearance, ActionError> {
 pub fn reset(paths: &AppearancePaths) -> Result<SaveResult, ActionError> {
     let from_agent = crate::root_helper::thread_id_from_env().is_some();
     let store = paths.theme_store();
-    let before = store.display_appearance().ok();
     let lock = store.reset_appearance(from_agent).map_err(store_error)?;
-    Ok(finish(paths, lock, before.as_ref(), true, true))
+    Ok(finish(paths, lock, true, true))
 }
 
-pub(super) fn finish(
-    paths: &AppearancePaths,
-    lock: AppearanceLock,
-    before: Option<&SavedAppearance>,
-    changed: bool,
-    reload: bool,
-) -> SaveResult {
+pub(super) fn finish(paths: &AppearancePaths, lock: AppearanceLock, changed: bool, reload: bool) -> SaveResult {
     let saved = lock.current().clone();
-    let lock_screen_change = before.and_then(|before| lock_screen_change(before, &saved));
+    let lock_screen_change = lock.replaced().and_then(|before| lock_screen_change(before, &saved));
     let applications = projection::project(paths, lock, reload);
     let store = paths.theme_store();
     SaveResult {

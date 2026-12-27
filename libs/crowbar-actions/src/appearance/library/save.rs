@@ -290,7 +290,7 @@ pub fn delete_theme(paths: &AppearancePaths, id: &str, expected_version: &str) -
     let desktop = deleted
         .desktop_theme
         .is_some()
-        .then(|| finish(paths, lock, None, true, false));
+        .then(|| finish(paths, lock, true, false));
     Ok(ThemeDeletion {
         id: id.to_owned(),
         hidden: deleted.hidden,

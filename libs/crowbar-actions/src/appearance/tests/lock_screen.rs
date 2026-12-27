@@ -359,6 +359,72 @@ fn deleting_a_theme_leaves_its_picture_on_the_lock_screen() {
 }
 
 #[test]
+fn a_filename_names_the_applied_theme_on_both_even_when_that_theme_was_deleted() {
+    let fx = Fixture::new();
+    fx.save_own_themes();
+    let delete = |id: &str| {
+        apply(&fx.paths, &theme(id)).unwrap();
+        let version = fx.paths.theme_store().get_theme(id).unwrap().version();
+        library::delete_theme(&fx.paths, id, &version).unwrap();
+        undo(&fx.paths, None).unwrap();
+        assert_eq!(get(&fx.paths).unwrap().theme_id, id);
+    };
+    let changes = |file: &str| [wallpaper(file), own(file)];
+
+    delete("nord");
+    for change in changes("quiet-signal.png") {
+        apply(&fx.paths, &change).unwrap();
+    }
+    let shown = get(&fx.paths).unwrap();
+    let choice = Some("nord/quiet-signal.png".to_owned());
+    assert_eq!(
+        (shown.wallpaper_choice, shown.lock_screen.wallpaper_choice),
+        (choice.clone(), choice)
+    );
+    for change in changes("nord/quiet-signal.png") {
+        let change = AppearanceChange {
+            wallpaper: change
+                .wallpaper
+                .map(|_| WallpaperChange::from("nord/quiet-signal.png".to_owned())),
+            ..change
+        };
+        let error = apply(&fx.paths, &change).unwrap_err();
+        assert!(error.message.contains("This theme was deleted."), "{error}");
+    }
+
+    delete("fixture");
+    let saved = fx.revision();
+    for change in changes("first.png") {
+        let error = apply(&fx.paths, &change).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict);
+        assert!(error.message.contains("no longer in the library"), "{error}");
+    }
+    assert_eq!(fx.revision(), saved);
+}
+
+#[test]
+fn a_reset_says_what_it_did_to_the_lock_screen_even_when_the_desktops_picture_is_damaged() {
+    for damaged in [false, true] {
+        let fx = Fixture::new();
+        fx.save_own_themes();
+        fx.pin(ORANGE);
+        apply(&fx.paths, &own("@solid")).unwrap();
+        if damaged {
+            let store = fx.paths.theme_store();
+            let picture = store.display_appearance().unwrap().wallpaper_file(&store).unwrap();
+            fs::remove_file(&picture).unwrap();
+            fs::write(&picture, b"damaged").unwrap();
+            assert_eq!(get(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+        }
+        let follows = "The lock screen follows the desktop wallpaper again.";
+        assert_eq!(reset(&fx.paths).unwrap().lock_screen_change.as_deref(), Some(follows));
+        assert_eq!(reset(&fx.paths).unwrap().lock_screen_change, None);
+        let owns = "The lock screen has its own wallpaper now.";
+        assert_eq!(undo(&fx.paths, None).unwrap().lock_screen_change.as_deref(), Some(owns));
+    }
+}
+
+#[test]
 fn a_desktop_preview_shows_and_keeps_the_lock_screen_as_it_is_saved() {
     let fx = Fixture::new();
     fx.save_own_themes();

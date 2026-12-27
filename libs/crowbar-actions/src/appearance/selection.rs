@@ -139,9 +139,16 @@ impl Chosen {
                 PersonalPicture::read(&paths.own_wallpaper(source)?)?,
             ));
         };
-        let theme = listed(store, id)?;
+        Self::of_theme(store, listed(store, id)?, file)
+    }
+
+    fn of_theme(store: &ThemeStore, theme: Theme, file: &str) -> Result<Self, ActionError> {
         let background = Background::stage(store, &theme, file)?;
-        Ok(Self::Listed(Box::new(theme), source.clone(), background))
+        let source = Source::Theme {
+            id: theme.id.clone(),
+            file: file.to_owned(),
+        };
+        Ok(Self::Listed(Box::new(theme), source, background))
     }
 
     fn is_unchanged(&self, store: &ThemeStore) -> bool {
@@ -221,9 +228,7 @@ impl Selection {
             (None, Some(theme)) if draws_its_picture(&store, &saved, theme) => Picture::Keep,
             (wallpaper, Some(theme)) => own_picture(&store, &saved, theme, wallpaper)?,
             (wallpaper, None) => {
-                let applied = store.get_theme(saved.theme_id()).ok_or_else(|| {
-                    ActionError::conflict("The applied theme is no longer in the library. Choose a theme first.")
-                })?;
+                let applied = applied(&store, &saved)?;
                 if matches!(wallpaper, Some(WallpaperChange::Follow)) && !stays(&saved, Some(&applied.id)) {
                     return Err(ActionError::invalid_input(
                         "The desktop shows the theme's own wallpaper already.",
@@ -255,16 +260,15 @@ impl Selection {
             Some(LockWallpaperChange::Plain(kind)) => LockScreen::Chosen(Chosen::Plain(*kind)),
             Some(LockWallpaperChange::Picture(source)) => LockScreen::Chosen(Chosen::read(paths, &store, source)?),
             Some(LockWallpaperChange::Background(file)) => {
-                let id = match &self.theme {
-                    Some(theme) => theme.id.clone(),
+                let theme = match &self.theme {
+                    Some(theme) => theme.clone(),
                     None => {
-                        let applied = self.saved.theme_id().to_owned();
-                        self.lock_background_of = Some(applied.clone());
+                        let applied = applied(&store, &self.saved)?;
+                        self.lock_background_of = Some(applied.id.clone());
                         applied
                     }
                 };
-                let source = Source::Theme { id, file: file.clone() };
-                LockScreen::Chosen(Chosen::read(paths, &store, &source)?)
+                LockScreen::Chosen(Chosen::of_theme(&store, theme, file)?)
             }
         };
         Ok(self)
@@ -307,9 +311,8 @@ impl Selection {
         mut lock: AppearanceLock,
         edits: Edits,
     ) -> Result<SaveResult, ActionError> {
-        let before = lock.current().clone();
         let preferences = (!edits.preferences.is_empty()).then(|| {
-            let mut preferences = *before.preferences();
+            let mut preferences = *lock.current().preferences();
             edits.preferences.apply(&mut preferences);
             preferences
         });
@@ -360,7 +363,7 @@ impl Selection {
                 lock_setup: edits.lock_setup,
             })
             .map_err(revision::store_error)?;
-        Ok(finish(paths, lock, Some(&before), changed, false))
+        Ok(finish(paths, lock, changed, false))
     }
 }
 
@@ -369,6 +372,12 @@ pub(super) fn stays(saved: &SavedAppearance, theme: Option<&str>) -> bool {
     let bundled = |info: &wallpaper::Info| info.origin == wallpaper::Origin::Bundled;
     let is_own = shown.source.is_none() && saved.wallpaper_info().is_none_or(bundled);
     shown.keep || shown.plain.is_some() || (theme == Some(saved.theme_id()) && !is_own)
+}
+
+fn applied(store: &ThemeStore, saved: &SavedAppearance) -> Result<Theme, ActionError> {
+    store
+        .get_theme(saved.theme_id())
+        .ok_or_else(|| ActionError::conflict("The applied theme is no longer in the library. Choose a theme first."))
 }
 
 fn listed(store: &ThemeStore, id: &str) -> Result<Theme, ActionError> {
