@@ -278,6 +278,10 @@ impl State {
         Ok(state)
     }
 
+    pub(crate) fn mirrors_show_lock(&self) -> bool {
+        self.backend.as_ref().is_none_or(|backend| backend.mirrors_show_lock())
+    }
+
     /// Hands work to the compositor from another thread.
     pub fn remote(&self) -> Remote<State> {
         self.remote.clone()

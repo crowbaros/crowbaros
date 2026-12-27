@@ -236,12 +236,7 @@ impl State {
     /// The outputs that do not yet show the session locked, by name.
     pub(crate) fn lock_not_shown_on(&self) -> Vec<String> {
         let mut waiting = self.lock.not_shown_on(&self.outputs);
-        if self.locked()
-            && self
-                .backend
-                .as_ref()
-                .is_some_and(|backend| !backend.mirrors_show_lock())
-        {
+        if self.locked() && !self.mirrors_show_lock() {
             waiting.push("mirror".into());
         }
         waiting

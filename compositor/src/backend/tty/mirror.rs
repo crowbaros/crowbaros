@@ -231,6 +231,7 @@ impl Tty {
         };
         let image = Arc::new(frame);
         for card in self.mirrors.iter_mut().filter(|card| card.demand.due()) {
+            card.demand.locked &= state.locked();
             card.send(Request::Frame(image.clone(), state.locked()));
         }
     }
