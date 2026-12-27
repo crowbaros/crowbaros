@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS points (
     missing TEXT NOT NULL,
     partial INTEGER NOT NULL,
     stopped INTEGER NOT NULL,
+    staged INTEGER NOT NULL DEFAULT 0,
     ended INTEGER NOT NULL DEFAULT 0,
     interrupted INTEGER NOT NULL DEFAULT 0
 );
@@ -68,6 +69,9 @@ pub(super) struct Point {
     pub(super) missing: BTreeSet<PathBuf>,
     pub(super) partial: bool,
     pub(super) stopped: bool,
+    /// Whether a restore had every file ready, so that it may have begun to
+    /// swap them in.
+    pub(super) staged: bool,
     pub(super) ended: bool,
 }
 
@@ -264,6 +268,11 @@ impl Book {
                 stopped: snapshot.is_stopped(),
             }
             .insert(&tx)?;
+            for (path, mode) in &snapshot.folders {
+                if let Some(path) = path.to_str() {
+                    keep_folder(&tx, &start.point, path, *mode)?;
+                }
+            }
             for (path, entry, bytes) in &files {
                 insert_file(&tx, &start.point, false, path, Some(*entry), None)?;
                 if let Some(bytes) = bytes {
@@ -272,8 +281,7 @@ impl Book {
             }
             tx.commit()
         };
-        save(&mut self.conn).map_err(|error| storage(&error))?;
-        self.retain()
+        save(&mut self.conn).map_err(|error| storage(&error))
     }
 
     pub(super) fn save_end(&mut self, point: &str, ending: &Ending) -> Result<(), ProjectError> {
@@ -312,7 +320,7 @@ impl Book {
         self.drop_unused().map_err(|error| storage(&error))
     }
 
-    fn retain(&self) -> Result<(), ProjectError> {
+    pub(super) fn retain(&self) -> Result<(), ProjectError> {
         self.retain_within(MAX_POINTS, MAX_KEPT)
             .map_err(|error| storage(&error))
     }
@@ -355,31 +363,34 @@ impl Book {
         let row = self
             .conn
             .query_row(
-                "SELECT id,at,parent,scope,missing,partial,stopped,ended FROM points WHERE id=?1",
+                "SELECT id,at,parent,scope,missing,partial,stopped,ended,staged FROM points WHERE id=?1",
                 [id],
                 |row| {
                     Ok((
                         (row.get(0)?, row.get(1)?, row.get(2)?),
                         (row.get::<_, String>(3)?, row.get::<_, String>(4)?),
-                        (row.get(5)?, row.get(6)?, row.get(7)?),
+                        (row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?),
                     ))
                 },
             )
             .optional()
             .map_err(|error| storage(&error))?;
-        row.map(|((id, at, parent), (scope, missing), (partial, stopped, ended))| {
-            let unreadable = |_| ProjectError::Storage("A saved recovery point could not be read.".into());
-            Ok(Point {
-                id,
-                at,
-                parent,
-                scope: serde_json::from_str(&scope).map_err(unreadable)?,
-                missing: serde_json::from_str(&missing).map_err(unreadable)?,
-                partial,
-                stopped,
-                ended,
-            })
-        })
+        row.map(
+            |((id, at, parent), (scope, missing), (partial, stopped, ended, staged))| {
+                let unreadable = |_| ProjectError::Storage("A saved recovery point could not be read.".into());
+                Ok(Point {
+                    id,
+                    at,
+                    parent,
+                    scope: serde_json::from_str(&scope).map_err(unreadable)?,
+                    missing: serde_json::from_str(&missing).map_err(unreadable)?,
+                    partial,
+                    stopped,
+                    staged,
+                    ended,
+                })
+            },
+        )
         .transpose()
     }
 
@@ -423,6 +434,14 @@ impl Book {
             .collect()
     }
 
+    /// The permissions of the folders there were before a turn.
+    pub(super) fn folders(&self, point: &str) -> rusqlite::Result<BTreeMap<String, u32>> {
+        self.conn
+            .prepare_cached("SELECT path,mode FROM files WHERE point=?1 AND after=0 AND digest IS NULL")?
+            .query_map([point], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     /// Contents as they were saved, or none when they were not kept or no
     /// longer match.
     pub(super) fn contents(&self, digest: &Digest) -> rusqlite::Result<Option<Vec<u8>>> {
@@ -437,7 +456,7 @@ impl Book {
     pub(super) fn restores(&self, point: &str) -> rusqlite::Result<Vec<(String, i64, u32, bool)>> {
         self.conn
             .prepare_cached(
-                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1),interrupted
+                "SELECT id,at,(SELECT count(*) FROM files WHERE point=points.id AND after=1),interrupted OR NOT ended
                  FROM points WHERE parent=?1 ORDER BY number DESC LIMIT 32",
             )?
             .query_map([point], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
@@ -498,6 +517,12 @@ pub(super) fn insert_file(
             entry.map_or(0, |entry| entry.mode),
             temporary
         ])?;
+    Ok(())
+}
+
+fn keep_folder(conn: &Connection, point: &str, path: &str, mode: u32) -> rusqlite::Result<()> {
+    conn.prepare_cached("INSERT INTO files(point,after,path,mode) VALUES (?1,0,?2,?3)")?
+        .execute(params![point, path, mode])?;
     Ok(())
 }
 

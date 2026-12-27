@@ -241,10 +241,7 @@ impl<'a> Recorded<'a> {
         self.store.recovery_point(target)
     }
 
-    pub(super) fn reported_edits(
-        &self,
-        target: &crate::store::ChangeTarget,
-    ) -> Result<crate::project::recovery::Reported, ProjectError> {
+    pub(super) fn reported_edits(&self, target: &crate::store::ChangeTarget) -> crate::project::recovery::ReadReports {
         self.store.reported_edits(target)
     }
 

@@ -105,6 +105,7 @@ pub(crate) struct Snapshot {
     ancestors: Vec<Folder>,
     pub(crate) files: BTreeMap<PathBuf, Contents>,
     pub(crate) modes: BTreeMap<PathBuf, u32>,
+    pub(crate) folders: BTreeMap<PathBuf, u32>,
     pub(crate) skipped: BTreeSet<PathBuf>,
     incomplete: bool,
     stopped: bool,
@@ -331,6 +332,7 @@ impl Scan<'_> {
     fn visit(&mut self, dir: &File, path: &Path, depth: usize) -> Result<(), ProjectError> {
         let before = dir.metadata()?;
         self.ignores.read(dir, path)?;
+        self.snapshot.folders.insert(self.relative(path), before.mode() & 0o777);
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
             let name = OsStr::from_bytes(entry.file_name().to_bytes());

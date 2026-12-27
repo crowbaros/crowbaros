@@ -51,9 +51,16 @@ impl Keeper {
                             let _restoring = lock.lock();
                             settle(book)
                         }
-                        Some(Task::Start(start)) => book.save_start(&start),
+                        Some(Task::Start(start)) => {
+                            book.save_start(&start)?;
+                            let _restoring = lock.lock();
+                            book.retain()
+                        }
                         Some(Task::End(point, ending)) => book.save_end(&point, &ending),
-                        Some(Task::Prune(live)) => book.prune(&live),
+                        Some(Task::Prune(live)) => {
+                            let _restoring = lock.lock();
+                            book.prune(&live)
+                        }
                         Some(Task::Settled(_)) => Ok(()),
                     }
                 };

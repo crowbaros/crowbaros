@@ -8126,8 +8126,9 @@ account alone. It keeps the 32 newest points of each project and up to 1 GiB
 of contents, and drops the oldest first. It keeps no point when that would
 leave less than 512 MiB free, and says so in its log without naming files.
 Deleting a thread deletes its points. A restored file gets a new inode, so
-extended attributes and access lists don't come back. A folder that the turn
-made stays, empty.
+extended attributes and access lists don't come back. A folder that has to be
+made again gets the permissions it had. A folder that the turn made stays,
+empty.
 
 #### `read-text`
 

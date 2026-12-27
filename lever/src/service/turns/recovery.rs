@@ -74,7 +74,7 @@ impl Service {
             point,
             restore,
             registered,
-            reported: record.reported_edits(&target)?,
+            reports: record.reported_edits(&target),
             project: target.project,
             scope: target.scope,
             act,

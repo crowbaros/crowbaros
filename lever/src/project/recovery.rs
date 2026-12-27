@@ -20,8 +20,10 @@ use crowbar_protocol::lever::{
 use keep::{Book, Digest, Entry, Point, lost, storage};
 use restore::{Found, Now, Places, Restore, Wanted};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_FILES: usize = 1000;
@@ -29,7 +31,8 @@ const MAX_NOT_COVERED: usize = 64;
 const MAX_MERGED: usize = 512 * 1024;
 const LOOK_LIMITS: TimeLimits = TimeLimits::new(Duration::from_secs(3), Duration::from_secs(1));
 
-/// Who reported edits, by full path.
+/// Who reported edits, by full path. Later edits include those of the turn's
+/// own thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reported {
     pub(crate) own: BTreeSet<String>,
@@ -37,6 +40,49 @@ pub(crate) struct Reported {
     pub(crate) since: BTreeMap<String, BTreeSet<String>>,
     pub(crate) other_acts: u32,
 }
+
+impl Reported {
+    /// Names every file by its real path, since a thread can work through a
+    /// link to the folder. Only files with one of the `names` are kept.
+    fn resolved(self, names: &BTreeSet<OsString>) -> Self {
+        let mut folders = HashMap::new();
+        let mut real = |path: &str| {
+            let path = Path::new(path);
+            let (parent, name) = (path.parent()?, path.file_name()?);
+            if !names.contains(name) {
+                return None;
+            }
+            let folder = folders.entry(parent.to_owned()).or_insert_with(|| real_folder(parent));
+            folder.join(name).to_str().map(str::to_owned)
+        };
+        let mut by_thread = |edits: BTreeMap<String, BTreeSet<String>>| {
+            let mut resolved: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (path, threads) in edits {
+                if let Some(path) = real(&path) {
+                    resolved.entry(path).or_default().extend(threads);
+                }
+            }
+            resolved
+        };
+        Self {
+            during: by_thread(self.during),
+            since: by_thread(self.since),
+            own: self.own.iter().filter_map(|path| real(path)).collect(),
+            other_acts: self.other_acts,
+        }
+    }
+}
+
+fn real_folder(folder: &Path) -> PathBuf {
+    let real = folder.ancestors().find_map(|part| {
+        let rest = folder.strip_prefix(part).ok()?;
+        Some(part.canonicalize().ok()?.join(rest))
+    });
+    real.unwrap_or_else(|| folder.to_owned())
+}
+
+/// Reads who reported edits, away from the thread that serves requests.
+pub(crate) type ReadReports = Arc<dyn Fn() -> Result<Reported, ProjectError> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) enum Act {
@@ -54,7 +100,7 @@ pub(crate) struct RecoveryJob {
     pub(crate) restore: Option<String>,
     pub(crate) scope: Scope,
     pub(crate) registered: Vec<String>,
-    pub(crate) reported: Reported,
+    pub(crate) reports: ReadReports,
     pub(crate) act: Act,
     pub(crate) now: i64,
 }
@@ -111,7 +157,7 @@ impl RecoveryJob {
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        if point.ended {
+        if point.ended || point.parent.is_some() {
             let changes = book.changes(&point.id).map_err(|error| storage(&error))?;
             let candidates = changes
                 .into_iter()
@@ -123,7 +169,13 @@ impl RecoveryJob {
                 .collect();
             return Ok((candidates, point.partial, missing));
         }
-        let now = history::capture(&self.scope, &self.registered, LOOK_LIMITS);
+        let main = point.scope.folders.first();
+        let scope = Scope {
+            cwd: main.map_or_default(|folder| folder.path.clone()),
+            folders: point.scope.folders.clone(),
+            ..self.scope.clone()
+        };
+        let now = history::capture(&scope, &self.registered, LOOK_LIMITS);
         let before = book.starting(&point.id).map_err(|error| storage(&error))?;
         let covered = |path: &str| {
             let path = Path::new(path);
@@ -168,14 +220,15 @@ impl RecoveryJob {
         ))
     }
 
-    fn planned(&self, book: &Book, places: &Places<'_>, base: &Path, file: Candidate) -> rusqlite::Result<Planned> {
+    fn planned(
+        &self,
+        book: &Book,
+        (places, base): (&Places<'_>, &Path),
+        reported: &Reported,
+        file: Candidate,
+    ) -> rusqlite::Result<Planned> {
         let now = places.look(&file.path);
         let full = base.join(&file.path).to_string_lossy().into_owned();
-        let reported = if self.restore.is_some() {
-            &Reported::default()
-        } else {
-            &self.reported
-        };
         let named = |by: &BTreeMap<String, BTreeSet<String>>| by.get(&full).cloned().unwrap_or_default();
         let (during, since) = (named(&reported.during), named(&reported.since));
         let kept = file.before.map_or(Ok(true), |before| book.has(&before.digest))?;
@@ -244,7 +297,11 @@ impl RecoveryJob {
                 kind,
                 outcome,
                 conflict,
-                threads: during.union(&since).cloned().collect(),
+                threads: during
+                    .union(&since)
+                    .filter(|thread| **thread != self.thread)
+                    .cloned()
+                    .collect(),
             },
             now: now.entry(),
             then,
@@ -254,9 +311,15 @@ impl RecoveryJob {
     fn plan(&self, book: &Book, point: &Point, places: &Places<'_>) -> Result<Plan, ProjectError> {
         let base = point.base()?;
         let (candidates, incomplete, missing) = self.candidates(book, point)?;
+        let reported = if self.restore.is_some() {
+            Reported::default()
+        } else {
+            let names = candidates.iter().filter_map(|file| Path::new(&file.path).file_name());
+            (self.reports)()?.resolved(&names.map(ToOwned::to_owned).collect())
+        };
         let mut files = candidates
             .into_iter()
-            .map(|file| self.planned(book, places, base, file))
+            .map(|file| self.planned(book, (places, base), &reported, file))
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|error| storage(&error))?;
         files.sort_by_key(|file| file.shown.outcome == RecoveryOutcome::Unchanged);
@@ -286,11 +349,7 @@ impl RecoveryJob {
             incomplete,
             not_covered_count: missing.len() as u32,
             not_covered: missing.into_iter().take(MAX_NOT_COVERED).collect(),
-            other_acts: if self.restore.is_none() {
-                self.reported.other_acts
-            } else {
-                0
-            },
+            other_acts: reported.other_acts,
             restores: restores
                 .into_iter()
                 .map(|(id, at, files, interrupted)| RecoveryRecord {
@@ -397,6 +456,7 @@ impl RecoveryJob {
                 parent: &self.point,
                 at: self.now,
                 scope: &point.scope,
+                folders: book.folders(&self.point).map_err(|error| storage(&error))?,
                 wanted,
             };
             done = restore.run(&mut book, &places)?;

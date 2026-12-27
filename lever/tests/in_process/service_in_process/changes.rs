@@ -834,6 +834,27 @@ fn the_person_puts_back_a_turns_files_after_a_restart_and_keeps_what_came_later(
 }
 
 #[test]
+fn the_next_turn_of_the_same_thread_is_a_later_edit_even_within_a_second() {
+    let mut h = ProjectTurn::start();
+    h.wait_for_prompt(1);
+    h.reports("chapter");
+    fs::write(h.root.0.join("chapter"), "turn one\ntwo\nthree\nfour\n").unwrap();
+    h.finish(1, TurnOutcome::Done);
+    h.person(json!({"op":"send","thread":h.thread,"text":"Again"}));
+    h.wait_for_prompt(2);
+    h.reports("chapter");
+    fs::write(h.root.0.join("chapter"), "turn one\ntwo\nthree\nturn two\n").unwrap();
+    h.finish(2, TurnOutcome::Done);
+    let second = h.before(2);
+    assert_eq!(outcomes(&second), [("chapter", "restores")], "{second}");
+    assert!(second["files"][0].get("threads").is_none(), "{second}");
+    let first = h.before(1);
+    assert_ne!(first["files"][0]["conflict"], "shared", "{first}");
+    assert!(first["files"][0].get("threads").is_none(), "{first}");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn the_files_kept_for_a_thread_go_when_it_is_deleted() {
     let mut h = ProjectTurn::start();
     h.wait_for_prompt(1);

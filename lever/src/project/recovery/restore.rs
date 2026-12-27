@@ -2,14 +2,14 @@ use super::super::ProjectError;
 use super::super::copies;
 use super::super::entries::{READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::super::history::Scope;
-use super::keep::{Book, Change, Digest, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
+use super::keep::{Book, Change, Entry, NewPoint, Point, Trouble, insert_file, keep, lost, storage};
 use crowbar_protocol::lever::{CopyFolder, DirectoryIdentity};
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, mkdirat, openat, renameat_with, statat, unlinkat,
+    AtFlags, FileType, Mode, OFlags, RenameFlags, chmodat, fchmod, mkdirat, openat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -146,11 +146,7 @@ impl<'a> Places<'a> {
 
     /// The folder a file is in, or none when that folder is gone. With
     /// `made`, folders that are missing are made and listed there.
-    pub(super) fn place(
-        &self,
-        path: &str,
-        mut made: Option<&mut Vec<(File, OsString)>>,
-    ) -> Result<Option<Place>, Trouble> {
+    pub(super) fn place(&self, path: &str, mut made: Option<&mut Vec<Made>>) -> Result<Option<Place>, Trouble> {
         let unsafe_place = || Trouble(lost("A file is no longer in a folder that Lever can change."));
         let full = self.base.join(path);
         if self.scope.excluded.iter().any(|other| full.starts_with(other)) {
@@ -168,14 +164,20 @@ impl<'a> Places<'a> {
             }
         }
         let name = parts.pop().ok_or_else(unsafe_place)?.to_owned();
+        let mut at = root.clone();
         for part in parts {
+            at.push(part);
             let next = match openat(&folder, part, FOLDER, Mode::empty()) {
                 Err(Errno::NOENT) => {
                     let Some(made) = &mut made else {
                         return Ok(None);
                     };
-                    mkdirat(&folder, part, Mode::from_raw_mode(0o777))?;
-                    made.push((folder.try_clone()?, part.to_owned()));
+                    mkdirat(&folder, part, Mode::from_raw_mode(0o700))?;
+                    made.push(Made {
+                        parent: folder.try_clone()?,
+                        name: part.to_owned(),
+                        path: at.strip_prefix(self.base).unwrap_or(&at).to_string_lossy().into_owned(),
+                    });
                     openat(&folder, part, FOLDER, Mode::empty())?
                 }
                 next => next?,
@@ -214,7 +216,17 @@ pub(super) struct Restore<'a> {
     pub(super) parent: &'a str,
     pub(super) at: i64,
     pub(super) scope: &'a Scope,
+    /// The permissions of folders as they were, for those that must be made
+    /// again.
+    pub(super) folders: BTreeMap<String, u32>,
     pub(super) wanted: Vec<Wanted>,
+}
+
+/// A folder that a restore made. It is private until the restore is done.
+pub(super) struct Made {
+    parent: File,
+    name: OsString,
+    path: String,
 }
 
 #[derive(Default)]
@@ -298,7 +310,7 @@ impl Restore<'_> {
     pub(super) fn stage(
         &self,
         places: &Places<'_>,
-        made: &mut Vec<(File, OsString)>,
+        made: &mut Vec<Made>,
         staged: &mut Vec<Place>,
     ) -> Result<(), Trouble> {
         for (index, file) in self.wanted.iter().enumerate() {
@@ -355,15 +367,18 @@ impl Restore<'_> {
     pub(super) fn run(&self, book: &mut Book, places: &Places<'_>) -> Result<Done, ProjectError> {
         self.record(book).map_err(|error| storage(&error))?;
         let (mut made, mut staged) = (Vec::new(), Vec::new());
-        if let Err(trouble) = self.stage(places, &mut made, &mut staged) {
+        let ready = self.stage(places, &mut made, &mut staged).and_then(|()| {
+            book.conn
+                .execute("UPDATE points SET staged=1 WHERE id=?1", [&self.id])
+                .map_err(Trouble::from)
+        });
+        if let Err(trouble) = ready {
             for (index, place) in staged.iter().enumerate() {
                 if self.wanted[index].then.is_some() {
                     remove(place, OsStr::new(&self.temporary(index)));
                 }
             }
-            for (folder, name) in made.iter().rev() {
-                let _ = unlinkat(folder, name, AtFlags::REMOVEDIR);
-            }
+            remove_empty(&made);
             let _ = book.conn.execute("DELETE FROM points WHERE id=?1", [&self.id]);
             return Err(trouble.0);
         }
@@ -380,23 +395,45 @@ impl Restore<'_> {
                 }
             }
         }
-        for (folder, name) in made.iter().rev() {
-            let _ = unlinkat(folder, name, AtFlags::REMOVEDIR);
+        remove_empty(&made);
+        for folder in made.iter().rev() {
+            if let Some(mode) = self.folders.get(&folder.path) {
+                let _ = chmodat(
+                    &folder.parent,
+                    &folder.name,
+                    Mode::from_raw_mode(*mode),
+                    AtFlags::empty(),
+                );
+            }
         }
-        finish(book, &self.id, &done.left, false).map_err(|error| storage(&error))?;
+        let _ = finish(book, &self.id, &done.left, Ended::Whole);
         done.left.extend(beside_kept);
         Ok(done)
     }
 }
 
-fn finish(book: &mut Book, id: &str, left: &[String], interrupted: bool) -> rusqlite::Result<()> {
+fn remove_empty(made: &[Made]) {
+    for folder in made.iter().rev() {
+        let _ = unlinkat(&folder.parent, &folder.name, AtFlags::REMOVEDIR);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Whole,
+    Interrupted,
+    /// Some of it could not be looked at yet.
+    NotYet,
+}
+
+fn finish(book: &mut Book, id: &str, left: &[String], ended: Ended) -> rusqlite::Result<()> {
     let tx = book.conn.transaction()?;
     for path in left {
         tx.execute("DELETE FROM files WHERE point=?1 AND path=?2", [id, path])?;
     }
     tx.execute(
-        "UPDATE points SET ended=1,interrupted=?2 WHERE id=?1",
-        rusqlite::params![id, interrupted],
+        "UPDATE points SET ended=?2,interrupted=?3 WHERE id=?1",
+        rusqlite::params![id, ended != Ended::NotYet, ended != Ended::Whole],
     )?;
     tx.execute(
         "DELETE FROM points WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM files WHERE point=?1)",
@@ -406,42 +443,47 @@ fn finish(book: &mut Book, id: &str, left: &[String], interrupted: bool) -> rusq
 }
 
 /// Cleans up one file of a restore that stopped partway. Returns whether the
-/// file was put back.
-fn settle_file(places: &Places<'_>, change: &Change) -> Result<bool, Trouble> {
+/// file may have been replaced, so that what it held must stay on record.
+fn settle_file(places: &Places<'_>, change: &Change, staged: bool) -> Result<bool, Trouble> {
     let Some(temporary) = change.temporary.as_deref().map(OsStr::new) else {
-        return Ok(false);
+        return Ok(true);
     };
     let Some(place) = places.place(&change.path, None)? else {
-        return Ok(change.after.is_none());
+        return Ok(staged);
     };
     let beside = read(&place.folder, temporary);
-    let now = read(&place.folder, &place.name);
-    let digest = |entry: Option<Entry>| entry.map(|entry| entry.digest);
-    let was: Option<Digest> = digest(beside.entry());
-    match beside {
-        Now::Absent => {}
-        Now::File(_) if was == digest(change.after) || was == digest(change.before) => {
+    if !staged {
+        if change.after.is_some() {
             remove(&place, temporary);
         }
-        _ if now.holds(change.after) => {
-            put_back(&place, temporary, change.after);
-            return Ok(false);
-        }
-        _ if now.holds(change.before) => remove(&place, temporary),
-        _ => {}
+        return Ok(false);
     }
-    Ok(now.holds(change.after))
+    let now = read(&place.folder, &place.name);
+    if matches!(beside, Now::Absent) {
+        return Ok(change.after.is_some() || !now.holds(change.before));
+    }
+    if change.before.is_some() && beside.holds(change.before) {
+        remove(&place, temporary);
+        return Ok(true);
+    }
+    if change.after.is_some() && beside.holds(change.after) {
+        remove(&place, temporary);
+        return Ok(false);
+    }
+    Ok(!now.holds(change.after) || put_back(&place, temporary, change.after) != Swapped::Left)
 }
 
 fn settle_one(book: &mut Book, point: &Point) -> Result<(), Trouble> {
     let places = Places::open(point.base()?, &point.scope, &point.scope, &[])?;
-    let mut left = Vec::new();
+    let (mut left, mut ended) = (Vec::new(), Ended::Interrupted);
     for change in book.changes(&point.id)? {
-        if !settle_file(&places, &change)? {
-            left.push(change.path);
+        match settle_file(&places, &change, point.staged) {
+            Ok(true) => {}
+            Ok(false) => left.push(change.path),
+            Err(_) => ended = Ended::NotYet,
         }
     }
-    finish(book, &point.id, &left, true)?;
+    finish(book, &point.id, &left, ended)?;
     Ok(())
 }
 

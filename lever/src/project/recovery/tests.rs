@@ -118,7 +118,10 @@ impl Kit {
             restore: restore.map(str::to_owned),
             scope: self.scope.clone(),
             registered: self.registered.clone(),
-            reported: self.reported.clone(),
+            reports: {
+                let reported = self.reported.clone();
+                Arc::new(move || Ok(reported.clone()))
+            },
             act,
             now: 2,
         }
@@ -158,7 +161,11 @@ impl Kit {
     }
 
     fn holds_no_temporary_file(&self) -> bool {
-        fs::read_dir(&self.root).unwrap().all(|entry| {
+        self.holds_no_temporary_file_in("")
+    }
+
+    fn holds_no_temporary_file_in(&self, folder: &str) -> bool {
+        fs::read_dir(self.root.join(folder)).unwrap().all(|entry| {
             !entry
                 .unwrap()
                 .file_name()
@@ -376,14 +383,15 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
     let book = kit.book();
     let files = [
         ("staged", Some("old"), Some("new"), Some("old"), Some("new")),
-        ("torn", Some("old"), Some("new"), Some("old"), Some("ne")),
         ("swapped", Some("old"), Some("new"), Some("new"), Some("old")),
+        ("swapped-edited", Some("old"), Some("new"), Some("mine"), None),
         ("raced", Some("old"), Some("new"), Some("new"), Some("mine")),
         ("removed", Some("old"), None, None, Some("old")),
         ("removed-raced", Some("old"), None, None, Some("mine")),
         ("waiting", Some("old"), None, Some("old"), None),
         ("unclear", Some("old"), Some("new"), Some("mine"), Some("theirs")),
         ("done", Some("old"), Some("new"), Some("new"), None),
+        ("blocked/a", Some("old"), Some("new"), Some("new"), Some("old")),
     ];
     keep::NewPoint {
         id: "stopped",
@@ -398,18 +406,26 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
     .insert(&book.conn)
     .unwrap();
     for (path, before, after, now, beside) in files {
-        let temporary = format!(".crowbar-restore-{path}");
+        let temporary = format!(".crowbar-restore-{}", path.replace('/', "-"));
         insert_file(&book.conn, "stopped", false, path, before.map(entry), None).unwrap();
         insert_file(&book.conn, "stopped", true, path, after.map(entry), Some(&temporary)).unwrap();
         for text in before.into_iter().chain(after) {
             keep(&book.conn, &entry(text).digest, text.as_bytes()).unwrap();
         }
-        for (name, text) in [(path, now), (temporary.as_str(), beside)] {
+        for (name, text) in [
+            (PathBuf::from(path), now),
+            (Path::new(path).with_file_name(&temporary), beside),
+        ] {
             if let Some(text) = text {
-                kit.write(name, text);
+                kit.write(name.to_str().unwrap(), text);
             }
         }
     }
+    kit.write("mine", "never touched");
+    git2::Repository::init(kit.root.join("blocked")).unwrap();
+    book.conn
+        .execute("UPDATE points SET staged=1 WHERE id='stopped'", [])
+        .unwrap();
     drop(book);
     let seen = kit.preview();
     let restored: Vec<_> = kit
@@ -419,14 +435,134 @@ fn a_restore_that_stopped_partway_is_cleaned_up_without_losing_an_edit() {
         .into_iter()
         .map(|change| change.path)
         .collect();
-    assert_eq!(restored, ["done", "removed", "swapped"]);
+    assert_eq!(
+        restored,
+        ["blocked/a", "done", "removed", "swapped", "swapped-edited", "unclear"]
+    );
+    let undo = kit.preview_of(Some("stopped"));
+    assert!(undo.files.iter().all(|file| restored.contains(&file.path)), "{undo:?}");
     assert!(seen.restores[0].interrupted);
+    fs::rename(kit.root.join("blocked/.git"), kit.outer.join("moved.git")).unwrap();
+    assert!(kit.preview().restores[0].interrupted);
+    assert!(kit.holds_no_temporary_file_in("blocked"));
     for (path, _, _, now, beside) in files {
+        if path == "blocked/a" {
+            continue;
+        }
         let expected = if path.contains("raced") { beside } else { now };
         assert_eq!(kit.read(path).as_deref(), expected.map(str::as_bytes), "{path}");
         let temporary = kit.read(&format!(".crowbar-restore-{path}"));
         assert_eq!(temporary.is_some(), path == "unclear", "{path}");
     }
+}
+
+#[test]
+fn a_restore_that_stopped_while_staging_never_touches_the_files() {
+    let kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let book = kit.book();
+    keep::NewPoint {
+        id: "stopped",
+        project: "p",
+        parent: Some("point"),
+        at: 2,
+        scope: &kit.scope,
+        missing: BTreeSet::new(),
+        partial: false,
+        stopped: false,
+    }
+    .insert(&book.conn)
+    .unwrap();
+    let after = Some(found("before\n").entry);
+    insert_file(&book.conn, "stopped", false, "a", Some(found("after\n").entry), None).unwrap();
+    insert_file(&book.conn, "stopped", true, "a", after, Some(".crowbar-restore-a")).unwrap();
+    kit.write("a", "before\n");
+    kit.write(".crowbar-restore-a", "bef");
+    assert!(kit.preview().restores.is_empty());
+    assert_eq!(kit.text("a"), "before\n");
+    assert!(kit.holds_no_temporary_file());
+}
+
+#[test]
+fn a_private_folder_comes_back_private_and_a_full_disk_after_the_swap_is_not_called_unchanged() {
+    let mut kit = Kit::new();
+    kit.write("private/deep/a", "before\n");
+    fs::set_permissions(kit.root.join("private"), fs::Permissions::from_mode(0o750)).unwrap();
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o500)).unwrap();
+    let before = kit.begin("point");
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(kit.root.join("private")).unwrap();
+    kit.reported.own.insert(kit.full("private/deep/a"));
+    kit.end("point", &before);
+    let seen = kit.preview();
+    kit.book()
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE OF ended ON points WHEN NEW.parent IS NOT NULL AND NEW.ended=1
+             BEGIN SELECT RAISE(FAIL,'full'); END",
+        )
+        .unwrap();
+    assert_eq!(kit.restore(&seen, &[]).restored, ["private/deep/a"]);
+    let mode = |path: &str| fs::metadata(kit.root.join(path)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("private"), mode("private/deep")), (0o750, 0o500));
+    kit.book().conn.execute_batch("DROP TRIGGER full").unwrap();
+    assert_eq!(kit.preview().restores.len(), 1);
+    fs::set_permissions(kit.root.join("private/deep"), fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn an_unfinished_turn_is_compared_in_the_folders_it_began_in() {
+    let mut kit = Kit::new();
+    kit.write("sub/a", "before\n");
+    kit.scope.cwd = kit.full("sub");
+    kit.begin("point");
+    fs::remove_dir_all(kit.root.join("sub")).unwrap();
+    kit.write("new", "after\n");
+    let other = kit.outer.join("library");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("unrelated"), "mine").unwrap();
+    kit.scope.folders.push(folder(&other));
+    kit.registered = kit.scope.folders.iter().map(|folder| folder.identity.clone()).collect();
+    let seen = kit.preview();
+    let paths: Vec<_> = seen.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!((paths, seen.incomplete), (vec!["new", "sub/a"], false));
+}
+
+#[test]
+fn reports_made_through_a_link_to_the_folder_count() {
+    let mut kit = Kit::new();
+    kit.write("own", "before\n");
+    kit.write("shared", "before\n");
+    kit.turn(&[("own", Some(b"after\n")), ("shared", Some(b"after\n"))]);
+    let alias = kit.outer.join("alias");
+    symlink(&kit.root, &alias).unwrap();
+    let through = |path: &str| alias.join(path).to_str().unwrap().to_owned();
+    kit.reported.own = BTreeSet::from([through("own"), through("shared")]);
+    let other = BTreeSet::from(["t-other".to_owned()]);
+    kit.reported.during.insert(through("shared"), other);
+    let seen = kit.preview();
+    assert_eq!(
+        outcomes(&seen),
+        [
+            ("own", RecoveryOutcome::Restores, None),
+            ("shared", RecoveryOutcome::Conflict, Some(RecoveryConflict::Shared))
+        ]
+    );
+}
+
+#[test]
+fn old_points_wait_for_a_restore_to_finish() {
+    let kit = Kit::new();
+    kit.begin("point");
+    assert!(kit.keeper.settled());
+    let restoring = kit.keeper.restoring.lock().unwrap();
+    assert!(kit.keeper.prune(BTreeSet::new()));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(kit.book().point("point").unwrap().is_some());
+    drop(restoring);
+    assert!(kit.keeper.settled());
+    assert!(kit.book().point("point").unwrap().is_none());
 }
 
 #[test]
@@ -590,6 +726,7 @@ fn a_file_whose_folder_moves_away_before_the_swap_is_left_alone() {
         parent: "point",
         at: 2,
         scope: &point.scope,
+        folders: BTreeMap::new(),
         wanted: vec![Wanted {
             path: "part/a".into(),
             now: Some(found("after\n")),
@@ -618,6 +755,7 @@ fn a_second_edit_at_the_moment_of_a_swap_is_never_removed() {
         missing: BTreeSet::new(),
         partial: false,
         stopped: false,
+        staged: false,
         ended: true,
     };
     let places = Places::open(point.base().unwrap(), &point.scope, &kit.scope, &[]).unwrap();
@@ -695,6 +833,7 @@ fn an_edit_made_while_a_file_is_swapped_in_is_put_straight_back() {
         parent: "point",
         at: 2,
         scope: &point.scope,
+        folders: BTreeMap::new(),
         wanted: vec![
             Wanted {
                 path: "a".into(),

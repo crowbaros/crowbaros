@@ -1,11 +1,14 @@
 use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope, common_base};
-use crate::project::recovery::Reported;
+use crate::project::recovery::{ReadReports, Reported};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::ChangeSummary;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const MAX_FOLDERS: usize = 32;
 const MAX_EXCLUDED: usize = 256;
@@ -166,46 +169,15 @@ impl Store {
             .optional()?)
     }
 
-    /// Who reported edits during a turn and after it, and how many of its
-    /// acts can have changed something other than files Lever compares.
-    pub(crate) fn reported_edits(&self, target: &ChangeTarget) -> Result<Reported, ProjectError> {
-        let (began, ended): (i64, Option<i64>) = self.conn.query_row(
-            "SELECT t.created_at,coalesce(c.compared_at,t.ended_at) FROM turns t
-             LEFT JOIN turn_changes c ON c.turn_id=t.id WHERE t.id=?1",
-            [target.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let mut reported = Reported {
-            other_acts: self.conn.query_row(
-                "SELECT count(*) FROM acts a JOIN turns t ON t.thread_id=a.thread_id AND t.turn_number=a.turn_number
-                 WHERE t.id=?1 AND a.kind NOT IN ('read','edit','search','think')",
-                [target.id],
-                |row| row.get(0),
-            )?,
-            ..Reported::default()
-        };
-        let mut query = self.conn.prepare_cached(
-            "SELECT e.path,w.thread_id,e.turn_id=?1,e.first_edited_at,e.edited_at FROM turn_edits e
-             JOIN turns w ON w.id=e.turn_id WHERE (e.turn_id=?1 OR e.edited_at>=?2)
-             AND EXISTS (SELECT 1 FROM json_each(?3) WHERE e.path>=value||'/' AND e.path<value||'0')",
-        )?;
-        let folders: Vec<_> = target.scope.folders.iter().map(|folder| &folder.path).collect();
-        let mut rows = query.query(params![target.id, began, serde_json::json!(folders).to_string()])?;
-        while let Some(row) = rows.next()? {
-            let (path, thread): (String, String) = (row.get(0)?, row.get(1)?);
-            if row.get(2)? {
-                reported.own.insert(path);
-                continue;
-            }
-            let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
-            if ended.is_none_or(|ended| first <= ended) {
-                reported.during.entry(path.clone()).or_default().insert(thread.clone());
-            }
-            if ended.is_some_and(|ended| last >= ended) {
-                reported.since.entry(path).or_default().insert(thread);
-            }
-        }
-        Ok(reported)
+    /// Reads who reported edits during a turn and after it on a connection of
+    /// its own, so that a long history holds up nothing else.
+    pub(crate) fn reported_edits(&self, target: &ChangeTarget) -> ReadReports {
+        let (database, turn) = (self.path().to_owned(), target.id);
+        Arc::new(move || {
+            let conn = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            conn.busy_timeout(Duration::from_secs(1))?;
+            Ok(reported_edits(&conn, turn)?)
+        })
     }
 
     pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
@@ -338,4 +310,53 @@ impl Store {
             (None, _) => Ok(None),
         }
     }
+}
+
+/// Who reported edits, and how many acts of the turn can have changed
+/// something other than files Lever compares. An edit is ordered by the newest
+/// turn there was, and edits within the second a turn ended count as during it.
+fn reported_edits(conn: &Connection, turn: i64) -> rusqlite::Result<Reported> {
+    let (own, number, ended): (String, i64, Option<i64>) = conn.query_row(
+        "SELECT t.thread_id,t.turn_number,coalesce(c.compared_at,t.ended_at) FROM turns t
+         LEFT JOIN turn_changes c ON c.turn_id=t.id WHERE t.id=?1",
+        [turn],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let mut reported = Reported {
+        other_acts: conn.query_row(
+            "SELECT count(*) FROM acts WHERE thread_id=?1 AND turn_number=?2
+             AND kind NOT IN ('read','edit','search','think')",
+            params![own, number],
+            |row| row.get(0),
+        )?,
+        ..Reported::default()
+    };
+    let mut query = conn.prepare(
+        "SELECT e.path,w.thread_id,w.turn_number,e.first_edited_at,e.edited_at FROM turn_edits e
+         JOIN turns w ON w.id=e.turn_id WHERE e.turn_id=?1 OR e.newest_turn>=?1",
+    )?;
+    let mut rows = query.query([turn])?;
+    while let Some(row) = rows.next()? {
+        let (path, thread, at): (String, String, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
+        if thread == own {
+            match at.cmp(&number) {
+                Ordering::Less => {}
+                Ordering::Equal => {
+                    reported.own.insert(path);
+                }
+                Ordering::Greater => {
+                    reported.since.entry(path).or_default().insert(thread);
+                }
+            }
+            continue;
+        }
+        if ended.is_none_or(|ended| first <= ended) {
+            reported.during.entry(path.clone()).or_default().insert(thread.clone());
+        }
+        if ended.is_some_and(|ended| last >= ended) {
+            reported.since.entry(path).or_default().insert(thread);
+        }
+    }
+    Ok(reported)
 }
