@@ -11,7 +11,7 @@ use crate::{
     event_loop::{EventLoop, TimerId, Token},
     frames::{self, Unread},
     log,
-    model::ids::SurfaceId,
+    model::{ids::SurfaceId, programs::Programs},
 };
 
 /// The most reply bytes that may wait for a connection that does not read.
@@ -82,6 +82,7 @@ pub(crate) struct Controls {
     authority: Option<ControlListener>,
     connections: HashMap<u64, ControlConnection>,
     next: u64,
+    programs: Programs,
 }
 
 impl Controls {
@@ -103,6 +104,14 @@ impl Controls {
     /// Whether an unlock authority's socket is listened on.
     pub(crate) fn has_authority(&self) -> bool {
         self.authority.is_some()
+    }
+
+    pub(crate) fn programs(&self) -> &Programs {
+        &self.programs
+    }
+
+    pub(crate) fn programs_mut(&mut self) -> &mut Programs {
+        &mut self.programs
     }
 
     /// How many connections one channel holds.

@@ -2211,12 +2211,16 @@ class FormalVerification(unittest.TestCase):
             self.assertIn('timed out', err)
 
         with patch('verify.shutil.which', return_value=None):
-            self.assertIn(verify.KANI_VERSION, verify.check_kani_available())
+            error = verify.check_kani_available()
+            self.assertIn(verify.KANI_VERSION, error)
+            self.assertIn('base/crowbar_dev.py setup kani', error)
 
         with patch('verify.shutil.which', return_value='/usr/bin/cargo-kani'), patch(
             'verify.subprocess.run', return_value=fake_run(0, 'Kani Rust Verifier 0.0.1 (cargo plugin)\n'),
         ):
-            self.assertIn(verify.KANI_VERSION, verify.check_kani_available())
+            error = verify.check_kani_available()
+            self.assertIn(verify.KANI_VERSION, error)
+            self.assertIn('base/crowbar_dev.py setup kani', error)
             self.assertIsNone(verify.check_kani_available(allow_version_mismatch=True))
 
     def test_ci_verify_job_pins_kani_release_and_blocks_gate(self):

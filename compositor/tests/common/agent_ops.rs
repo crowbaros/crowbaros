@@ -278,6 +278,7 @@ impl OpOutcome {
             OpOutcome::Done { .. } => None,
             OpOutcome::Refused { reason: r, .. } => Some(match *r {
                 reason::NOT_SHARED => "not_shared",
+                reason::PERSON_ONLY => "person_only",
                 reason::STEPPED_IN => "stepped_in",
                 reason::IN_USE => "in_use",
                 reason::LOCKED => "locked",

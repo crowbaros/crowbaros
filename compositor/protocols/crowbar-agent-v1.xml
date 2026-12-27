@@ -411,7 +411,8 @@
       <description summary="wait until a shared window commits a visual change">
         Read-only wait up to wait_ms for window_id to commit a visual change.
         Does not claim exclusive window ownership and is not refused during a
-        human step-in hold.
+        human step-in hold, or as person_only in a window the thread may
+        otherwise use.
       </description>
       <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
       <arg name="window_id" type="string"/>
@@ -596,6 +597,7 @@
       <entry name="invalid_request" value="7"/>
       <entry name="unavailable" value="8"/>
       <entry name="busy" value="9"/>
+      <entry name="person_only" value="10" summary="only the person can use this app's windows, whatever is shared"/>
     </enum>
 
     <event name="done">
