@@ -1151,9 +1151,9 @@ the install is refused, and names the new host, until the recipe does too.
   the other app's settings and sign-in too, and `holds` says that it stays.
   ChatGPT keeps its own sign-in there. The recipes of Codex and Claude Code do
   name what is in it, and `holds` says that the desktop app uses it too.
-- **Zen** names [`zen`](../../../base/desktop/zen-start) in `[start]`. It starts
-  the AppImage with the thread's own profile and `--new-instance` in a thread,
-  and passes the person's arguments through unchanged.
+- **Zen** names [`zen`](../../../base/desktop/zen-start) in `[start]`. It gives
+  the AppImage the thread's profile with `--profile`, so further links reach
+  that thread's running Zen. It passes the person's arguments through unchanged.
 - **Zen and Obsidian** give a version in the AppImage's launcher entry. Obsidian
   also brings its own interface up to date as it runs, in `~/.config/obsidian`.
   Its entry, as its maker wrote it, starts it with `--no-sandbox`.

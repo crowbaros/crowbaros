@@ -538,9 +538,9 @@ pub(super) fn run_root_acts(
     Ok(acts.len())
 }
 
-/// Refuses, before anything is written, a home whose path the app's
-/// launcher entry could not hold safely: its `Exec` line names the AppImage,
-/// or the program an unpacked app's entry starts, by its full path.
+/// Refuses, before anything is written, a home whose path the launcher
+/// entry cannot hold safely. Its `Exec` line names the vendor's program
+/// or the recipe's `[start]` script by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
     if found.download()?.has_launcher_entry() {
         desktop_entry::exec_argument(&vendor_program(cx, found)?)?;

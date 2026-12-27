@@ -12,8 +12,9 @@ from test_google_chrome_start import THREAD
 HERE = Path(__file__).parent
 DESKTOP = HERE / 'desktop'
 RECIPE = HERE.parent / 'libs/crowbar-actions/recipes/zen.toml'
-RESTART = ('XRE_PROFILE_PATH', 'XRE_PROFILE_LOCAL_PATH', 'XRE_RESTART_TO_PROFILE_MANAGER',
-           'SELECTABLE_PROFILE_RESET_PATH', 'SELECTABLE_PROFILE_RESET_STORE_ID', 'MOZ_RESET_PROFILE_RESTART')
+OVERRIDES = ('XRE_PROFILE_PATH', 'XRE_PROFILE_LOCAL_PATH', 'XRE_RESTART_TO_PROFILE_MANAGER',
+             'SELECTABLE_PROFILE_RESET_PATH', 'SELECTABLE_PROFILE_RESET_STORE_ID', 'MOZ_RESET_PROFILE_RESTART',
+             'MOZ_NEW_INSTANCE', 'MOZ_NO_REMOTE')
 
 
 class ZenStart(unittest.TestCase):
@@ -28,7 +29,7 @@ class ZenStart(unittest.TestCase):
         self.threads = self.home / '.local/state/crowbaros/threads'
         self.app = self.root / 'zen.AppImage'
         self.app.write_text('#!/bin/sh\n' + ''.join(f'printf "%s\\n" "${{{key}:-}}"\n'
-                                                   for key in ('MOZ_APP_DATA', 'MOZ_LOCAL_APP_DATA', *RESTART))
+                                                   for key in ('MOZ_APP_DATA', 'MOZ_LOCAL_APP_DATA', *OVERRIDES))
                             + 'for arg do printf "%s\\n" "$arg"; done\n')
         self.app.chmod(0o755)
         self.program = self.root / 'start'
@@ -49,37 +50,45 @@ class ZenStart(unittest.TestCase):
                       (HERE / 'host/install-desktop.sh').read_text())
 
     def test_the_person_keeps_their_arguments_and_environment(self):
-        args = ['--ProfileManager', 'https://example.org/a b']
+        args = ['--new-instance', '--ProfileManager', 'https://example.org/a b']
+        inherited = {key: f'their {key}' for key in OVERRIDES}
         for thread in (None, ''):
-            result = self.start(*args, thread=thread, XRE_PROFILE_PATH='their profile')
+            result = self.start(*args, thread=thread, **inherited)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), ['', '', 'their profile', *[''] * (len(RESTART) - 1), *args])
+            self.assertEqual(result.stdout.splitlines(), ['', '', *inherited.values(), *args])
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_only_the_same_thread_reuses_the_profile_and_no_launch_joins_a_running_instance(self):
-        args = ['--private-window', 'https://example.org/a b']
-        inherited = {key: 'other' for key in ('MOZ_APP_DATA', 'MOZ_LOCAL_APP_DATA', *RESTART)}
-        for thread in (THREAD, 't-other'):
-            with self.subTest(thread=thread):
-                result = self.start(*args, thread=thread, **inherited)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                data = self.threads / thread / 'zen'
-                profile = data / 'profile'
-                self.assertEqual(result.stdout.splitlines(), [
-                    str(data), str(data), *[''] * len(RESTART), '--new-instance', '--profile', str(profile), *args])
-                for made in (profile, data, data.parent, self.threads):
-                    self.assertEqual(stat.S_IMODE(made.stat().st_mode), 0o700, made)
-                (profile / 'marker').write_text(thread)
-        self.assertEqual(self.start(thread=THREAD).returncode, 0)
-        self.assertEqual((self.threads / THREAD / 'zen/profile/marker').read_text(), THREAD)
+    def test_a_second_link_can_reach_only_the_same_threads_running_zen(self):
+        inherited = {key: 'other' for key in ('MOZ_APP_DATA', 'MOZ_LOCAL_APP_DATA', *OVERRIDES)}
+
+        def launch(thread, *args):
+            result = self.start(*args, thread=thread, **inherited)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = self.threads / thread / 'zen'
+            profile = data / 'profile'
+            self.assertEqual(result.stdout.splitlines(), [
+                str(data), str(data), *[''] * len(OVERRIDES), '--profile', str(profile), *args])
+            for made in (profile, data, data.parent, self.threads):
+                self.assertEqual(stat.S_IMODE(made.stat().st_mode), 0o700, made)
+            return profile
+
+        first = launch(THREAD, 'https://example.org/first')
+        (first / 'marker').write_text(THREAD)
+        other = launch('t-other', '--private-window', 'https://example.org/a b')
+        self.assertFalse((other / 'marker').exists())
+        again = launch(THREAD, 'https://example.org/second')
+        self.assertEqual((again / 'marker').read_text(), THREAD)
         self.assertEqual(list(self.home.iterdir()), [self.home / '.local'])
 
-    def test_a_thread_cannot_choose_or_manage_profiles(self):
+    def test_a_thread_cannot_change_the_profile_or_override_handoff(self):
         for option in ('-P', '--p', '--profile', '-Profile', '--PROFILE=other', '-CreateProfile',
-                       '--ProfileManager', '-reset-profile', '--migration', '--remote', '--user-data-dir=other'):
+                       '--ProfileManager', '-reset-profile', '--migration', '--remote', '--user-data-dir=other',
+                       '--new-instance', '-New-Instance', '--NEW-INSTANCE=1', '--no-remote', '-NO-REMOTE=1',
+                       '--dbus-service', ' --user-data-dir=other', '---user-data-dir=other', '--user-data-dir other'):
             with self.subTest(option=option):
                 result = self.start('https://example.org', option, 'other', thread=THREAD)
                 self.assertEqual((result.returncode, result.stdout), (64, ''))
+                self.assertIn(f'Leave out {option}', result.stderr)
         self.assertFalse((self.home / 'other').exists())
 
     def test_no_valid_thread_folder_means_no_browser(self):

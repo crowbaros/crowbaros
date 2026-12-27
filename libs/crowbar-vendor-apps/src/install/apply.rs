@@ -310,7 +310,7 @@ struct StagedAppImage {
 
 /// Moves the checked AppImage into the staged app folder under its fixed
 /// name, runnable, and reads its launcher entry and icons out of it. The
-/// entry is made to start the AppImage where it will be kept.
+/// entry starts the kept AppImage or the `[start]` script beside it.
 fn stage_appimage(
     cx: &Context,
     found: &Found,

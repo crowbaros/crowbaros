@@ -26,7 +26,7 @@ const MAX_LINKS: usize = 8;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The AppImage's name in the app's folder: the app's name, with no version,
 /// so the app's own updater, which replaces the file it was started from,
-/// keeps it where the launcher entry points.
+/// keeps it where the launcher entry or its `[start]` script looks for it.
 pub(crate) fn file_name(app: &str) -> String {
     format!("{app}.AppImage")
 }

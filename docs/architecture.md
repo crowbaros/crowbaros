@@ -1155,12 +1155,12 @@ that takes no other program's word for who is asking.
 - **A thread's browser has a profile of the thread's own**, kept with the
   thread's files and deleted with them. The person's is never read, copied or
   changed. This holds for the browsers with a start program in Base: Chromium,
-  Google Chrome, Brave, Microsoft Edge and Zen. Zen's launcher entry starts its
-  AppImage with the thread's profile and `--new-instance`, so a link cannot
-  open in the person's running Zen. Firefox and Vivaldi are the two browsers
-  in the catalog that open the person's profile when a thread starts one or
-  opens a link while it is the default browser. The Agent is told to start
-  either only when the person asks for it. Google Chrome alone can start a
+  Google Chrome, Brave, Microsoft Edge and Zen. Zen's launcher entry gives
+  the AppImage the full path of the thread's profile. Only a running Zen
+  with that profile can take a second link. Firefox and Vivaldi are the two
+  browsers in the catalog that open the person's profile when a thread starts
+  one or opens a link while it is the default browser. The Agent is told to
+  start either only when the person asks for it. Google Chrome alone can start a
   thread with sign-ins the person saved for the Agent through a launcher
   action of their own. They are copied one way,
   when a thread first opens it. Only Google Chrome's windows of a thread have an
