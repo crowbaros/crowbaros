@@ -3666,7 +3666,11 @@ impl Service {
         let goes_on = self.queue_can_follow(thread_id, turn, &state);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
         broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
-        if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
+        if goes_on
+            && !self.turns.has_working_turn(thread_id)
+            && self.recorded().has_queued(thread_id)
+            && !self.recorded().waits_for_retry(thread_id)
+        {
             self.turns.want_drain(thread_id.to_string());
         }
         broadcasts.extend(self.show_settled_videos(thread_id));

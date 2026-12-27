@@ -203,6 +203,23 @@ fn goal_ordering_a_failed_prompt_holds_the_queue_until_its_own_goal_is_stopped()
 }
 
 #[test]
+fn goal_ordering_harness_exit_during_a_reports_stop_keeps_follow_ups_behind_the_interruption() {
+    let (mut book, thread, [first, second]) = overlap(Start::Report(2), false, Some(1));
+    queued(&mut book, &thread, &second);
+    stop(&mut book, &thread, &first);
+    book.harness.push_event(HarnessEvent::Exited);
+    book.svc.on_harness_readable(&mut book.log);
+    book.svc.on_wake(&mut book.log);
+    let history = book.call(json!({"op":"resume","thread":thread}));
+    assert_eq!(history["turns"][3]["state"], "stopped", "{history}");
+    assert_eq!(history["turns"][2]["state"], "interrupted", "{history}");
+    assert_eq!(history["turns"].as_array().unwrap().len(), 4, "{history}");
+    let page = book.call(book.goals(&thread));
+    assert_eq!(page["goals"][1]["scope"]["queued"], 1, "{page}");
+    book.assert_no_work();
+}
+
+#[test]
 fn goal_ordering_restart_keeps_the_interrupted_prompt_ahead_of_its_queue() {
     for stopped in [true, false] {
         let (mut book, thread, [_, second]) = continued(Some(1), stopped);

@@ -318,7 +318,7 @@ impl Store {
                     .conn
                     .execute(
                         "UPDATE turns SET resume_after=?3 WHERE thread_id=?1 AND turn_number=?2
-                           AND state='working' AND origin IS NOT 'harness'",
+                           AND state='working'",
                         params![thread_id, prompt as i64, turn as i64],
                     )
                     .map_err(|e| format!("could not record the waiting turn: {e}"))?;
