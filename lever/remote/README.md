@@ -45,14 +45,17 @@ by their project IDs and use the [wire ordering rules](../../libs/crowbar-protoc
 One worker owns the persistent person connection, checks the peer UID,
 watches project and thread lists, and follows active turns. Up to two model
 lookups can use separate checked connections so a slow harness leaves
-Stop available. The worker groups thought, command output and subagent
-text fragments for up to 250 ms. A turn ending triggers an immediate
-refresh. A write times out after ten seconds without progress.
+Stop available. A lookup divides its time among the remaining harnesses.
+If one times out, the reply includes the models and efforts that arrived.
 
-The worker refreshes pending prompts
-and desktop waits at least once a second while idle and rechecks the
-prompt before forwarding an answer. Only harness prompts and third-party
-secret requests have answer IDs. Show a desktop wait as **Waiting on desktop**.
+The worker groups thought, command output and subagent text fragments
+for up to 250 ms. A turn ending triggers an immediate refresh. A write
+times out after ten seconds without progress.
+
+The worker refreshes pending prompts and desktop waits at least once a
+second while idle and rechecks the prompt before forwarding an answer.
+Only harness prompts and third-party secret requests have answer IDs.
+Show a desktop wait as **Waiting on desktop**.
 The bridge never accepts a file path. A read must match an image in the
 named thread and turn. Sent attachments are PNGs up to 2 MiB. Generated
 and viewed images use Lever's stored PNG previews.
