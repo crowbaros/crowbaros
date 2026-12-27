@@ -2885,6 +2885,7 @@ fn serve_fake_share_thread_client(
             };
             let map_err_reason = |code: &str| match code {
                 "not_shared" => crowbar_agent_op_v1::reason::NOT_SHARED,
+                "person_only" => crowbar_agent_op_v1::reason::PERSON_ONLY,
                 "stepped_in" => crowbar_agent_op_v1::reason::STEPPED_IN,
                 "in_use" => crowbar_agent_op_v1::reason::IN_USE,
                 "locked" => crowbar_agent_op_v1::reason::LOCKED,
@@ -7434,6 +7435,49 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     }
 
     svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn input_in_a_window_only_the_person_may_use_says_so_and_raises_no_share_card() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = json!({ "op": "send", "text": "approve it in the app" });
+    let sent = svc.handle_request(1, false, false, &send, &mut log);
+    let thread = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "ses-person-only", "ask-first");
+    let (auth, session) = mcp_credentials(&handle, &thread);
+    let mut call = |peer: u64, tool: &str, arguments: serde_json::Value| {
+        let request = json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session,
+            "tool": tool,
+            "arguments": arguments
+        });
+        let outcome = svc.handle_request(peer, false, true, &request, &mut log);
+        let card = outcome.broadcasts.iter().any(|b| b.message["event"] == "share-request");
+        (outcome.reply, card)
+    };
+    for (peer, tool, arguments) in [
+        (90, "key", json!({ "id": "0x1", "key": "Return" })),
+        (91, "type", json!({ "id": "0x1", "text": "yes" })),
+        (92, "scroll", json!({ "id": "0x1", "x": 10, "y": 10, "dy": 1 })),
+    ] {
+        fulcrum.force_next_input_error("person_only", "only the person can use this app's windows");
+        let (reply, card) = call(peer, tool, arguments);
+        let reply = reply.unwrap_or_else(|| panic!("{tool} waits for an answer to a share card"));
+        assert!(!card, "{tool} raised a share card");
+        assert_eq!(reply["ok"], false, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        assert!(text.starts_with("Only the person can use this app's windows"), "{text}");
+        assert!(!text.contains("not shared"), "{text}");
+    }
+    let (reply, card) = call(93, "key", json!({ "id": "0x1", "key": "Return" }));
+    assert!(
+        reply.is_none() && card,
+        "a window with no share raised no card: {reply:?}"
+    );
 }
 
 #[test]

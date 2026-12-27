@@ -12,9 +12,10 @@
 //!
 //! Each request gets one reply. The compositor also sends the shell events,
 //! at any time, with no reply. The unlock authority may send `lock`,
-//! `unlock`, and an identity check's three requests, whose replies wait for
-//! the person, and is sent no events. Where it listens, the shell's `unlock`
-//! is refused. A `lock` is answered once every display
+//! `unlock`, an identity check's three requests, whose replies wait for the
+//! person, and `tell_programs` and `program`, whose replies wait for the next
+//! process to ask about, and is sent no events. Where it listens, the shell's
+//! `unlock` is refused. A `lock` is answered once every display
 //! shows the session locked, and the connection is sent nothing in between
 //! (see `lock.rs`).
 //!

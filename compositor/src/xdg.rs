@@ -29,7 +29,7 @@ use crate::{
     model::{
         ids::{ClientId, PositionerId, SurfaceId},
         surface::Role,
-        xdg::{Positioner, ToplevelRequests, XdgRole, XdgSurface},
+        xdg::{Positioner, ProgramKnown, ToplevelRequests, XdgRole, XdgSurface},
     },
 };
 
@@ -204,6 +204,7 @@ impl State {
                         sent_mode: None,
                         sent_size: None,
                         mapped: false,
+                        program: ProgramKnown::NotAsked,
                     },
                 );
                 Ok(())
@@ -304,6 +305,7 @@ impl State {
                 )?;
                 self.surface_mut(surface).role = Role::Toplevel;
                 self.xdg_mut(surface).role = XdgRole::Toplevel { object: id.0 };
+                self.ask_program_of(client_id);
                 Ok(())
             }
             xdg_surface::Request::GetPopup { id, parent, positioner } => {

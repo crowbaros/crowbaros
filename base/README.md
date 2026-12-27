@@ -746,7 +746,9 @@ Four accounts run the desktop. Nothing in the desktop runs as root to start an a
   screen takes the person's password at once and sends it to the helper,
   which checks it against the account with UID 1003 in `/etc/shadow` and only
   then tells the compositor to unlock. zzz's suspend hook locks the desktop through the same helper.
-  It also checks the password for an [identity check](#identity-checks).
+  It also checks the password for an [identity check](#identity-checks), and
+  tells the compositor which apps [only the person
+  uses](../compositor/README.md#apps-only-the-person-uses).
 - `crowbar-root-helper` is a root service.
   It listens on `/run/crowbar-root-helper/socket` in a `0750`
   `root:<person_group>` directory, accepts only the person's UID (`1003`) via

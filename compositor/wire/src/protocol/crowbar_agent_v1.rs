@@ -1203,6 +1203,7 @@ pub mod crowbar_agent_op_v1 {
         pub const INVALID_REQUEST: u32 = 7;
         pub const UNAVAILABLE: u32 = 8;
         pub const BUSY: u32 = 9;
+        pub const PERSON_ONLY: u32 = 10;
     }
 
 }

@@ -24,12 +24,13 @@ impl State {
                 else {
                     return;
                 };
-                if closed {
-                    return;
-                }
                 let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
                     return;
                 };
+                if closed {
+                    self.keyboard_lost_in_order(&thread);
+                    return;
+                }
                 self.give_keyboard_in_order(&thread, &window_id(surface), None);
             }
             zwlr_foreign_toplevel_handle_v1::Request::Destroy => self.forget_wlr_toplevel_handle(handle),

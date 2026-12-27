@@ -149,6 +149,7 @@ impl Service {
                         Err(
                             FulcrumError::NotFound(msg)
                             | FulcrumError::NotVisible(msg)
+                            | FulcrumError::PersonOnly(msg)
                             | FulcrumError::InUse(msg)
                             | FulcrumError::SteppedIn(msg)
                             | FulcrumError::Stopped(msg)

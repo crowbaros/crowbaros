@@ -80,6 +80,15 @@ const TEXT_PACE_MAX_TOTAL_MS: u64 = 10_000;
 /// Minimum per-character pacing interval when scaling down very long bursts.
 const TEXT_PACE_MIN_CHAR_MS: u64 = 5;
 
+const PERSON_ONLY: (&str, &str) = (
+    "person_only",
+    "only the person can use this app's windows, and no share changes that",
+);
+const PROGRAM_NOT_TOLD: (&str, &str) = (
+    "unavailable",
+    "which app this window belongs to is not known yet, try again in a moment",
+);
+
 /// Common target and wait parameters for a pointer op against one window.
 pub(crate) struct AgentWindowOp<'a> {
     pub(crate) reply: AgentOpReplyTarget,

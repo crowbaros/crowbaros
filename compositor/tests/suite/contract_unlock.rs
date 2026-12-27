@@ -1,4 +1,7 @@
-use super::identity_check::{KEY_ENTER, KEY_ESC, press, type_text, wait_for_check};
+use super::{
+    identity_check::{KEY_ENTER, KEY_ESC, press, type_text, wait_for_check},
+    person_only::assert_program_messages,
+};
 use crate::common::{Compositor, contract::Contract, control::Control, own_uid};
 
 #[test]
@@ -44,6 +47,8 @@ fn fulcrum_takes_and_answers_every_message_of_the_unlock_authoritys_channel() {
 
     let reply = answer(&mut authority, r#"{"op":"snapshot"}"#);
     contract.assert_reply("error", &reply);
+
+    assert_program_messages(&mut contract, &compositor, &mut authority);
 
     contract.every_file_was_read();
 }

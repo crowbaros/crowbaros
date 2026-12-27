@@ -19,7 +19,7 @@ use fulcrum_wire::{
 };
 
 /// The manager and a device for the seat.
-fn device(client: &mut Client) -> (u32, u32) {
+pub(super) fn device(client: &mut Client) -> (u32, u32) {
     let manager = client.bind(zwp_primary_selection_device_manager_v1::NAME, 1).unwrap();
     let seat = client.bind(wl_seat::NAME, 7).unwrap();
     let device = client.new_id(zwp_primary_selection_device_v1::NAME);
@@ -35,7 +35,7 @@ fn device(client: &mut Client) -> (u32, u32) {
     (manager, device.0)
 }
 
-fn select(client: &mut Client, manager: u32, device: u32, mime_type: &str) -> u32 {
+pub(super) fn select(client: &mut Client, manager: u32, device: u32, mime_type: &str) -> u32 {
     let source = client.new_id(zwp_primary_selection_source_v1::NAME);
     client
         .request(

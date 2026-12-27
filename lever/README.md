@@ -1774,7 +1774,10 @@ ACP today:
   check the target before deciding. Lever continues the same turn when the
   shell sends `answer-share`. For a yes, the shell first shares the target
   in Fulcrum. Lever returns an error for `locked`, `in_use`, `not_visible`,
-  `not_found`, `stepped_in` —
+  `not_found`, `person_only` —
+  telling the Agent that [only the person uses that
+  app](../compositor/README.md#apps-only-the-person-uses) and that no share
+  changes it, with no card — `stepped_in` —
   telling the Agent the person stepped in, that some or all of its input may
   already have reached the window, and to look again before going on —
   `stopped` — telling the Agent the person stopped its hands across every window

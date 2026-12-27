@@ -69,6 +69,16 @@ impl State {
         self.agent_input.set_selection_holder(client_id, FocusHolder::Human);
     }
 
+    pub(crate) fn withdraw_agent_selection(&mut self, client_id: ClientId) {
+        if self.keyboard_client() == Some(client_id) {
+            self.ensure_human_selection_offer(client_id);
+        } else {
+            self.agent_input.remove_selection_holder(client_id);
+            self.offer_source_to_client(client_id, None);
+            self.offer_primary_source_to_client(client_id, None);
+        }
+    }
+
     /// Ensures `client_id` is currently offered ONLY `thread`'s isolated
     /// clipboard and primary selection (never the person's).
     pub(crate) fn ensure_agent_selection_offer(&mut self, thread: &str, client_id: ClientId) {
