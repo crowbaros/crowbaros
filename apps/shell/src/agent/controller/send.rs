@@ -641,7 +641,16 @@ impl AgentController {
         let key = self.composer.active_key(&self.state);
         let conversation = match &thread {
             None => self.composer.conversation_project(&key).map(str::to_owned),
-            Some(id) => self.in_hand.conversation_for(id),
+            Some(id) => {
+                let staged = self.staged_conversation(id);
+                if staged.is_some_and(|project| !self.matches_conversation(project, id)) {
+                    return self.refuse(
+                        "A staged selection belongs to a different project conversation. Remove it and choose the project again.".into(),
+                        effects,
+                    );
+                }
+                self.in_hand.conversation_for(id).or_else(|| staged.map(str::to_owned))
+            }
         };
         let draft_key = self.composer.next_key(&key);
         if conversation.is_some() && thread.is_none() && draft_key.is_none() {

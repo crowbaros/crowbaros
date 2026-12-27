@@ -1506,6 +1506,7 @@ impl AgentSurface {
                 | ThreadAction::New
                 | ThreadAction::NewInProject(_)
                 | ThreadAction::ProjectConversation(_)
+                | ThreadAction::OpenConversation { .. }
                 | ThreadAction::LauncherPrompt { .. }
                 | ThreadAction::FocusProject(_)
                 | ThreadAction::List

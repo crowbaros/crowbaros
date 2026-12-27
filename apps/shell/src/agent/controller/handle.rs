@@ -647,6 +647,50 @@ impl AgentController {
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));
     }
 
+    fn conversation_changed(&self, event: &AgentEvent) -> bool {
+        let Some((thread, project)) = &self.in_hand.conversation else {
+            return false;
+        };
+        match event {
+            AgentEvent::Connected {
+                resumed: None,
+                preserved_thread: None,
+                ..
+            } => true,
+            AgentEvent::Error {
+                code: ErrorCode::NoThread,
+                request: Some(id),
+                ..
+            } => id == thread,
+            AgentEvent::ThreadChanges { removed, .. } if removed.contains(thread) => true,
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
+                threads.iter().any(|row| {
+                    row.thread == *thread
+                        && !row.archived
+                        && (!row.conversation || row.project.as_ref() != Some(project))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn leave_conversation(&mut self, effects: &mut Vec<AgentEffect>) {
+        self.asks.put_away(&mut self.composer.drafts);
+        self.composer.set_composer_text_only("", effects);
+        if let Some((_, project)) = &self.in_hand.conversation {
+            self.in_hand.history.list.focus = Some(format!("project-heading:{project}"));
+        }
+        self.in_hand.leave_thread();
+        self.in_hand.history.selected = None;
+        self.in_hand.history.conversation = None;
+        self.state.select_thread(None);
+        self.state.enter_list_view();
+        self.state
+            .show_error("The project conversation changed. Open the project again.");
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+        effects.push(AgentEffect::SyncAgentView);
+    }
+
     fn update_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if matches!(&event, AgentEvent::Resumed(record) | AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread))
         {
@@ -919,8 +963,9 @@ impl AgentController {
                 }
                 _ => false,
             };
-        let leaving_thread =
-            (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
+        let conversation_changed = self.conversation_changed(&event);
+        let leaving_thread = (conversation_changed || missing_thread || matches!(event, AgentEvent::Lifecycle { .. }))
+            && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.child.update(&self.state, &event, &mut effects);
@@ -1045,7 +1090,9 @@ impl AgentController {
                 key: self.state.delegate_targets_key(),
             }));
         }
-        if missing_thread {
+        if conversation_changed {
+            self.leave_conversation(&mut effects);
+        } else if missing_thread {
             self.state.enter_list_view();
         }
         if activity || listing || turn_ended || history || is_sent || turn_update {
@@ -1390,7 +1437,8 @@ impl AgentController {
         }
         let mut effects = self.update_intent(intent);
         if !matches!((&self.in_hand.history.selected, self.state.thread()),
-            (Some(super::Selection::Thread(id)), Some(current)) if id == current)
+            (Some(super::Selection::Thread(id)), Some(current)) if id == current &&
+                self.in_hand.history.conversation.as_ref() == self.in_hand.conversation.as_ref().map(|(_, project)| project))
         {
             self.keep_selection();
         }
@@ -1422,6 +1470,7 @@ impl AgentController {
                         | ThreadAction::OpenDraft(_)
                         | ThreadAction::New
                         | ThreadAction::ProjectConversation(_)
+                        | ThreadAction::OpenConversation { .. }
                         | ThreadAction::NewInProject(_)
                         | ThreadAction::SetDestination(_)
                         | ThreadAction::LauncherPrompt { .. }
@@ -2243,6 +2292,9 @@ impl AgentController {
 
     fn forget_ended_thread(&mut self, thread: &str, deleted: bool, effects: &mut Vec<AgentEffect>) {
         let ended = super::Selection::Thread(thread.into());
+        if self.in_hand.conversation_for(thread).is_some() {
+            self.in_hand.conversation = None;
+        }
         self.in_hand.history.last.retain(|_, row| *row != ended);
         if self.in_hand.history.selected.as_ref() == Some(&ended) {
             self.in_hand.history.selected = None;

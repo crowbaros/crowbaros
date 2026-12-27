@@ -152,13 +152,22 @@ impl Service {
                 .meta(&bound)
                 .map_err(|error| error_outcome(ErrorCode::StorageError, &error))?
                 .ok_or_else(changed)?;
-            let place_matches = match workspace {
-                Some(LaunchWorkspace::ExistingCopy { id: Some(copy), .. }) => record
-                    .thread_copy(&bound)
-                    .map_err(|error| error_outcome(error.code(), error.message()))?
-                    .is_some_and(|saved| saved.id == *copy && saved.working.path == meta.cwd),
-                Some(LaunchWorkspace::Root { folder }) => folder.as_ref().or(cwd.as_ref()) == Some(&meta.cwd),
-                None => cwd.as_ref() == Some(&meta.cwd),
+            let copy = record
+                .thread_copy(&bound)
+                .map_err(|error| error_outcome(error.code(), error.message()))?;
+            let place_matches = match (workspace.as_ref(), copy) {
+                (Some(LaunchWorkspace::ExistingCopy { id: Some(id), path }), Some(saved)) => {
+                    saved.id == *id
+                        && saved.working.path == meta.cwd
+                        && path.as_ref().is_none_or(|path| path == &saved.working.path)
+                        && cwd
+                            .as_ref()
+                            .is_some_and(|cwd| cwd == &saved.working.path || cwd == &saved.source.path)
+                }
+                (Some(LaunchWorkspace::Root { folder }), None) => {
+                    folder.as_ref().is_none_or(|folder| folder == &meta.cwd) && cwd.as_ref() == Some(&meta.cwd)
+                }
+                (None, None) => cwd.as_ref() == Some(&meta.cwd),
                 _ => false,
             };
             let wanted = Wanted {

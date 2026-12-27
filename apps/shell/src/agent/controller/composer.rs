@@ -601,6 +601,13 @@ impl Composer {
             image.id = self.next_image_id;
             self.next_image_id += 1;
         }
+        let conversation = match &target {
+            QuoteTarget::Conversation {
+                project,
+                thread: Some(_),
+            } => Some(project.id.clone()),
+            _ => None,
+        };
         let key = match target {
             QuoteTarget::Thread(tid) => {
                 let exists = state.thread() == Some(tid.as_str()) || state.threads().iter().any(|t| t.thread == tid);
@@ -627,6 +634,7 @@ impl Composer {
         };
         let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
         self.quotes.entry(key.clone()).or_default().push(StagedQuote {
+            conversation,
             id,
             preview,
             markdown,

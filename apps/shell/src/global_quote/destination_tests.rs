@@ -426,6 +426,7 @@ fn desktop_quotes_keep_the_exact_file_name_in_review_and_the_message() {
     assert_eq!(source.review_label(), format!("Editor\n{path}:12-14"));
     assert_eq!(source.card_label(), "Editor · A  B.txt :12-14");
     let quote = StagedQuote {
+        conversation: None,
         id: 1,
         preview: "Two  words".into(),
         markdown: "Two  words".into(),

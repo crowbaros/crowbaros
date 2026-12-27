@@ -125,7 +125,11 @@ impl AgentController {
     pub(crate) fn restore(drafts: DraftArchive, seed: u128) -> Self {
         let mut controller = Self::new(true);
         controller.in_hand.history.clone_from(&drafts.history);
-        if let (Some(Selection::Thread(id)), Some(project)) = (&drafts.history.selected, &drafts.history.conversation) {
+        if !drafts.listed
+            && drafts.active.is_none()
+            && let (Some(Selection::Thread(id)), Some(project)) =
+                (&drafts.history.selected, &drafts.history.conversation)
+        {
             controller.in_hand.conversation = Some((id.clone(), project.clone()));
         }
         if let Some(active) = drafts
@@ -540,6 +544,35 @@ impl AgentController {
         self.composer.staged_quotes_for_key(key)
     }
 
+    fn matches_conversation(&self, id: &str, thread: &str) -> bool {
+        self.project
+            .get(id)
+            .and_then(|project| project.conversation(self.state.threads()))
+            .is_some_and(|row| !row.archived && row.thread == thread)
+    }
+
+    pub(crate) fn staged_conversation(&self, thread: &str) -> Option<&str> {
+        self.composer
+            .quotes
+            .get(thread)?
+            .iter()
+            .find_map(|quote| quote.conversation.as_deref())
+    }
+
+    fn quote_thread(&self, thread: &str) -> (QuoteTarget, String) {
+        let guard = self.in_hand.conversation_for(thread);
+        if let Some(id) = guard.as_deref().or_else(|| self.staged_conversation(thread)) {
+            let Some(project) = self.project.get(id).filter(|_| self.matches_conversation(id, thread)) else {
+                return (QuoteTarget::NewThread, "New thread".into());
+            };
+            return (
+                QuoteTarget::conversation(project, Some(thread.into())),
+                format!("Project conversation in {}", project.name),
+            );
+        }
+        (QuoteTarget::Thread(thread.into()), self.target_label(thread))
+    }
+
     /// Default target `(QuoteTarget, display_label)` when opening the global Quote popover.
     pub(crate) fn default_global_quote_target(&self) -> (QuoteTarget, String) {
         if let Some(sticky) = self.composer.sticky_quote_target.as_deref() {
@@ -547,11 +580,11 @@ impl AgentController {
                 return (QuoteTarget::Draft(sticky.to_string()), self.target_label(sticky));
             }
             if self.state.threads().iter().any(|t| t.thread == sticky) || self.state.thread() == Some(sticky) {
-                return (QuoteTarget::Thread(sticky.to_string()), self.target_label(sticky));
+                return self.quote_thread(sticky);
             }
         }
         if let Some(tid) = self.state.thread() {
-            return (QuoteTarget::Thread(tid.to_string()), self.target_label(tid));
+            return self.quote_thread(tid);
         }
         if let Some(did) = self.composer.active_unsent.as_deref() {
             if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == did)

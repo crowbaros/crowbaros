@@ -68,6 +68,21 @@ impl Book {
         }
     }
 
+    fn race(&mut self, requests: &[(u64, Value); 2]) -> Vec<(u64, Value)> {
+        for (peer, request) in requests {
+            assert!(self.ask(*peer, request).is_none());
+        }
+        let mut replies = Vec::new();
+        let deadline = Instant::now() + LIMIT;
+        while replies.len() < 2 {
+            let effects = self.svc.on_wake(&mut self.log);
+            replies.extend(effects.replies.into_iter().map(|r| (r.peer_id, r.message)));
+            assert!(Instant::now() < deadline, "missing reply {replies:?}");
+            std::thread::yield_now();
+        }
+        replies
+    }
+
     fn first(&self, key: u64, message: &str) -> Value {
         json!({"op":"send","project":self.project,"conversation":self.project,"cwd":self.folder,
             "draft_key":format!("{key:032x}"),"text":message})
@@ -111,17 +126,7 @@ fn racing_project_messages_commit_once_in_acceptance_order_across_clients_and_re
         (DRAWER, book.first(1, "Check the references")),
         (TERMINAL, book.first(2, "Prepare the PDF")),
     ];
-    for (peer, request) in &requests {
-        assert!(book.ask(*peer, request).is_none());
-    }
-    let mut replies = Vec::new();
-    let deadline = Instant::now() + LIMIT;
-    while replies.len() < 2 {
-        let effects = book.svc.on_wake(&mut book.log);
-        replies.extend(effects.replies.into_iter().map(|r| (r.peer_id, r.message)));
-        assert!(Instant::now() < deadline, "missing reply {replies:?}");
-        std::thread::yield_now();
-    }
+    let replies = book.race(&requests);
     let (first, sent) = &replies[0];
     let (second, queued) = &replies[1];
     assert_ne!(first, second);
@@ -190,6 +195,51 @@ fn racing_project_messages_commit_once_in_acceptance_order_across_clients_and_re
         .collect::<Vec<_>>();
     assert_eq!(messages, ordered);
     assert_eq!(book.harness.spawns(), 0);
+}
+
+#[test]
+fn competing_first_messages_can_share_the_chosen_copy_but_cannot_change_its_source() {
+    let mut book = Book::open();
+    std::fs::write(book.folder.join("text"), "chapter").unwrap();
+    let created = book.call(json!({"op":"create-project-copy","project":book.project,"key":"chapter"}));
+    assert_eq!(created["reply"], "project-copy", "{created}");
+    let copy = &created["copy"];
+    let mut requests = [
+        (DRAWER, book.first(1, "Review")),
+        (TERMINAL, book.first(2, "Summarize")),
+    ];
+    let workspace = json!({"type":"existing_copy","id":copy["id"]});
+    for (_, request) in &mut requests {
+        request["workspace"] = workspace.clone();
+    }
+    let replies = book.race(&requests);
+    assert_eq!(replies[0].1["reply"], "sent", "{replies:?}");
+    assert_eq!(
+        replies[1].1["reply"],
+        if replies[1].0 == DRAWER {
+            "draft-resolved"
+        } else {
+            "queued"
+        },
+        "{replies:?}"
+    );
+    assert_eq!(replies[0].1["thread"], replies[1].1["thread"]);
+    let rows = book.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["copy_id"], copy["id"]);
+    assert_eq!(rows[0]["cwd"], copy["working"]["path"]);
+    assert_eq!(rows[0]["queued"], true);
+    let mut changed = book.first(3, "Do not redirect");
+    changed["workspace"] = workspace;
+    changed["cwd"] = json!(book.dir.0);
+    assert_eq!(book.call(changed.clone())["reply"], "error");
+    changed["cwd"] = json!(book.folder);
+    changed["workspace"]["path"] = json!(book.dir.0);
+    assert_eq!(book.call(changed)["reply"], "error");
+    let mut root = book.first(4, "Do not adopt a copy");
+    root["cwd"] = copy["working"]["path"].clone();
+    assert_eq!(book.call(root)["reply"], "error");
+    assert_eq!(book.harness.spawns(), 1);
 }
 
 #[test]

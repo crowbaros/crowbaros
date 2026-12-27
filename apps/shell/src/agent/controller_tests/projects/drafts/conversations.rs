@@ -24,6 +24,24 @@ fn conversation() -> ThreadAction {
     ThreadAction::ProjectConversation("one".into())
 }
 
+fn opened() -> AgentEvent {
+    crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books",
+        "turns":[{"turn":1,"message":"Check the index","state":"done","answer":"Ready."}]
+    }))
+    .unwrap()
+}
+
+fn moved() -> AgentEvent {
+    let mut main = listed_thread("main", "Index", "/other/Books");
+    main.project = Some("two".into());
+    AgentEvent::ThreadChanges {
+        threads: vec![main],
+        removed: Vec::new(),
+        finished: false,
+    }
+}
+
 #[test]
 fn the_project_name_keeps_its_own_draft_across_summon_restart_and_fresh_threads() {
     let mut ctrl = restored();
@@ -105,13 +123,8 @@ fn a_conversation_send_waits_for_storage_and_a_lost_reply_only_opens_the_recorde
     assert!(ctrl.current_draft().is_empty());
     assert!(ctrl.unsent_drafts().is_empty());
     no_replay(&ctrl.handle_event(reply));
-    no_replay(&ctrl.handle_event(rows(false)));
-    let opened = crate::agent::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":"main","title":"Index","cwd":"/work/Books",
-        "turns":[{"turn":1,"message":"Check the index","state":"done","answer":"Ready."}]
-    }))
-    .unwrap();
-    no_replay(&ctrl.handle_event(opened));
+    no_replay(&ctrl.handle_event(rows(true)));
+    no_replay(&ctrl.handle_event(opened()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Continue".into()));
     let sent = ctrl.handle_intent(AgentIntent::Enter);
     assert!(has_command(&sent, |c| matches!(c, AgentCommand::Send {
@@ -149,4 +162,129 @@ fn asking_from_an_app_stages_in_the_project_conversation_and_never_sends_or_adop
     assert_eq!(ctrl.staged_quotes_for_key("main"), 1);
     assert_eq!(ctrl.staged_quotes_for_key("newer"), 0);
     assert_eq!(ctrl.staged_quotes_for_key(&draft), 1);
+}
+
+#[test]
+fn the_guard_survives_the_list_a_visit_and_a_restart_but_a_direct_link_keeps_its_target() {
+    let mut ctrl = restored();
+    ctrl.handle_event(rows(true));
+    let opened_project = act(&mut ctrl, conversation());
+    let saved = archive(&opened_project);
+    assert_eq!(saved.history.conversation.as_deref(), Some("one"));
+    let mut ctrl = AgentController::restore(saved, 42);
+    let AgentEvent::Resumed(resumed) = opened() else {
+        unreachable!()
+    };
+    let mut connection = connected(true);
+    if let AgentEvent::Connected { resumed: source, .. } = &mut connection {
+        *source = Some(Box::new(resumed));
+    }
+    no_replay(&ctrl.handle_event(connection));
+    no_replay(&ctrl.handle_event(names()));
+    no_replay(&ctrl.handle_event(rows(true)));
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    assert_eq!(ctrl.state().thread(), Some("main"));
+    assert!(
+        matches!(ctrl.default_global_quote_target().0, QuoteTarget::Conversation { thread: Some(t), .. } if t == "main")
+    );
+    no_replay(&act(&mut ctrl, ThreadAction::List));
+    let back = act(&mut ctrl, ThreadAction::BackFromList);
+    assert!(has_command(
+        &back,
+        |c| matches!(c, AgentCommand::SelectConversation {thread, project}
+        if thread == "main" && project == "one")
+    ));
+    no_replay(&ctrl.handle_event(opened()));
+    no_replay(&act(&mut ctrl, ThreadAction::VisitActivity("loose".into())));
+    let source = crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"loose","cwd":"/home/person","turns":[]
+    }))
+    .unwrap();
+    no_replay(&ctrl.handle_event(source));
+    let back = act(&mut ctrl, ThreadAction::BackFromVisit);
+    assert!(has_command(
+        &back,
+        |c| matches!(c, AgentCommand::SelectConversation {thread, project}
+        if thread == "main" && project == "one")
+    ));
+    no_replay(&ctrl.handle_event(opened()));
+    let direct = act(&mut ctrl, ThreadAction::Open("main".into()));
+    assert!(archive(&direct).history.conversation.is_none());
+    assert!(has_command(
+        &direct,
+        |c| matches!(c, AgentCommand::Select {thread: Some(id)} if id == "main")
+    ));
+    no_replay(&ctrl.handle_event(opened()));
+    no_replay(&ctrl.handle_event(moved()));
+    assert_eq!(ctrl.state().thread(), Some("main"));
+}
+
+#[test]
+fn a_moved_conversation_leaves_the_list_in_view_and_does_not_take_a_followup_to_a_new_destination() {
+    for event in [
+        moved(),
+        rows(false),
+        AgentEvent::Error {
+            code: crate::agent::types::ErrorCode::NoThread,
+            request: Some("main".into()),
+            message: "Open the project again.".into(),
+        },
+    ] {
+        let mut ctrl = restored();
+        ctrl.handle_event(rows(true));
+        no_replay(&act(&mut ctrl, conversation()));
+        no_replay(&ctrl.handle_event(opened()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Unsent follow-up".into()));
+        let left = ctrl.handle_event(event);
+        no_replay(&left);
+        let saved = archive(&left);
+        assert!(saved.listed && saved.history.conversation.is_none() && saved.history.selected.is_none());
+        assert!(has_command(&left, |c| matches!(
+            c,
+            AgentCommand::Select { thread: None }
+        )));
+        assert!(ctrl.state().list_view());
+        assert_eq!(ctrl.state().thread(), None);
+        assert!(ctrl.state().error().is_some_and(|e| e.contains("conversation changed")));
+        assert!(ctrl.current_draft().is_empty());
+        assert_eq!(ctrl.draft_for("main"), Some("Unsent follow-up"));
+        no_replay(&ctrl.handle_event(opened()));
+        assert_eq!(ctrl.state().thread(), None);
+        no_replay(&ctrl.handle_event(moved()));
+        no_replay(&act(&mut ctrl, conversation()));
+        assert!(ctrl.render_snapshot().conversation_draft);
+        assert!(ctrl.current_draft().is_empty());
+        assert_eq!(ctrl.state().thread(), None);
+        no_replay(&act(&mut ctrl, ThreadAction::Open("main".into())));
+        assert_eq!(ctrl.state().thread(), Some("main"));
+        assert_eq!(ctrl.current_draft(), "Unsent follow-up");
+    }
+}
+
+#[test]
+fn a_staged_project_selection_stays_guarded_when_its_thread_moves_before_review() {
+    let mut ctrl = restored();
+    ctrl.handle_event(rows(true));
+    let choice = ctrl
+        .quote_target_options()
+        .into_iter()
+        .find(|choice| matches!(&choice.target, QuoteTarget::Conversation { thread: Some(id), .. } if id == "main"))
+        .unwrap();
+    no_replay(&ctrl.handle_intent(quote_for(choice.target)));
+    assert_eq!(ctrl.staged_conversation("main"), Some("one"));
+    no_replay(&ctrl.handle_event(moved()));
+    let effect = act(
+        &mut ctrl,
+        ThreadAction::OpenConversation {
+            project: "one".into(),
+            thread: "main".into(),
+        },
+    );
+    no_replay(&effect);
+    assert_eq!(ctrl.state().thread(), None);
+    no_replay(&act(&mut ctrl, ThreadAction::Open("main".into())));
+    no_replay(&ctrl.handle_event(opened()));
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("staged selection")));
+    assert_eq!(ctrl.staged_quotes_for_key("main"), 1);
 }

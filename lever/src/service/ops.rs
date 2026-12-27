@@ -1725,7 +1725,12 @@ impl Service {
         result: ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let limits = match self.check_first_copy(&result) {
+        let mut request = request;
+        let limits = match &mut request {
+            DirectoryRequest::Client(request) => self.copy_for_message(client, request, &result),
+            DirectoryRequest::Send(_) => self.check_first_copy(&result),
+        };
+        let limits = match limits {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
         };
@@ -1747,7 +1752,12 @@ impl Service {
                     match &request {
                         DirectoryRequest::Send(request) => request.thread.as_deref(),
                         DirectoryRequest::Client(client_req) => match client_req.as_ref() {
-                            ClientRequest::Resume { thread, .. } => Some(thread.as_str()),
+                            ClientRequest::Resume { thread, .. }
+                            | ClientRequest::Send {
+                                thread: Some(thread),
+                                conversation: Some(_),
+                                ..
+                            } => Some(thread.as_str()),
                             _ => None,
                         },
                     }
@@ -1789,6 +1799,30 @@ impl Service {
         }
     }
 
+    fn copy_for_message(
+        &self,
+        client: SendClient,
+        request: &mut ClientRequest,
+        result: &ProjectResult,
+    ) -> Result<Option<CopyLimits>, RequestOutcome> {
+        if result.checked_copy.is_some()
+            && matches!(
+                request,
+                ClientRequest::Send {
+                    thread: None,
+                    conversation: Some(_),
+                    ..
+                }
+            )
+        {
+            self.route_conversation(request, client.from_surface)?;
+            if matches!(request, ClientRequest::Send { thread: Some(_), .. }) {
+                return Ok(None);
+            }
+        }
+        self.check_first_copy(result)
+    }
+
     fn check_first_copy(&self, result: &ProjectResult) -> Result<Option<CopyLimits>, RequestOutcome> {
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
             return Ok(None);
@@ -1817,7 +1851,8 @@ impl Service {
             Some(Err(error)) => return error_outcome(error.code(), error.message()),
             None => None,
         };
-        let limits = match self.check_first_copy(result) {
+        let mut request = request;
+        let limits = match self.copy_for_message(client, &mut request, result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
         };

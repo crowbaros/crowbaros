@@ -1175,14 +1175,19 @@ pub(super) fn start_with_stream_clone(
                                     } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
-                                            && matches!(&*active, Some(ThreadSource::Conversation(id) | ThreadSource::Returned(id)) if id == &thread)
+                                            && let Some(source) = &*active
+                                            && !matches!(source, ThreadSource::History(_))
+                                            && source.thread() == thread
                                             && let Ok(mut guard) = writer.lock()
                                             && let Some(stream) = guard.as_mut()
                                         {
                                             if stream
                                                 .write_all(&encode_frame(&ClientRequest::Resume {
                                                     thread: thread.clone(),
-                                                    conversation: None,
+                                                    conversation: match source {
+                                                        ThreadSource::Project { project, .. } => Some(project.clone()),
+                                                        _ => None,
+                                                    },
                                                 }))
                                                 .is_ok()
                                             {

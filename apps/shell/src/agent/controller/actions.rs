@@ -119,6 +119,7 @@ impl AgentController {
                     ThreadAction::List
                         | ThreadAction::New
                         | ThreadAction::ProjectConversation(_)
+                        | ThreadAction::OpenConversation { .. }
                         | ThreadAction::NewInProject(_)
                         | ThreadAction::Open(_)
                         | ThreadAction::OpenDraft(_)
@@ -190,6 +191,7 @@ impl AgentController {
                 self.in_hand.before_list = Some(last.as_ref().map_or(ThreadAction::List, Selection::open));
                 let history = &mut self.in_hand.history;
                 history.selected = last;
+                history.conversation = None;
                 history.visit(&id);
                 history.focused = Some(id);
                 return true;
@@ -565,6 +567,18 @@ impl AgentController {
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::OpenConversation { project, thread } => {
+                if self.project.saving || !self.state.connected() {
+                    return false;
+                }
+                if !self.matches_conversation(&project, &thread) {
+                    self.state
+                        .show_error("The project conversation changed. Open the project again.");
+                    effects.push(AgentEffect::NotifyDrawer);
+                    return false;
+                }
+                self.open_source(ThreadSource::Project { thread, project }, None, effects);
+            }
             ThreadAction::ProjectConversation(id) => {
                 if self.project.saving {
                     return false;
@@ -706,8 +720,14 @@ impl AgentController {
                         self.in_hand.before_list = None;
                         return listed;
                     };
-                    if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
-                        self.in_hand.remember(thread.clone(), place);
+                    let thread = match &previous {
+                        ThreadAction::Open(thread) | ThreadAction::OpenConversation { thread, .. } => {
+                            Some(thread.clone())
+                        }
+                        _ => None,
+                    };
+                    if let (Some(thread), Some(place)) = (thread, place) {
+                        self.in_hand.remember(thread, place);
                     }
                     let returned = self.apply_action(previous, effects);
                     if returned
@@ -1938,6 +1958,9 @@ impl AgentController {
                         .then(|| previous.clone());
                 }
             }
+            ThreadAction::OpenConversation { project, thread } => {
+                return self.matches_conversation(project, thread).then(|| previous.clone());
+            }
             ThreadAction::NewInProject(id) => return self.project.get(id).map(|_| previous.clone()),
             ThreadAction::New => return Some(ThreadAction::New),
             _ => return None,
@@ -1960,7 +1983,10 @@ impl AgentController {
             return None;
         }
         self.previous_destination(self.in_hand.before_list.as_ref()?)
-            .filter(|action| !matches!(action, ThreadAction::Open(_)) || self.state.connected())
+            .filter(|action| {
+                !matches!(action, ThreadAction::Open(_) | ThreadAction::OpenConversation { .. })
+                    || self.state.connected()
+            })
     }
 
     fn current_destination(&self) -> ThreadAction {
@@ -1968,7 +1994,13 @@ impl AgentController {
             return self.in_hand.before_list.clone().unwrap_or(ThreadAction::List);
         }
         if let Some(thread) = self.state.thread() {
-            return ThreadAction::Open(thread.to_owned());
+            return self.in_hand.conversation_for(thread).map_or_else(
+                || ThreadAction::Open(thread.to_owned()),
+                |project| ThreadAction::OpenConversation {
+                    thread: thread.to_owned(),
+                    project,
+                },
+            );
         }
         if let Some(id) = &self.composer.active_unsent
             && self.composer.unsent_threads.iter().any(|draft| draft.id == *id)
