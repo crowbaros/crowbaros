@@ -87,6 +87,7 @@ struct State {
     grants: BTreeMap<String, Grant>,
     sessions: BTreeMap<String, Binding>,
     replay: BTreeMap<String, u64>,
+    pruned_at: u64,
     #[serde(skip)]
     tickets: BTreeMap<String, Upgrade>,
 }
@@ -98,11 +99,13 @@ impl State {
             grants: BTreeMap::new(),
             sessions: BTreeMap::new(),
             replay: BTreeMap::new(),
+            pruned_at: 0,
             tickets: BTreeMap::new(),
         })
     }
 
     fn prune(&mut self, now: u64) {
+        self.pruned_at = self.pruned_at.max(now);
         self.grants.retain(|_, grant| now < grant.expires_at);
         self.sessions.retain(|_, binding| now < binding.expires_at());
         self.replay.retain(|_, end| now < *end);
@@ -270,17 +273,12 @@ impl Auth {
     /// Subscribe or resume on a live socket. V1 has no other client frames.
     pub fn subscribe(&mut self, connection: &Connection, body: &[u8], now: u64) -> Result<Resume, Error> {
         self.expire(now);
-        let binding = self
-            .state
-            .sessions
-            .get(&connection.session)
-            .ok_or(Error::Unauthorized)?;
-        if connection.is_closed() || !binding.device.scopes.contains(Scope::LeverRead) {
+        let mut next = self.state.clone();
+        let session = next.sessions.get_mut(&connection.session).ok_or(Error::Unauthorized)?;
+        if connection.is_closed() || !session.device.scopes.contains(Scope::LeverRead) {
             return Err(Error::Unauthorized);
         }
         let resume = decode(body).map_err(|_| Error::BadRequest)?;
-        let mut next = self.state.clone();
-        let session = next.sessions.get_mut(&connection.session).ok_or(Error::Unauthorized)?;
         session.device.last_used_at = session.device.last_used_at.max(now);
         self.commit(next)?;
         Ok(resume)

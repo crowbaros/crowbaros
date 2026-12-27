@@ -210,3 +210,25 @@ fn storage_device_lists_and_diagnostics_exclude_credentials_proofs_and_private_a
         assert!(!state.contains(raw) && !devices.contains(raw) && !diagnostics.contains(raw));
     }
 }
+
+#[test]
+fn rolling_back_wall_time_cannot_revive_a_proof_after_pruning() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auth = open(&dir);
+    let client = Client::pair(&mut auth, Scopes::READ_ONLY);
+    let token = client.session.access_token.as_str();
+    let header = format!("DPoP {token}");
+    let jwt = client.key.sign(
+        "POST",
+        &format!("{ORIGIN}{}", routes::RENEW),
+        Some(token),
+        START,
+        "first",
+    );
+    let signed = || request(routes::RENEW, &[], Some(&header), &jwt);
+    auth.handle(signed(), START).unwrap();
+    client.call(&mut auth, routes::RENEW, &[], START + 61).unwrap();
+    drop(auth);
+    let mut auth = open(&dir);
+    assert!(matches!(auth.handle(signed(), START + 60), Err(Error::Unauthorized)));
+}

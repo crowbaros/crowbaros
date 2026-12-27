@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::{Auth, Connection, Error, Error::Unauthorized, digest, proof};
+use crate::{Auth, Connection, Error, Error::Unauthorized, State, digest, proof};
 use crowbar_protocol::remote::{
     Capabilities, Negotiate, Scope,
     auth::{DeviceList, ExchangeRequest, RevokeRequest, Session, Ticket},
@@ -33,7 +33,6 @@ pub enum Outcome {
 }
 
 enum Operation {
-    Exchange(ExchangeRequest),
     Renew,
     Negotiate(Negotiate),
     Devices,
@@ -53,7 +52,7 @@ pub(super) fn origin(value: &str) -> Result<String, Error> {
 }
 
 impl Request<'_> {
-    fn operation(&self, origin: &str) -> Result<Operation, Error> {
+    fn check_transport(&self, origin: &str) -> Result<(), Error> {
         if self.peer != Ipv4Addr::LOCALHOST
             || self.scheme != "https"
             || !origin
@@ -62,10 +61,13 @@ impl Request<'_> {
         {
             return Err(Unauthorized);
         }
+        Ok(())
+    }
+
+    fn operation(&self) -> Result<Operation, Error> {
         let bad = |_| Error::BadRequest;
         let empty = self.body.is_empty();
         match (self.method, self.target) {
-            ("POST", routes::EXCHANGE) => Ok(Operation::Exchange(decode(self.body).map_err(bad)?)),
             ("POST", routes::RENEW) if empty => Ok(Operation::Renew),
             ("POST", routes::NEGOTIATE) => Ok(Operation::Negotiate(decode(self.body).map_err(bad)?)),
             ("GET", routes::DEVICES) if empty => Ok(Operation::Devices),
@@ -95,37 +97,41 @@ impl Operation {
             Self::Devices | Self::Revoke(_) => Some(Scope::RemoteManage),
             Self::Ticket | Self::Upgrade => Some(Scope::LeverRead),
             Self::Lever(request) => Some(request.required_scope()),
-            Self::Renew | Self::Negotiate(_) | Self::Exchange(_) => None,
+            Self::Renew | Self::Negotiate(_) => None,
         }
     }
 }
 
 impl Auth {
-    /// Authorize and commit a single v1 operation before returning its result for dispatch.
-    pub fn handle(&mut self, request: Request<'_>, now: u64) -> Result<Outcome, Error> {
-        let op = request.operation(&self.origin)?;
-        let token = match op {
-            Operation::Exchange(_) if request.authorization.is_none() => None,
-            Operation::Exchange(_) => return Err(Unauthorized),
-            _ => Some(request.token()?),
-        };
+    fn prove(&mut self, request: &Request<'_>, token: Option<&str>, now: u64) -> Result<(State, String), Error> {
         let uri = format!("{}{}", self.origin, request.target);
         let proof = proof::verify(request.dpop, request.method, &uri, token, now)?;
         self.expire(now);
-        if self.state.replay.contains_key(&proof.replay) {
+        if proof.expires_at <= self.state.pruned_at || self.state.replay.contains_key(&proof.replay) {
             return Err(Unauthorized);
         }
         let mut next = self.state.clone();
         next.replay.insert(proof.replay, proof.expires_at);
-        let Some(token) = token else {
-            let Operation::Exchange(exchange) = op else {
+        Ok((next, proof.jkt))
+    }
+
+    /// Authorize and commit a single v1 operation before returning its result for dispatch.
+    pub fn handle(&mut self, request: Request<'_>, now: u64) -> Result<Outcome, Error> {
+        request.check_transport(&self.origin)?;
+        if (request.method, request.target) == ("POST", routes::EXCHANGE) {
+            if request.authorization.is_some() {
                 return Err(Unauthorized);
-            };
-            let session = next.exchange(exchange, proof.jkt, now)?;
+            }
+            let (mut next, jkt) = self.prove(&request, None, now)?;
+            let exchange: ExchangeRequest = decode(request.body).map_err(|_| Error::BadRequest)?;
+            let session = next.exchange(exchange, jkt, now)?;
             self.commit(next)?;
             return Ok(Outcome::Session(session));
-        };
+        }
 
+        let op = request.operation()?;
+        let token = request.token()?;
+        let (mut next, jkt) = self.prove(&request, Some(token), now)?;
         let hash = digest(token.as_bytes());
         let session = if matches!(op, Operation::Upgrade) {
             next.tickets.remove(&hash).ok_or(Unauthorized)?.session
@@ -133,7 +139,7 @@ impl Auth {
             hash
         };
         let binding = next.sessions.get_mut(&session).ok_or(Unauthorized)?;
-        if proof.jkt != binding.jkt {
+        if jkt != binding.jkt {
             return Err(Unauthorized);
         }
         let scopes = binding.device.scopes;
@@ -143,7 +149,6 @@ impl Auth {
         }
         binding.device.last_used_at = binding.device.last_used_at.max(now);
         let outcome = match op {
-            Operation::Exchange(_) => return Err(Unauthorized),
             Operation::Renew => Outcome::Session(binding.session(token.into())),
             Operation::Negotiate(request) => Outcome::Capabilities(request.select(self.machine(), scopes)),
             Operation::Devices => Outcome::Devices(next.devices()),
@@ -151,7 +156,7 @@ impl Auth {
                 next.revoke(&request.device_id);
                 Outcome::Revoked
             }
-            Operation::Ticket => Outcome::Ticket(next.ticket(session, proof.jkt, now)?),
+            Operation::Ticket => Outcome::Ticket(next.ticket(session, jkt, now)?),
             Operation::Lever(operation) => Outcome::Lever(operation),
             Operation::Upgrade => {
                 let (_, close) = binding.sockets.get_or_insert_with(|| async_channel::bounded(1));
