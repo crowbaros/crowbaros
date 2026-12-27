@@ -57,6 +57,15 @@ fn drain(fd: &OwnedFd) {
     let _ = rustix::io::read(fd, &mut [0u8; 8]);
 }
 
+fn report_until_stopped(
+    status: Channel<Status>,
+    worker: impl FnOnce(&Channel<Status>) -> io::Result<()>,
+) -> io::Result<()> {
+    let _stopped = WakeOnExit(status.wake.clone());
+    let report = status;
+    worker(&report)
+}
+
 struct WakeOnExit(Arc<OwnedFd>);
 
 impl Drop for WakeOnExit {
@@ -110,10 +119,10 @@ impl Mirror {
         let wake = report.wake.clone();
         state.watch(wake.as_fd(), SOURCE_MIRROR)?;
         let commands = requests.wake.clone();
-        let stopped = WakeOnExit(wake.clone());
         thread::Builder::new().name("mirror".into()).spawn(move || {
-            let _stopped = stopped;
-            if let Err(error) = run(Mirrors::new(device), commands, inbox, report) {
+            if let Err(error) =
+                report_until_stopped(report, |status| run(Mirrors::new(device), commands, inbox, status))
+            {
                 log::warning!("mirror stopped path={}: {error}", path.display());
             }
         })?;
@@ -158,7 +167,7 @@ fn run(
     mut displays: Mirrors,
     commands: Arc<OwnedFd>,
     inbox: mpsc::Receiver<(u64, Request)>,
-    report: Channel<Status>,
+    report: &Channel<Status>,
 ) -> io::Result<()> {
     let mut current = None;
     let mut serial = 0;
@@ -332,8 +341,19 @@ mod tests {
         card.demand.submit(true);
         assert!(!card.locked());
         let mut cards = vec![card];
-        let stopped = WakeOnExit(report.wake.clone());
-        drop((inbox, report, stopped));
+        let result = report_until_stopped(report, |status| {
+            status.send(Status {
+                serial: 1,
+                ready: false,
+                locked: false,
+            });
+            drop(inbox);
+            present(&mut cards, &state, None, None);
+            assert_eq!(cards.len(), 1);
+            assert!(!cards[0].locked());
+            Err(io::Error::other("mirror unavailable"))
+        });
+        assert!(result.is_err());
         assert_eq!(rustix::io::read(&cards[0].wake, &mut [0; 8]).unwrap(), 8);
         present(&mut cards, &state, None, None);
         assert!(cards.is_empty());
