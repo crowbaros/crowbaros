@@ -548,8 +548,8 @@ fn an_existing_thread_can_be_opened_and_answered_without_revealing_side_or_share
         .unwrap();
     connection
         .execute(
-            "INSERT INTO steers(thread_id,turn_number,text,seq,created_at)
-         VALUES(?1,5,'Only here',1,1)",
+            "INSERT INTO steers(thread_id,turn_number,text,at,seq,created_at)
+         VALUES(?1,5,'Only here',0,1,1)",
             [thread],
         )
         .unwrap();
