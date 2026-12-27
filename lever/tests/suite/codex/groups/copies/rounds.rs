@@ -120,7 +120,7 @@ fn measure(again: bool) {
             assert_eq!(git(copy, &["rev-parse", "HEAD"]), id);
             assert_eq!(git(copy, &["rev-parse", "lever-base"]), base);
         }
-        earlier = tasks.clone();
+        earlier.clone_from(tasks);
     }
     println!("Base {base}, round times in microseconds {times:?}");
 }

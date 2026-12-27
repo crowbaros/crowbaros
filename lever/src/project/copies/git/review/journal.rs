@@ -178,6 +178,9 @@ impl Journal {
             after: None,
         };
         if let Some(was) = before {
+            if stamp(&parent, Path::new(name))? != Some(was) {
+                return Err(invalid("A file in the child’s copy changed during the update."));
+            }
             move_file(&parent, name, &self.backup, change.saved.as_os_str())?;
             change.before = Some(was);
         }

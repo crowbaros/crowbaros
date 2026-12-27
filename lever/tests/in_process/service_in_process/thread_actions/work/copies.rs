@@ -641,6 +641,113 @@ fn a_delegate_in_its_own_copy_gives_work_there_or_in_a_copy_of_it() {
     refused(&reply, "No harness can take this task right now.");
 }
 
+fn commit_fix(project: &std::path::Path) -> String {
+    let repo = git2::Repository::open(project).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = git2::Signature::now("Test", "test@example.org").unwrap();
+    fs::write(project.join("text"), "fixed").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new("text")).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "fix", &tree, &[&parent])
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_cancelled_review_update_never_discards_the_existing_copy() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (id, path) = working.copy_of(&child);
+    working.done(&child, 1);
+    working.turn_to(&parent);
+    let pair = &mut working.pair;
+    let fix = commit_fix(&pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let idle = pair.service.wait_poll_fds().len();
+    pair.service.hold_copies_for_test(true);
+    pair.begins(request("again", &[task]));
+    let deadline = Instant::now() + LIMIT;
+    let note = loop {
+        assert!(Instant::now() < deadline);
+        if let Some(note) = pair.notes_told(Vec::new(), 1).pop() {
+            break note;
+        }
+    };
+    assert_eq!(note["text"], "Updating the delegate’s copy of Book.", "{note}");
+    pair.service.on_peer_gone(TOOL);
+    pair.service.hold_copies_for_test(false);
+    pair.until("the update ends", |pair| {
+        pair.service.wait_poll_fds().len() <= idle && pair.copies() == BTreeSet::from([id.clone()])
+    });
+    assert_eq!(pair.count("tasks"), 1);
+    assert_eq!(pair.count("project_copies"), 1);
+    let root = std::path::Path::new(&path);
+    assert_eq!(fs::read(root.join("text")).unwrap(), b"original");
+    assert!(!root.join(".git/refs/lever-previous").exists());
+    assert!(pair.notes_shown().is_empty());
+}
+
+#[test]
+fn a_review_update_that_cannot_be_recorded_leaves_the_copy_and_the_child_at_their_previous_turn() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let (child, _) = working.child_of(&parent, "first", &copying(&json!({"compare_with":base})));
+    let (id, path) = working.copy_of(&child);
+    let path = std::path::PathBuf::from(path);
+    working.done(&child, 1);
+    let fix = commit_fix(&working.pair.project);
+    let mut task = copying(&json!({"start":{"revision":fix}}));
+    task["continue_child"] = json!(child);
+    let sql = "SELECT details FROM project_copies WHERE id=?1";
+    let initial = working.text(sql, &id);
+    working
+        .pair
+        .db
+        .execute_batch("CREATE TRIGGER full BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'full'); END")
+        .unwrap();
+    let reply = working.calls_tool(&parent, "delegate", request("again", std::slice::from_ref(&task)));
+    assert_eq!(reply["ok"], false, "{reply}");
+    working.pair.until("the original copy is back", |_| {
+        fs::read(path.join("text")).is_ok_and(|data| data == b"original")
+            && !path.join(".git/refs/lever-previous").exists()
+    });
+    assert_eq!(working.text(sql, &id), initial);
+    assert_eq!(working.pair.count("project_copies"), 1);
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert_eq!(working.pair.count("task_groups"), 1);
+    assert!(working.opened_in(&child, 2).is_empty());
+    working.pair.db.execute_batch("DROP TRIGGER full").unwrap();
+    let sent = working.calls_tool(&parent, "delegate", request("retry", &[task]));
+    assert_eq!(receipt(&sent)["tasks"][0]["child"], child);
+    assert_eq!(fs::read(path.join("text")).unwrap(), b"fixed");
+    assert_eq!(working.pair.count("tasks"), 2);
+}
+
+#[test]
+fn a_request_to_update_a_shared_folder_cannot_move_it_or_start_a_different_review() {
+    let mut working = working(project(FULL));
+    let base = repository(&working.pair.project);
+    let parent = working.parent.clone();
+    let shared = with("fake", &json!({"workspace":{"type":"root"}}));
+    let (child, _) = working.child_of(&parent, "first", &shared);
+    working.done(&child, 1);
+    let mut task = copying(&json!({"start":{"revision":base}}));
+    task["continue_child"] = json!(child);
+    fs::write(working.pair.project.join("text"), "unsaved").unwrap();
+    let reply = working.calls_tool(&parent, "delegate", request("again", &[task]));
+    refused(&reply, "This child has no copy with a Git commit to update.");
+    assert_eq!(fs::read(working.pair.project.join("text")).unwrap(), b"unsaved");
+    assert_eq!(working.pair.count("project_copies"), 0);
+    assert_eq!(working.pair.count("tasks"), 1);
+    assert!(working.opened_in(&child, 2).is_empty());
+}
+
 #[test]
 fn the_person_sees_the_revision_before_a_reviewer_gets_the_fix_and_both_diff_commands() {
     let mut pair = project("ask-first");
@@ -655,19 +762,7 @@ fn the_person_sees_the_revision_before_a_reviewer_gets_the_fix_and_both_diff_com
     let mut working = working(pair);
     working.opens(&child, 1, MODEL);
     working.done(&child, 1);
-    let fix = {
-        let repo = git2::Repository::open(&working.pair.project).unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        let author = git2::Signature::now("Test", "test@example.org").unwrap();
-        fs::write(working.pair.project.join("text"), "fixed").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(std::path::Path::new("text")).unwrap();
-        index.write().unwrap();
-        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-        repo.commit(Some("HEAD"), &author, &author, "fix", &tree, &[&parent])
-            .unwrap()
-            .to_string()
-    };
+    let fix = commit_fix(&working.pair.project);
     let mut next = copying(&json!({"start":{"revision":fix}}));
     next["continue_child"] = json!(child);
     for decision in ["no", "once"] {

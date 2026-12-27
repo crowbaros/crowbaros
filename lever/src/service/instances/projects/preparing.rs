@@ -200,6 +200,16 @@ impl Service {
             .any(|Preparing { request, .. }| request.thread == thread && request.turn == turn && request.key != key)
     }
 
+    pub(super) fn update_is_wanted(&self, key: &str) -> bool {
+        self.instances.preparing.iter().any(|entry| {
+            entry
+                .slots
+                .values()
+                .any(|slot| matches!(slot, Slot::Ordered(ordered) if ordered == key))
+                && !self.preparing_is_over(entry)
+        })
+    }
+
     pub(super) fn made_for_tasks(&self) -> impl Iterator<Item = &ProjectCopy> {
         self.instances
             .preparing

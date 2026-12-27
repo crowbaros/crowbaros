@@ -484,6 +484,7 @@ impl Service {
             }
             Ok(Step::Updating(child, copy, permit)) => {
                 let allowed = !job.cancelled()
+                    && self.update_is_wanted(&job.request.key)
                     && job
                         .task
                         .as_ref()

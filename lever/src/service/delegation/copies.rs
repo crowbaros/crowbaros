@@ -50,8 +50,12 @@ impl Copied {
     }
 }
 
-fn preparing(copies: usize, project: &str) -> String {
-    if copies == 1 {
+fn preparing(copies: usize, project: &str, updating: bool) -> String {
+    if updating && copies == 1 {
+        format!("Updating the delegate’s copy of {project}.")
+    } else if updating {
+        format!("Updating {copies} copies of {project} for the delegates.")
+    } else if copies == 1 {
         format!("Preparing a copy of {project} for the delegate.")
     } else {
         format!("Preparing {copies} copies of {project} for the delegates.")
@@ -218,6 +222,7 @@ impl Service {
         };
         let mut slots = BTreeMap::new();
         let mut being_made = 0;
+        let mut updating = true;
         let project = orders
             .iter()
             .find_map(|(_, order)| Some(order.as_ref().ok()?.request.project.clone()));
@@ -225,11 +230,13 @@ impl Service {
             let slot = match order {
                 Ok(order) => {
                     let key = order.request.key.clone();
+                    let update = order.update.is_some();
                     let started = self.start_copy(None, *order);
                     match started.reply.as_ref().and_then(ReplyFrame::refusal_message) {
                         Some(reason) => Slot::Failed(ProjectError::Invalid(reason.into())),
                         None => {
                             being_made += 1;
+                            updating &= update;
                             Slot::Ordered(key)
                         }
                     }
@@ -248,7 +255,7 @@ impl Service {
         let told = project
             .filter(|_| being_made > 0)
             .and_then(|project| self.recorded().action_project(&project).ok())
-            .map(|project| entry.tell(preparing(being_made, &project.name)));
+            .map(|project| entry.tell(preparing(being_made, &project.name, updating)));
         self.prepare(entry);
         RequestOutcome {
             broadcasts: told.into_iter().collect(),
