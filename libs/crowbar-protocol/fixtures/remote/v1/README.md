@@ -27,7 +27,9 @@ uses the `DPoP` header with a signed proof containing `proof_header` and
 `exchange_proof_claims`. Subsequent HTTP requests carry
 `Authorization: DPoP <access_token>` and a fresh signed proof with
 `proof_claims`, including the token hash `ath`. Times are Unix seconds.
-Only a short-lived ticket bound to the same key goes to the socket upgrade.
+For the socket upgrade use `Authorization: DPoP <ticket>` and a fresh
+proof from the same key with `ath` bound to that single-use ticket
+(`upgrade_proof_claims`). The URL carries no credentials.
 Keep grants, tokens, tickets and private answers out of logs and transcripts.
 
 [protocol.json](protocol.json) offers versions and scopes. The server

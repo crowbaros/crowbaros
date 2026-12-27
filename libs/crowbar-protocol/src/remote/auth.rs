@@ -120,6 +120,7 @@ pub struct Device {
     pub device_name: String,
     #[serde(with = "super::scopes::v1")]
     pub scopes: Scopes,
+    pub created_at: u64,
     pub last_used_at: u64,
 }
 

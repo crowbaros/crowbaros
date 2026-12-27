@@ -13,6 +13,7 @@ struct Examples {
     proof_header: ProofHeader,
     exchange_proof_claims: ExchangeProofClaims,
     proof_claims: ProofClaims,
+    upgrade_proof_claims: ProofClaims,
     session: Session,
     ticket: Ticket,
     device_list: DeviceList,
