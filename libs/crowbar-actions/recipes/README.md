@@ -806,7 +806,9 @@ names the packages that are the app, and leaves what they need to XBPS.
   The catalog's Notion is the website, and no recipe names that package.
 
 See the [record of the Void apps](../../../docs/development/catalog-void-apps-2026-12-25.md)
-for the install, update and removal checks and Blender's first launch failure.
+for the install, update and removal checks and the
+[Blender check](../../../docs/development/catalog-blender-2026-12-27.md) for
+its launch and what Cycles can use.
 
 ### The step after the install
 
