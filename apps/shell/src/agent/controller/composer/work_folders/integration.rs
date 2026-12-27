@@ -264,6 +264,7 @@ impl Composer {
             }
         }
         self.folders.keep(picker);
+        effects.push(AgentEffect::NotifyDrawer);
         true
     }
 }
