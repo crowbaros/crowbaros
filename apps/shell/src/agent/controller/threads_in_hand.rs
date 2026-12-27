@@ -57,7 +57,10 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
         && (state.current_turn().is_some() || state.waiting())
     {
         let work = active.entry(thread.to_owned()).or_default();
-        work.turn = work.turn.max(state.turns().last().map(|t| t.turn));
+        let latest = state.turns().last().map(|turn| turn.turn);
+        if work.turn <= latest {
+            work.turn = state.current_turn().or(latest);
+        }
         work.requests
             .extend(asks.thread_queue(state).iter().map(|ask| ask.link(state)));
     }

@@ -1886,7 +1886,7 @@ impl AgentSurface {
                 items.push(WaitingItem::Lever(wait));
             }
         }
-        if let Some(turn) = state.turns().last() {
+        if let Some(turn) = state.working_turn() {
             for act in turn.waiting_commands() {
                 items.push(WaitingItem::Command {
                     act,

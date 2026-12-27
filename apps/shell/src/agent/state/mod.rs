@@ -672,7 +672,7 @@ impl AgentState {
     }
 
     fn mark_after_turn_ends(&self, drawer_up: bool, finished_done: bool) -> Mark {
-        if self.subagent_working() || self.command_runs_on() {
+        if self.current_turn().is_some() || self.subagent_working() || self.command_runs_on() {
             Mark::Working
         } else if finished_done || !drawer_up {
             Mark::Done
@@ -715,7 +715,7 @@ impl AgentState {
 
     pub(crate) fn working(&self) -> bool {
         self.thread_mark == Mark::Working
-            || self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
+            || self.current_turn().is_some()
             || self.subagent_working()
             || self.command_runs_on()
     }
@@ -766,8 +766,7 @@ impl AgentState {
             .thread()
             .is_some_and(|thread| self.waits_of(thread).into_iter().any(|w| w.held.is_none() && !w.came));
         let command_wait = self
-            .turns
-            .last()
+            .working_turn()
             .is_some_and(|turn| !turn.waiting_commands().is_empty());
         lever_wait || command_wait || self.command_runs_on()
     }
@@ -885,22 +884,30 @@ impl AgentState {
         self.instances.iter().filter(|i| i.config.enabled).collect()
     }
 
+    pub(crate) fn retry_turn(&self) -> Option<&Turn> {
+        self.turns
+            .iter()
+            .rev()
+            .find(|turn| !turn.from_harness)
+            .filter(|turn| turn.retry.is_some())
+    }
+
     pub(crate) fn retry_offer(&self, turn: u64) -> Option<&RetryOffer> {
-        self.turns.last().filter(|newest| newest.turn == turn)?.retry.as_ref()
+        self.retry_turn().filter(|offered| offered.turn == turn)?.retry.as_ref()
     }
 
     pub(crate) fn queue_waits_for_person(&self) -> bool {
-        self.waits_for_retry()
-            || self
-                .turns
-                .last()
-                .is_some_and(|newest| newest.state == TurnState::Interrupted)
+        self.current_turn().is_none()
+            && (self.waits_for_retry()
+                || self
+                    .retry_turn()
+                    .or_else(|| self.turns.last())
+                    .is_some_and(|turn| turn.state == TurnState::Interrupted))
     }
 
     fn waits_for_retry(&self) -> bool {
-        self.turns.last().is_some_and(|newest| {
-            newest.retry.is_some() && newest.failure.as_ref().is_some_and(TurnFailure::stops_queue)
-        })
+        self.retry_turn()
+            .is_some_and(|turn| turn.failure.as_ref().is_some_and(TurnFailure::stops_queue))
     }
 
     pub(crate) fn result_waits_behind(&self, turn: u64) -> bool {
@@ -1228,12 +1235,11 @@ impl AgentState {
     }
 
     pub(crate) fn current_turn(&self) -> Option<u64> {
-        self.active_turn.or_else(|| {
-            self.turns
-                .last()
-                .filter(|t| matches!(t.state, TurnState::Working))
-                .map(|t| t.turn)
-        })
+        self.active_turn.or_else(|| self.working_turn().map(|turn| turn.turn))
+    }
+
+    pub(crate) fn working_turn(&self) -> Option<&Turn> {
+        self.turns.iter().rev().find(|turn| turn.state == TurnState::Working)
     }
 
     pub(crate) fn has_pending_follow_up(&self) -> bool {
@@ -1466,22 +1472,14 @@ impl AgentState {
         self.pending_model = None;
         self.pending_effort = None;
         self.new_thread.switches.clear();
-        self.active_turn = resumed
-            .turns
-            .last()
-            .filter(|t| matches!(t.state, TurnState::Working))
-            .map(|t| t.turn);
+        self.turns = resumed.turns;
+        self.active_turn = self.working_turn().map(|turn| turn.turn);
         let was_working = self.thread_mark == Mark::Working || self.recovering_work();
         self.working_before_disconnect = None;
-        let any_subagent_working = resumed
-            .turns
-            .iter()
-            .any(|t| t.subagents.iter().any(|s| s.state.is_working()));
-        let next_mark = if resumed.working || any_subagent_working {
+        let next_mark = if resumed.working || self.active_turn.is_some() || self.subagent_working() {
             Mark::Working
         } else {
-            match resumed.turns.last().map(|t| &t.state) {
-                Some(TurnState::Working) => Mark::Working,
+            match self.retry_turn().or_else(|| self.turns.last()).map(|t| &t.state) {
                 Some(TurnState::Done) if was_working => Mark::Done,
                 Some(TurnState::Stopped | TurnState::Failed(_) | TurnState::Interrupted)
                     if was_working && !drawer_up =>
@@ -1492,7 +1490,6 @@ impl AgentState {
                 _ => self.thread_mark,
             }
         };
-        self.turns = resumed.turns;
         self.thread_mark = next_mark;
     }
 

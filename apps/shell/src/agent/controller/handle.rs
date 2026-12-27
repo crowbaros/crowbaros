@@ -1280,7 +1280,7 @@ impl AgentController {
         }
 
         if error_code == Some(ErrorCode::MayRepeat)
-            && let Some(turn) = self.state.turns().last().map(|newest| newest.turn)
+            && let Some(turn) = self.state.retry_turn().map(|offered| offered.turn)
         {
             self.apply_action(ThreadAction::AskRetry(turn), &mut effects);
         }
@@ -1571,7 +1571,7 @@ impl AgentController {
             }
             AgentIntent::RememberPlace { thread, mut place } => {
                 if self.state.thread() == Some(&thread) {
-                    if self.state.working() && self.state.turns().last().is_some_and(|turn| turn.turn == place.turn) {
+                    if self.state.current_turn() == Some(place.turn) {
                         place.height = 0;
                     }
                     self.in_hand.remember(thread, place);

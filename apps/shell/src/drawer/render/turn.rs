@@ -2571,12 +2571,7 @@ impl AgentSurface {
             use crowbar_protocol::lever::QueuedState;
             let (status, ink) = match queued.state {
                 QueuedState::Queued if controller.state.queue_waits_for_person() => (
-                    if controller
-                        .state
-                        .turns()
-                        .last()
-                        .is_some_and(|newest| newest.retry.is_some())
-                    {
+                    if controller.state.retry_turn().is_some() {
                         "Waiting, because the last turn did not finish. Retry it or send another message."
                     } else {
                         "Waiting, because the last turn did not finish. Send another message to go on."

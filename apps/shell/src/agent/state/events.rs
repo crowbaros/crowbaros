@@ -140,6 +140,24 @@ impl AgentState {
         &mut self.turns[index]
     }
 
+    fn turn_began(&mut self, number: u64) {
+        if let Some(previous) = self.turns.iter_mut().rev().find(|turn| !turn.from_harness)
+            && previous.turn < number
+        {
+            previous.retry = None;
+        }
+        self.active_turn = Some(number);
+        self.thread_instance.suggestion = None;
+        self.thread_mark = Mark::Working;
+    }
+
+    fn turn_ended(&mut self, number: u64, drawer_up: bool, done: bool) {
+        if self.active_turn == Some(number) {
+            self.active_turn = self.working_turn().map(|turn| turn.turn);
+        }
+        self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
+    }
+
     fn update_threads(
         &mut self,
         threads: Vec<ThreadSummary>,
@@ -562,6 +580,7 @@ impl AgentState {
                 } else {
                     self.pending_instance = None;
                 }
+                self.turn_began(turn);
                 if let Some(message) = sent
                     && !message.is_empty()
                     && self.turns.last().is_none_or(|t| t.turn < turn)
@@ -576,10 +595,8 @@ impl AgentState {
                 }
                 self.thread = Some(thread);
                 self.new_thread.project = None;
-                self.active_turn = Some(turn);
                 self.error = None;
                 self.missing_model = None;
-                self.thread_mark = Mark::Working;
                 true
             }
             AgentEvent::Message {
@@ -595,12 +612,11 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.thread_instance.suggestion = None;
+                self.turn_began(turn);
                 let from_harness = origin == Some(TurnOrigin::Harness);
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
                 let assignment = origin.as_ref().is_some_and(TurnOrigin::is_assignment);
-                self.active_turn = Some(turn);
                 let existing = self.live_turn(turn);
                 existing.message = text;
                 existing.from_wait = from_wait;
@@ -624,7 +640,6 @@ impl AgentState {
                     existing.ended = None;
                 }
                 self.error = None;
-                self.thread_mark = Mark::Working;
                 true
             }
             AgentEvent::TurnChanges { thread, turn, changes } => {
@@ -1018,10 +1033,8 @@ impl AgentState {
                 }
                 if is_working {
                     self.thread_mark = Mark::Working;
-                } else if !self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
-                    && !self.subagent_working()
-                {
-                    self.thread_mark = if is_done || !drawer_up { Mark::Done } else { Mark::Idle };
+                } else {
+                    self.thread_mark = self.mark_after_turn_ends(drawer_up, is_done);
                 }
                 true
             }
@@ -1586,10 +1599,7 @@ impl AgentState {
                     existing.state = TurnState::Done;
                     existing.ended.get_or_insert_with(unix_now);
                 }
-                if self.active_turn == Some(turn) {
-                    self.active_turn = None;
-                }
-                self.thread_mark = self.mark_after_turn_ends(drawer_up, true);
+                self.turn_ended(turn, drawer_up, true);
                 true
             }
             AgentEvent::Stopped { thread, turn } => {
@@ -1600,10 +1610,7 @@ impl AgentState {
                     existing.state = TurnState::Stopped;
                     existing.ended.get_or_insert_with(unix_now);
                 }
-                if self.active_turn == Some(turn) {
-                    self.active_turn = None;
-                }
-                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                self.turn_ended(turn, drawer_up, false);
                 true
             }
             AgentEvent::Failed {
@@ -1622,10 +1629,7 @@ impl AgentState {
                     existing.retry = retry;
                     existing.ended.get_or_insert_with(unix_now);
                 }
-                if self.active_turn == Some(turn) {
-                    self.active_turn = None;
-                }
-                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                self.turn_ended(turn, drawer_up, false);
                 true
             }
             AgentEvent::Interrupted {
@@ -1643,10 +1647,7 @@ impl AgentState {
                     existing.retry = retry;
                     existing.ended.get_or_insert_with(unix_now);
                 }
-                if self.active_turn == Some(turn) {
-                    self.active_turn = None;
-                }
-                self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
+                self.turn_ended(turn, drawer_up, false);
                 true
             }
             AgentEvent::Instances(snapshot) => {
@@ -1892,7 +1893,13 @@ impl AgentState {
                         self.error = None;
                     }
                     ErrorCode::MayRepeat => {
-                        if let Some(offer) = self.turns.last_mut().and_then(|newest| newest.retry.as_mut()) {
+                        if let Some(offer) = self
+                            .turns
+                            .iter_mut()
+                            .rev()
+                            .find(|turn| !turn.from_harness)
+                            .and_then(|turn| turn.retry.as_mut())
+                        {
                             offer.ask = Some(message);
                         }
                         self.error = None;
