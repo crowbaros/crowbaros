@@ -2214,22 +2214,24 @@ impl Service {
             }
         }
         let mut outcome = self.send_client_message(client, request, attached, pre_thread_id, log);
-        if client.from_surface
-            && request.conversation.is_some()
-            && let (Some(key), Some(thread)) = (&request.draft_key, &request.thread)
+        if request.conversation.is_some()
+            && let Some(thread) = &request.thread
             && matches!(
                 outcome.reply.as_ref().and_then(ReplyFrame::as_reply),
                 Some(WireReply::Sent { .. } | WireReply::Queued { .. })
             )
         {
-            outcome.reply = Some(
-                WireReply::DraftResolved {
-                    retired: false,
-                    key: key.clone(),
-                    thread: Some(thread.clone()),
-                }
-                .into(),
-            );
+            self.keep_thread(thread);
+            if client.from_surface && let Some(key) = &request.draft_key {
+                outcome.reply = Some(
+                    WireReply::DraftResolved {
+                        retired: false,
+                        key: key.clone(),
+                        thread: Some(thread.clone()),
+                    }
+                    .into(),
+                );
+            }
         }
         outcome
     }

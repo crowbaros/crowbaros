@@ -467,7 +467,9 @@ impl Service {
         }
         if !from_thread
             && let ClientRequest::Send {
-                thread: Some(thread), ..
+                thread: Some(thread),
+                conversation: None,
+                ..
             }
             | ClientRequest::Recheck { thread, .. } = &request
         {
